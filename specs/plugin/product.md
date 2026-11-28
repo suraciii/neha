@@ -42,7 +42,7 @@ The Bot never sees the credential. A server the Space cannot reach stays listed 
 
 ## Installing a package
 
-An Admin installs a package from a source an Admin allows. The install pins the package's content and, for a repository, one commit.
+An Admin installs a package from a source an Admin allows. A source is a repository, a directory, or an entry in a package index. The install pins the package's content and, for a repository, one commit.
 
 Before the install, the Space reads the package and shows what it would bring: its servers, its skills, and the parts it would skip. A package that changed after that report is refused, and the report is read again.
 
@@ -61,6 +61,20 @@ The page states the Neha versions the package supports, when it declares them. I
 The page states whether the Space offers the package. An Admin changes that state there.
 
 Only an Admin reads a package page.
+
+## Browsing packages
+
+An operator configures the package indexes a Space reads. A package index is an HTTPS directory with an `index.json` at its base that lists packages. An Admin's Browse tab lists the packages those indexes offer, and states when a page leaves some out.
+
+Browse groups the packages by category and searches names, descriptions, and keywords. It states when a page leaves packages out, so a large index is not mistaken for a short one.
+
+Selecting a package reads it before the install, and its page states what it would bring, as an install report does.
+
+Installing from Browse verifies the archive against the digest the index states, then pins the package's content the page showed. A package that changed after the page, in content or source, is refused. The installed page names the index the package came from.
+
+An index that answers with an error is listed with the reason, and another index still lists its packages.
+
+Only an Admin browses packages and installs from an index.
 
 ## Code on a Computer
 
@@ -85,4 +99,3 @@ An Admin can set a Space to treat skills as instructions only; then the scripts 
 ## Gaps
 
 - A Bot whose loop is an outside harness is not yet specified.
-- A catalog of packages to browse is not yet specified.

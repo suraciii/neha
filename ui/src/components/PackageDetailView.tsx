@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch } from "solid-js";
+import { createSignal, For, Match, Show, Switch } from "solid-js";
 
 import { t } from "../i18n";
 import type { PackageView } from "../types";
@@ -10,7 +10,15 @@ export interface PackageDetailViewProps {
   error: string | null;
   // The way back to the list the package was opened from.
   onBack: () => void;
-  onEnabled: (enabled: boolean) => Promise<void>;
+  // What the way back says, when the list it returns to has its own name.
+  backLabel?: string;
+  onEnabled?: (enabled: boolean) => Promise<void>;
+  // Installs the package a preview shows. A page that names this is a preview:
+  // it states what the install would bring and asks once before running it. An
+  // installed package's page names no install, and shows the state instead.
+  onInstall?: () => Promise<void>;
+  // The install this page asked for is on its way.
+  installBusy?: boolean;
 }
 
 // Reads the address a manifest names, keeping only the link the browser may
@@ -24,18 +32,44 @@ function homepage(homepage: string | null): string | null {
   return address;
 }
 
-// One installed package's own page: the facts a reader can check, the images it
-// declares, and everything it brought. The account block A adds belongs under
-// "What it brings", after the servers and skills; nothing here renders it yet.
+// One package's own page: the facts a reader can check, the images it declares,
+// and everything it brought. A page opened before an install is the same page:
+// it states what the install would bring and asks once before running it, then
+// the package's own page shows the state the install left. The account block A
+// adds belongs under "What it brings", after the servers and skills; nothing
+// here renders it yet.
 export default function PackageDetailView(props: PackageDetailViewProps) {
   const view = (): PackageView => props.package;
   const enabled = (): boolean | null => view().enabled;
   const homepageAddress = (): string | null => homepage(view().homepage);
   const hasContents = (): boolean => view().servers.length > 0 || view().skills.length > 0;
+  // A preview states no record identity and no enabled state, so the page reads
+  // the install it was given rather than the state of a package the Space holds.
+  const preview = (): boolean => props.onInstall !== undefined || enabled() === null;
+  // Whether the reader asked to install and the package is waiting for the one
+  // confirmation that runs the command.
+  const [confirming, setConfirming] = createSignal(false);
 
   function toggle() {
-    if (props.busy || enabled() === null) return;
+    if (props.busy || enabled() === null || props.onEnabled === undefined) return;
     void props.onEnabled(!enabled()).catch(() => undefined);
+  }
+
+  function askInstall() {
+    if (props.installBusy) return;
+    setConfirming(true);
+  }
+
+  async function confirmInstall() {
+    if (props.installBusy) return;
+    // The question closes before the command runs: the install button carries
+    // the wait, and a refusal belongs in the error banner above the page.
+    setConfirming(false);
+    try {
+      await props.onInstall?.();
+    } catch {
+      // The caller reports the refusal through `error`.
+    }
   }
 
   return (
@@ -43,7 +77,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
       <div class="library__back">
         <button class="btn btn--quiet" type="button" onClick={props.onBack}>
           <Icon name="chevron-left" size="sm" />
-          {t("package.back")}
+          {props.backLabel ?? t("package.back")}
         </button>
       </div>
 
@@ -69,14 +103,52 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             {(description) => <p class="library__description">{description()}</p>}
           </Show>
         </div>
-        <Show when={enabled() !== null}>
+        <Show when={preview() ? props.onInstall !== undefined : enabled() !== null}>
           <div class="library__actions">
-            <button class="btn btn--quiet" type="button" disabled={props.busy} onClick={toggle}>
-              {enabled() ? t("integrations.disable") : t("integrations.enable")}
-            </button>
+            {/* The confirmation owns the action while it waits for an answer,
+                so the page shows one call to action at a time. */}
+            <Show when={preview() && !confirming()}>
+              <button
+                class="btn btn--primary"
+                type="button"
+                disabled={props.installBusy}
+                onClick={askInstall}
+              >
+                {props.installBusy ? t("package.installing") : t("package.install")}
+              </button>
+            </Show>
+            <Show when={!preview() && props.onEnabled}>
+              <button class="btn btn--quiet" type="button" disabled={props.busy} onClick={toggle}>
+                {enabled() ? t("integrations.disable") : t("integrations.enable")}
+              </button>
+            </Show>
           </div>
         </Show>
       </header>
+
+      <Show when={confirming()}>
+        <section class="package-detail__confirm" aria-label={t("package.install")}>
+          <p>{t("package.install.trust")}</p>
+          <div class="library__actions">
+            <button
+              class="btn btn--quiet"
+              type="button"
+              disabled={props.installBusy}
+              onClick={() => setConfirming(false)}
+            >
+              {t("package.install.cancel")}
+            </button>
+            <button
+              class="btn btn--primary"
+              type="button"
+              disabled={props.installBusy}
+              onClick={() => void confirmInstall()}
+            >
+              {props.installBusy ? t("package.installing") : t("package.install.confirm")}
+            </button>
+          </div>
+        </section>
+      </Show>
 
       <div class="facts">
         <Show when={view().author}>
@@ -99,7 +171,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             </div>
           )}
         </Show>
-        <Show when={enabled() !== null}>
+        <Show when={!preview() && enabled() !== null}>
           <div class="fact">
             <span class="fact__label">{t("package.state")}</span>
             <span class="fact__value">

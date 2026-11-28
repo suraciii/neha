@@ -2835,6 +2835,137 @@ textarea.library__script__content {
   margin-top: 2px;
 }
 
+/* The Integrations page's tabs: the installed list and the packages the Space's
+   indexes offer. They reuse the chip the sidebar uses for the same two views. */
+.library__tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.library__tabs .chip--button.is-active {
+  border-color: var(--accent-line);
+  background: var(--accent-wash);
+  color: var(--accent);
+}
+
+/* The Browse tab: the search row, the quiet index warnings, and one row per
+   package an index offered. Its rows reuse the library's groups and rows, so
+   the tab reads as the installed list beside it. */
+.browse__search {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.browse__search .field {
+  flex: 1;
+  min-width: 0;
+}
+
+.browse__search .btn {
+  flex: none;
+}
+
+.browse__indexes {
+  display: grid;
+  gap: 6px;
+  margin-top: 16px;
+}
+
+/* An index the Space could not read is the browse page's quiet warning: the
+   packages the indexes that answered offered still list below it. */
+.browse__index-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.browse__index-warning .icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--attention);
+}
+
+.browse__index-url {
+  overflow-wrap: anywhere;
+}
+
+.browse__empty {
+  margin-top: 16px;
+  font-size: var(--text-sm);
+}
+
+/* A browse answer that left packages out says so in one quiet line. */
+.browse__truncated {
+  margin-top: 14px;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.browse__version {
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
+.browse__installed {
+  border-color: var(--accent-line);
+  background: var(--accent-wash);
+  color: var(--accent);
+}
+
+.browse__keywords {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.browse__keyword {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--sunken);
+  color: var(--ink-3);
+  font-size: var(--text-2xs);
+}
+
+/* The preview page's install question: one line on what installing from an
+   index means, then the command runs only on the Admin's Confirm. */
+.package-detail__confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 18px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--sunken);
+}
+
+.package-detail__confirm p {
+  flex: 1 1 300px;
+  max-width: 68ch;
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+.package-detail__confirm .library__actions {
+  flex: none;
+}
+
 /* ------------------------------------------------------------- shared --- */
 
 .avatar {

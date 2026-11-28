@@ -362,6 +362,32 @@ pub enum CommandCall {
         /// The source: a repository URL pinned to a commit, or a directory.
         source: String,
     },
+    /// Lists the configured package indexes and the packages they offer.
+    PluginBrowse {
+        /// Ignore a cached index and read each configured index again.
+        refresh: bool,
+    },
+    /// Reads a package from an index without installing it.
+    PluginPreviewIndex {
+        /// The configured index base URL.
+        index: String,
+        /// The package name in the index.
+        name: String,
+    },
+    /// Installs a package from an index.
+    ///
+    /// The answer the Admin confirmed must still be what the index offers: a
+    /// changed entry or archive is refused rather than installed.
+    PluginInstallIndex {
+        /// The configured index base URL.
+        index: String,
+        /// The package name in the index.
+        name: String,
+        /// The package content digest the preview stated.
+        expected_digest: String,
+        /// The package source the preview stated.
+        expected_source: String,
+    },
     /// Lists the installed packages.
     PluginList,
     /// Removes an installed package and what it brought.
@@ -1536,6 +1562,55 @@ mod tests {
         let old_bot: BotCreate =
             serde_json::from_value(serde_json::json!({"name": "Scout"})).unwrap();
         assert_eq!(old_bot.thinking, None);
+    }
+
+    #[test]
+    fn index_commands_round_trip() {
+        let index = "https://packages.example.com".to_owned();
+        let browse = CommandCall::PluginBrowse { refresh: true };
+        assert_eq!(
+            serde_json::to_string(&browse).unwrap(),
+            "{\"name\":\"plugin_browse\",\"args\":{\"refresh\":true}}"
+        );
+        assert_eq!(
+            serde_json::from_str::<CommandCall>(
+                "{\"name\":\"plugin_browse\",\"args\":{\"refresh\":true}}"
+            )
+            .unwrap(),
+            browse
+        );
+
+        let preview = CommandCall::PluginPreviewIndex {
+            index: index.clone(),
+            name: "reports".to_owned(),
+        };
+        let text = serde_json::to_string(&preview).unwrap();
+        assert!(text.contains("\"name\":\"plugin_preview_index\""), "{text}");
+        assert!(
+            text.contains("\"index\":\"https://packages.example.com\""),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), preview);
+
+        let install = CommandCall::PluginInstallIndex {
+            index: index.clone(),
+            name: "reports".to_owned(),
+            expected_digest: "a".repeat(64),
+            expected_source: "https://packages.example.com/packages/reports.tar.gz".to_owned(),
+        };
+        let text = serde_json::to_string(&install).unwrap();
+        assert!(text.contains("\"name\":\"plugin_install_index\""), "{text}");
+        assert!(
+            text.contains(&format!("\"expected_digest\":\"{}\"", "a".repeat(64))),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "\"expected_source\":\"https://packages.example.com/packages/reports.tar.gz\""
+            ),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), install);
     }
 
     #[test]

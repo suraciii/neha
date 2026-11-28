@@ -350,7 +350,35 @@ plugin: string, } } | { "name": "plugin_preview", "args": {
 /**
  * The source: a repository URL pinned to a commit, or a directory.
  */
-source: string, } } | { "name": "plugin_list" } | { "name": "plugin_remove", "args": { 
+source: string, } } | { "name": "plugin_browse", "args": { 
+/**
+ * Ignore a cached index and read each configured index again.
+ */
+refresh: boolean, } } | { "name": "plugin_preview_index", "args": { 
+/**
+ * The configured index base URL.
+ */
+index: string, 
+/**
+ * The package name in the index.
+ */
+name: string, } } | { "name": "plugin_install_index", "args": { 
+/**
+ * The configured index base URL.
+ */
+index: string, 
+/**
+ * The package name in the index.
+ */
+name: string, 
+/**
+ * The package content digest the preview stated.
+ */
+expected_digest: string, 
+/**
+ * The package source the preview stated.
+ */
+expected_source: string, } } | { "name": "plugin_list" } | { "name": "plugin_remove", "args": { 
 /**
  * The package.
  */
@@ -475,6 +503,39 @@ at: string,
  * The cursor of the event that recorded it.
  */
 seq: string, };
+
+/**
+ * One package an index offers, as a browse page states it.
+ */
+export type IndexEntryView = { 
+/**
+ * The position of the index in [`PackageBrowseView::indexes`].
+ */
+index: number, 
+/**
+ * The package's name in the index.
+ */
+name: string, 
+/**
+ * The version the index declares.
+ */
+version: string | null, 
+/**
+ * What the package is, clipped to what a page shows.
+ */
+description: string | null, 
+/**
+ * The shelf the index files it under.
+ */
+category: string | null, 
+/**
+ * The search words the index gives it.
+ */
+keywords: Array<string>, 
+/**
+ * Whether the Space holds a package under the same name.
+ */
+installed: boolean, };
 
 /**
  * The parameters of `mcp_add`.
@@ -606,6 +667,44 @@ thinking?: Thinking | null,
  * materializes it against its protocol's default values.
  */
 thinking_levels?: Array<ThinkingLevel>, };
+
+/**
+ * The configured indexes and the packages they offer, ordered as configured.
+ */
+export type PackageBrowseView = { 
+/**
+ * One entry per configured index, in configured order.
+ */
+indexes: Array<PackageIndexView>, 
+/**
+ * The packages of the indexes that answered, in configured order.
+ */
+packages: Array<IndexEntryView>, 
+/**
+ * Whether some package the indexes offer is not in `packages`.
+ */
+truncated: boolean, };
+
+/**
+ * One configured package index, as a browse page states it.
+ */
+export type PackageIndexView = { 
+/**
+ * The configured base URL.
+ */
+url: string, 
+/**
+ * `"ready"` when the index was read, `"unavailable"` otherwise.
+ */
+state: string, 
+/**
+ * Why the index is unavailable, when it is.
+ */
+error: string | null, 
+/**
+ * When the index was fetched, when it was read.
+ */
+fetched_at: string | null, };
 
 /**
  * One MCP server a package brings, as a package view states it.

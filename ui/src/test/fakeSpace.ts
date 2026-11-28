@@ -16,6 +16,7 @@ import type {
   Computer,
   EventKind,
   FileSummary,
+  IndexEntryView,
   InstalledPackage,
   Invitation,
   McpServer,
@@ -24,6 +25,8 @@ import type {
   MemoryList,
   Message,
   Model,
+  PackageBrowseView,
+  PackageIndexView,
   PackageView,
   PlanEntry,
   Provider,
@@ -300,6 +303,166 @@ function packageView(plugin: InstalledPackage): PackageView {
   };
 }
 
+// The index base URLs the fake Space's operator configured: one that answered,
+// and one the Space could not read. A test names its own when it replaces the
+// browse view.
+export const readyIndex = "https://index.example.com";
+export const unavailableIndex = "https://mirror.example.com";
+
+// One configured index, as `plugin_browse` states it. A test names the package
+// index it means, and the error an unavailable one reported.
+export function indexState(overrides: Partial<PackageIndexView> = {}): PackageIndexView {
+  return {
+    url: readyIndex,
+    state: "ready",
+    error: null,
+    fetched_at: "2026-01-01T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+// One package an index offers, with the fields a test does not name left empty:
+// the ready index's first package when the test names nothing.
+export function indexEntry(overrides: Partial<IndexEntryView> = {}): IndexEntryView {
+  return {
+    index: 0,
+    name: "package",
+    version: null,
+    description: null,
+    category: null,
+    keywords: [],
+    installed: false,
+    ...overrides,
+  };
+}
+
+// One browse answer: the indexes the Space read, every package they offered,
+// and whether the answer left packages out.
+export function browseView(
+  indexes: PackageIndexView[],
+  packages: IndexEntryView[],
+  truncated = false,
+): PackageBrowseView {
+  return { indexes, packages, truncated };
+}
+
+// The page `plugin_preview_index` answers with for one browse entry: the
+// package as the index would install it, before the Space holds it. A test
+// replaces the fields that matter to it.
+export function indexPreview(
+  entry: IndexEntryView,
+  overrides: Partial<PackageView> = {},
+): PackageView {
+  return {
+    plugin: null,
+    enabled: null,
+    name: entry.name,
+    version: entry.version,
+    description: entry.description,
+    author: "Acme",
+    homepage: null,
+    digest: `sha256:${"3".repeat(64)}`,
+    commit: null,
+    source: `${readyIndex}/${entry.name}`,
+    engines: null,
+    compatible: true,
+    icon: null,
+    preview: null,
+    servers: [
+      {
+        server: null,
+        name: "Reports",
+        transport: "streamable-http",
+        url: "https://mcp.example.com/reports",
+        command: null,
+      },
+    ],
+    skills: [
+      {
+        skill: null,
+        name: "Weekly report",
+        description: "Writes the week's report.",
+      },
+    ],
+    skipped: ["mcp.json: the server `old` is skipped because it configures a `token` header"],
+    ...overrides,
+  };
+}
+
+// The Browse tab's default answer: one index that answered with three packages
+// in two categories, and one the Space could not read. A test may replace
+// `space.browse` with its own view.
+export function defaultBrowse(): PackageBrowseView {
+  return browseView(
+    [
+      indexState(),
+      indexState({
+        url: unavailableIndex,
+        state: "unavailable",
+        error: "the index answered 502",
+        fetched_at: null,
+      }),
+    ],
+    [
+      indexEntry({
+        name: "reports",
+        version: "1.2.0",
+        description: "Writes the weekly report.",
+        category: "Writing",
+        keywords: ["report", "weekly"],
+        installed: true,
+      }),
+      indexEntry({
+        name: "search",
+        version: "0.4.1",
+        description: "Searches the web.",
+        category: "Tools",
+        keywords: ["search"],
+      }),
+      indexEntry({ name: "notes", category: "Writing" }),
+    ],
+  );
+}
+
+// The index entry a browse answer offers, by the base URL of the index that
+// offered it and the name it gave the package.
+function browseEntry(index: string, name: string): IndexEntryView | undefined {
+  return space.browse.packages.find(
+    (known) => space.browse.indexes[known.index]?.url === index && known.name === name,
+  );
+}
+
+// The page `plugin_preview_index` answers with for one entry, unless a test
+// named its own page for it. Its source names the index the entry came from,
+// the address the install would record.
+function previewFor(entry: IndexEntryView, index: string): PackageView {
+  return (
+    space.indexPreviews[`${index} ${entry.name}`] ??
+    indexPreview(entry, { source: `${index}/${entry.name}` })
+  );
+}
+
+// The package row the Space records when an index entry installs: the name and
+// version the index declared, the content digest the preview stated, and the
+// source it was read from.
+function indexInstalledPackage(
+  entry: IndexEntryView,
+  digest: string,
+  source: string,
+): InstalledPackage {
+  return {
+    plugin: `g${space.packages.length + 1}`,
+    name: entry.name,
+    version: entry.version,
+    commit: null,
+    digest,
+    source,
+    enabled: true,
+    servers: [],
+    skills: [],
+  };
+}
+
 const spaceSkill: Skill = {
   id: "k1",
   name: "Weekly report",
@@ -377,6 +540,14 @@ let openList: (() => void) | null = null;
 // the answer its read asked for is still in flight.
 let detailGate: Promise<void> | null = null;
 let openDetail: (() => void) | null = null;
+// One browse entry's preview can be held open, so a test can leave the tab or
+// the view while the answer its read asked for is still in flight.
+let previewGate: Promise<void> | null = null;
+let openPreview: (() => void) | null = null;
+// The browse read can be held open, so a test can switch tabs while the indexes
+// are still being read.
+let browseGate: Promise<void> | null = null;
+let openBrowse: (() => void) | null = null;
 
 // The URL a browser sign-in is opened at: the Space's own origin, never the
 // provider's. The bind route sets the Space's cookie and redirects to the
@@ -506,6 +677,22 @@ export const space = {
   servers: [searchServer, reportServer, stdioServer] as McpServer[],
   packages: [installedPackage] as InstalledPackage[],
   skills: [spaceSkill] as Skill[],
+  // The packages the Space's indexes offer, like plugin_browse answers. A test
+  // replaces the view to choose the categories, indexes, and entries a page
+  // reads.
+  browse: defaultBrowse() as PackageBrowseView,
+  // The page `plugin_preview_index` answers with for one entry, by
+  // `${index} ${name}`. An entry a test does not name answers with its own
+  // preview of the index's package.
+  indexPreviews: {} as Record<string, PackageView>,
+  // The package names whose index install the fake records but answers with a
+  // reason the test chose: a timeout-shaped refusal whose install the Space
+  // still finished.
+  lostIndexInstalls: new Map<string, unknown>(),
+  // The source the fake records for an index install, when a test wants it to
+  // look like another index installed the same bytes; null records the source
+  // the preview page stated.
+  indexInstallSource: null as string | null,
   // What the newest started sign-in's next poll answers with. A finished
   // sign-in connects the server the start named, or registers the new one; a
   // newer start fails an older pending one with `signInReplacedReason`.
@@ -642,6 +829,8 @@ export const space = {
     space.releaseApprovals();
     space.releaseLists();
     space.releaseDetails();
+    space.releasePreview();
+    space.releaseBrowse();
     space.releaseMemories();
     space.computer.kind = "local";
     space.computer.online = true;
@@ -688,6 +877,10 @@ export const space = {
     space.servers = [searchServer, reportServer, stdioServer];
     space.packages = [installedPackage];
     space.skills = [spaceSkill];
+    space.browse = defaultBrowse();
+    space.indexPreviews = {};
+    space.lostIndexInstalls = new Map();
+    space.indexInstallSource = null;
     space.signInState = "pending";
     space.signInSeq = 0;
     space.signIns = [];
@@ -856,6 +1049,30 @@ export const space = {
     openDetail?.();
     openDetail = null;
     detailGate = null;
+  },
+  // The browse read can be held open, so a test can switch tabs while the
+  // indexes are still being read.
+  holdBrowse() {
+    browseGate = new Promise<void>((resolve) => {
+      openBrowse = resolve;
+    });
+  },
+  releaseBrowse() {
+    openBrowse?.();
+    openBrowse = null;
+    browseGate = null;
+  },
+  // A browse entry's preview can be held open, so a test can leave the tab or
+  // the view while the answer its read asked for is still in flight.
+  holdPreview() {
+    previewGate = new Promise<void>((resolve) => {
+      openPreview = resolve;
+    });
+  },
+  releasePreview() {
+    openPreview?.();
+    openPreview = null;
+    previewGate = null;
   },
   holdRunShow(run: string) {
     let release!: () => void;
@@ -1799,6 +2016,93 @@ export class FakeCommands {
         const known = space.packages.find((plugin) => plugin.plugin === asked.plugin);
         if (!known) throw refuseCommand("not_found", "no such package");
         return packageView(known) as T;
+      }
+      case "plugin_browse": {
+        // Like the Space's answer, every row is its own copy, in the order the
+        // indexes and their packages were configured.
+        const asked = args as { refresh: boolean };
+        space.sent.push(asked);
+        if (browseGate) await browseGate;
+        return {
+          indexes: space.browse.indexes.map((known) => ({ ...known })),
+          packages: space.browse.packages.map((known) => ({
+            ...known,
+            keywords: [...known.keywords],
+          })),
+          truncated: space.browse.truncated,
+        } as T;
+      }
+      case "plugin_preview_index": {
+        const asked = args as { index: string; name: string };
+        space.sent.push(asked);
+        if (previewGate) await previewGate;
+        const entry = browseEntry(asked.index, asked.name);
+        if (!entry) throw refuseCommand("not_found", "no such package in the index");
+        return previewFor(entry, asked.index) as T;
+      }
+      case "plugin_install_index": {
+        const asked = args as {
+          index: string;
+          name: string;
+          expected_digest: string;
+          expected_source: string;
+        };
+        space.sent.push(asked);
+        const entry = browseEntry(asked.index, asked.name);
+        if (!entry) throw refuseCommand("not_found", "no such package in the index");
+        // The Space refuses an entry whose bytes or source changed since the
+        // preview; the page the client confirmed names both.
+        const preview = previewFor(entry, asked.index);
+        if (preview.digest !== asked.expected_digest) {
+          throw refuseCommand(
+            "invalid_argument",
+            "the package changed since it was previewed; review it again before installing",
+          );
+        }
+        if (preview.source !== asked.expected_source) {
+          throw refuseCommand(
+            "invalid_argument",
+            "the package's source changed since it was previewed; review it again before installing",
+          );
+        }
+        const installed = indexInstalledPackage(
+          entry,
+          preview.digest,
+          space.indexInstallSource ?? preview.source,
+        );
+        // Installing a package under a name the Space holds replaces it.
+        space.packages = [
+          ...space.packages.filter((known) => known.name !== entry.name),
+          installed,
+        ];
+        // The entry is one the Space holds now, so the next browse answer marks
+        // it as installed.
+        space.browse = {
+          ...space.browse,
+          packages: space.browse.packages.map((known) =>
+            known.index === entry.index && known.name === entry.name
+              ? { ...known, installed: true }
+              : known,
+          ),
+        };
+        // The Space recorded the install; the answer the client reads is lost.
+        const lost = space.lostIndexInstalls.get(entry.name);
+        if (lost !== undefined) {
+          space.lostIndexInstalls.delete(entry.name);
+          throw lost;
+        }
+        return {
+          plugin: installed.plugin,
+          name: installed.name,
+          version: installed.version,
+          digest: installed.digest,
+          commit: installed.commit,
+          source: installed.source,
+          servers: [],
+          skills: [],
+          skipped: [],
+          user: account.id,
+        } as T;
       }
       case "plugin_install": {
         const asked = args as { source: string };
