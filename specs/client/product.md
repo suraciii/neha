@@ -129,7 +129,9 @@ The composer sends one Message. Enter sends; Shift and Enter insert a new line. 
 
 The composer keeps one draft for each Chat. Returning to a Chat restores the draft it held. Sending a Message clears that Chat's draft.
 
-A draft is the client's own state, and the Space record holds none. A File picked in the composer is not part of a draft.
+A draft is the client's own state, and the Space record holds none. A File picked in the composer is not part of a draft: leaving the Chat takes it away.
+
+A Message the Space did not take leaves its draft in the composer. The composer puts the sent text back only while the User has written none since.
 
 While a Run is active, the Chat shows that the Bot is working and does not accept another Message from the same User.
 

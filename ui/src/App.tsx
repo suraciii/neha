@@ -2423,8 +2423,10 @@ export default function App() {
     let uploaded: FileSummary | null = null;
     if (file) {
       uploaded = await upload(chat, file, generation);
-      // The reader moved on; the accepted File belongs to the old Chat.
-      if (!isCurrentChat(chat, generation)) return true;
+      // The reader moved on before the Message left: the File the Space took
+      // belongs to no Message, and nothing was sent, so the composer of the Chat
+      // the reader left takes its text back.
+      if (!isCurrentChat(chat, generation)) return false;
       if (!uploaded) {
         update({ submitting: false });
         return false;
@@ -2469,9 +2471,14 @@ export default function App() {
       }
       queueRefresh();
     } catch (reason) {
-      if (!isCurrentChat(chat, generation)) return true;
-      update({ error: reason });
-      await refreshActive(chat, generation);
+      // The Space refused the Message, so nothing was sent and the composer
+      // takes its text back — in the Chat the reader is in, or the one they left
+      // for, whose draft the page still holds.
+      if (isCurrentChat(chat, generation)) {
+        update({ error: reason });
+        await refreshActive(chat, generation);
+      }
+      return false;
     } finally {
       if (isCurrentChat(chat, generation)) update({ submitting: false });
     }

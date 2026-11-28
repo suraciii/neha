@@ -187,6 +187,18 @@ export default function ChatView(props: ChatViewProps) {
     },
   );
 
+  // The reader left this Chat, and its view stays mounted — hidden — while its
+  // apps answer the host's teardown request. A File the composer picked belongs
+  // to the visit that just ended, so it goes now rather than when the frame
+  // unmounts: a quick return reuses this very composer. The draft is the page's
+  // own, and it stays for the Chat.
+  createEffect(
+    () => props.retiring,
+    (leaving) => {
+      if (leaving) setAttachment(null);
+    },
+  );
+
   createEffect(
     () => ({ count: props.messages.length, status: props.status }),
     () => {
@@ -259,14 +271,18 @@ export default function ChatView(props: ChatViewProps) {
 
   async function send(event?: SubmitEvent) {
     event?.preventDefault();
-    const text = props.draft.trim();
+    const text = props.draft;
     const file = attachment();
     if (!canSend()) return;
     props.onDraft("");
     setAttachment(null);
-    if (!(await props.onSend(text, file))) {
-      props.onDraft(text);
-      setAttachment(file);
+    if (!(await props.onSend(text.trim(), file))) {
+      // Nothing left the composer, so it takes its text back: the text it was
+      // given, and only while the User has written nothing newer in its place.
+      if (props.draft === "") {
+        props.onDraft(text);
+        setAttachment(file);
+      }
     }
     if (composer) composer.focus();
   }
