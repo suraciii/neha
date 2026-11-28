@@ -14,20 +14,26 @@ Owned by bot. A Bot depends on [Computer](../computer/product.md) for where it l
 
 A new Space shows an empty sidebar with one action: create a Bot.
 
-A User creates a Bot with a name and a picture. The Bot starts on its owner's Space Computer unless the owner names another Computer they own, and its Chat with the owner opens.
+A User creates a Bot with a name, and its picture is drawn from that name. The Bot starts on its owner's Space Computer unless the owner names another Computer they own, and its Chat with the owner opens.
 
 The owner gives the Bot its job and its rules in that Chat, and asks it to remember them.
 
 A Bot works once the Space has a Provider.
 
+## The Bot's picture
+
+A Bot's picture is drawn from its name: one shape of twenty-six and one color of eleven. The same name always draws the same picture.
+
+A User cannot replace the picture. [Client](../client/design-system.md) owns the shapes, the colors, and how the client draws them.
+
 ## The Bot's page
 
-A Bot has a page with its name, picture, Computer, access, Model, and memory. The owner edits its name, picture, Computer, access, and Model; other Users read them. The owner views the memory entries and deletes any of them there; [Client](../client/product.md#memory) owns the page.
+A Bot has a page with its name, picture, Computer, access, Model, and memory. The owner edits its name, Computer, access, and Model; its picture follows its name, and other Users read them. The owner views the memory entries and deletes any of them there; [Client](../client/product.md#memory) owns the page.
 
 | Field | What it holds | Who changes it |
 | --- | --- | --- |
 | Name | The Bot's name | The owner, on the page or with `neha bot rename` |
-| Picture | The Bot's avatar | The owner |
+| Picture | The Bot's picture, which the client draws from its name | No one |
 | Computer | The Hosted or Local Computer it lives on | The owner, on the page or with `neha bot move` |
 | Access | Who else can use the Bot, the folders it can write, whether it has full access, and its Ask and Allow rules | The owner |
 | Model | The Model it thinks with and its thinking level; the Space's default unless the owner chooses | The owner; an Admin sets the Space's default |
@@ -215,7 +221,6 @@ The owner shares a Bot as a template: a link that admits any User of the Space t
 - An independent reviewer of approvals is not yet specified.
 - Group memory, its suggestions, and their approval are not yet available.
 - A template shared across Spaces is not yet specified.
-- Changing a Bot's picture is not yet available; a Bot's picture is the initials of its name, and a User cannot upload or replace one.
 - Changing who else can use a Bot is not yet available; it arrives when a Bot is shared among several Users.
 - Vault entries of kinds other than `secret`, and the browser fill or HTTP injection they enable, are not available.
 - A saved entry is used without asking each time; an entry that asks before each use is not available.

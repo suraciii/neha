@@ -13,7 +13,7 @@ import type {
   PlanProgress,
   Preview,
 } from "../types";
-import Avatar from "./Avatar";
+import BotAvatar from "./BotAvatar";
 import Brand from "./Brand";
 import Icon from "./Icon";
 import LocaleSwitch from "./LocaleSwitch";
@@ -89,7 +89,7 @@ interface SidebarProps {
 function AttentionRow(props: { entry: AttentionEntry; onOpen: (entry: AttentionEntry) => void }) {
   return (
     <button class="attention__row" type="button" onClick={() => props.onOpen(props.entry)}>
-      <Avatar name={props.entry.botName} small />
+      <BotAvatar name={props.entry.botName} size="sm" />
       <span class="attention__text">
         <b>{props.entry.botName}</b>
         <span>{props.entry.detail}</span>
@@ -99,8 +99,16 @@ function AttentionRow(props: { entry: AttentionEntry; onOpen: (entry: AttentionE
   );
 }
 
-// One entry of a management list: the Bot or the Settings section it opens.
-function ManageRow(props: { icon: string; name: string; active: boolean; onSelect: () => void }) {
+// One entry of a management list: the Bot or the Settings section it opens. A
+// Bot row carries the Bot's own picture, so the list reads the same as the
+// Chats list the reader came from.
+function ManageRow(props: {
+  icon?: string;
+  botName?: string;
+  name: string;
+  active: boolean;
+  onSelect: () => void;
+}) {
   return (
     <button
       class={`conv${props.active ? " is-active" : ""}`}
@@ -108,9 +116,16 @@ function ManageRow(props: { icon: string; name: string; active: boolean; onSelec
       aria-current={props.active ? "page" : undefined}
       onClick={props.onSelect}
     >
-      <span class="conv__icon">
-        <Icon name={props.icon} size="sm" />
-      </span>
+      <Show
+        when={props.botName}
+        fallback={
+          <span class="conv__icon">
+            <Icon name={props.icon ?? "cpu"} size="sm" />
+          </span>
+        }
+      >
+        {(name) => <BotAvatar name={name()} size="sm" />}
+      </Show>
       <span class="conv__text">
         <span class="conv__top">
           <span class="conv__name">{props.name}</span>
@@ -387,7 +402,7 @@ export default function Sidebar(props: SidebarProps) {
                         type="button"
                         onClick={() => props.onSelect(chat)}
                       >
-                        <Avatar name={bot()?.name ?? "Bot"} />
+                        <BotAvatar name={bot()?.name ?? "Bot"} />
                         <span class="conv__text">
                           <span class="conv__top">
                             <span class="conv__name">{bot()?.name ?? "Bot"}</span>
@@ -479,7 +494,7 @@ export default function Sidebar(props: SidebarProps) {
                 <For each={props.bots}>
                   {(bot) => (
                     <ManageRow
-                      icon="cpu"
+                      botName={bot.name}
                       name={bot.name}
                       active={props.activeBot === bot.id}
                       onSelect={() => props.onBot(bot)}

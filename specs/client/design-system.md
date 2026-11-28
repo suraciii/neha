@@ -38,6 +38,8 @@ Warm paper, forest green, and an editorial grotesk. The client reads as a calm i
 
 The client uses a warm paper ground, a forest accent, and an amber attention color. Components use semantic tokens, not raw colors. Body text and placeholders keep at least 4.5:1 contrast, and the boundary of a form field keeps at least 3:1 against its surface.
 
+A Bot's picture carries its color; the eleven picture colors each keep 3:1 against the ground.
+
 #### Typography
 
 Schibsted Grotesk carries the interface; Noto Sans SC carries Chinese. Geist Mono is limited to code, commands, URLs, and machine data.
@@ -74,7 +76,8 @@ One rail, one sidebar, and one main area frame every signed-in surface. The prod
 | Sidebar | Compact brand, Chat or Bot list, settings sections, count, footer | Empty, selected | [Sidebar.tsx](../../ui/src/components/Sidebar.tsx) |
 | Chat header | Bot, Computer kind, online state, attention | Online, offline, working, waiting, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Attention pill | Waiting label, compact icon | Waiting | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
-| Chat empty | Avatar, heading, body, prompt chips | No Messages | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
+| Chat empty | Bot picture, heading, body, prompt chips | No Messages | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
+| Bot picture | Shape, eyes, state dot | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/components/BotAvatar.tsx) |
 | Message | User and Bot alignment, dayline, File card | Text, File, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Approval | Heading, tool, summary, reason, scope, actions | Waiting, allowed, denied | [ApprovalCard.tsx](../../ui/src/components/ApprovalCard.tsx) |
 | Composer | Input, attach, send, attachment row | Empty, attached, disabled | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
@@ -90,7 +93,7 @@ The Approval Card's fields and answers are owned by [the message specification](
 These patterns state composition; behavior is in [product.md](product.md).
 
 - First run: a quiet shell and raised setup panels.
-- Empty: the Chat-list, Bot-list, and no-selection empty states are text-only; a Chat with no Messages uses the Bot avatar and prompt chips.
+- Empty: the Chat-list, Bot-list, and no-selection empty states are text-only; a Chat with no Messages uses the Bot's picture and prompt chips.
 - Waiting: the followed Run uses one header attention pill; each waiting Approval has one raised Card in the stream.
 - Failure: one inline recovery line; no modal.
 - Narrow Chat: one surface at a time, with Back at the top and the composer at the foot.
@@ -127,6 +130,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 | Space | 4px scale; the shared steps are tokens. | `--sp-*` in [styles.css](../../ui/src/styles.css) |
 | Radius | Raised cards 12–16px; File card 10px; controls 8–10px; pills for small controls. | [styles.css](../../ui/src/styles.css) |
 | Elevation | Border or shadow, not both; no default card shadow. | `--line`, `--line-strong`, `--control-line` in [styles.css](../../ui/src/styles.css) |
+| Picture | Eleven colors, each 3:1 on the ground; the shape and the eyes come from the name. | `--bav-c-*` in [styles.css](../../ui/src/styles.css) |
 | Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [styles.css](../../ui/src/styles.css) |
 | Touch | 40px primary controls; 36px compact language switch. | [styles.css](../../ui/src/styles.css) |
 | Breakpoints | 900px product boundary; 1080, 560, and 360px visual breakpoints. | [product.md](product.md), [styles.css](../../ui/src/styles.css) |

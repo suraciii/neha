@@ -13,7 +13,7 @@ import type {
   Rule,
   ThinkingLevel,
 } from "../types";
-import Avatar from "./Avatar";
+import BotAvatar from "./BotAvatar";
 import Icon from "./Icon";
 
 // How much thought a Model can give, cheapest first.
@@ -379,7 +379,7 @@ export default function BotPage(props: BotPageProps) {
         <Show when={props.bot}>
           {(shown) => (
             <>
-              <Avatar name={shown().name} />
+              <BotAvatar name={shown().name} size="lg" />
               <div class="page__titles">
                 <h1>{shown().name}</h1>
                 <p class="page__sub">

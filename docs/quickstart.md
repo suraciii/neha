@@ -240,7 +240,7 @@ target/debug/neha bot create "Scout Two"
 target/debug/neha bot create Runner --computer local
 ```
 
-The page shows the Bot's name, its picture made from the initials of its name, its Computer with its name, kind, sharing, and whether it is online, its Model and thinking level, and its access. Change the name there. Choose another Model or thinking level for the Bot; without one it uses the Space's default, and clearing one puts it back on that default. Move the Bot to another Computer you own from that page.
+The page shows the Bot's name, its picture drawn from that name, its Computer with its name, kind, sharing, and whether it is online, its Model and thinking level, and its access. Change the name there. Choose another Model or thinking level for the Bot; without one it uses the Space's default, and clearing one puts it back on that default. Move the Bot to another Computer you own from that page.
 
 For a Bot on a Local Computer, the page shows the folders the Bot may write and whether it has full access. Grant a folder there, or turn full access on: the page states the risk and asks you to confirm before anything changes. The page also lists the Bot's Ask and Allow rules, and you can add and remove them there.
 
@@ -359,6 +359,6 @@ The terminal's session lasts until it signs out; closing the terminal does not e
 - Removing a User or leaving a Space, resetting a forgotten password, sharing a Bot with another User, and managing devices and sessions come later.
 - The browser client covers joining, first-run setup, and one-to-one Chat with its live state, tool activity, and the Approvals that wait, plus the Bot page, Settings, and the Computers list. It does not show Groups, Tasks, or search. Notifications are available in an installed browser client on a public HTTPS origin; see [Notifications](notifications.md).
 - The browser client downloads a File and opens no preview of it. Choosing a file card downloads the File.
-- The Bot's page shows a Bot's picture and who can use it. Changing the picture, and sharing a Bot with other Users, come later.
+- The Bot's page shows a Bot's picture and who can use it. The picture is drawn from the Bot's name and a User cannot replace it; sharing a Bot with other Users comes later.
 - A Bot on a Hosted Computer does not ask before the actions its Computer runs, so its page offers no rule for those. It still lists and removes its rules for a skill's script or an MCP server's tool, which ask on either Computer.
 - The browser client does not stream a reply. It shows a working state while the Run works, and one activity card starts collapsed. A Run with a plan shows a progress bar and the count of done lines in its title row, and the plan appears when the card expands. A Run without a plan keeps the state, the step, and the tools in use in its title row. An action appears when it starts and updates with its result, and a failed Run expands the card to its reason.

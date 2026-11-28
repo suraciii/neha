@@ -1,7 +1,7 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { t } from "../i18n";
 import type { FileSummary, PlanState, RunActivity, ToolAction } from "../types";
-import Avatar from "./Avatar";
+import BotAvatar from "./BotAvatar";
 import FileCard from "./FileCard";
 import Icon from "./Icon";
 
@@ -86,7 +86,10 @@ export default function ActivityCard(props: ActivityCardProps) {
         aria-expanded={expanded() ? "true" : "false"}
         onClick={() => setOpened(!opened())}
       >
-        <Avatar name={props.botName} small kind="bot" />
+        {/* The picture is decorative: the card sits inside the Bot's Chat,
+            whose header names the Bot, and this button's own name is the Run's
+            state. The picture never carries the Bot's identity alone. */}
+        <BotAvatar name={props.botName} size="sm" />
         <Show when={!props.failed}>
           <span class="work-bars" aria-hidden="true">
             <i />

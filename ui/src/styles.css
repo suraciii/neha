@@ -70,6 +70,19 @@
   --danger-line: #e7c6be;
   --success: #2c6a4d;
 
+  /* A Bot's picture: eleven colours, each 3:1 on the ground it stands on. */
+  --bav-c-black: #242424;
+  --bav-c-blue: #2f63c4;
+  --bav-c-brown: #7d4f31;
+  --bav-c-cyan: #127d8c;
+  --bav-c-gray: #6f746d;
+  --bav-c-green: #2f7a4a;
+  --bav-c-magenta: #9c337f;
+  --bav-c-orange: #b35f18;
+  --bav-c-red: #b93b32;
+  --bav-c-violet: #6344bb;
+  --bav-c-yellow: #8f7110;
+
   --text-sm: 13px;
   --text-md: 14px;
   --text-base: 15px;
@@ -760,10 +773,6 @@ code,
   background: var(--ink-hover-soft);
 }
 
-.attention__row .avatar {
-  flex: none;
-}
-
 .attention__text {
   min-width: 0;
   flex: 1;
@@ -1301,11 +1310,8 @@ code,
   margin-bottom: 18px;
 }
 
-.chat__empty-avatar .avatar {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
-  font-size: var(--text-sm);
+.chat__empty-avatar .bav {
+  --bav-size: 44px;
 }
 
 .chat__empty h2 {
@@ -1457,7 +1463,7 @@ code,
   background: var(--ink-hover-soft);
 }
 
-.activity__head .avatar,
+.activity__head .bav,
 .activity__head .icon,
 .activity__head .work-bars {
   flex: none;
@@ -3038,6 +3044,7 @@ textarea.library__script__content {
 
 /* ------------------------------------------------------------- shared --- */
 
+/* The signed-in User's letter tile; a Bot's picture is BotAvatar. */
 .avatar {
   display: inline-grid;
   place-items: center;
@@ -3045,15 +3052,11 @@ textarea.library__script__content {
   height: 30px;
   flex: none;
   border-radius: 9px;
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--sunken);
+  color: var(--ink-2);
   font-size: var(--text-sm);
   font-weight: 600;
   letter-spacing: 0.03em;
-}
-.avatar--user {
-  background: var(--sunken);
-  color: var(--ink-2);
 }
 .avatar--sm {
   width: 24px;

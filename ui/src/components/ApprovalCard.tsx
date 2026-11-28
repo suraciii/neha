@@ -3,7 +3,7 @@ import { createSignal, Show } from "solid-js";
 import { t } from "../i18n";
 import { escapeControls, isLongSummary, localScope, undoableOf } from "../lib/approvals";
 import type { Approval } from "../types";
-import Avatar from "./Avatar";
+import BotAvatar from "./BotAvatar";
 import Icon from "./Icon";
 
 interface ApprovalCardProps {
@@ -76,7 +76,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
       aria-live="polite"
       data-approval={props.approval.approval}
     >
-      <Avatar name={props.botName} small />
+      <BotAvatar name={props.botName} size="sm" />
       <div class="msg__body">
         <div class="approval__head">
           <b>{props.botName}</b>
