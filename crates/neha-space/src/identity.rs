@@ -193,6 +193,49 @@ pub struct Identity {
     pool: SqlitePool,
 }
 
+/// What signed a session in: a browser, the CLI, or a client that did not say.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionClient {
+    /// The kind of client, such as `browser` or `cli`.
+    pub kind: String,
+    /// The name the client gave itself, or empty.
+    pub name: String,
+}
+
+impl SessionClient {
+    /// A client of a known kind and name.
+    pub fn new(kind: &str, name: &str) -> Self {
+        Self {
+            kind: kind.to_owned(),
+            name: name.to_owned(),
+        }
+    }
+}
+
+/// One signed-in client of a User.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Session {
+    /// The session's identifier, which the wire carries.
+    pub id: Id,
+    /// The kind of client that signed in.
+    pub kind: String,
+    /// The name the client gave itself, or empty.
+    pub name: String,
+    /// When the client signed in.
+    pub created_at: i64,
+    /// When the client last used its session.
+    pub last_seen: i64,
+}
+
+/// A token's account and the session it belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Authenticated {
+    /// The account.
+    pub account: Account,
+    /// The session that signed it in.
+    pub session: Session,
+}
+
 impl Identity {
     /// Opens the identity tables in a home.
     pub async fn open(home: &Home) -> Result<Self, IdentityError> {
@@ -237,6 +280,17 @@ impl Identity {
         display_name: &str,
         password: &str,
     ) -> Result<(Account, String), IdentityError> {
+        self.create_owner_with(display_name, password, SessionClient::default())
+            .await
+    }
+
+    /// Creates the Space's Owner and signs the client that joined in.
+    pub async fn create_owner_with(
+        &self,
+        display_name: &str,
+        password: &str,
+        client: SessionClient,
+    ) -> Result<(Account, String), IdentityError> {
         let display_name = validate_display_name(display_name)?;
         validate_password(password)?;
         let id = Id::new();
@@ -262,17 +316,15 @@ impl Identity {
             }
             Err(error) => return Err(error.into()),
         }
-        let token = self.issue_token(id).await?;
+        let account = Account {
+            id,
+            display_name,
+            is_admin: true,
+            role: Role::Owner,
+        };
+        let (token, _session) = self.issue_session(account.id, client).await?;
 
-        Ok((
-            Account {
-                id,
-                display_name,
-                is_admin: true,
-                role: Role::Owner,
-            },
-            token,
-        ))
+        Ok((account, token))
     }
 
     /// Adds an account beyond the first one, as an invitation will; for the
@@ -298,10 +350,33 @@ impl Identity {
         display_name: &str,
         password: &str,
     ) -> Result<(Account, String), IdentityError> {
+        self.create_invited_with(id, display_name, password, SessionClient::default())
+            .await
+    }
+
+    /// Creates the account an invitation admits and signs the client in.
+    pub async fn create_invited_with(
+        &self,
+        id: Id,
+        display_name: &str,
+        password: &str,
+        client: SessionClient,
+    ) -> Result<(Account, String), IdentityError> {
         let display_name = validate_display_name(display_name)?;
         validate_password(password)?;
-        self.insert_account_with_id(id, &display_name, password, Role::Member)
-            .await
+        self.insert_account_with_id_and_role(id, &display_name, password, Role::Member)
+            .await?;
+        let (token, _session) = self.issue_session(id, client).await?;
+
+        Ok((
+            Account {
+                id,
+                display_name,
+                is_admin: false,
+                role: Role::Member,
+            },
+            token,
+        ))
     }
 
     /// Inserts an account with a role and returns it with a device token.
@@ -323,6 +398,24 @@ impl Identity {
         password: &str,
         role: Role,
     ) -> Result<(Account, String), IdentityError> {
+        let account = self
+            .insert_account_with_id_and_role(id, display_name, password, role)
+            .await?;
+        let (token, _session) = self
+            .issue_session(account.id, SessionClient::default())
+            .await?;
+
+        Ok((account, token))
+    }
+
+    /// Inserts the account row alone.
+    async fn insert_account_with_id_and_role(
+        &self,
+        id: Id,
+        display_name: &str,
+        password: &str,
+        role: Role,
+    ) -> Result<Account, IdentityError> {
         let password_hash = hash_password(password)?;
         let created_at = Timestamp::now().as_microseconds();
         let inserted = sqlx::query(
@@ -344,17 +437,13 @@ impl Identity {
             }
             Err(error) => return Err(error.into()),
         }
-        let token = self.issue_token(id).await?;
 
-        Ok((
-            Account {
-                id,
-                display_name: display_name.to_owned(),
-                is_admin: role.administers(),
-                role,
-            },
-            token,
-        ))
+        Ok(Account {
+            id,
+            display_name: display_name.to_owned(),
+            is_admin: role.administers(),
+            role,
+        })
     }
 
     /// Checks a password and returns a device token.
@@ -362,6 +451,17 @@ impl Identity {
         &self,
         display_name: &str,
         password: &str,
+    ) -> Result<(Account, String), IdentityError> {
+        self.login_with(display_name, password, SessionClient::default())
+            .await
+    }
+
+    /// Checks a password and signs a named client in.
+    pub async fn login_with(
+        &self,
+        display_name: &str,
+        password: &str,
+        client: SessionClient,
     ) -> Result<(Account, String), IdentityError> {
         let row = sqlx::query(
             "SELECT id, display_name, is_admin, role, password_hash FROM accounts \
@@ -380,23 +480,142 @@ impl Identity {
             .map_err(|_| IdentityError::InvalidCredentials)?;
 
         let account = account_from_row(&row)?;
-        let token = self.issue_token(account.id).await?;
 
-        Ok((account, token))
+        // The password hash was checked outside a transaction. A change that
+        // committed while Argon2 was running must not let the old password
+        // sign a new session in, so the insert re-reads the hash under the
+        // write lock and fails when it moved.
+        let mut connection = self.pool.acquire().await?;
+        begin_immediate(&mut connection).await?;
+        let result = async {
+            let current: String =
+                sqlx::query_scalar("SELECT password_hash FROM accounts WHERE id = ?")
+                    .bind(account.id.to_string())
+                    .fetch_one(&mut *connection)
+                    .await?;
+            if current != stored {
+                return Err(IdentityError::InvalidCredentials);
+            }
+            let (token, _session) = issue_session_in(&mut connection, account.id, client).await?;
+
+            Ok((account, token))
+        }
+        .await;
+
+        finish_immediate(&mut connection, result).await
     }
 
     /// Returns the account a device token belongs to.
     pub async fn authenticate(&self, token: &str) -> Result<Option<Account>, IdentityError> {
+        Ok(self
+            .authenticate_session(token)
+            .await?
+            .map(|authenticated| authenticated.account))
+    }
+
+    /// Returns the account and session a token belongs to, and marks the
+    /// session seen.
+    pub async fn authenticate_session(
+        &self,
+        token: &str,
+    ) -> Result<Option<Authenticated>, IdentityError> {
         let digest = digest(token);
         let row = sqlx::query(
-            "SELECT a.id, a.display_name, a.is_admin, a.role FROM tokens t \
-             JOIN accounts a ON a.id = t.account_id WHERE t.token_hash = ?",
+            "SELECT a.id, a.display_name, a.is_admin, a.role, \
+                    s.id AS session_id, s.kind, s.name, \
+                    s.created_at AS session_created_at, \
+                    s.last_seen AS session_last_seen \
+             FROM sessions s JOIN accounts a ON a.id = s.account_id \
+             WHERE s.token_hash = ?",
         )
         .bind(digest.as_slice())
         .fetch_optional(&self.pool)
         .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let account = account_from_row(&row)?;
+        let session = session_from_row(&row)?;
 
-        row.as_ref().map(account_from_row).transpose()
+        // A write on every request would make the database a bottleneck; one a
+        // minute keeps a session's last activity honest enough.
+        touch_session(&self.pool, session.id, Timestamp::now().as_microseconds()).await?;
+
+        Ok(Some(Authenticated { account, session }))
+    }
+
+    /// Returns the ids of every live session, without marking any seen.
+    pub async fn live_session_ids(&self) -> Result<std::collections::HashSet<Id>, IdentityError> {
+        let rows = sqlx::query_scalar::<_, String>("SELECT id FROM sessions")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut ids = std::collections::HashSet::with_capacity(rows.len());
+        for id in rows {
+            ids.insert(id.parse().map_err(|_| IdentityError::Corrupt)?);
+        }
+
+        Ok(ids)
+    }
+
+    /// Returns whether one session exists, without marking it seen.
+    ///
+    /// A server-initiated read (a push dispatch) must not look like activity
+    /// from the browser the session belongs to.
+    pub async fn session_exists(&self, account: Id, session: Id) -> Result<bool, IdentityError> {
+        let live: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM sessions WHERE id = ? AND account_id = ?")
+                .bind(session.to_string())
+                .bind(account.to_string())
+                .fetch_optional(&self.pool)
+                .await?;
+
+        Ok(live.is_some())
+    }
+
+    /// Returns whether one session still signs the account in, and marks it
+    /// seen.
+    ///
+    /// A socket asks before each command and on each heartbeat, so a removal
+    /// whose broadcast a crash lost cannot leave a removed session acting, and
+    /// a long-lived socket does not look idle.
+    pub async fn session_is_live(&self, account: Id, session: Id) -> Result<bool, IdentityError> {
+        let now = Timestamp::now().as_microseconds();
+        let updated = sqlx::query(
+            "UPDATE sessions SET last_seen = ? \
+             WHERE id = ? AND account_id = ? AND last_seen < ?",
+        )
+        .bind(now)
+        .bind(session.to_string())
+        .bind(account.to_string())
+        .bind(now - SESSION_SEEN_INTERVAL)
+        .execute(&self.pool)
+        .await?;
+        if updated.rows_affected() > 0 {
+            return Ok(true);
+        }
+        let live: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM sessions WHERE id = ? AND account_id = ?")
+                .bind(session.to_string())
+                .bind(account.to_string())
+                .fetch_optional(&self.pool)
+                .await?;
+
+        Ok(live.is_some())
+    }
+
+    /// Returns the sessions signed in as one account, newest first.
+    pub async fn sessions(&self, account: Id) -> Result<Vec<Session>, IdentityError> {
+        let rows = sqlx::query(
+            "SELECT id AS session_id, kind, name, \
+                    created_at AS session_created_at, \
+                    last_seen AS session_last_seen \
+             FROM sessions WHERE account_id = ? ORDER BY created_at DESC, id ASC",
+        )
+        .bind(account.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+
+        rows.iter().map(session_from_row).collect()
     }
 
     /// Starts pairing a real Computer.
@@ -685,7 +904,7 @@ impl Identity {
             .pool
             .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
             .await?;
-        sqlx::query("DELETE FROM tokens WHERE account_id = ?")
+        sqlx::query("DELETE FROM sessions WHERE account_id = ?")
             .bind(account.to_string())
             .execute(&mut *transaction)
             .await?;
@@ -1380,9 +1599,9 @@ impl Identity {
         // together. A row whose session token is gone has no approved session
         // to hand out; the CLI keeps waiting until the code expires.
         let account = sqlx::query(
-            "SELECT a.id, a.display_name, a.is_admin, a.role FROM tokens t \
-             JOIN accounts a ON a.id = t.account_id \
-             WHERE t.token_hash = ? AND t.account_id = ?",
+            "SELECT a.id, a.display_name, a.is_admin, a.role FROM sessions s \
+             JOIN accounts a ON a.id = s.account_id \
+             WHERE s.token_hash = ? AND s.account_id = ?",
         )
         .bind(token_hash.as_slice())
         .bind(&owner)
@@ -1428,11 +1647,20 @@ impl Identity {
                     .bind(code_hash.as_slice())
                     .fetch_one(&mut *connection)
                     .await?;
+            let client: String =
+                sqlx::query_scalar("SELECT client FROM device_logins WHERE code_hash = ?")
+                    .bind(code_hash.as_slice())
+                    .fetch_one(&mut *connection)
+                    .await?;
             let inserted = sqlx::query(
-                "INSERT INTO tokens (token_hash, account_id, created_at) VALUES (?, ?, ?)",
+                "INSERT INTO sessions (id, token_hash, account_id, kind, name, created_at, last_seen) \
+                 VALUES (?, ?, ?, 'cli', ?, ?, ?)",
             )
+            .bind(Id::new().to_string())
             .bind(token_hash.as_slice())
             .bind(owner.to_string())
+            .bind(client)
+            .bind(now)
             .bind(now)
             .execute(&mut *connection)
             .await;
@@ -1834,21 +2062,266 @@ impl Identity {
         finish_immediate(&mut connection, result).await
     }
 
-    async fn issue_token(&self, account: Id) -> Result<String, IdentityError> {
-        let mut bytes = [0_u8; 32];
-        rand::rng().fill_bytes(&mut bytes);
-        let token = URL_SAFE_NO_PAD.encode(bytes);
-        let digest = digest(&token);
-        let created_at = Timestamp::now().as_microseconds();
-        sqlx::query("INSERT INTO tokens (token_hash, account_id, created_at) VALUES (?, ?, ?)")
-            .bind(digest.as_slice())
+    /// Ends one of the account's sessions, as a sign-out does.
+    pub async fn end_session(&self, account: Id, session: Id) -> Result<bool, IdentityError> {
+        let removed = sqlx::query("DELETE FROM sessions WHERE id = ? AND account_id = ?")
+            .bind(session.to_string())
             .bind(account.to_string())
-            .bind(created_at)
             .execute(&self.pool)
             .await?;
 
-        Ok(token)
+        Ok(removed.rows_affected() > 0)
     }
+
+    /// Ends every session of the account, as signing out everywhere does.
+    ///
+    /// The caller is checked in the same transaction, so a logout authenticated
+    /// before another command ended that session cannot delete the surviving
+    /// sessions of the account.
+    pub async fn end_all_sessions(
+        &self,
+        account: Id,
+        caller: Id,
+    ) -> Result<Vec<Id>, IdentityError> {
+        let mut connection = self.pool.acquire().await?;
+        begin_immediate(&mut connection).await?;
+        let result = async {
+            if !caller_live(&mut connection, account, caller).await? {
+                return Err(IdentityError::SessionEnded);
+            }
+            let rows = sqlx::query("SELECT id FROM sessions WHERE account_id = ?")
+                .bind(account.to_string())
+                .fetch_all(&mut *connection)
+                .await?;
+            let mut revoked = Vec::with_capacity(rows.len());
+            for row in &rows {
+                let id: String = row.try_get("id")?;
+                revoked.push(id.parse().map_err(|_| IdentityError::Corrupt)?);
+            }
+            sqlx::query("DELETE FROM sessions WHERE account_id = ?")
+                .bind(account.to_string())
+                .execute(&mut *connection)
+                .await?;
+
+            Ok(revoked)
+        }
+        .await;
+
+        finish_immediate(&mut connection, result).await
+    }
+
+    /// Revokes one of the account's sessions for one command.
+    ///
+    /// The command records the answer in the same transaction as the removal,
+    /// so a retry after a lost answer neither fails nor revokes another
+    /// session, and a session of another account is never touched.
+    pub async fn revoke_session_for_command(
+        &self,
+        command: Id,
+        fingerprint: &str,
+        account: Id,
+        caller: Id,
+        session: Id,
+    ) -> Result<Value, IdentityError> {
+        let mut connection = self.pool.acquire().await?;
+        begin_immediate(&mut connection).await?;
+        let result = async {
+            if let Some(answer) =
+                recorded_identity_command(&mut connection, command, fingerprint, account).await?
+            {
+                return Ok(answer);
+            }
+            if !caller_live(&mut connection, account, caller).await? {
+                return Err(IdentityError::SessionEnded);
+            }
+            let removed = sqlx::query("DELETE FROM sessions WHERE id = ? AND account_id = ?")
+                .bind(session.to_string())
+                .bind(account.to_string())
+                .execute(&mut *connection)
+                .await?;
+            if removed.rows_affected() == 0 {
+                return Err(IdentityError::SessionNotFound);
+            }
+            let answer = serde_json::json!({
+                "user": account.to_string(),
+                "session": session.to_string(),
+                "revoked": true,
+            });
+            record_command_answer(&mut connection, command, fingerprint, &answer).await?;
+
+            Ok(answer)
+        }
+        .await;
+
+        finish_immediate(&mut connection, result).await
+    }
+
+    /// Revokes every session of the account for one command.
+    ///
+    /// The answer names every session it ended, so a retry can tell the
+    /// clients a crash left signed in what happened.
+    pub async fn revoke_all_sessions_for_command(
+        &self,
+        command: Id,
+        fingerprint: &str,
+        account: Id,
+        caller: Id,
+    ) -> Result<Value, IdentityError> {
+        let mut connection = self.pool.acquire().await?;
+        begin_immediate(&mut connection).await?;
+        let result = async {
+            if let Some(answer) =
+                recorded_identity_command(&mut connection, command, fingerprint, account).await?
+            {
+                return Ok(answer);
+            }
+            if !caller_live(&mut connection, account, caller).await? {
+                return Err(IdentityError::SessionEnded);
+            }
+            let rows = sqlx::query("SELECT id FROM sessions WHERE account_id = ?")
+                .bind(account.to_string())
+                .fetch_all(&mut *connection)
+                .await?;
+            let mut revoked = Vec::with_capacity(rows.len());
+            for row in &rows {
+                let id: String = row.try_get("id")?;
+                revoked.push(id);
+            }
+            sqlx::query("DELETE FROM sessions WHERE account_id = ?")
+                .bind(account.to_string())
+                .execute(&mut *connection)
+                .await?;
+            let answer = serde_json::json!({
+                "user": account.to_string(),
+                "revoked": revoked,
+            });
+            record_command_answer(&mut connection, command, fingerprint, &answer).await?;
+
+            Ok(answer)
+        }
+        .await;
+
+        finish_immediate(&mut connection, result).await
+    }
+
+    /// Changes the account's password for one command, ending its other
+    /// sessions.
+    ///
+    /// The current session survives, so the client that changed the password
+    /// stays signed in. The answer names the sessions whose clients a crash
+    /// must tell, and it never carries a password or a hash.
+    pub async fn change_password_for_command(
+        &self,
+        command: Id,
+        fingerprint: &str,
+        account: Id,
+        current_session: Id,
+        current_password: &str,
+        new_password: &str,
+    ) -> Result<Value, IdentityError> {
+        validate_password(new_password)?;
+        let mut connection = self.pool.acquire().await?;
+        begin_immediate(&mut connection).await?;
+        let result = async {
+            if let Some(answer) =
+                recorded_identity_command(&mut connection, command, fingerprint, account).await?
+            {
+                return Ok(answer);
+            }
+            if !caller_live(&mut connection, account, current_session).await? {
+                return Err(IdentityError::SessionEnded);
+            }
+            let stored: String =
+                sqlx::query_scalar("SELECT password_hash FROM accounts WHERE id = ?")
+                    .bind(account.to_string())
+                    .fetch_one(&mut *connection)
+                    .await?;
+            let parsed = PasswordHash::new(&stored).map_err(|_| IdentityError::Corrupt)?;
+            Argon2::default()
+                .verify_password(current_password.as_bytes(), &parsed)
+                .map_err(|_| IdentityError::WrongPassword)?;
+            let password_hash = hash_password(new_password)?;
+            sqlx::query("UPDATE accounts SET password_hash = ? WHERE id = ?")
+                .bind(password_hash)
+                .bind(account.to_string())
+                .execute(&mut *connection)
+                .await?;
+            let rows = sqlx::query("SELECT id FROM sessions WHERE account_id = ? AND id != ?")
+                .bind(account.to_string())
+                .bind(current_session.to_string())
+                .fetch_all(&mut *connection)
+                .await?;
+            let mut revoked = Vec::with_capacity(rows.len());
+            for row in &rows {
+                let id: String = row.try_get("id")?;
+                revoked.push(id);
+            }
+            sqlx::query("DELETE FROM sessions WHERE account_id = ? AND id != ?")
+                .bind(account.to_string())
+                .bind(current_session.to_string())
+                .execute(&mut *connection)
+                .await?;
+            let answer = serde_json::json!({
+                "user": account.to_string(),
+                "changed": true,
+                "revoked": revoked,
+            });
+            record_command_answer(&mut connection, command, fingerprint, &answer).await?;
+
+            Ok(answer)
+        }
+        .await;
+
+        finish_immediate(&mut connection, result).await
+    }
+
+    async fn issue_session(
+        &self,
+        account: Id,
+        client: SessionClient,
+    ) -> Result<(String, Session), IdentityError> {
+        let mut connection = self.pool.acquire().await?;
+        issue_session_in(&mut connection, account, client).await
+    }
+}
+
+/// Inserts a session for an account, inside a transaction or on its own.
+async fn issue_session_in(
+    connection: &mut sqlx::SqliteConnection,
+    account: Id,
+    client: SessionClient,
+) -> Result<(String, Session), IdentityError> {
+    let mut bytes = [0_u8; 32];
+    rand::rng().fill_bytes(&mut bytes);
+    let token = URL_SAFE_NO_PAD.encode(bytes);
+    let digest = digest(&token);
+    let created_at = Timestamp::now().as_microseconds();
+    let session = Session {
+        id: Id::new(),
+        kind: if client.kind.is_empty() {
+            "unknown".to_owned()
+        } else {
+            client.kind
+        },
+        name: client.name,
+        created_at,
+        last_seen: created_at,
+    };
+    sqlx::query(
+        "INSERT INTO sessions (id, token_hash, account_id, kind, name, created_at, last_seen) \
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(session.id.to_string())
+    .bind(digest.as_slice())
+    .bind(account.to_string())
+    .bind(&session.kind)
+    .bind(&session.name)
+    .bind(session.created_at)
+    .bind(session.last_seen)
+    .execute(&mut *connection)
+    .await?;
+
+    Ok((token, session))
 }
 
 /// Takes the write lock up front for a write transaction.
@@ -1881,6 +2354,36 @@ async fn finish_immediate<T>(
             Err(error)
         }
     }
+}
+
+/// How stale a session's last activity may be before a read writes it.
+const SESSION_SEEN_INTERVAL: i64 = 60_000_000;
+
+/// Records a session's activity at most once a minute.
+async fn touch_session(
+    pool: &sqlx::SqlitePool,
+    session: Id,
+    now: i64,
+) -> Result<(), IdentityError> {
+    sqlx::query("UPDATE sessions SET last_seen = ? WHERE id = ? AND last_seen < ?")
+        .bind(now)
+        .bind(session.to_string())
+        .bind(now - SESSION_SEEN_INTERVAL)
+        .execute(pool)
+        .await?;
+
+    Ok(())
+}
+
+fn session_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Session, IdentityError> {
+    let id: String = row.try_get("session_id")?;
+    Ok(Session {
+        id: id.parse().map_err(|_| IdentityError::Corrupt)?,
+        kind: row.try_get("kind")?,
+        name: row.try_get("name")?,
+        created_at: row.try_get("session_created_at")?,
+        last_seen: row.try_get("session_last_seen")?,
+    })
 }
 
 fn account_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Account, IdentityError> {
@@ -1983,9 +2486,18 @@ pub enum IdentityError {
     /// The Space already has its first account.
     #[error("the Space already has its Space Owner")]
     AlreadyInitialized,
+    /// The session making the request was ended before its transaction ran.
+    #[error("this session was removed")]
+    SessionEnded,
     /// The name or password does not match.
     #[error("invalid credentials")]
     InvalidCredentials,
+    /// The password the caller gave for a change is not the account's.
+    #[error("the current password is wrong")]
+    WrongPassword,
+    /// The session does not belong to the account, or it is gone.
+    #[error("no such session")]
+    SessionNotFound,
     /// A stored value does not decode.
     #[error("identity record is corrupt")]
     Corrupt,
@@ -2159,6 +2671,54 @@ async fn recorded_command(
     let answer = answer.ok_or(IdentityError::Corrupt)?;
 
     serde_json::from_str(&answer).map_err(|_| IdentityError::Corrupt)
+}
+
+/// Returns the answer one of the account's commands recorded.
+///
+/// The recorded account is checked before the payload, so a command id used by
+/// another account answers the same refusal whatever its payload holds.
+async fn recorded_identity_command(
+    connection: &mut sqlx::SqliteConnection,
+    command: Id,
+    fingerprint: &str,
+    account: Id,
+) -> Result<Option<Value>, IdentityError> {
+    let row = sqlx::query("SELECT fingerprint, result FROM commands WHERE command_id = ?")
+        .bind(command.to_string())
+        .fetch_optional(&mut *connection)
+        .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let answer: Option<String> = row.try_get("result")?;
+    let answer = answer.ok_or(IdentityError::Corrupt)?;
+    let answer: Value = serde_json::from_str(&answer).map_err(|_| IdentityError::Corrupt)?;
+    if answer.get("user").and_then(Value::as_str) != Some(account.to_string().as_str()) {
+        return Err(IdentityError::Forbidden);
+    }
+    let stored: String = row.try_get("fingerprint")?;
+    if stored != fingerprint {
+        return Err(IdentityError::CommandConflict);
+    }
+
+    Ok(Some(answer))
+}
+
+/// Returns whether a session still signs its account in, inside the caller's
+/// write transaction.
+async fn caller_live(
+    connection: &mut sqlx::SqliteConnection,
+    account: Id,
+    session: Id,
+) -> Result<bool, IdentityError> {
+    let live: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM sessions WHERE id = ? AND account_id = ?")
+            .bind(session.to_string())
+            .bind(account.to_string())
+            .fetch_optional(&mut *connection)
+            .await?;
+
+    Ok(live.is_some())
 }
 
 /// Records a command's answer in the transaction that changed the identity.

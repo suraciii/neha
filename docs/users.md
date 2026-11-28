@@ -64,6 +64,16 @@ target/debug/neha user transfer --id <user-id>
 
 The receiving User becomes the Space Owner, and the sending User becomes an Admin.
 
+## Sessions and passwords
+
+Open Settings, then Account, to see every client signed in as you: its kind, its name, when it signed in, and when it last acted. The client you are using is marked.
+
+Sign out ends this client and removes its saved sign-in. Sign out everywhere ends every client of your account after a second press. A session's Sign out button ends that client at once, including one signed in on another machine.
+
+To change your password, enter the current password and the new one twice. The Space signs your other clients out and keeps this one signed in.
+
+From a terminal, `neha session list` shows the same list, `neha session revoke <session>` ends one, `neha logout` signs this client out, `neha logout --all` signs out everywhere, and `neha password` changes the password without echoing it.
+
 ## What this does not do yet
 
 - Removing a User from a Space, or leaving one.

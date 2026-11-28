@@ -165,7 +165,7 @@ async fn stores_only_the_token_digest() {
         .await
         .unwrap();
 
-    let rows: Vec<Vec<u8>> = sqlx::query_scalar("SELECT token_hash FROM tokens")
+    let rows: Vec<Vec<u8>> = sqlx::query_scalar("SELECT token_hash FROM sessions")
         .fetch_all(pool(&identity))
         .await
         .unwrap();
@@ -1789,6 +1789,356 @@ async fn a_role_is_kept_in_the_account_row_and_brought_in_step_with_the_record()
             .is_err()
     );
     assert!(identity.authenticate(&token).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_client_lists_and_ends_its_own_sessions() {
+    let (_dir, _home, identity) = identity().await;
+    let (owner, owner_token) = identity
+        .create_owner_with(
+            "Ada",
+            "correct horse battery",
+            neha_space::identity::SessionClient::new("cli", "laptop"),
+        )
+        .await
+        .unwrap();
+    let (_browser, browser_token) = identity
+        .login_with(
+            "Ada",
+            "correct horse battery",
+            neha_space::identity::SessionClient::new("browser", "Firefox"),
+        )
+        .await
+        .unwrap();
+    let owner_session = identity
+        .authenticate_session(&owner_token)
+        .await
+        .unwrap()
+        .expect("the token signs in")
+        .session;
+    let browser_session = identity
+        .authenticate_session(&browser_token)
+        .await
+        .unwrap()
+        .expect("the token signs in")
+        .session;
+    assert_eq!(
+        (owner_session.kind.as_str(), owner_session.name.as_str()),
+        ("cli", "laptop")
+    );
+    assert_eq!(browser_session.kind, "browser");
+
+    let sessions = identity.sessions(owner.id).await.unwrap();
+    assert_eq!(sessions.len(), 2, "both clients are listed");
+    assert!(
+        sessions
+            .iter()
+            .any(|session| session.id == owner_session.id),
+        "the creating client's session is listed"
+    );
+
+    // Another account cannot end this account's session.
+    let (stranger, stranger_token) = identity
+        .create_invited(Id::new(), "Eve", "correct horse battery")
+        .await
+        .unwrap();
+    let stranger_session = identity
+        .authenticate_session(&stranger_token)
+        .await
+        .unwrap()
+        .unwrap()
+        .session;
+    let refused = identity
+        .revoke_session_for_command(
+            Id::new(),
+            "one",
+            stranger.id,
+            stranger_session.id,
+            owner_session.id,
+        )
+        .await;
+    assert!(matches!(refused, Err(IdentityError::SessionNotFound)));
+
+    // The command's answer records the removal; a retry answers it again
+    // without treating a repeat as a missing session.
+    let command = Id::new();
+    let answer = identity
+        .revoke_session_for_command(
+            command,
+            "two",
+            owner.id,
+            owner_session.id,
+            browser_session.id,
+        )
+        .await
+        .unwrap();
+    assert_eq!(answer["revoked"], true);
+    let retry = identity
+        .revoke_session_for_command(
+            command,
+            "two",
+            owner.id,
+            owner_session.id,
+            browser_session.id,
+        )
+        .await
+        .unwrap();
+    assert_eq!(retry, answer);
+    assert!(
+        !identity
+            .end_session(owner.id, browser_session.id)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        identity.sessions(owner.id).await.unwrap().len(),
+        1,
+        "the other client stays signed in"
+    );
+    assert!(
+        identity
+            .authenticate(&browser_token)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn changing_a_password_ends_the_other_sessions() {
+    let (_dir, _home, identity) = identity().await;
+    let (owner, current_token) = identity
+        .create_owner("Ada", "correct horse battery")
+        .await
+        .unwrap();
+    let (_other, other_token) = identity
+        .login("Ada", "correct horse battery")
+        .await
+        .unwrap();
+    let current = identity
+        .authenticate_session(&current_token)
+        .await
+        .unwrap()
+        .unwrap()
+        .session;
+    let other = identity
+        .authenticate_session(&other_token)
+        .await
+        .unwrap()
+        .unwrap()
+        .session;
+
+    let command = Id::new();
+    let answer = identity
+        .change_password_for_command(
+            command,
+            "password-change",
+            owner.id,
+            current.id,
+            "correct horse battery",
+            "a much better password",
+        )
+        .await
+        .unwrap();
+    assert_eq!(answer["changed"], true);
+    assert_eq!(answer["revoked"], serde_json::json!([other.id.to_string()]));
+    assert!(
+        identity.authenticate(&other_token).await.unwrap().is_none(),
+        "the other session is gone"
+    );
+    assert!(
+        identity
+            .authenticate(&current_token)
+            .await
+            .unwrap()
+            .is_some(),
+        "the client that changed the password stays signed in"
+    );
+    assert!(
+        identity
+            .login("Ada", "correct horse battery")
+            .await
+            .is_err(),
+        "the old password fails"
+    );
+    assert!(
+        identity
+            .login("Ada", "a much better password")
+            .await
+            .is_ok()
+    );
+    // A retry answers from the recorded answer instead of checking the old
+    // password again, which would now fail.
+    let retry = identity
+        .change_password_for_command(
+            command,
+            "password-change",
+            owner.id,
+            current.id,
+            "correct horse battery",
+            "a much better password",
+        )
+        .await
+        .unwrap();
+    assert_eq!(retry, answer);
+
+    // The wrong current password changes nothing.
+    let wrong = identity
+        .change_password_for_command(
+            Id::new(),
+            "another",
+            owner.id,
+            current.id,
+            "not the password",
+            "yet another password",
+        )
+        .await;
+    assert!(matches!(wrong, Err(IdentityError::WrongPassword)));
+    assert!(
+        identity
+            .login("Ada", "a much better password")
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn a_session_removed_before_its_password_write_changes_nothing() {
+    let (_dir, _home, identity) = identity().await;
+    let (owner, token) = identity
+        .create_owner("Ada", "correct horse battery")
+        .await
+        .unwrap();
+    let caller = identity
+        .authenticate_session(&token)
+        .await
+        .unwrap()
+        .unwrap()
+        .session;
+    // The session passed the socket's admission check, then another command
+    // ended it before its transaction took the write lock.
+    assert!(identity.end_session(owner.id, caller.id).await.unwrap());
+
+    let refused = identity
+        .change_password_for_command(
+            Id::new(),
+            "late",
+            owner.id,
+            caller.id,
+            "correct horse battery",
+            "a much better password",
+        )
+        .await;
+    assert!(matches!(refused, Err(IdentityError::SessionEnded)));
+    assert!(
+        identity.login("Ada", "correct horse battery").await.is_ok(),
+        "the password did not change"
+    );
+}
+
+#[tokio::test]
+async fn a_session_removed_before_sign_out_everywhere_deletes_nothing() {
+    let (_dir, _home, identity) = identity().await;
+    let (owner, token) = identity
+        .create_owner("Ada", "correct horse battery")
+        .await
+        .unwrap();
+    let caller = identity
+        .authenticate_session(&token)
+        .await
+        .unwrap()
+        .unwrap()
+        .session;
+    identity
+        .login("Ada", "correct horse battery")
+        .await
+        .unwrap();
+    // The logout request authenticated, then another command ended its
+    // session before this transaction ran.
+    assert!(identity.end_session(owner.id, caller.id).await.unwrap());
+
+    let refused = identity.end_all_sessions(owner.id, caller.id).await;
+    assert!(matches!(refused, Err(IdentityError::SessionEnded)));
+    assert_eq!(
+        identity.sessions(owner.id).await.unwrap().len(),
+        1,
+        "the surviving session is not deleted by the stale logout"
+    );
+}
+
+#[tokio::test]
+async fn signing_out_everywhere_ends_every_session() {
+    let (_dir, _home, identity) = identity().await;
+    let (owner, token) = identity
+        .create_owner("Ada", "correct horse battery")
+        .await
+        .unwrap();
+    let caller = identity
+        .authenticate_session(&token)
+        .await
+        .unwrap()
+        .unwrap()
+        .session;
+    for _ in 0..3 {
+        identity
+            .login("Ada", "correct horse battery")
+            .await
+            .unwrap();
+    }
+    assert_eq!(identity.sessions(owner.id).await.unwrap().len(), 4);
+    let revoked = identity
+        .revoke_all_sessions_for_command(Id::new(), "all", owner.id, caller.id)
+        .await
+        .unwrap();
+    assert_eq!(revoked["revoked"].as_array().unwrap().len(), 4);
+    assert!(identity.sessions(owner.id).await.unwrap().is_empty());
+    assert!(
+        identity.login("Ada", "correct horse battery").await.is_ok(),
+        "the password still signs a new client in"
+    );
+}
+
+#[tokio::test]
+async fn a_password_change_wins_against_a_sign_in_it_races() {
+    let (_dir, _home, identity) = identity().await;
+    let (owner, token) = identity
+        .create_owner("Ada", "correct horse battery")
+        .await
+        .unwrap();
+    let current = identity
+        .authenticate_session(&token)
+        .await
+        .unwrap()
+        .unwrap()
+        .session;
+
+    // Whatever order the two writes land in, no session may keep the old
+    // password's authority: the change either refuses the sign-in that has not
+    // committed yet or ends the session it minted. The login always presents
+    // the password that is current when the round starts.
+    let mut old_password = "correct horse battery".to_owned();
+    for round in 0..20 {
+        let new_password = format!("a password the change replaces {round}");
+        let (login, changed) = tokio::join!(
+            identity.login("Ada", &old_password),
+            identity.change_password_for_command(
+                Id::new(),
+                "race",
+                owner.id,
+                current.id,
+                &old_password,
+                &new_password,
+            ),
+        );
+        assert!(changed.is_ok(), "the change itself commits");
+        if let Ok((_account, raced)) = login {
+            assert!(
+                identity.authenticate(&raced).await.unwrap().is_none(),
+                "the sign-in that raced the change keeps no authority"
+            );
+        }
+        old_password = new_password;
+    }
 }
 
 fn now_microseconds() -> i64 {

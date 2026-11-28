@@ -39,6 +39,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   me: () => request<Account>("/api/me"),
+  // Ends this client's session, or every session of the account, and clears
+  // the session cookie the browser holds.
+  logout: (all: boolean) =>
+    request<{ signed_out: boolean }>("/api/logout", {
+      method: "POST",
+      body: JSON.stringify({ all }),
+    }),
   join: async (secret: string, displayName: string, password: string): Promise<Account> =>
     request<Account>("/api/join", {
       method: "POST",

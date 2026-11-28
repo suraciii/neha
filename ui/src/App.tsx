@@ -1,4 +1,5 @@
 import {
+  createEffect,
   createMemo,
   createSignal,
   createStore,
@@ -61,6 +62,7 @@ import type {
   RunView,
   SendOutcome,
   SendResult,
+  Session,
   Skill,
   ThinkingLevel,
   ToolAction,
@@ -191,6 +193,11 @@ function emptyMemories(): MemoryList {
   return { entries: [], used: { rule: 0, note: 0 }, limits: { rule: 0, note: 0 } };
 }
 
+// Whether a failure says the Space no longer accepts this client's session.
+function refusedSession(reason: unknown): boolean {
+  return reason instanceof ProtocolError && reason.code === "unauthorized";
+}
+
 interface State {
   account: Account | null;
   providers: Provider[];
@@ -244,6 +251,8 @@ interface State {
   // still admits a User. A Member reads the Users and no invitation.
   users: User[];
   invitation: Invitation | null;
+  // The Account section: the clients signed in as this User.
+  sessions: Session[];
   // A management read or write is in flight.
   managing: boolean;
   // What the last failed management command said.
@@ -285,6 +294,7 @@ function emptyState(): State {
     catalog: null,
     users: [],
     invitation: null,
+    sessions: [],
     managing: false,
     manageError: null,
   };
@@ -2175,6 +2185,67 @@ export default function App() {
     if (isMobile()) await restoreScreen();
   }
 
+  // A session is one account's, so every list the page read for it goes too:
+  // the next sign-in may be another User, who may read other Bots, skills,
+  // servers, or packages.
+  function resetAccountReads(): void {
+    integrationsLoaded = false;
+    packagesLoaded = false;
+    skillsLoaded = false;
+    integrationsLoading = false;
+    skillsLoading = false;
+    libraryWork = 0;
+    libraryRefreshInFlight = false;
+    libraryRefreshAgain = false;
+    if (libraryRefreshTimer !== null) {
+      window.clearTimeout(libraryRefreshTimer);
+      libraryRefreshTimer = null;
+    }
+    for (const watch of signInWatches.values()) {
+      window.clearTimeout(watch.timer);
+    }
+    signInWatches.clear();
+    setIntegrations([]);
+    setPackages([]);
+    setSkills([]);
+    setLibraryError(null);
+    setLibraryBusy(false);
+    setSignInFallback(null);
+  }
+
+  // Leaves the signed-in workspace for the sign-in screen, dropping everything
+  // the page read as this account. A session the Space refused lands the page
+  // here too: a refused session cannot be resumed.
+  function leaveSession(): void {
+    if (state.account === null) return;
+    resetAccountReads();
+    following = false;
+    pageGen += 1;
+    runGeneration += 1;
+    followed = null;
+    update(emptyState());
+    setView("chats");
+    setSection("providers");
+    setSectionOpen(false);
+    setManageTrail([]);
+    setPageBotId(null);
+    setAuthMode("login");
+    void commands.close();
+  }
+
+  // A live frame that says the session is gone leaves the workspace at once;
+  // the connection stops reconnecting once it hears it.
+  commands.onUnauthorized = () => leaveSession();
+
+  // A command or subscription error that says the session is gone lands the
+  // page on sign-in, whichever surface asked.
+  createEffect(
+    () => [state.manageError, state.error] as const,
+    ([manageError, error]) => {
+      if (refusedSession(manageError) || refusedSession(error)) leaveSession();
+    },
+  );
+
   // Puts the screen the phone's history entry names on the screen, which is how
   // a reload lands where the User was: on the Chat, the surface, and what was
   // open inside it rather than on the list behind them. The restore takes no
@@ -3239,6 +3310,19 @@ export default function App() {
     }
   }
 
+  // Reads the clients signed in as this User again. Every session command
+  // changes the list, so it reads the list rather than guessing what it holds.
+  async function refreshSessions(): Promise<void> {
+    try {
+      const sessions = await commands.command<Session[]>("session_list");
+      update({ sessions });
+    } catch (reason) {
+      // A failed read keeps the list the page already shows. A refused session
+      // leaves the workspace through the page's own check.
+      update({ manageError: reason });
+    }
+  }
+
   // Reads the Providers and their Models again after a change to either.
   async function refreshProviders() {
     try {
@@ -3385,6 +3469,80 @@ export default function App() {
       return false;
     }
   }
+
+  // Ends one of the account's other sessions, then reads the list again.
+  async function revokeSession(session: string): Promise<boolean> {
+    update({ managing: true, manageError: null });
+    try {
+      await commands.command("session_revoke", { session });
+      await refreshSessions();
+      update({ managing: false });
+      return true;
+    } catch (reason) {
+      update({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  // Leaves every session of this account signed out. The Space's sign-out route
+  // ends them and clears the cookie. A Space that already ended this session
+  // answers 401, which still signs the page out; a Space that cannot be reached
+  // leaves the page signed in and says why, instead of pretending it is out.
+  async function signOutEverywhere(): Promise<boolean> {
+    update({ managing: true, manageError: null });
+    try {
+      await api.logout(true);
+    } catch (reason) {
+      if (!(reason instanceof ApiError) || reason.status !== 401) {
+        update({ manageError: reason, managing: false });
+        return false;
+      }
+    }
+    leaveSession();
+    return true;
+  }
+
+  // Leaves this client signed out, keeping the account's other sessions.
+  function signOut(): void {
+    if (state.account === null) return;
+    update({ managing: true, manageError: null });
+    void (async () => {
+      try {
+        await api.logout(false);
+      } catch (reason) {
+        if (!(reason instanceof ApiError) || reason.status !== 401) {
+          update({ manageError: reason, managing: false });
+          return;
+        }
+      }
+      leaveSession();
+    })();
+  }
+
+  // Changes the password, which the Space applies to every future sign-in and
+  // answers with the other sessions it ended, so the Account list reads again.
+  async function changePassword(current: string, next: string): Promise<boolean> {
+    update({ managing: true, manageError: null });
+    try {
+      await commands.command("password_change", { current, new: next });
+      await refreshSessions();
+      update({ managing: false });
+      return true;
+    } catch (reason) {
+      update({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  // The Account section reads the clients signed in as this User when it opens:
+  // the list is about sessions, not about the Space's configuration, and it
+  // changes whenever another client signs in or out.
+  createEffect(
+    () => (view() === "settings" && sectionOpen() ? section() : null),
+    (shown) => {
+      if (shown === "account") void refreshSessions();
+    },
+  );
 
   // Opens a management surface, reading what it shows before it appears. The
   // surface the User is leaving goes on the trail, so Back returns to it: a
@@ -3752,6 +3910,7 @@ export default function App() {
                       catalog={state.catalog}
                       users={state.users}
                       invitation={state.invitation}
+                      sessions={state.sessions}
                       section={section()}
                       busy={state.managing}
                       error={manageErrorText()}
@@ -3771,6 +3930,10 @@ export default function App() {
                       onRevokeInvitation={(invitation) => revokeInvitation(invitation)}
                       onSetRole={(user, role) => setUserRole(user, role)}
                       onTransfer={(user) => transferSpace(user)}
+                      onRevokeSession={(session) => revokeSession(session)}
+                      onSignOut={() => signOut()}
+                      onSignOutEverywhere={() => signOutEverywhere()}
+                      onChangePassword={(current, next) => changePassword(current, next)}
                     />
                   </Show>
                 </Show>

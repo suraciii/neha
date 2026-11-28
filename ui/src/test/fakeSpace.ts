@@ -29,6 +29,7 @@ import type {
   RecordEvent,
   Rule,
   RunView,
+  Session,
   Skill,
   ThinkingLevel,
   User,
@@ -56,6 +57,40 @@ function invitationFor(seq: number): Invitation {
     created_at: new Date(2026, 0, 1, 12).toISOString(),
     expires_at: new Date(2026, 0, 8, 12).toISOString(),
   };
+}
+
+// The password every account of the fake Space signs in with, and the one a
+// password change must name as the current password.
+export const PASSWORD = "correct horse battery";
+
+// When the fake Space's sessions signed in and last used it, in microseconds
+// since the epoch. The rows stay fixed, so a page shows the same times on every
+// run of a test.
+export const SESSION_SIGNED_IN = Date.UTC(2026, 0, 1, 9, 0, 0) * 1_000;
+export const SESSION_LAST_SEEN = Date.UTC(2026, 0, 1, 9, 30, 0) * 1_000;
+
+// The clients signed in as the fake Space's account: the browser the test reads
+// through, and a CLI. The caller's own session is marked by `space.sessionId`,
+// so a test may replace the list and still see which row is current.
+function defaultSessions(): Session[] {
+  return [
+    {
+      id: "s2",
+      kind: "browser",
+      name: "Firefox",
+      created_at: SESSION_SIGNED_IN,
+      last_seen: SESSION_LAST_SEEN,
+      current: true,
+    },
+    {
+      id: "s1",
+      kind: "cli",
+      name: "laptop",
+      created_at: SESSION_SIGNED_IN,
+      last_seen: SESSION_LAST_SEEN,
+      current: false,
+    },
+  ];
 }
 
 // The bytes each kind of memory one Bot may hold, as the Space counts them. A
@@ -351,12 +386,27 @@ export const appCard: Card = {
   csp: null,
 };
 
-// Answers the client's File download path from the fake Space's Files, so an
-// app Card's HTML arrives the way a real Space serves a File's bytes.
+// Answers the client's HTTP calls from the fake Space: the File download path,
+// which is how an app Card's HTML arrives, and the sign-out route, whose body
+// says which sessions it ends.
 export function serveFiles() {
-  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const path = new URL(url, "http://space.test").pathname;
+    if (path === "/api/logout") {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { all?: boolean };
+      if (space.logoutFails) {
+        return new Response(JSON.stringify({ code: "internal", message: "the Space failed" }), {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      space.loggedOut = body.all === true ? "all" : "current";
+      return new Response(JSON.stringify({ signed_out: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
     if (!path.startsWith("/api/files/")) return new Response("not found", { status: 404 });
     const id = decodeURIComponent(path.slice("/api/files/".length));
     const html = space.fileContents[id];
@@ -495,6 +545,14 @@ export const space = {
   users: defaultUsers() as User[],
   invitations: [] as Invitation[],
   invitationSeq: 0,
+  // The clients signed in as the account, and the one the caller reads through.
+  // The session commands answer from the list, and only that id reads current.
+  sessions: defaultSessions() as Session[],
+  sessionId: "s2" as string | null,
+  // Which clients the sign-out route ended, from its request body, so a test
+  // reads what the page asked the Space to do. A test may refuse the route.
+  loggedOut: null as "current" | "all" | null,
+  logoutFails: false,
   // A create answered from the record keeps no secret; a test may ask for it.
   redactInvitation: false,
   // The People writes the Space was asked for: the roles it changed, the
@@ -642,6 +700,10 @@ export const space = {
     space.users = defaultUsers();
     space.invitations = [];
     space.invitationSeq = 0;
+    space.sessions = defaultSessions();
+    space.sessionId = "s2";
+    space.loggedOut = null;
+    space.logoutFails = false;
     space.redactInvitation = false;
     space.roleChanges = [];
     space.transfers = [];
@@ -1723,6 +1785,42 @@ export class FakeCommands {
           user: outgoing,
           users: space.users.map((known) => ({ ...known })),
         } as T;
+      }
+      case "session_list":
+        // Like the Space's answer, each row is its own copy, and only the
+        // caller's own session reads current.
+        return space.sessions.map((known) => ({
+          ...known,
+          current: known.id === space.sessionId,
+        })) as T;
+      case "session_revoke": {
+        const asked = args as { session: string };
+        if (!space.sessions.some((known) => known.id === asked.session)) {
+          throw refuseCommand("not_found", "no such session");
+        }
+        space.sessions = space.sessions.filter((known) => known.id !== asked.session);
+        return { user: space.account.id, session: asked.session, revoked: true } as T;
+      }
+      case "session_revoke_all": {
+        const revoked = space.sessions.map((known) => known.id);
+        space.sessions = [];
+        return { user: space.account.id, revoked } as T;
+      }
+      case "password_change": {
+        const asked = args as { current: string; new: string };
+        if (asked.current !== PASSWORD) {
+          throw refuseCommand("invalid_argument", "the current password is not correct");
+        }
+        if (asked.new.trim().length < 8) {
+          throw refuseCommand("invalid_argument", "the new password is too short");
+        }
+        // The password belongs to the account, so every session but the caller's
+        // ends; signing in again with the new password is how they come back.
+        const revoked = space.sessions
+          .filter((known) => known.id !== space.sessionId)
+          .map((known) => known.id);
+        space.sessions = space.sessions.filter((known) => known.id === space.sessionId);
+        return { user: space.account.id, changed: true, revoked } as T;
       }
       default:
         throw new Error(`the fake Space cannot answer ${name}`);

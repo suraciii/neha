@@ -364,7 +364,19 @@ role: Role, } } | { "name": "user_transfer", "args": {
 /**
  * The User who becomes the Owner.
  */
-user: string, } };
+user: string, } } | { "name": "session_list" } | { "name": "session_revoke", "args": { 
+/**
+ * The session.
+ */
+session: string, } } | { "name": "session_revoke_all" } | { "name": "password_change", "args": { 
+/**
+ * The password the caller signed in with.
+ */
+current: string, 
+/**
+ * The password that replaces it.
+ */
+new: string, } };
 
 /**
  * The parameters of `computer_create`.

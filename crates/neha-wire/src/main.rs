@@ -119,6 +119,7 @@ fn main() {
         neha_space::state::ProviderView,
         neha_space::state::RuleView,
         neha_space::state::RunView,
+        neha_space::state::SessionView,
         neha_space::state::StepView,
         neha_space::state::UserView,
     );

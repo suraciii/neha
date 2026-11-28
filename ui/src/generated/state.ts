@@ -685,6 +685,36 @@ actions: Array<ActionView>,
 plan: Array<PlanEntry>, };
 
 /**
+ * A client signed in as a User, as the caller reads it.
+ */
+export type SessionView = { 
+/**
+ * The session's identifier.
+ */
+id: string, 
+/**
+ * The kind of client that signed in: a browser, the CLI, or an older
+ * client whose kind was not recorded.
+ */
+kind: string, 
+/**
+ * The name the client gave itself; empty when it gave none.
+ */
+name: string, 
+/**
+ * When the client signed in.
+ */
+created_at: number, 
+/**
+ * When the client last used its session.
+ */
+last_seen: number, 
+/**
+ * Whether this is the caller's own session.
+ */
+current: boolean, };
+
+/**
  * One completed step of a run.
  */
 export type StepView = { 

@@ -7014,3 +7014,176 @@ fn diagnostics_prints_only_a_local_report() {
     assert!(json["build"]["version"].is_string());
     assert!(!json.to_string().contains("correct horse battery"));
 }
+
+/// Runs the CLI with one more environment variable than the shared helper.
+fn cli_env(
+    home: &Path,
+    credential: &Path,
+    arguments: &[&str],
+    variable: &str,
+    value: &str,
+) -> Output {
+    Command::new(BIN)
+        .args(arguments)
+        .env("NEHA_HOME", home)
+        .env("NEHA_CREDENTIAL", credential)
+        .env("NEHA_PROVIDER_KEY", "sk-test")
+        .env("NEHA_PASSWORD", PASSWORD)
+        .env(variable, value)
+        .output()
+        .expect("neha runs")
+}
+
+#[test]
+fn the_cli_lists_and_ends_its_other_session() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let this = directory.path().join("this").join("credential.json");
+    let other = directory.path().join("other").join("credential.json");
+    let (server, url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &this, &["join", &invite, "--name", "Ada"]);
+    run(&home, &other, &["login", "--name", "Ada", "--server", &url]);
+
+    let listed = run(&home, &this, &["session", "list"]);
+    let lines = listed.lines().collect::<Vec<_>>();
+    assert_eq!(lines.len(), 2, "{listed}");
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("* ") && line.contains("cli")),
+        "the calling session is marked: {listed}"
+    );
+    let other_id = lines
+        .iter()
+        .find(|line| !line.starts_with("* "))
+        .and_then(|line| line.split_whitespace().next())
+        .expect("the other session is listed")
+        .to_owned();
+    run(&home, &this, &["session", "revoke", &other_id]);
+    let listed = run(&home, &this, &["session", "list"]);
+    assert_eq!(listed.lines().count(), 1, "{listed}");
+
+    // The removed client is refused on its next command.
+    let refused = cli(&home, &other, &["whoami"]);
+    assert!(!refused.status.success(), "the removed session is refused");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("not signed in")
+            || String::from_utf8_lossy(&refused.stderr).contains("unauthorized")
+            || String::from_utf8_lossy(&refused.stderr).contains("refused"),
+        "stderr: {}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+
+    drop(server);
+}
+
+#[test]
+fn the_cli_signs_out_and_out_everywhere() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let first = directory.path().join("first").join("credential.json");
+    let second = directory.path().join("second").join("credential.json");
+    let third = directory.path().join("third").join("credential.json");
+    let (server, url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &first, &["join", &invite, "--name", "Ada"]);
+    run(
+        &home,
+        &second,
+        &["login", "--name", "Ada", "--server", &url],
+    );
+    run(&home, &third, &["login", "--name", "Ada", "--server", &url]);
+
+    // Signing out ends this client and leaves the other two.
+    run(&home, &first, &["logout"]);
+    assert!(!first.exists(), "signing out removes the saved credential");
+    assert!(run(&home, &second, &["whoami"]).contains("Account: Ada"));
+    assert!(run(&home, &third, &["whoami"]).contains("Account: Ada"));
+
+    // Signing out everywhere ends the other clients too.
+    run(&home, &second, &["logout", "--all"]);
+    assert!(
+        !second.exists(),
+        "signing out everywhere removes this credential"
+    );
+    let refused = cli(&home, &third, &["whoami"]);
+    assert!(
+        !refused.status.success(),
+        "logout --all ended the other session, not only the caller's"
+    );
+
+    // A credential the Space already ended must still be removable.
+    run(&home, &third, &["logout"]);
+    assert!(
+        !third.exists(),
+        "a revoked credential can be signed out and removed"
+    );
+
+    drop(server);
+}
+
+#[test]
+fn the_cli_changes_a_password_and_keeps_this_session() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let first = directory.path().join("first").join("credential.json");
+    let second = directory.path().join("second").join("credential.json");
+    let (server, url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &first, &["join", &invite, "--name", "Ada"]);
+    run(
+        &home,
+        &second,
+        &["login", "--name", "Ada", "--server", &url],
+    );
+
+    let changed = cli_env(
+        &home,
+        &first,
+        &["password"],
+        "NEHA_NEW_PASSWORD",
+        "a much better password",
+    );
+    assert!(
+        changed.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&changed.stdout),
+        String::from_utf8_lossy(&changed.stderr)
+    );
+    assert!(
+        run(&home, &first, &["whoami"]).contains("Account: Ada"),
+        "the client that changed the password stays signed in"
+    );
+    let refused = cli(&home, &second, &["whoami"]);
+    assert!(!refused.status.success(), "the other client is signed out");
+
+    // The old password no longer signs in; the new one does.
+    let mut old = Command::new(BIN);
+    old.args(["login", "--name", "Ada", "--server", &url])
+        .env("NEHA_HOME", &home)
+        .env(
+            "NEHA_CREDENTIAL",
+            directory.path().join("old").join("credential.json"),
+        )
+        .env("NEHA_PASSWORD", PASSWORD)
+        .env("NEHA_PROVIDER_KEY", "sk-test");
+    let old = old.output().expect("neha runs");
+    assert!(!old.status.success(), "the old password is refused");
+    let third = directory.path().join("third").join("credential.json");
+    let new = Command::new(BIN)
+        .args(["login", "--name", "Ada", "--server", &url])
+        .env("NEHA_HOME", &home)
+        .env("NEHA_CREDENTIAL", &third)
+        .env("NEHA_PASSWORD", "a much better password")
+        .env("NEHA_PROVIDER_KEY", "sk-test")
+        .output()
+        .expect("neha runs");
+    assert!(
+        new.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&new.stderr)
+    );
+
+    drop(server);
+}

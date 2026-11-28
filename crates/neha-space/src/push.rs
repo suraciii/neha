@@ -44,6 +44,11 @@ struct Subscription {
     p256dh: String,
     auth: String,
     account: Id,
+    /// The session that registered this device. A device registered before
+    /// sessions carried identifiers has none, and receives nothing until it
+    /// registers again.
+    #[serde(default)]
+    session: Option<Id>,
 }
 
 /// The JSON state file beside the record.
@@ -223,24 +228,41 @@ impl Push {
     }
 
     /// Stores or updates one browser subscription.
+    ///
+    /// A live-check prunes endpoints this account can no longer reach, and a
+    /// legacy row without a session, so abandoned devices do not hold the ten
+    /// slots forever.
     pub(crate) fn subscribe(
         &self,
         account: Id,
+        session: Id,
         endpoint: String,
         p256dh: String,
         auth: String,
+        live: Option<&std::collections::HashSet<Id>>,
     ) -> Result<(), SubscribeError> {
         self.writable()?;
         validate_subscription(&endpoint, &p256dh, &auth)?;
         let mut store = self.store.lock().map_err(|_| SubscribeError::Store)?;
-        let existing = store
+        let mut next = store.clone();
+        // A row registered before sessions carried identifiers can never be
+        // delivered, and an account's row whose session is gone is dead.
+        next.subscriptions
+            .retain(|subscription| subscription.session.is_some());
+        if let Some(live) = live {
+            next.subscriptions.retain(|subscription| {
+                subscription
+                    .session
+                    .is_some_and(|session| live.contains(&session))
+            });
+        }
+        let existing = next
             .subscriptions
             .iter()
             .position(|subscription| subscription.endpoint == endpoint);
-        if existing.is_none() && store.subscriptions.len() >= MAX_SUBSCRIPTIONS {
+        if existing.is_none() && next.subscriptions.len() >= MAX_SUBSCRIPTIONS {
             return Err(SubscribeError::TooMany);
         }
-        let mut next = store.clone();
         match existing {
             Some(index) => {
                 next.subscriptions[index] = Subscription {
@@ -248,6 +270,7 @@ impl Push {
                     p256dh,
                     auth,
                     account,
+                    session: Some(session),
                 }
             }
             None => next.subscriptions.push(Subscription {
@@ -255,6 +278,7 @@ impl Push {
                 p256dh,
                 auth,
                 account,
+                session: Some(session),
             }),
         }
         self.save(&next).map_err(|_| SubscribeError::Store)?;
@@ -341,13 +365,22 @@ impl Push {
         }
     }
 
-    /// Addresses one notice to the subscriptions of its User.
-    fn jobs(&self, notice: &Notice) -> Option<(Vec<Subscription>, Vec<u8>)> {
+    /// Addresses one notice to the live sessions of its User.
+    fn jobs(
+        &self,
+        notice: &Notice,
+        live: &std::collections::HashSet<Id>,
+    ) -> Option<(Vec<Subscription>, Vec<u8>)> {
         let store = self.store.lock().ok()?;
         let subscriptions: Vec<Subscription> = store
             .subscriptions
             .iter()
-            .filter(|subscription| subscription.account == notice.account)
+            .filter(|subscription| {
+                subscription.account == notice.account
+                    && subscription
+                        .session
+                        .is_some_and(|session| live.contains(&session))
+            })
             .cloned()
             .collect();
         if subscriptions.is_empty() {
@@ -365,7 +398,12 @@ impl Push {
 
     /// Whether this exact device may still receive the notice. A mute stops
     /// every remaining device; a removed or re-subscribed device is skipped.
-    fn readiness(&self, notice: &Notice, sent: &Subscription) -> Readiness {
+    fn readiness(
+        &self,
+        notice: &Notice,
+        sent: &Subscription,
+        live: &std::collections::HashSet<Id>,
+    ) -> Readiness {
         if self.storage_error.is_some() {
             return Readiness::Muted;
         }
@@ -377,6 +415,10 @@ impl Push {
         }
         if store.subscriptions.iter().any(|subscription| {
             subscription.account == notice.account
+                && subscription.session == sent.session
+                && subscription
+                    .session
+                    .is_some_and(|session| live.contains(&session))
                 && subscription.endpoint == sent.endpoint
                 && subscription.p256dh == sent.p256dh
                 && subscription.auth == sent.auth
@@ -570,7 +612,15 @@ async fn process(server: &Arc<SpaceServer>, event: Event, cursor: &mut Seq) {
     let Some(notice) = notice else {
         return;
     };
-    let Some((subscriptions, payload)) = server.push.jobs(&notice) else {
+    // A notice belongs to the sessions that exist now: a revoked browser, a
+    // changed password, or a sign-out everywhere stops its device.
+    let live: std::collections::HashSet<Id> = server
+        .identity
+        .sessions(notice.account)
+        .await
+        .map(|sessions| sessions.into_iter().map(|session| session.id).collect())
+        .unwrap_or_default();
+    let Some((subscriptions, payload)) = server.push.jobs(&notice, &live) else {
         return;
     };
     // Sends are sequential: two notifications for one Chat must not race and
@@ -578,7 +628,22 @@ async fn process(server: &Arc<SpaceServer>, event: Event, cursor: &mut Seq) {
     // detached send behind. One slow endpoint delays the next device by at
     // most the request timeout.
     for subscription in subscriptions {
-        match server.push.readiness(&notice, &subscription) {
+        // The device may have waited behind a slow endpoint. Recheck its
+        // session now, rather than trusting the snapshot taken before the
+        // queue.
+        let Some(session) = subscription.session else {
+            continue;
+        };
+        if !server
+            .identity
+            .session_exists(notice.account, session)
+            .await
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let live_now = std::collections::HashSet::from([session]);
+        match server.push.readiness(&notice, &subscription, &live_now) {
             Readiness::Muted => break,
             Readiness::Gone => continue,
             Readiness::Ready => {}
@@ -1038,9 +1103,11 @@ mod tests {
         assert!(
             push.subscribe(
                 Id::new(),
+                Id::new(),
                 "https://push.example.com/a".to_owned(),
                 P256DH.to_owned(),
                 AUTH.to_owned(),
+                None,
             )
             .is_err()
         );
@@ -1053,9 +1120,11 @@ mod tests {
         let account = Id::new();
         push.subscribe(
             account,
+            Id::new(),
             "https://push.example.com/a".to_owned(),
             P256DH.to_owned(),
             AUTH.to_owned(),
+            None,
         )
         .unwrap();
         drop(push);
@@ -1090,14 +1159,103 @@ mod tests {
     }
 
     #[test]
+    fn a_new_subscription_reclaims_dead_slots() {
+        let (_directory, push) = push();
+        {
+            // Ten rows a dispatch can never reach, as an upgraded Space may
+            // hold: legacy rows without a session, and rows whose session is
+            // gone.
+            let mut store = push.store.lock().unwrap();
+            store.subscriptions = (0..10)
+                .map(|index| Subscription {
+                    endpoint: format!("https://push.example.com/{index}"),
+                    p256dh: P256DH.to_owned(),
+                    auth: AUTH.to_owned(),
+                    account: Id::new(),
+                    // Half are legacy rows from another account, half name a
+                    // session that is gone.
+                    session: (index % 2 == 1).then(Id::new),
+                })
+                .collect();
+        }
+        let account = Id::new();
+        let session = Id::new();
+        let live = std::collections::HashSet::from([session]);
+        push.subscribe(
+            account,
+            session,
+            "https://push.example.com/new".to_owned(),
+            P256DH.to_owned(),
+            AUTH.to_owned(),
+            Some(&live),
+        )
+        .unwrap();
+        let store = push.store.lock().unwrap();
+        assert_eq!(
+            store.subscriptions.len(),
+            1,
+            "rows no live session reaches are reclaimed"
+        );
+        assert_eq!(store.subscriptions[0].session, Some(session));
+    }
+
+    #[test]
+    fn a_new_subscription_keeps_another_accounts_live_device() {
+        let (_directory, push) = push();
+        let other_session = Id::new();
+        let other_account = Id::new();
+        {
+            let mut store = push.store.lock().unwrap();
+            store.subscriptions.push(Subscription {
+                endpoint: "https://push.example.com/other".to_owned(),
+                p256dh: P256DH.to_owned(),
+                auth: AUTH.to_owned(),
+                account: other_account,
+                session: Some(other_session),
+            });
+            for index in 0..9 {
+                store.subscriptions.push(Subscription {
+                    endpoint: format!("https://push.example.com/dead/{index}"),
+                    p256dh: P256DH.to_owned(),
+                    auth: AUTH.to_owned(),
+                    account: other_account,
+                    session: None,
+                });
+            }
+        }
+        let account = Id::new();
+        let session = Id::new();
+        let live = std::collections::HashSet::from([session, other_session]);
+        push.subscribe(
+            account,
+            session,
+            "https://push.example.com/new".to_owned(),
+            P256DH.to_owned(),
+            AUTH.to_owned(),
+            Some(&live),
+        )
+        .unwrap();
+        let store = push.store.lock().unwrap();
+        assert_eq!(store.subscriptions.len(), 2);
+        assert!(
+            store
+                .subscriptions
+                .iter()
+                .any(|row| { row.account == other_account && row.session == Some(other_session) })
+        );
+    }
+
+    #[test]
     fn a_finished_run_names_its_chat_and_reply() {
         let (state, user, _, chat, run) = state();
         let (_directory, push) = push();
         push.subscribe(
             user,
+            Id::new(),
             "https://push.example.com/a".to_owned(),
             P256DH.to_owned(),
             AUTH.to_owned(),
+            None,
         )
         .unwrap();
         let notice = push
@@ -1128,23 +1286,33 @@ mod tests {
         let account = Id::new();
         push.subscribe(
             account,
+            Id::new(),
             "https://push.example.com/first".to_owned(),
             P256DH.to_owned(),
             AUTH.to_owned(),
+            None,
         )
         .unwrap();
         push.subscribe(
             account,
+            Id::new(),
             "https://push.example.com/second".to_owned(),
             P256DH.to_owned(),
             AUTH.to_owned(),
+            None,
         )
         .unwrap();
-        let (first, second) = {
+        let (first, second, live) = {
             let store = push.store.lock().unwrap();
+            let live = store
+                .subscriptions
+                .iter()
+                .filter_map(|subscription| subscription.session)
+                .collect();
             (
                 store.subscriptions[0].clone(),
                 store.subscriptions[1].clone(),
+                live,
             )
         };
         let notice = Notice {
@@ -1154,12 +1322,53 @@ mod tests {
             url: "/?chat=1".to_owned(),
             tag: "chat-1".to_owned(),
         };
-        assert!(matches!(push.readiness(&notice, &first), Ready));
+        assert!(matches!(push.readiness(&notice, &first, &live), Ready));
         push.unsubscribe(account, &second.endpoint).unwrap();
-        assert!(matches!(push.readiness(&notice, &second), Gone));
-        assert!(matches!(push.readiness(&notice, &first), Ready));
+        assert!(matches!(push.readiness(&notice, &second, &live), Gone));
+        assert!(matches!(push.readiness(&notice, &first, &live), Ready));
         push.mute(60).unwrap();
-        assert!(matches!(push.readiness(&notice, &first), Muted));
+        assert!(matches!(push.readiness(&notice, &first, &live), Muted));
+    }
+
+    #[test]
+    fn a_revoked_session_receives_no_notice() {
+        let (_directory, push) = push();
+        let account = Id::new();
+        let session = Id::new();
+        push.subscribe(
+            account,
+            session,
+            "https://push.example.com/a".to_owned(),
+            P256DH.to_owned(),
+            AUTH.to_owned(),
+            None,
+        )
+        .unwrap();
+        let notice = Notice {
+            account,
+            title: "Scout".to_owned(),
+            kind: "finished",
+            url: "/?chat=1".to_owned(),
+            tag: "chat-1".to_owned(),
+        };
+        let dead = std::collections::HashSet::new();
+        assert!(
+            push.jobs(&notice, &dead).is_none(),
+            "a device whose session is gone receives nothing"
+        );
+        let subscription = push.store.lock().unwrap().subscriptions[0].clone();
+        assert!(matches!(
+            push.readiness(&notice, &subscription, &dead),
+            Readiness::Gone
+        ));
+
+        let live = std::collections::HashSet::from([session]);
+        assert!(push.jobs(&notice, &live).is_some());
+        let subscription = push.store.lock().unwrap().subscriptions[0].clone();
+        assert!(matches!(
+            push.readiness(&notice, &subscription, &live),
+            Readiness::Ready
+        ));
     }
 
     #[test]
@@ -1168,9 +1377,11 @@ mod tests {
         let (_directory, push) = push();
         push.subscribe(
             user,
+            Id::new(),
             "https://push.example.com/a".to_owned(),
             P256DH.to_owned(),
             AUTH.to_owned(),
+            None,
         )
         .unwrap();
         push.mute(60).unwrap();
@@ -1190,9 +1401,11 @@ mod tests {
         let (_directory, push) = push();
         push.subscribe(
             user,
+            Id::new(),
             "https://push.example.com/a".to_owned(),
             P256DH.to_owned(),
             AUTH.to_owned(),
+            None,
         )
         .unwrap();
         let approval = Id::new();
@@ -1236,9 +1449,11 @@ mod tests {
         let (_directory, push) = push();
         push.subscribe(
             user,
+            Id::new(),
             "https://push.example.com/a".to_owned(),
             P256DH.to_owned(),
             AUTH.to_owned(),
+            None,
         )
         .unwrap();
         assert!(
@@ -1309,6 +1524,7 @@ mod tests {
                 p256dh: P256DH.to_owned(),
                 auth: AUTH.to_owned(),
                 account: Id::new(),
+                session: None,
             };
             assert!(matches!(
                 push.deliver(&subscription, br#"{"kind":"finished"}"#).await,
@@ -1395,6 +1611,7 @@ mod tests {
                 p256dh: URL_SAFE_NO_PAD.encode(&ua_public),
                 auth: URL_SAFE_NO_PAD.encode(auth),
                 account: Id::new(),
+                session: None,
             };
             let delivery = push.deliver(&subscription, payload).await;
             assert!(matches!(delivery, Delivery::Sent));

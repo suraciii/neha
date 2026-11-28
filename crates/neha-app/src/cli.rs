@@ -90,6 +90,19 @@ enum Top {
         #[command(subcommand)]
         command: InvitationCommand,
     },
+    /// List or end the clients signed in as you.
+    Session {
+        #[command(subcommand)]
+        command: SessionCommand,
+    },
+    /// Sign this client out, or every client out.
+    Logout {
+        /// End every session of the account, not only this one.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Change your password.
+    Password,
     /// Connect or list Providers.
     Provider {
         #[command(subcommand)]
@@ -179,6 +192,17 @@ enum UserCommand {
         /// Read `user` as an identifier, not a display name.
         #[arg(long)]
         id: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SessionCommand {
+    /// List the clients signed in as you.
+    List,
+    /// End one of your sessions.
+    Revoke {
+        /// The session identifier from `neha session list`.
+        session: String,
     },
 }
 
@@ -814,6 +838,9 @@ pub async fn run() -> Result<()> {
         Top::Device { command } => device_command(command).await,
         Top::User { command } => user(command).await,
         Top::Invitation { command } => invitation(command).await,
+        Top::Session { command } => session(command).await,
+        Top::Logout { all } => logout(all).await,
+        Top::Password => password().await,
         Top::Provider { command } => provider(command).await,
         Top::Catalog { command } => catalog(command).await,
         Top::Model { command } => model(command).await,
@@ -1277,6 +1304,115 @@ async fn user(command: UserCommand) -> Result<()> {
     }
 
     Ok(())
+}
+
+async fn session(command: SessionCommand) -> Result<()> {
+    let credential = Credential::load()?;
+    match command {
+        SessionCommand::List => {
+            let result = client::command(&credential, CommandCall::SessionList).await?;
+            print_sessions(&result)?;
+        }
+        SessionCommand::Revoke { session } => {
+            let session: Id = session
+                .trim()
+                .parse()
+                .context("that is not a session identifier")?;
+            client::command(&credential, CommandCall::SessionRevoke { session }).await?;
+            println!("Signed that client out.");
+        }
+    }
+
+    Ok(())
+}
+
+async fn logout(all: bool) -> Result<()> {
+    let credential = match Credential::load() {
+        Ok(credential) => credential,
+        Err(error) => {
+            // A credential the Space already ended must not trap the terminal:
+            // forget the stale file, then report that no sign-in remains.
+            client::forget_credential()?;
+            return Err(error);
+        }
+    };
+    let outcome = client::logout(&credential, all).await?;
+    client::forget_credential()?;
+    match (all, outcome) {
+        (true, client::LogoutOutcome::AlreadySignedOut) => {
+            println!(
+                "The Space had already ended this session, so other sessions were not ended here; \
+                 the saved credential is removed."
+            );
+        }
+        (true, client::LogoutOutcome::SignedOut) => println!("Signed out everywhere."),
+        (false, client::LogoutOutcome::AlreadySignedOut) => {
+            println!("The Space had already ended this session; the saved credential is removed.");
+        }
+        (false, client::LogoutOutcome::SignedOut) => println!("Signed out."),
+    }
+
+    Ok(())
+}
+
+async fn password() -> Result<()> {
+    let credential = Credential::load()?;
+    let current = read_secret("Current password: ", "NEHA_PASSWORD")?;
+    let new = read_secret("New password: ", "NEHA_NEW_PASSWORD")?;
+    let again = read_secret("New password again: ", "NEHA_NEW_PASSWORD")?;
+    if new != again {
+        bail!("the new passwords do not match");
+    }
+    client::command(&credential, CommandCall::PasswordChange { current, new }).await?;
+    println!("Changed the password. Your other clients were signed out.");
+
+    Ok(())
+}
+
+fn print_sessions(result: &Value) -> Result<()> {
+    let sessions = result
+        .as_array()
+        .with_context(|| "the answer carries no session list")?;
+    if sessions.is_empty() {
+        println!("No clients are signed in.");
+        return Ok(());
+    }
+    for session in sessions {
+        let kind = session["kind"].as_str().unwrap_or("unknown");
+        let name = session["name"].as_str().unwrap_or("");
+        let label = if name.is_empty() {
+            kind.to_owned()
+        } else {
+            format!("{kind} ({name})")
+        };
+        let current = session["current"].as_bool().unwrap_or(false);
+        println!(
+            "{}{}  {}  signed in {}  last seen {}",
+            if current { "* " } else { "  " },
+            session["id"].as_str().unwrap_or("-"),
+            label,
+            instant(session["created_at"].as_i64()),
+            instant(session["last_seen"].as_i64()),
+        );
+    }
+
+    Ok(())
+}
+
+fn instant(microseconds: Option<i64>) -> String {
+    microseconds
+        .and_then(neha::time::Timestamp::from_microseconds)
+        .map_or_else(|| "unknown".to_owned(), |at| at.to_string())
+}
+
+fn read_secret(prompt: &str, variable: &str) -> Result<String> {
+    if let Ok(value) = std::env::var(variable)
+        && !value.is_empty()
+    {
+        return Ok(value);
+    }
+
+    rpassword::prompt_password(prompt).context("cannot read the password")
 }
 
 async fn invitation(command: InvitationCommand) -> Result<()> {

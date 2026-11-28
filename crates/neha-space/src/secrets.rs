@@ -16,6 +16,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use rand::Rng as _;
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::home::Home;
@@ -40,6 +41,22 @@ impl Secrets {
         };
 
         Ok(Self { key, directory })
+    }
+
+    /// Returns a fingerprint of an identity command's payload that only this
+    /// Space can check.
+    ///
+    /// A password command's answer is recorded with this fingerprint, so a
+    /// retry with the same payload matches and the command table never holds a
+    /// digest of a password that a guess could confirm.
+    pub(crate) fn command_fingerprint(&self, domain: &str, payload: &[u8]) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(b"neha command fingerprint");
+        hasher.update(domain.as_bytes());
+        hasher.update([0_u8]);
+        hasher.update(self.key);
+        hasher.update(payload);
+        format!("v2:{}", URL_SAFE_NO_PAD.encode(hasher.finalize()))
     }
 
     /// Seals a Provider's API key to its file.
