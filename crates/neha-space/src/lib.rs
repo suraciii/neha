@@ -16,6 +16,7 @@ pub mod mcp;
 pub mod metrics;
 pub mod model;
 pub mod oauth;
+pub mod plugin_index;
 pub mod plugins;
 mod proxy;
 mod push;

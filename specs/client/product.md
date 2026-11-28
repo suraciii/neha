@@ -195,6 +195,10 @@ The page offers no control that adds or changes an entry. A User adds and change
 
 The Integrations view lists the MCP servers the Space and the signed-in User hold, and the packages an Admin installed. Each server shows whether it is connected, who connected it, and the Bots that use it.
 
+An Admin sees a Browse tab beside the installed packages. It lists the packages the Space's indexes offer, grouped by category, and searches names, descriptions, and keywords. A page that leaves packages out says so.
+
+Selecting a browse entry reads the package and shows its page before the install, including what it would bring. Installing from it asks for confirmation and states that the package comes from an index an operator allows and that the Space runs no code while it installs.
+
 Selecting an installed package opens its page. The page shows its icon and preview image when it declares usable ones, and states its name, description, version, author, homepage, source, commit, digest, and state.
 
 The page lists the servers and skills the package brought, and the parts the install skipped, as the install reported them. An Admin enables or disables the package there.

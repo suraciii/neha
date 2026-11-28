@@ -55,9 +55,10 @@ function run(action: () => Promise<void>) {
   void action().catch(() => undefined);
 }
 
-// The Integrations view: the Space's and the User's MCP servers, the packages
-// the Admin installed, and the Bots that use them. Every control it renders is
-// one the Space would accept from this caller.
+// The Installed tab of the Integrations view: the Space's and the User's MCP
+// servers, the packages the Admin installed, and the Bots that use them. Every
+// control it renders is one the Space would accept from this caller. The page
+// around it (the heading and the tabs) belongs to the App.
 export default function IntegrationsView(props: IntegrationsViewProps) {
   const [name, setName] = createSignal("");
   const [url, setUrl] = createSignal("");
@@ -459,9 +460,7 @@ export default function IntegrationsView(props: IntegrationsViewProps) {
   }
 
   return (
-    <div class="library">
-      <h1>{t("integrations.title")}</h1>
-
+    <>
       <Show when={props.error}>
         <p class="banner banner--error" role="alert">
           <Icon name="alert" size="sm" />
@@ -594,6 +593,6 @@ export default function IntegrationsView(props: IntegrationsViewProps) {
           </Show>
         </section>
       </Show>
-    </div>
+    </>
   );
 }

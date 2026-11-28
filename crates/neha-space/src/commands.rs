@@ -229,6 +229,8 @@ pub struct CommandContext<'a> {
     pub catalog: &'a CatalogStore,
     /// Where this Space may install a package from.
     pub plugins: &'a crate::config::PluginsConfig,
+    /// The package indexes this Space has read, with when.
+    pub plugin_indexes: &'a crate::plugin_index::PluginIndexCache,
     /// The browser sign-ins the Space is waiting on, by sign-in.
     pub(crate) signins: &'a tokio::sync::Mutex<HashMap<Id, PendingSignIn>>,
     /// Serializes the planning of one sign-in start, so two deliveries of one
@@ -595,6 +597,28 @@ pub async fn execute(
         }
         CommandCall::PluginDetail { plugin } => plugin_detail(context, account, plugin),
         CommandCall::PluginPreview { source } => plugin_preview(context, account, source).await,
+        CommandCall::PluginBrowse { refresh } => plugin_browse(context, account, refresh).await,
+        CommandCall::PluginPreviewIndex { index, name } => {
+            plugin_preview_index(context, account, index, name).await
+        }
+        CommandCall::PluginInstallIndex {
+            index,
+            name,
+            expected_digest,
+            expected_source,
+        } => {
+            plugin_install_index(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                index,
+                name,
+                expected_digest,
+                expected_source,
+            )
+            .await
+        }
         CommandCall::PluginList => plugin_list(context, account),
         CommandCall::PluginRemove { plugin } => {
             plugin_remove(context, account, command_id, fingerprint, plugin).await
@@ -5562,6 +5586,155 @@ async fn read_package(context: &CommandContext<'_>, source: &str) -> Result<Read
     })
 }
 
+/// Reads one package an index names, checked against the index's digest.
+///
+/// The index must be exactly one the Admin configured, and the name is one key
+/// of an install. The archive path is resolved below the index's base, fetched,
+/// and checked against the digest the index names before its bytes are read as
+/// a package. A fetch or check the caller cannot see the cause of is the
+/// Admin's to fix — an index is the operator's, not this Space's — so its
+/// reason is answered as an invalid argument and never as an internal failure.
+/// Returns whether the account still administers the Space now.
+///
+/// A command that waited on a network read, or on the library lock, was admitted
+/// by the role the account held when it arrived. The answer is the Admins' data,
+/// so it asks again before the answer leaves: a role that another Admin changed
+/// while the read was in flight does not keep the answer.
+fn still_administers(context: &CommandContext<'_>, account: &Account) -> Result<bool, ApiError> {
+    let state = context
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?;
+
+    Ok(state
+        .users
+        .get(&account.id)
+        // A Space records every account it admits, so a missing one is a
+        // fixture account the record does not seed; it is decided by the role
+        // the caller presented.
+        .map_or(account.is_admin, |user| user.role.administers()))
+}
+
+/// Refuses an answer to an account that no longer administers the Space.
+fn require_still_administers(
+    context: &CommandContext<'_>,
+    account: &Account,
+    message: &str,
+) -> Result<(), ApiError> {
+    if !still_administers(context, account)? {
+        return Err(ApiError::forbidden(message));
+    }
+
+    Ok(())
+}
+
+/// What the page an Admin confirmed showed, and an install must find again.
+#[derive(Clone, Copy)]
+struct PackagePin<'a> {
+    /// The package content digest the page stated.
+    digest: &'a str,
+    /// The archive address the page stated.
+    source: &'a str,
+}
+
+/// Reads one package an index names, and checks what a preview pinned.
+///
+/// The index entry and the package's manifest must name the same package. When
+/// the caller read the package before, the content digest it showed is a
+/// precondition: a changed entry, a changed archive, or an index that was
+/// refreshed in between is refused rather than installed.
+async fn read_index_package(
+    context: &CommandContext<'_>,
+    index: &str,
+    name: &str,
+    pin: Option<PackagePin<'_>>,
+) -> Result<ReadPackage, ApiError> {
+    if !context
+        .plugins
+        .indexes
+        .iter()
+        .any(|allowed| allowed == index)
+    {
+        return Err(ApiError::invalid_argument(
+            "the index is not one an Admin allows",
+        ));
+    }
+    if !crate::plugin_index::valid_package_name(name) {
+        return Err(ApiError::invalid_argument(
+            "a package name is 1 to 64 printable bytes",
+        ));
+    }
+    // The same read a browse would show, from the cache when it is fresh: an
+    // index that answered a moment ago is the index an install reads.
+    let (document, _) = context
+        .plugin_indexes
+        .document(index, false)
+        .await
+        .map_err(ApiError::invalid_argument)?;
+    let Some(entry) = document
+        .packages
+        .iter()
+        .find(|package| package.name == name)
+    else {
+        return Err(ApiError::not_found("the index offers no such package"));
+    };
+    let archive = crate::plugin_index::resolve_archive(index, &entry.archive)
+        .map_err(ApiError::invalid_argument)?;
+    // The page the Admin confirmed named the source the bytes came from. A
+    // refreshed index that moved the same content to another address is refused
+    // rather than recorded under an address the page did not show.
+    if let Some(pin) = pin
+        && pin.source != archive.as_str()
+    {
+        return Err(ApiError::invalid_argument(
+            "the package's source changed since it was previewed; review it again before installing",
+        ));
+    }
+    let bytes = crate::plugin_index::fetch_index_archive(&archive, &entry.sha256)
+        .await
+        .map_err(ApiError::invalid_argument)?;
+    let mut skipped = Vec::new();
+    let files = extract_archive(&bytes, &mut skipped).map_err(plugin_error)?;
+    let package = validate(&files).map_err(plugin_error)?;
+    // The index and the package must name the same package: an entry that
+    // describes one name while its archive names another could replace an
+    // installed package the Admin did not choose.
+    if package.manifest.name != name {
+        return Err(ApiError::invalid_argument(format!(
+            "the index lists a package named `{name}`, and its archive names `{}`",
+            package.manifest.name
+        )));
+    }
+    let digest = crate::plugins::digest(&files);
+    // The preview the Admin confirmed named a content digest. A changed entry,
+    // a changed archive, or a refreshed index that answered another version is
+    // refused before it can become what the record pins.
+    if let Some(pin) = pin
+        && pin.digest != digest
+    {
+        return Err(ApiError::invalid_argument(
+            "the package changed since it was previewed; review it again before installing",
+        ));
+    }
+    skipped.extend(package.skipped.clone());
+    // A version the record cannot hold is reported and dropped, exactly as a
+    // package read from a source is; the index's own version is a display fact
+    // and is not what the record names.
+    let version = record_version(package.manifest.version.as_deref(), &mut skipped);
+
+    Ok(ReadPackage {
+        // The record names the address the bytes came from: the archive URL,
+        // resolved under the index's base, not the index itself.
+        source: archive.to_string(),
+        commit: None,
+        files,
+        package,
+        digest,
+        version,
+        skipped,
+    })
+}
+
 /// Returns the manifest's version when the record can hold it, reporting one it
 /// cannot.
 fn record_version(version: Option<&str>, skipped: &mut Vec<String>) -> Option<String> {
@@ -5932,7 +6105,42 @@ async fn plugin_preview(
     if !account.is_admin {
         return Err(ApiError::forbidden("only the Admin previews a package"));
     }
-    let read = read_package(context, &source).await?;
+    let read = read_package(context, &source).await;
+    // The read's answer, refused or not, is the Admins' data. Ask again before
+    // forwarding it: another Admin may have changed the role while it read.
+    require_still_administers(context, account, "only the Admin previews a package")?;
+    preview_read(context, account, read?)
+}
+
+/// Reads a package from an index without installing it.
+///
+/// The package is fetched from the index and checked against its digest, then
+/// planned exactly as a source's preview plans it, so the page shows what the
+/// install would bring. Nothing is recorded and no package is written.
+async fn plugin_preview_index(
+    context: &CommandContext<'_>,
+    account: &Account,
+    index: String,
+    name: String,
+) -> Result<Outcome, ApiError> {
+    if !account.is_admin {
+        return Err(ApiError::forbidden("only the Admin previews a package"));
+    }
+    let read = read_index_package(context, &index, &name, None).await;
+    require_still_administers(context, account, "only the Admin previews a package")?;
+    preview_read(context, account, read?)
+}
+
+/// Answers a preview of one package that was already read.
+///
+/// The plan is the one an install would apply: it is made against the state the
+/// preview reads, and the install plans again against the state it writes to.
+fn preview_read(
+    context: &CommandContext<'_>,
+    account: &Account,
+    read: ReadPackage,
+) -> Result<Outcome, ApiError> {
+    require_still_administers(context, account, "only the Admin previews a package")?;
     let name = read.package.manifest.name.clone();
     let published_root = context
         .home
@@ -5967,15 +6175,114 @@ async fn plugin_preview(
 
 /// Installs a package from a source the Admin allowed.
 ///
+/// The source is read before any lock is taken and before the install decides
+/// anything, so a stalled archive body does not hold the Space's libraries; the
+/// package's bytes then take the install path [`install_read`] takes for every
+/// source. A recorded answer replays first, so a retry claims what the record
+/// holds and costs the source no request.
+async fn plugin_install(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    source: String,
+    expected_digest: Option<String>,
+) -> Result<Outcome, ApiError> {
+    if !account.is_admin {
+        return Err(ApiError::forbidden("only the Admin installs a package"));
+    }
+    if let Some(outcome) = replay_install(context, account, command_id, &fingerprint).await? {
+        require_still_administers(context, account, "only the Admin installs a package")?;
+        return Ok(outcome);
+    }
+    let read = read_package(context, &source).await;
+    require_still_administers(context, account, "only the Admin installs a package")?;
+    let read = read?;
+
+    install_read(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        read,
+        expected_digest,
+    )
+    .await
+}
+
+/// Installs one package an index names.
+///
+/// The package is fetched from the index and checked against its digest, then
+/// it takes the same install path a source's package takes. A recorded answer
+/// replays first, so a retry costs the index no request.
+#[allow(clippy::too_many_arguments)]
+async fn plugin_install_index(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    index: String,
+    name: String,
+    expected_digest: String,
+    expected_source: String,
+) -> Result<Outcome, ApiError> {
+    if !account.is_admin {
+        return Err(ApiError::forbidden("only the Admin installs a package"));
+    }
+    if let Some(outcome) = replay_install(context, account, command_id, &fingerprint).await? {
+        require_still_administers(context, account, "only the Admin installs a package")?;
+        return Ok(outcome);
+    }
+    let read = read_index_package(
+        context,
+        &index,
+        &name,
+        Some(PackagePin {
+            digest: &expected_digest,
+            source: &expected_source,
+        }),
+    )
+    .await;
+    require_still_administers(context, account, "only the Admin installs a package")?;
+    let read = read?;
+
+    install_read(context, account, command_id, fingerprint, read, None).await
+}
+
+/// Answers a retried install before it reads a package, and finishes the
+/// cleanup a stopped copy left behind.
+///
+/// A recorded answer is final, but the work it describes may have stopped
+/// before it cleaned up after itself; a retry finishes that. The bytes the
+/// answer names are not recreated: a package's source bytes are not on the
+/// record, so the replay answers what was recorded and claims nothing. The
+/// staging directory belongs to the command, so it is removed either way.
+async fn replay_install(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: &str,
+) -> Result<Option<Outcome>, ApiError> {
+    let Some(outcome) = replay_owned(context.store, command_id, fingerprint, account).await? else {
+        return Ok(None);
+    };
+    let staging = staging_dir(&context.home.plugins_dir(), command_id);
+    let _library = context.library.lock().await;
+    discard_staging(&staging);
+    let failures = finish_recorded_cleanup(context, command_id).await;
+
+    Ok(Some(warned_replay(outcome, &failures)))
+}
+
+/// Installs one package that was already read.
+///
 /// Reading a package is the whole install: no code from it runs. Every check
 /// that can refuse the install happens before anything is written, so a
-/// refusal leaves the record as it was.
+/// refusal leaves the record as it was. The read happened outside every lock,
+/// so these checks are the first thing the install does.
 ///
-/// The source is parsed and authorized, and its bytes are read or fetched,
-/// outside the library lock: a stalled archive body must not hold every skill
-/// and package command for the request's whole timeout. The lock is taken once
-/// the package is here, for the checks against what the Space holds, the
-/// staged write, the publish, and the append.
+/// The lock is taken once the package is here, for the checks against what the
+/// Space holds, the staged write, the publish, and the append.
 ///
 /// The package is written under a staging directory unique to this command,
 /// `<home>/plugins/.staging-<command>`, and published as
@@ -5993,33 +6300,14 @@ async fn plugin_preview(
 /// servers and skills it brought are free for the new package to take. A
 /// server or skill the new package would collide with otherwise is reported in
 /// `skipped`, not refused.
-async fn plugin_install(
+async fn install_read(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
-    source: String,
+    read: ReadPackage,
     expected_digest: Option<String>,
 ) -> Result<Outcome, ApiError> {
-    if !account.is_admin {
-        return Err(ApiError::forbidden("only the Admin installs a package"));
-    }
-    let plugins = context.home.plugins_dir();
-    let staging = staging_dir(&plugins, command_id);
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
-        // The recorded answer is final, but the work it describes may have
-        // stopped before it cleaned up after itself; a retry finishes that. The
-        // bytes it names are not recreated: the source's bytes are not on the
-        // record, so the replay answers what was recorded and claims nothing.
-        // An answer that carries a cleanup warning keeps warning while the
-        // cleanup does not finish.
-        let _library = context.library.lock().await;
-        discard_staging(&staging);
-        let failures = finish_recorded_cleanup(context, command_id).await;
-        return Ok(warned_replay(outcome, &failures));
-    }
-
-    let read = read_package(context, &source).await?;
     // A caller that read the package first names the digest it showed, and a
     // directory source can change between the two reads. Refuse instead of
     // installing and recording bytes that are not the ones the caller showed.
@@ -6054,6 +6342,8 @@ async fn plugin_install(
         version,
         skipped,
     } = read;
+    let plugins = context.home.plugins_dir();
+    let staging = staging_dir(&plugins, command_id);
     let name = package.manifest.name.clone();
     // A package's own stdio command names a file the install publishes, and
     // extraction keeps every file as data: the writer marks those files
@@ -6070,8 +6360,17 @@ async fn plugin_install(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         discard_staging(&staging);
         let failures = finish_recorded_cleanup(context, command_id).await;
+        // Finishing the recorded cleanup waits on the record and the storage,
+        // and the answer is the Admins' data. Ask against the lock role changes
+        // take after that wait and immediately before the answer leaves.
+        let _roles = context.roles.lock().await;
+        require_still_administers(context, account, "only the Admin installs a package")?;
         return Ok(warned_replay(outcome, &failures));
     }
+    // Role changes take their own lock; holding it from the check through the
+    // append makes the role that admitted the command the role that writes it.
+    let _roles = context.roles.lock().await;
+    require_still_administers(context, account, "only the Admin installs a package")?;
 
     // The loader keeps a stdio working directory symbolic because the roots it
     // would expand are not known until this install publishes the package. Here
@@ -6314,6 +6613,64 @@ async fn plugin_install(
         result: with_cleanup(result, &failures),
         queued: None,
         events: appended.events,
+    })
+}
+
+/// Lists the configured package indexes and the packages they offer.
+///
+/// Every configured index is read concurrently, and an index that cannot be
+/// read is reported in its own view instead of hiding the others. A package the
+/// Space already holds is marked installed. Browsing reads only: no index entry
+/// and no package is recorded.
+async fn plugin_browse(
+    context: &CommandContext<'_>,
+    account: &Account,
+    refresh: bool,
+) -> Result<Outcome, ApiError> {
+    if !account.is_admin {
+        return Err(ApiError::forbidden(
+            "only the Admin browses package indexes",
+        ));
+    }
+    let installed_names: Vec<String> = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state.plugins.iter().map(|view| view.name.clone()).collect()
+    };
+    let mut view = crate::plugin_index::browse(
+        &context.plugins.indexes,
+        context.plugin_indexes,
+        &installed_names,
+        refresh,
+    )
+    .await;
+    // The role that admitted the browse is asked again when the indexes' answer
+    // arrives: another Admin could have changed it while the reads were out.
+    require_still_administers(context, account, "only the Admin browses package indexes")?;
+    // A browse answer rides one command frame like a package page. Drop a
+    // quarter of the entries per pass rather than one at a time, and say that
+    // the page is partial instead of hiding what it left out.
+    let mut result = serde_json::to_value(&view).map_err(json_error)?;
+    loop {
+        let size = serde_json::to_string(&result)
+            .map_err(|_| ApiError::internal("the browse view is not serializable"))?
+            .len();
+        if size <= MAX_PACKAGE_VIEW_BYTES || view.packages.is_empty() {
+            break;
+        }
+        view.truncated = true;
+        let keep = view.packages.len() * 3 / 4;
+        view.packages.truncate(keep);
+        result = serde_json::to_value(&view).map_err(json_error)?;
+    }
+
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: None,
+        events: Vec::new(),
     })
 }
 
@@ -15830,6 +16187,7 @@ mod tests {
         revocations: tokio::sync::broadcast::Sender<Id>,
         catalog: CatalogStore,
         plugins: PluginsConfig,
+        plugin_indexes: crate::plugin_index::PluginIndexCache,
         signins: tokio::sync::Mutex<HashMap<Id, PendingSignIn>>,
         signin_start: tokio::sync::Mutex<()>,
         oauth: crate::oauth::OAuthClient,
@@ -15869,6 +16227,7 @@ mod tests {
                 revocations,
                 catalog,
                 plugins: PluginsConfig::default(),
+                plugin_indexes: crate::plugin_index::PluginIndexCache::default(),
                 signins: tokio::sync::Mutex::new(HashMap::new()),
                 signin_start: tokio::sync::Mutex::new(()),
                 oauth: crate::oauth::OAuthClient::new(),
@@ -15898,6 +16257,7 @@ mod tests {
                 revocations: &self.revocations,
                 catalog: &self.catalog,
                 plugins: &self.plugins,
+                plugin_indexes: &self.plugin_indexes,
                 signins: &self.signins,
                 signin_start: &self.signin_start,
                 oauth: &self.oauth,
@@ -18870,6 +19230,7 @@ mod tests {
         let package = write_package_page_source(space, engines);
         let config = PluginsConfig {
             sources: vec![format!("{}/", package.parent().unwrap().display())],
+            indexes: Vec::new(),
         };
         (package, config)
     }
@@ -19305,7 +19666,10 @@ mod tests {
         let mut space = TestSpace::open().await;
         let package = write_package_source(&space, "1.2.0");
         let sources = vec![format!("{}/", package.parent().unwrap().display())];
-        space.plugins = PluginsConfig { sources };
+        space.plugins = PluginsConfig {
+            sources,
+            indexes: Vec::new(),
+        };
         let admin = account(true);
         let context = space.context();
 
@@ -19447,7 +19811,10 @@ mod tests {
         let mut space = TestSpace::open().await;
         let package = write_stdio_package_source(&space);
         let sources = vec![format!("{}/", package.parent().unwrap().display())];
-        space.plugins = PluginsConfig { sources };
+        space.plugins = PluginsConfig {
+            sources,
+            indexes: Vec::new(),
+        };
         let admin = account(true);
         let context = space.context();
 
@@ -19615,7 +19982,10 @@ mod tests {
         });
         std::fs::write(package.join("mcp.json"), mcp.to_string()).unwrap();
         let sources = vec![format!("{}/", package.parent().unwrap().display())];
-        space.plugins = PluginsConfig { sources };
+        space.plugins = PluginsConfig {
+            sources,
+            indexes: Vec::new(),
+        };
         let admin = account(true);
         let context = space.context();
 
@@ -19742,6 +20112,7 @@ mod tests {
             write_bundled_executable_package_source(&space, "exec.tools", "./bin/server.sh");
         space.plugins = PluginsConfig {
             sources: vec![format!("{}/", package.parent().unwrap().display())],
+            indexes: Vec::new(),
         };
         let context = space.context();
 
@@ -20586,7 +20957,10 @@ mod tests {
         let mut space = TestSpace::open().await;
         let package = write_package_source(&space, "1.2.0");
         let sources = vec![format!("{}/", package.parent().unwrap().display())];
-        space.plugins = PluginsConfig { sources };
+        space.plugins = PluginsConfig {
+            sources,
+            indexes: Vec::new(),
+        };
         let admin = account(true);
         let context = space.context();
         let source = package.display().to_string();
@@ -20702,7 +21076,10 @@ mod tests {
 
         let package = write_package_source(&space, "1.2.0");
         let sources = vec![format!("{}/", package.parent().unwrap().display())];
-        space.plugins = PluginsConfig { sources };
+        space.plugins = PluginsConfig {
+            sources,
+            indexes: Vec::new(),
+        };
         let admin = account(true);
         let context = space.context();
         let installed = super::plugin_install(
@@ -21286,7 +21663,10 @@ mod tests {
         )
         .unwrap();
         let sources = vec![format!("{}/", package.parent().unwrap().display())];
-        space.plugins = PluginsConfig { sources };
+        space.plugins = PluginsConfig {
+            sources,
+            indexes: Vec::new(),
+        };
         let admin = account(true);
         let context = space.context();
 
@@ -21343,7 +21723,10 @@ mod tests {
         )
         .unwrap();
         let sources = vec![format!("{}/", package.parent().unwrap().display())];
-        space.plugins = PluginsConfig { sources };
+        space.plugins = PluginsConfig {
+            sources,
+            indexes: Vec::new(),
+        };
         let admin = account(true);
         let context = space.context();
 
@@ -21401,7 +21784,10 @@ mod tests {
         // A broken mcp.json disables only MCP; the package's skills still load.
         std::fs::write(package.join("mcp.json"), "{\"$schema\": 7}").unwrap();
         let sources = vec![format!("{}/", package.parent().unwrap().display())];
-        space.plugins = PluginsConfig { sources };
+        space.plugins = PluginsConfig {
+            sources,
+            indexes: Vec::new(),
+        };
         let admin = account(true);
         let context = space.context();
 
@@ -21439,7 +21825,10 @@ mod tests {
         let mut space = TestSpace::open().await;
         let package = write_package_source(&space, "1.2.0");
         let sources = vec![format!("{}/", package.parent().unwrap().display())];
-        space.plugins = PluginsConfig { sources };
+        space.plugins = PluginsConfig {
+            sources,
+            indexes: Vec::new(),
+        };
         let admin = account(true);
         let context = space.context();
         let source = package.display().to_string();
@@ -21527,7 +21916,10 @@ mod tests {
         let mut space = TestSpace::open().await;
         let package = write_package_source(&space, "1.2.0");
         let sources = vec![format!("{}/", package.parent().unwrap().display())];
-        space.plugins = PluginsConfig { sources };
+        space.plugins = PluginsConfig {
+            sources,
+            indexes: Vec::new(),
+        };
         let admin = account(true);
         let context = space.context();
         let source = package.display().to_string();
@@ -21698,7 +22090,10 @@ mod tests {
         let mut space = TestSpace::open().await;
         let package = write_package_source(&space, "1.2.0");
         let sources = vec![format!("{}/", package.parent().unwrap().display())];
-        space.plugins = PluginsConfig { sources };
+        space.plugins = PluginsConfig {
+            sources,
+            indexes: Vec::new(),
+        };
         let admin = account(true);
         let context = space.context();
         let source = package.display().to_string();
@@ -22536,7 +22931,10 @@ mod tests {
         let mut space = TestSpace::open().await;
         let package = write_package_source(&space, "1.2.0");
         let sources = vec![format!("{}/", package.parent().unwrap().display())];
-        space.plugins = PluginsConfig { sources };
+        space.plugins = PluginsConfig {
+            sources,
+            indexes: Vec::new(),
+        };
         let admin = account(true);
         let context = space.context();
         let source = package.display().to_string();
@@ -22614,7 +23012,10 @@ mod tests {
         let mut space = TestSpace::open().await;
         let package = write_package_source(&space, "1.2.0");
         let sources = vec![format!("{}/", package.parent().unwrap().display())];
-        space.plugins = PluginsConfig { sources };
+        space.plugins = PluginsConfig {
+            sources,
+            indexes: Vec::new(),
+        };
         let admin = account(true);
         let context = space.context();
         let source = package.display().to_string();
@@ -25280,6 +25681,701 @@ mod tests {
         assert_eq!(listed["used"]["rule"], json!("Alice's rule".len()));
         assert_eq!(listed["limits"]["rule"], json!(4096));
         assert_eq!(listed["limits"]["note"], json!(16384));
+    }
+
+    /// One package index served on a loopback address, and the archive it names.
+    struct IndexFixture {
+        /// The base URL the configuration names.
+        base: String,
+        /// The `.tar.gz` the index lists.
+        archive: Vec<u8>,
+    }
+
+    /// Serves one package index and its archive on a loopback address.
+    ///
+    /// A local index is plain HTTP on a loopback address, which is the one
+    /// non-HTTPS transport the index rules admit.
+    async fn index_fixture(archive: Vec<u8>, sha256: String) -> IndexFixture {
+        use axum::Router;
+        use axum::routing::get;
+
+        let document = json!({
+            "version": 1,
+            "packages": [{
+                "name": "reports",
+                "version": "1.2.0",
+                "description": "Weekly reports.",
+                "category": "productivity",
+                "keywords": ["reports", "weekly"],
+                "archive": "packages/reports-1.2.0.tar.gz",
+                "sha256": sha256,
+            }],
+        })
+        .to_string();
+        let served_archive = archive.clone();
+        let app = Router::new()
+            .route(
+                "/index.json",
+                get(move || {
+                    let document = document.clone();
+                    async move { document }
+                }),
+            )
+            .route(
+                "/packages/reports-1.2.0.tar.gz",
+                get(move || {
+                    let archive = served_archive.clone();
+                    async move { archive }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        IndexFixture {
+            base: format!("http://{address}"),
+            archive,
+        }
+    }
+
+    /// One package's `.tar.gz`: a valid manifest and the version it declares.
+    fn index_package() -> Vec<u8> {
+        let manifest = format!(
+            "{{\"$schema\":\"{}\",\"name\":\"reports\",\"version\":\"1.2.0\",\
+             \"description\":\"Weekly reports.\"}}",
+            crate::plugins::PLUGIN_SCHEMA
+        );
+        index_tarball(&[("plugin.json", manifest.as_bytes())])
+    }
+
+    /// Compresses one `.tar.gz` of regular files.
+    fn index_tarball(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write as _;
+
+        let mut builder = tar::Builder::new(Vec::new());
+        for (path, bytes) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o644);
+            builder.append_data(&mut header, path, *bytes).unwrap();
+        }
+        builder.finish().unwrap();
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&builder.into_inner().unwrap()).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    /// The SHA-256 of one archive's bytes, as an index states it.
+    fn index_sha256(bytes: &[u8]) -> String {
+        use sha2::{Digest as _, Sha256};
+
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// The directories under the Space's plugins directory.
+    fn plugin_directories(space: &TestSpace) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(space.home.plugins_dir()) else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_admin_browses_and_installs_a_package_from_an_index() {
+        let archive = index_package();
+        let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
+        let mut space = TestSpace::open().await;
+        space.plugins = PluginsConfig {
+            sources: Vec::new(),
+            // One index answers and one does not: the page shows both.
+            indexes: vec![server.base.clone(), "http://127.0.0.1:1".to_owned()],
+        };
+        let context = space.context();
+        let admin = account(true);
+
+        let browsed = super::plugin_browse(&context, &admin, false).await.unwrap();
+        let view = &browsed.result;
+        assert_eq!(view["indexes"][0]["url"], json!(server.base));
+        assert_eq!(view["indexes"][0]["state"], json!("ready"));
+        assert!(view["indexes"][0]["fetched_at"].is_string());
+        assert_eq!(view["indexes"][1]["state"], json!("unavailable"));
+        assert!(view["indexes"][1]["error"].is_string());
+        assert_eq!(view["indexes"][1]["fetched_at"], json!(null));
+        assert_eq!(view["packages"].as_array().unwrap().len(), 1);
+        assert_eq!(view["packages"][0]["index"], json!(0));
+        assert_eq!(view["packages"][0]["name"], json!("reports"));
+        assert_eq!(view["packages"][0]["version"], json!("1.2.0"));
+        assert_eq!(view["packages"][0]["description"], json!("Weekly reports."));
+        assert_eq!(view["packages"][0]["installed"], json!(false));
+
+        let preview = super::plugin_preview_index(
+            &context,
+            &admin,
+            server.base.clone(),
+            "reports".to_owned(),
+        )
+        .await
+        .unwrap();
+        let expected = preview.result["digest"].as_str().unwrap().to_owned();
+        let installed = super::plugin_install_index(
+            &context,
+            &admin,
+            Id::new(),
+            "install".to_owned(),
+            server.base.clone(),
+            "reports".to_owned(),
+            expected,
+            format!("{}/packages/reports-1.2.0.tar.gz", server.base),
+        )
+        .await
+        .unwrap();
+        let result = &installed.result;
+        let archive_url = format!("{}/packages/reports-1.2.0.tar.gz", server.base);
+        assert_eq!(result["name"], json!("reports"));
+        assert_eq!(result["version"], json!("1.2.0"));
+        assert_eq!(result["source"], json!(archive_url));
+        // The recorded digest names the package the archive carries, not the
+        // archive the index serves.
+        let mut skipped = Vec::new();
+        let files = crate::plugins::extract_archive(&server.archive, &mut skipped).unwrap();
+        assert_eq!(result["digest"], json!(crate::plugins::digest(&files)));
+        let plugin: Id = result["plugin"].as_str().unwrap().parse().unwrap();
+
+        // The page reads the installed bytes and names the archive they came
+        // from.
+        let detail = super::plugin_detail(&context, &admin, plugin).unwrap();
+        assert_eq!(detail.result["source"], json!(archive_url));
+        assert_eq!(detail.result["digest"], result["digest"]);
+
+        // The index is cached, and a package the Space holds is marked so.
+        let browsed = super::plugin_browse(&context, &admin, false).await.unwrap();
+        assert_eq!(browsed.result["packages"][0]["installed"], json!(true));
+
+        // Installing the same package again replaces the one the Space holds.
+        let preview = super::plugin_preview_index(
+            &context,
+            &admin,
+            server.base.clone(),
+            "reports".to_owned(),
+        )
+        .await
+        .unwrap();
+        let replaced = super::plugin_install_index(
+            &context,
+            &admin,
+            Id::new(),
+            "install-again".to_owned(),
+            server.base.clone(),
+            "reports".to_owned(),
+            preview.result["digest"].as_str().unwrap().to_owned(),
+            format!("{}/packages/reports-1.2.0.tar.gz", server.base),
+        )
+        .await
+        .unwrap();
+        assert_ne!(replaced.result["plugin"], json!(plugin));
+        let state = space.state.lock().unwrap();
+        assert_eq!(state.plugins.len(), 1);
+        assert_eq!(state.plugins[0].name, "reports");
+    }
+
+    #[tokio::test]
+    async fn an_archive_that_does_not_match_the_index_digest_is_refused() {
+        let archive = index_package();
+        let server = index_fixture(archive, "0".repeat(64)).await;
+        let mut space = TestSpace::open().await;
+        space.plugins = PluginsConfig {
+            sources: Vec::new(),
+            indexes: vec![server.base.clone()],
+        };
+        let context = space.context();
+        let admin = account(true);
+
+        let error = refused(
+            super::plugin_install_index(
+                &context,
+                &admin,
+                Id::new(),
+                "install".to_owned(),
+                server.base.clone(),
+                "reports".to_owned(),
+                "0".repeat(64),
+                format!("{}/packages/reports-1.2.0.tar.gz", server.base),
+            )
+            .await,
+        );
+
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        let message = error.to_string();
+        assert!(
+            message.contains("digest") || message.contains("match"),
+            "{message}"
+        );
+        assert!(space.state.lock().unwrap().plugins.is_empty());
+        assert!(plugin_directories(&space).is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_admin_previews_a_package_from_an_index_without_installing_it() {
+        let archive = index_package();
+        let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
+        let mut space = TestSpace::open().await;
+        space.plugins = PluginsConfig {
+            sources: Vec::new(),
+            indexes: vec![server.base.clone()],
+        };
+        let context = space.context();
+        let admin = account(true);
+
+        let preview = super::plugin_preview_index(
+            &context,
+            &admin,
+            server.base.clone(),
+            "reports".to_owned(),
+        )
+        .await
+        .unwrap();
+        let view = &preview.result;
+        let archive_url = format!("{}/packages/reports-1.2.0.tar.gz", server.base);
+        assert_eq!(view["name"], json!("reports"));
+        assert_eq!(view["source"], json!(archive_url));
+        assert_eq!(view["plugin"], json!(null));
+        assert!(view["digest"].is_string());
+        assert!(space.state.lock().unwrap().plugins.is_empty());
+        assert!(plugin_directories(&space).is_empty());
+
+        let installed = super::plugin_install_index(
+            &context,
+            &admin,
+            Id::new(),
+            "install".to_owned(),
+            server.base.clone(),
+            "reports".to_owned(),
+            view["digest"].as_str().unwrap().to_owned(),
+            view["source"].as_str().unwrap().to_owned(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(installed.result["digest"], view["digest"]);
+    }
+
+    #[tokio::test]
+    async fn an_index_entry_that_names_another_package_than_its_archive_is_refused() {
+        let manifest = format!(
+            "{{\"$schema\":\"{}\",\"name\":\"sketch\",\"version\":\"1.2.0\"}}",
+            crate::plugins::PLUGIN_SCHEMA
+        );
+        let archive = index_tarball(&[("plugin.json", manifest.as_bytes())]);
+        let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
+        let mut space = TestSpace::open().await;
+        space.plugins = PluginsConfig {
+            sources: Vec::new(),
+            indexes: vec![server.base.clone()],
+        };
+        let context = space.context();
+        let admin = account(true);
+
+        let error = refused(
+            super::plugin_preview_index(
+                &context,
+                &admin,
+                server.base.clone(),
+                "reports".to_owned(),
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert!(error.to_string().contains("archive names"), "{error}");
+
+        let error = refused(
+            super::plugin_install_index(
+                &context,
+                &admin,
+                Id::new(),
+                "install".to_owned(),
+                server.base.clone(),
+                "reports".to_owned(),
+                "0".repeat(64),
+                format!("{}/packages/reports-1.2.0.tar.gz", server.base),
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert!(space.state.lock().unwrap().plugins.is_empty());
+        assert!(plugin_directories(&space).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_install_whose_preview_digest_is_stale_is_refused() {
+        let archive = index_package();
+        let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
+        let mut space = TestSpace::open().await;
+        space.plugins = PluginsConfig {
+            sources: Vec::new(),
+            indexes: vec![server.base.clone()],
+        };
+        let context = space.context();
+        let admin = account(true);
+        let preview = super::plugin_preview_index(
+            &context,
+            &admin,
+            server.base.clone(),
+            "reports".to_owned(),
+        )
+        .await
+        .unwrap();
+        let stale = preview.result["digest"].as_str().unwrap().to_owned();
+        // A confirm that names bytes other than the ones the preview showed,
+        // as a refreshed index or a changed entry would, never writes.
+        let error = refused(
+            super::plugin_install_index(
+                &context,
+                &admin,
+                Id::new(),
+                "install".to_owned(),
+                server.base.clone(),
+                "reports".to_owned(),
+                "1".repeat(64),
+                format!("{}/packages/reports-1.2.0.tar.gz", server.base),
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert!(
+            error.to_string().contains("changed since it was previewed"),
+            "{error}"
+        );
+        assert_ne!(stale, "1".repeat(64));
+        assert!(space.state.lock().unwrap().plugins.is_empty());
+        assert!(plugin_directories(&space).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_install_whose_previewed_source_changed_is_refused() {
+        let archive = index_package();
+        let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
+        let mut space = TestSpace::open().await;
+        space.plugins = PluginsConfig {
+            sources: Vec::new(),
+            indexes: vec![server.base.clone()],
+        };
+        let context = space.context();
+        let admin = account(true);
+        let preview = super::plugin_preview_index(
+            &context,
+            &admin,
+            server.base.clone(),
+            "reports".to_owned(),
+        )
+        .await
+        .unwrap();
+        let digest = preview.result["digest"].as_str().unwrap().to_owned();
+        // The same bytes reached under another address, as a refreshed index
+        // could move them to, still names a source the page did not show.
+        let error = refused(
+            super::plugin_install_index(
+                &context,
+                &admin,
+                Id::new(),
+                "install".to_owned(),
+                server.base.clone(),
+                "reports".to_owned(),
+                digest,
+                format!("{}/packages/reports-1.2.0-other.tar.gz", server.base),
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert!(
+            error
+                .to_string()
+                .contains("source changed since it was previewed"),
+            "{error}"
+        );
+        assert!(space.state.lock().unwrap().plugins.is_empty());
+        assert!(plugin_directories(&space).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_demoted_admin_reads_no_index_answer() {
+        let archive = index_package();
+        let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
+        let mut space = TestSpace::open().await;
+        space.plugins = PluginsConfig {
+            sources: Vec::new(),
+            indexes: vec![server.base.clone()],
+        };
+        let context = space.context();
+        let admin = account(true);
+        let mut read_skipped = Vec::new();
+        let files = crate::plugins::extract_archive(&server.archive, &mut read_skipped).unwrap();
+        let package_digest = crate::plugins::digest(&files);
+        // The command was admitted by the role the account held when it
+        // arrived; the record changes the role while the fetch is out.
+        {
+            let mut state = space.state.lock().unwrap();
+            assert!(
+                state
+                    .users
+                    .insert(
+                        admin.id,
+                        crate::state::UserView {
+                            id: admin.id,
+                            display_name: "Admin".to_owned(),
+                            role: neha::role::Role::Member,
+                        },
+                    )
+                    .is_none()
+            );
+        }
+
+        let errors = [
+            refused(super::plugin_browse(&context, &admin, false).await),
+            refused(
+                super::plugin_preview_index(
+                    &context,
+                    &admin,
+                    server.base.clone(),
+                    "reports".to_owned(),
+                )
+                .await,
+            ),
+            refused(
+                super::plugin_install_index(
+                    &context,
+                    &admin,
+                    Id::new(),
+                    "install".to_owned(),
+                    server.base.clone(),
+                    "reports".to_owned(),
+                    package_digest,
+                    format!("{}/packages/reports-1.2.0.tar.gz", server.base),
+                )
+                .await,
+            ),
+        ];
+        for error in errors {
+            assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
+        }
+        assert!(space.state.lock().unwrap().plugins.is_empty());
+        assert!(plugin_directories(&space).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_demoted_admin_reads_no_index_refusal_either() {
+        let archive = index_package();
+        let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
+        let mut space = TestSpace::open().await;
+        space.plugins = PluginsConfig {
+            sources: Vec::new(),
+            indexes: vec![server.base.clone()],
+        };
+        let context = space.context();
+        let admin = account(true);
+        {
+            let mut state = space.state.lock().unwrap();
+            assert!(
+                state
+                    .users
+                    .insert(
+                        admin.id,
+                        crate::state::UserView {
+                            id: admin.id,
+                            display_name: "Admin".to_owned(),
+                            role: neha::role::Role::Member,
+                        },
+                    )
+                    .is_none()
+            );
+        }
+
+        // The reader would answer Not Found; the role that no longer holds
+        // decides what leaves instead.
+        let error = refused(
+            super::plugin_preview_index(
+                &context,
+                &admin,
+                server.base.clone(),
+                "no-such-package".to_owned(),
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
+        assert!(!error.to_string().contains("no-such-package"));
+    }
+
+    #[tokio::test]
+    async fn a_replayed_install_answer_does_not_outlive_the_admin_role() {
+        let archive = index_package();
+        let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
+        let mut space = TestSpace::open().await;
+        space.plugins = PluginsConfig {
+            sources: Vec::new(),
+            indexes: vec![server.base.clone()],
+        };
+        let context = space.context();
+        let admin = account(true);
+        let command_id = Id::new();
+        // A first install records the answer for this command.
+        let first = super::read_index_package(&context, &server.base, "reports", None)
+            .await
+            .unwrap();
+        super::install_read(
+            &context,
+            &admin,
+            command_id,
+            "install".to_owned(),
+            first,
+            None,
+        )
+        .await
+        .unwrap();
+        // A duplicate that was already reading reaches the recorded answer
+        // under the library lock; the Owner demotes the account meanwhile.
+        {
+            let mut state = space.state.lock().unwrap();
+            assert!(
+                state
+                    .users
+                    .insert(
+                        admin.id,
+                        crate::state::UserView {
+                            id: admin.id,
+                            display_name: "Admin".to_owned(),
+                            role: neha::role::Role::Member,
+                        },
+                    )
+                    .is_none()
+            );
+        }
+        let duplicate = super::read_index_package(&context, &server.base, "reports", None)
+            .await
+            .unwrap();
+        let error = refused(
+            super::install_read(
+                &context,
+                &admin,
+                command_id,
+                "install".to_owned(),
+                duplicate,
+                None,
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
+        assert_eq!(space.state.lock().unwrap().plugins.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn only_the_admin_reads_package_indexes() {
+        let archive = index_package();
+        let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
+        let mut space = TestSpace::open().await;
+        space.plugins = PluginsConfig {
+            sources: Vec::new(),
+            indexes: vec![server.base.clone()],
+        };
+        let context = space.context();
+        let member = account(false);
+
+        let errors = [
+            refused(super::plugin_browse(&context, &member, false).await),
+            refused(
+                super::plugin_preview_index(
+                    &context,
+                    &member,
+                    server.base.clone(),
+                    "reports".to_owned(),
+                )
+                .await,
+            ),
+            refused(
+                super::plugin_install_index(
+                    &context,
+                    &member,
+                    Id::new(),
+                    "install".to_owned(),
+                    server.base.clone(),
+                    "reports".to_owned(),
+                    "0".repeat(64),
+                    format!("{}/packages/reports-1.2.0.tar.gz", server.base),
+                )
+                .await,
+            ),
+        ];
+        for error in errors {
+            assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
+        }
+        assert!(space.state.lock().unwrap().plugins.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_index_that_cannot_be_read_is_reported() {
+        let mut space = TestSpace::open().await;
+        // Nothing listens on the loopback port an unreachable index names.
+        space.plugins = PluginsConfig {
+            sources: Vec::new(),
+            indexes: vec!["http://127.0.0.1:1".to_owned()],
+        };
+        let context = space.context();
+        let admin = account(true);
+
+        let browsed = super::plugin_browse(&context, &admin, false).await.unwrap();
+        assert_eq!(browsed.result["indexes"][0]["state"], json!("unavailable"));
+        assert!(
+            browsed.result["indexes"][0]["error"]
+                .as_str()
+                .is_some_and(|error| !error.is_empty())
+        );
+        assert!(browsed.result["packages"].as_array().unwrap().is_empty());
+
+        let error = refused(
+            super::plugin_install_index(
+                &context,
+                &admin,
+                Id::new(),
+                "install".to_owned(),
+                "http://127.0.0.1:1".to_owned(),
+                "reports".to_owned(),
+                "0".repeat(64),
+                "http://127.0.0.1:1/packages/reports-1.2.0.tar.gz".to_owned(),
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert!(
+            error.to_string().contains("could not be fetched"),
+            "{error}"
+        );
+        assert!(space.state.lock().unwrap().plugins.is_empty());
+
+        // An index the operator did not configure is refused before any read.
+        let error = refused(
+            super::plugin_install_index(
+                &context,
+                &admin,
+                Id::new(),
+                "install".to_owned(),
+                "https://other.example.com".to_owned(),
+                "reports".to_owned(),
+                "0".repeat(64),
+                "https://other.example.com/packages/reports-1.2.0.tar.gz".to_owned(),
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert!(
+            error.to_string().contains("not one an Admin allows"),
+            "{error}"
+        );
     }
 }
 

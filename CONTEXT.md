@@ -184,6 +184,10 @@ _Avoid_: routine, trigger, automation, job
 A reusable set of instructions for how to do a task. A skill tells a Bot how and adds no authority. A skill is an instruction kept in the record, in a Space's library or a Bot's; a Plugin distributes it.
 _Avoid_: recipe, playbook, macro, workflow
 
+**Package index**:
+An HTTPS directory with an `index.json` at its base that lists packages a Space may browse. An operator configures the indexes a Space reads.
+_Avoid_: catalog, registry, store, marketplace
+
 **Kernel**:
 The fixed part of Neha that Plugins attach to: accounts and authority, the record, the composition of Plugins, the clock, and the Approval gate.
 _Avoid_: core, platform, foundation, system

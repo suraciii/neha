@@ -218,6 +218,8 @@ pub struct SpaceServer {
     pub(crate) instructions_only: bool,
     /// Where this Space may install a package from.
     pub(crate) plugins: crate::config::PluginsConfig,
+    /// The package indexes this Space has read, with when.
+    pub(crate) plugin_indexes: crate::plugin_index::PluginIndexCache,
     /// Local-ticket and device-code starts, counted per source address.
     pub(crate) pairs: Mutex<PairLimiter>,
     /// Device-code polls, counted per source address at polling pace.
@@ -467,6 +469,7 @@ impl SpaceServer {
             roles: tokio::sync::Mutex::new(()),
             instructions_only,
             plugins,
+            plugin_indexes: crate::plugin_index::PluginIndexCache::default(),
             pairs: Mutex::new(PairLimiter::default()),
             device_polls: Mutex::new(PairLimiter::default()),
             pair_work: tokio::sync::Semaphore::new(ANONYMOUS_PAIR_PERMITS),
@@ -4668,6 +4671,7 @@ async fn handle_socket(
                             revocations: &server.revocations,
                             catalog: &server.catalog,
                             plugins: &server.plugins,
+                            plugin_indexes: &server.plugin_indexes,
                             signins: &server.signins,
                             signin_start: &server.signin_start,
                             oauth: &server.oauth,
@@ -6158,6 +6162,7 @@ impl Running {
             revocations: &server.revocations,
             catalog: &server.catalog,
             plugins: &server.plugins,
+            plugin_indexes: &server.plugin_indexes,
             signins: &server.signins,
             signin_start: &server.signin_start,
             oauth: &server.oauth,

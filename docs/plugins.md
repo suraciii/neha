@@ -170,6 +170,44 @@ versions it supports, and what it brought and skipped. A target with a path
 shape is always a source, so `neha plugin show ./reports` reads a directory even
 when its name looks like an identifier.
 
+## Publish an index
+
+An operator may let Admins browse packages without naming a source. A package
+index is a directory served over HTTPS with an `index.json` at its base:
+
+```json
+{
+  "version": 1,
+  "packages": [
+    {
+      "name": "reports",
+      "version": "1.2.0",
+      "description": "Writes the weekly status report from the record.",
+      "category": "productivity",
+      "keywords": ["reports", "weekly"],
+      "archive": "packages/reports-1.2.0.tar.gz",
+      "sha256": "<sha256 of the archive bytes>"
+    }
+  ]
+}
+```
+
+An operator names the indexes a Space reads in config.toml:
+
+```toml
+[plugins]
+indexes = ["https://packages.example.com/neha"]
+```
+
+The Space reads the index with a 30 second timeout and a 5 MiB body limit, and
+keeps it for one hour. An `archive` is a path under the index's base of plain
+relative segments, and the Space verifies its bytes against `sha256` before it
+reads the package. An index is served over HTTPS; a Space on this machine may
+read a loopback index over plain HTTP. At most eight indexes are read.
+
+An Admin opens Integrations and the Browse tab to see the packages the indexes
+offer, to search them, and to install one after reading what it would bring.
+
 ## Manage
 
 ```bash

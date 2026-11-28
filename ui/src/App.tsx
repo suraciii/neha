@@ -16,6 +16,7 @@ import ChatView from "./components/ChatView";
 import Icon from "./components/Icon";
 import IntegrationsView from "./components/IntegrationsView";
 import PackageDetailView from "./components/PackageDetailView";
+import PluginBrowseView from "./components/PluginBrowseView";
 import Rail, { type RailView } from "./components/Rail";
 import SettingsPage from "./components/SettingsPage";
 import SetupView from "./components/SetupView";
@@ -44,6 +45,7 @@ import type {
   CreatedInvitation,
   Decision,
   FileSummary,
+  IndexEntryView,
   InstalledPackage,
   Invitation,
   McpServer,
@@ -51,6 +53,7 @@ import type {
   MemoryList,
   Message,
   Model,
+  PackageBrowseView,
   PackageView,
   PlanEntry,
   PlanProgress,
@@ -335,6 +338,11 @@ const SIGN_IN_WINDOW_MS = 5 * 60 * 1_000;
 // Starting a sign-in discovers the provider's OAuth metadata, which may take
 // longer than an ordinary command may wait.
 const SIGN_IN_START_TIMEOUT_MS = 60_000;
+// A browse reads every configured index and a preview fetches one index entry's
+// archive; the Space gives each fetch a 30 second wait of its own, so the
+// command's wait covers more than an ordinary command's.
+const BROWSE_TIMEOUT_MS = 90_000;
+const INDEX_PACKAGE_TIMEOUT_MS = 120_000;
 
 // The SKILL.md document the Skills view's Add form describes: the two required
 // frontmatter fields, then the instructions as the body.
@@ -515,6 +523,29 @@ export default function App() {
   // newer than the list that was on screen when it was asked for, so its state
   // stands until the list reads itself again.
   let packageDetailList: InstalledPackage[] | null = null;
+  // What the Integrations page shows: the list of installed packages, or the
+  // Admin's Browse tab of the packages the Space's indexes offer. The default
+  // stays the installed list, which every account reads.
+  const [integrationsTab, setIntegrationsTab] = createSignal<"installed" | "browse">("installed");
+  // The packages the indexes offered, or null before the tab's first read.
+  const [browseView, setBrowseView] = createSignal<PackageBrowseView | null>(null);
+  // The Browse tab's own wait and refusal. They stay apart from the installed
+  // list's `libraryError`, so a refresh on one tab never reads as the other's.
+  const [browseLoading, setBrowseLoading] = createSignal(false);
+  const [browseError, setBrowseError] = createSignal<string | null>(null);
+  // One browse entry's page, read before the install: the entry the Admin chose
+  // and the package the preview answered with. Null while Browse is on screen.
+  const [browsePreview, setBrowsePreview] = createSignal<{
+    entry: IndexEntryView;
+    view: PackageView;
+  } | null>(null);
+  // Which opening of the browse preview the reader is on, read the way
+  // `packageDetailToken` is: an answer that lands after they left Browse, left
+  // the view, or lost the role is dropped instead of reopening what they left.
+  let browsePreviewToken = 0;
+  // The browse list was read once, so selecting the tab again shows what the
+  // record kept current until a Refresh reads it again.
+  let browseLoaded = false;
   const [skills, setSkills] = createSignal<Skill[]>([]);
   // One library command or read is in flight.
   const [libraryBusy, setLibraryBusy] = createSignal(false);
@@ -1880,6 +1911,42 @@ export default function App() {
     }
   }
 
+  // Reads the packages the Space's indexes offer. The tab reads them once, when
+  // the Admin first selects it, and a Refresh reads them again; the answer keeps
+  // its own wait and refusal, so neither lands on the installed list's.
+  async function loadBrowse(refresh: boolean): Promise<void> {
+    if (!isAdmin()) return;
+    if (!refresh && browseLoaded) return;
+    if (browseLoading()) return;
+    setBrowseLoading(true);
+    setBrowseError(null);
+    beginLibraryWork();
+    try {
+      const view = await commands.command<PackageBrowseView>(
+        "plugin_browse",
+        { refresh },
+        BROWSE_TIMEOUT_MS,
+      );
+      // A read that lands after the reader lost the role speaks for an Admin
+      // the reader is not any more; the browse lists are the Admin's.
+      if (!isAdmin()) return;
+      setBrowseView(view);
+      browseLoaded = true;
+    } catch (reason) {
+      if (isAdmin()) setBrowseError(messageFor(reason));
+    } finally {
+      setBrowseLoading(false);
+      endLibraryWork();
+    }
+  }
+
+  // Selects one tab of the Integrations page. Browse reads its view the first
+  // time it opens; the installed list reads when the view opens, as before.
+  function selectIntegrationsTab(next: "installed" | "browse") {
+    setIntegrationsTab(next);
+    if (next === "browse") void loadBrowse(false);
+  }
+
   // Reads the lists the views already hold: a list a User never opened is left
   // alone, so an event for it changes nothing until its view opens.
   async function refreshLibraries(): Promise<void> {
@@ -2083,6 +2150,162 @@ export default function App() {
       if (followed.listed.enabled !== followed.page.enabled) {
         setPackageDetail({ ...followed.page, enabled: followed.listed.enabled });
       }
+    },
+  );
+
+  // The configured base URL an entry names. A browse answer states its index by
+  // position, while the Space's commands name the URL the operator configured.
+  function browseBase(entry: IndexEntryView): string | null {
+    return browseView()?.indexes[entry.index]?.url ?? null;
+  }
+
+  // Whether a preview answer still speaks about the page the reader is on: the
+  // opening that asked for it is the current one, and the view, the tab, and
+  // the Admin role that made it a page all still stand.
+  function browsePreviewCurrent(token: number): boolean {
+    return (
+      token === browsePreviewToken &&
+      view() === "integrations" &&
+      integrationsTab() === "browse" &&
+      isAdmin()
+    );
+  }
+
+  // Opens one browse entry's page. The page re-reads the package from its index,
+  // so the Admin reads what the install would bring and from which index before
+  // deciding.
+  async function openBrowsePreview(entry: IndexEntryView): Promise<void> {
+    if (libraryBusy()) return;
+    const base = browseBase(entry);
+    // An entry the current answer no longer names an index for cannot be read:
+    // the list is stale, and the next Refresh reconciles it.
+    if (base === null) return;
+    const token = ++browsePreviewToken;
+    beginLibraryWork();
+    setBrowseError(null);
+    try {
+      const page = await commands.command<PackageView>(
+        "plugin_preview_index",
+        { index: base, name: entry.name },
+        INDEX_PACKAGE_TIMEOUT_MS,
+      );
+      if (!browsePreviewCurrent(token)) return;
+      setBrowsePreview({ entry, view: page });
+    } catch (reason) {
+      // The refusal lands on the page that asked for the read; a read whose
+      // opening the reader left is dropped with it.
+      if (browsePreviewCurrent(token)) setBrowseError(messageFor(reason));
+    } finally {
+      endLibraryWork();
+    }
+  }
+
+  // Leaving the preview drops a read still on its way: its answer speaks about
+  // a page the reader is gone from.
+  function closeBrowsePreview() {
+    browsePreviewToken += 1;
+    setBrowsePreview(null);
+    setBrowseError(null);
+  }
+
+  // What the preview page says about a refused install. A package whose bytes
+  // or source changed since the preview is the one refusal whose own words name
+  // the Admin's next step, so the page keeps their meaning; every other code
+  // keeps the client's copy.
+  function installRefusal(reason: unknown): string {
+    if (
+      reason instanceof ProtocolError &&
+      reason.code === "invalid_argument" &&
+      reason.message.includes("changed since it was previewed")
+    ) {
+      return t("package.install.changed");
+    }
+    return messageFor(reason);
+  }
+
+  // Installs the package the preview page shows, pinning the content digest and
+  // source that page stated, so the Space installs exactly what the Admin read.
+  // A stated refusal stays on the page; an answer the client never heard is
+  // reconciled against the lists, because the Space may have finished the
+  // install after the client stopped waiting.
+  async function installBrowsePreview(): Promise<void> {
+    const preview = browsePreview();
+    if (preview === null || libraryBusy()) return;
+    const base = browseBase(preview.entry);
+    if (base === null) return;
+    // Whether the Space held this exact package before the command: an already
+    // installed copy must never be read as this install's success. The source
+    // is part of what the preview pinned, so identical bytes from another index
+    // are another package.
+    const digest = preview.view.digest;
+    const source = preview.view.source;
+    const wasInstalled = packages().some(
+      (known) =>
+        known.name === preview.entry.name && known.digest === digest && known.source === source,
+    );
+    const token = browsePreviewToken;
+    beginLibraryWork();
+    setBrowseError(null);
+    let failure: unknown = null;
+    try {
+      await commands.command(
+        "plugin_install_index",
+        {
+          index: base,
+          name: preview.entry.name,
+          expected_digest: digest,
+          expected_source: source,
+        },
+        INDEX_PACKAGE_TIMEOUT_MS,
+      );
+    } catch (reason) {
+      failure = reason;
+    } finally {
+      endLibraryWork();
+    }
+    if (failure === null) {
+      // The package is the Space's now: the preview page has nothing left to
+      // say, the installed list gains the package, and Browse marks it as held.
+      browsePreviewToken += 1;
+      setBrowsePreview(null);
+      await Promise.all([refreshLibraries(), loadBrowse(true)]);
+      return;
+    }
+    // A refusal the Space stated is the whole answer: the page shows it, and
+    // the lists are not read back into an install the Space did not report. An
+    // older copy under the same name and digest may match.
+    const uncertain = failure instanceof ProtocolError && failure.certain === false;
+    if (!uncertain) {
+      if (browsePreviewCurrent(token)) setBrowseError(installRefusal(failure));
+      return;
+    }
+    // The outcome is unknown: read what the Space holds, and count the package
+    // as installed only when it was not the Space's before the command and is
+    // now, with the digest and source the preview pinned.
+    await Promise.all([refreshLibraries(), loadBrowse(true)]);
+    const installed = packages().some(
+      (known) =>
+        known.name === preview.entry.name && known.digest === digest && known.source === source,
+    );
+    if (!wasInstalled && installed) {
+      browsePreviewToken += 1;
+      setBrowsePreview(null);
+      return;
+    }
+    // The install may still run, or it failed before recording anything: the
+    // page keeps the Admin's preview and states what the client could not learn.
+    if (browsePreviewCurrent(token)) setBrowseError(messageFor(failure));
+  }
+
+  // The preview page is the Admin's and belongs to Browse: losing the role, or
+  // leaving Browse or the Integrations view, closes it, and a preview read still
+  // on its way is dropped rather than reopening what the reader left.
+  createEffect(
+    () => view() === "integrations" && isAdmin() && integrationsTab() === "browse",
+    (onBrowse) => {
+      if (onBrowse) return;
+      browsePreviewToken += 1;
+      setBrowsePreview(null);
     },
   );
 
@@ -2307,6 +2530,15 @@ export default function App() {
     setLibraryError(null);
     setLibraryBusy(false);
     setSignInFallback(null);
+    // The browse answer and the preview page are this account's reads as well:
+    // the next User may browse other indexes, or no indexes at all.
+    browseLoaded = false;
+    browsePreviewToken += 1;
+    setIntegrationsTab("installed");
+    setBrowseView(null);
+    setBrowseLoading(false);
+    setBrowseError(null);
+    setBrowsePreview(null);
   }
 
   // Leaves the signed-in workspace for the sign-in screen, dropping everything
@@ -3917,7 +4149,14 @@ export default function App() {
               <main class="main">
                 {/* A narrow viewport gives the library view the whole screen and
                     the sidebar gives way, so the view carries its own way back. */}
-                <Show when={libraryView() && isMobile() && packageDetail() === null}>
+                <Show
+                  when={
+                    libraryView() &&
+                    isMobile() &&
+                    packageDetail() === null &&
+                    browsePreview() === null
+                  }
+                >
                   <div class="library__back">
                     <button
                       class="btn btn--quiet"
@@ -3934,23 +4173,88 @@ export default function App() {
                   <Show
                     when={isAdmin() ? packageDetail() : null}
                     fallback={
-                      <IntegrationsView
-                        account={viewAccount()}
-                        bots={state.bots}
-                        servers={integrations()}
-                        packages={packages()}
-                        busy={libraryBusy()}
-                        error={libraryError()}
-                        signInUrl={signInFallback()}
-                        onScopeChange={() => setLibraryError(null)}
-                        onAdd={addIntegration}
-                        onConnect={connectIntegration}
-                        onSignIn={startSignIn}
-                        onRemove={removeIntegration}
-                        onBot={setBotIntegration}
-                        onPackageEnabled={setPackageEnabled}
-                        onPackageOpen={openPackageDetail}
-                      />
+                      <Show
+                        when={isAdmin() ? browsePreview() : null}
+                        fallback={
+                          <div class="library">
+                            <h1>{t("integrations.title")}</h1>
+                            <Show when={isAdmin()}>
+                              {/* The installed list and the packages the indexes
+                                  offer are two views of one page; the second is
+                                  the Admin's, because only the Admin browses and
+                                  installs. */}
+                              {/* biome-ignore lint/a11y/useSemanticElements: the buttons are chips, not a form fieldset. */}
+                              <div
+                                class="library__tabs"
+                                role="group"
+                                aria-label={t("integrations.tabs")}
+                              >
+                                <button
+                                  class={`chip chip--button${integrationsTab() === "installed" ? " is-active" : ""}`}
+                                  type="button"
+                                  aria-pressed={
+                                    integrationsTab() === "installed" ? "true" : "false"
+                                  }
+                                  onClick={() => selectIntegrationsTab("installed")}
+                                >
+                                  {t("integrations.tab.installed")}
+                                </button>
+                                <button
+                                  class={`chip chip--button${integrationsTab() === "browse" ? " is-active" : ""}`}
+                                  type="button"
+                                  aria-pressed={integrationsTab() === "browse" ? "true" : "false"}
+                                  onClick={() => selectIntegrationsTab("browse")}
+                                >
+                                  {t("integrations.tab.browse")}
+                                </button>
+                              </div>
+                            </Show>
+                            <Show
+                              when={isAdmin() && integrationsTab() === "browse"}
+                              fallback={
+                                <IntegrationsView
+                                  account={viewAccount()}
+                                  bots={state.bots}
+                                  servers={integrations()}
+                                  packages={packages()}
+                                  busy={libraryBusy()}
+                                  error={libraryError()}
+                                  signInUrl={signInFallback()}
+                                  onScopeChange={() => setLibraryError(null)}
+                                  onAdd={addIntegration}
+                                  onConnect={connectIntegration}
+                                  onSignIn={startSignIn}
+                                  onRemove={removeIntegration}
+                                  onBot={setBotIntegration}
+                                  onPackageEnabled={setPackageEnabled}
+                                  onPackageOpen={openPackageDetail}
+                                />
+                              }
+                            >
+                              <PluginBrowseView
+                                data={browseView()}
+                                loading={browseLoading()}
+                                busy={libraryBusy()}
+                                error={browseError()}
+                                onRefresh={() => loadBrowse(true)}
+                                onDetails={openBrowsePreview}
+                              />
+                            </Show>
+                          </div>
+                        }
+                      >
+                        {(preview) => (
+                          <PackageDetailView
+                            package={preview().view}
+                            busy={libraryBusy()}
+                            error={browseError()}
+                            onBack={closeBrowsePreview}
+                            backLabel={t("browse.back")}
+                            onInstall={installBrowsePreview}
+                            installBusy={libraryBusy()}
+                          />
+                        )}
+                      </Show>
                     }
                   >
                     {(detail) => (

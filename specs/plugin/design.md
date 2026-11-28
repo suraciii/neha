@@ -70,6 +70,24 @@ Neha enforces a size limit on a package and rejects a package above it with a re
 
 An invalid `plugin.json` rejects the package. An invalid skill, server entry, or unsupported transport is skipped and reported, and the rest of the package loads.
 
+## Sources
+
+A package comes from a repository pinned to a commit, a directory on Linux, or an index entry.
+
+An index is a directory served over HTTPS with an `index.json` at its base. An operator names the indexes a Space reads in `[plugins] indexes`, at most eight.
+
+Plain HTTP is accepted only on a loopback address, for a Space served on this machine. A base names no user name and no password.
+
+The index document states `version` 1 and a `packages` list. Each package states `name`, optional `version`, `description`, `category`, `keywords`, `archive`, and `sha256`; `archive` is a path under the index's base, and `sha256` is the digest of the archive bytes.
+
+The Space fetches an index with a 30 second timeout and a 5 MiB body limit, and caches it for one hour; a refresh reads it again.
+
+An entry's archive is fetched the same way, with an 8 MiB body limit, and its bytes are checked against `sha256` before extraction applies the package limits. Neither an index nor an archive follows a redirect.
+
+The archive path is plain relative segments: letters, digits, and `-_.~+@,` in each segment, never an escape, a dot segment, or an empty segment. A repository address is checked against the allowed sources before a request; an index archive is checked against the configured index.
+
+Only a member of the index's base MAY serve its archives. The install records the archive's address as the package's source. An install names the digest and source the page showed, and a package that changed either is refused.
+
 ## Where server code runs
 
 A `streamable-http` server runs elsewhere; the Space calls it over HTTPS, or over HTTP on loopback.

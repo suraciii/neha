@@ -1,10 +1,11 @@
 //! The Space's configuration file.
 //!
-//! One file, `<home>/config.toml`, names where the bytes of Files are stored
-//! and where the model catalog comes from. An absent file means the defaults,
-//! so a Space that never needed S3 or a catalog override keeps working
-//! unchanged. The file is strict: an unknown key, an S3 field beside the local
-//! backend, or a malformed value refuses the start instead of being ignored.
+//! One file, `<home>/config.toml`, names where the bytes of Files are stored,
+//! where the model catalog comes from, and which package indexes the Admin
+//! allows. An absent file means the defaults, so a Space that never needed S3
+//! or a catalog override keeps working unchanged. The file is strict: an
+//! unknown key, an S3 field beside the local backend, or a malformed value
+//! refuses the start instead of being ignored.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -26,18 +27,22 @@ pub struct Config {
     pub catalog: CatalogConfig,
     /// What the Space does with the scripts a skill carries.
     pub skills: SkillsConfig,
-    /// Where the Space may install a package from.
+    /// Where the Space may install a package from, and which package indexes
+    /// it may read.
     pub plugins: PluginsConfig,
 }
 
-/// The sources a Space installs packages from.
+/// The package sources and indexes a Space may read.
 ///
 /// An empty list allows none: the Admin names the repositories and directory
-/// prefixes a package may come from.
+/// prefixes a package may come from, and the package indexes the Admin may
+/// browse and install from.
 #[derive(Clone, Debug, Default)]
 pub struct PluginsConfig {
     /// Source prefixes a package may come from.
     pub sources: Vec<String>,
+    /// Index base URLs, without their trailing slashes.
+    pub indexes: Vec<String>,
 }
 
 /// What the Space does with the scripts a skill carries.
@@ -157,13 +162,12 @@ struct Document {
 #[serde(deny_unknown_fields)]
 struct PluginsSettings {
     sources: Option<Vec<String>>,
+    indexes: Option<Vec<String>>,
 }
 
 impl PluginsSettings {
     fn into_plugins(self) -> Result<PluginsConfig, ConfigError> {
-        let Some(sources) = self.sources else {
-            return Ok(PluginsConfig::default());
-        };
+        let sources = self.sources.unwrap_or_default();
         if sources.len() > 64 {
             return Err(ConfigError::Invalid(
                 "plugins.sources names at most 64 sources".to_owned(),
@@ -177,7 +181,27 @@ impl PluginsSettings {
             }
         }
 
-        Ok(PluginsConfig { sources })
+        let indexes = self.indexes.unwrap_or_default();
+        if indexes.len() > crate::plugin_index::MAX_INDEXES {
+            return Err(ConfigError::Invalid(format!(
+                "plugins.indexes names at most {} indexes",
+                crate::plugin_index::MAX_INDEXES
+            )));
+        }
+        // One parser decides what a base is, for the configuration and for
+        // every fetch: a base the configuration stores is one the Space can
+        // read, and the stored form is the one cache entries are keyed by.
+        let mut normalized = Vec::with_capacity(indexes.len());
+        for index in indexes {
+            normalized.push(crate::plugin_index::parse_base(&index).map_err(|reason| {
+                ConfigError::Invalid(format!("a plugins.indexes entry {reason}"))
+            })?);
+        }
+
+        Ok(PluginsConfig {
+            sources,
+            indexes: normalized,
+        })
     }
 }
 
@@ -393,7 +417,7 @@ fn position(text: &str, offset: usize) -> (usize, usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, ConfigError, Storage};
+    use super::{Config, ConfigError, PluginsConfig, Storage};
     use crate::home::Home;
 
     fn home_with(document: &str) -> (tempfile::TempDir, Home) {
@@ -645,5 +669,106 @@ mod tests {
                 "{value}: {error}"
             );
         }
+    }
+
+    /// Reads the `[plugins]` section of one configuration.
+    fn plugins(home: &Home) -> PluginsConfig {
+        Config::load(home).unwrap().plugins
+    }
+
+    #[test]
+    fn an_absent_plugins_section_names_no_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+
+        assert!(Config::load(&home).unwrap().plugins.indexes.is_empty());
+        assert!(PluginsConfig::default().indexes.is_empty());
+    }
+
+    #[test]
+    fn the_plugins_section_names_its_indexes() {
+        let (_dir, home) = home_with(
+            "[plugins]\nindexes = [\"https://packages.example.com/team/\", \"https://index.example.com\"]\n",
+        );
+
+        assert_eq!(
+            plugins(&home).indexes,
+            [
+                "https://packages.example.com/team",
+                "https://index.example.com"
+            ]
+        );
+    }
+
+    #[test]
+    fn plugins_indexes_names_at_most_eight_indexes() {
+        let indexes = (0..9)
+            .map(|index| format!("\"https://packages.example.com/{index}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let (_dir, home) = home_with(&format!("[plugins]\nindexes = [{indexes}]\n"));
+
+        let error = Config::load(&home).unwrap_err();
+
+        assert!(matches!(error, ConfigError::Invalid(_)), "{error}");
+        assert!(error.to_string().contains("plugins.indexes"), "{error}");
+        assert!(error.to_string().contains("8"), "{error}");
+    }
+
+    #[test]
+    fn a_plugins_index_must_be_an_https_url() {
+        for url in [
+            "http://packages.example.com",
+            "ftp://packages.example.com",
+            "packages.example.com",
+            "",
+        ] {
+            let (_dir, home) = home_with(&format!("[plugins]\nindexes = [\"{url}\"]\n"));
+
+            let error = Config::load(&home).unwrap_err();
+
+            assert!(matches!(error, ConfigError::Invalid(_)), "{url:?}: {error}");
+            assert!(
+                error.to_string().contains("plugins.indexes"),
+                "{url:?}: {error}"
+            );
+        }
+
+        // Plain HTTP is admitted on a loopback address only, so a test or a
+        // registry on this machine can serve an index.
+        let (_dir, home) = home_with("[plugins]\nindexes = [\"http://127.0.0.1:8099\"]\n");
+        assert_eq!(plugins(&home).indexes, ["http://127.0.0.1:8099"]);
+    }
+
+    #[test]
+    fn a_plugins_index_carries_no_query_or_fragment() {
+        for url in [
+            "https://packages.example.com/?index=1",
+            "https://packages.example.com/#index",
+        ] {
+            let (_dir, home) = home_with(&format!("[plugins]\nindexes = [\"{url}\"]\n"));
+
+            let error = Config::load(&home).unwrap_err();
+
+            assert!(
+                error.to_string().contains("plugins.indexes"),
+                "{url}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_trailing_slash_is_trimmed_from_a_plugins_index() {
+        let (_dir, home) = home_with(
+            "[plugins]\nindexes = [\"https://packages.example.com/team///\", \"https://index.example.com/\"]\n",
+        );
+
+        assert_eq!(
+            plugins(&home).indexes,
+            [
+                "https://packages.example.com/team",
+                "https://index.example.com"
+            ]
+        );
     }
 }
