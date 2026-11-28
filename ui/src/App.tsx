@@ -3482,6 +3482,31 @@ export default function App() {
     }
   }
 
+  // Replaces the values a manual Model sends for its thinking levels. The
+  // Space records the Provider's whole Model list again, so the client reads
+  // the Providers and Models back rather than patching one row.
+  async function setModelThinking(
+    model: string,
+    levels: { level: ThinkingLevel; api: string | null }[] | null,
+  ): Promise<boolean> {
+    update({ managing: true, manageError: null });
+    try {
+      const args: Record<string, unknown> = { model };
+      if (levels !== null) {
+        // An enabled level with no value travels as null: the Space records
+        // the level as offered while sending no reasoning control for it.
+        args.levels = levels.map(({ level, api }) => ({ level, api }));
+      }
+      await commands.command("model_thinking_set", args);
+      await refreshProviders();
+      update({ managing: false });
+      return true;
+    } catch (reason) {
+      update({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
   async function refreshCatalog(): Promise<boolean> {
     update({ managing: true, manageError: null });
     try {
@@ -4043,6 +4068,7 @@ export default function App() {
                       onConnect={(input) => connectVendor(input)}
                       onRefresh={(provider) => refreshProviderModels(provider)}
                       onDefault={(model) => makeDefaultModel(model)}
+                      onThinking={(model, levels) => setModelThinking(model, levels)}
                       onCatalog={() => refreshCatalog()}
                       onInvite={() => createInvitation()}
                       onRevokeInvitation={(invitation) => revokeInvitation(invitation)}

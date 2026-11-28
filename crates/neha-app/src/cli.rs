@@ -13,7 +13,7 @@ use neha::seq::Seq;
 use neha::surface::{
     BotComputer, BotCreate, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate, McpAdd,
     McpSignInStart, MessageSend, ModelSpec, ProviderAdd, ProviderConnect, ProviderProtocol,
-    SkillAdd, SkillAddScript, ThinkingLevel,
+    SkillAdd, SkillAddScript, ThinkingLevel, ThinkingLevelInput,
 };
 use neha_space::Home;
 use serde_json::Value;
@@ -251,7 +251,7 @@ enum ProviderCommand {
         /// The Model can think before it answers.
         #[arg(long)]
         thinks: bool,
-        /// The Space's default thinking level: minimal, low, medium, high, max.
+        /// The Space's default thinking level: off, minimal, low, medium, high, or max.
         #[arg(long, value_parser = parse_thinking)]
         thinking: Option<ThinkingLevel>,
         /// Ask the endpoint for its Models instead of naming them.
@@ -300,6 +300,31 @@ enum ModelCommand {
         /// The Model the Space uses by default from now on.
         model: Id,
     },
+    /// Change the values a manual Model sends for its thinking levels.
+    Thinking {
+        #[command(subcommand)]
+        action: ModelThinkingCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum ModelThinkingCommand {
+    /// Replace the value each thinking level sends to the Provider API.
+    Set {
+        /// The Model identifier.
+        model: Id,
+        /// One LEVEL or LEVEL=API per level, replacing the whole mapping: a
+        /// level it does not name is removed. An empty API sends no value, and
+        /// off sends none.
+        #[arg(long = "level", value_name = "LEVEL[=API]", required = true)]
+        levels: Vec<String>,
+    },
+    /// Restore a Model that has a thinking mapping to its Provider
+    /// protocol's default values.
+    Reset {
+        /// The Model identifier.
+        model: Id,
+    },
 }
 
 #[derive(Subcommand)]
@@ -314,7 +339,7 @@ enum BotCommand {
         /// exclusive Hosted Computer, and an id names an existing Computer.
         #[arg(long, value_name = "LOCAL|HOSTED|ID")]
         computer: Option<String>,
-        /// The Bot's thinking level: minimal, low, medium, high, max.
+        /// The Bot's thinking level: off, minimal, low, medium, high, or max.
         #[arg(long, value_parser = parse_thinking)]
         thinking: Option<ThinkingLevel>,
         /// The Model the Bot uses; defaults to the Space's default Model.
@@ -328,7 +353,7 @@ enum BotCommand {
         /// The Model the Bot uses.
         #[arg(long)]
         model: Option<Id>,
-        /// The Bot's thinking level: minimal, low, medium, high, max.
+        /// The Bot's thinking level: off, minimal, low, medium, high, or max.
         #[arg(long, value_parser = parse_thinking)]
         thinking: Option<ThinkingLevel>,
         /// Use the Space's default Model again.
@@ -1622,6 +1647,7 @@ async fn provider(command: ProviderCommand) -> Result<()> {
                             reads_images: !no_images,
                             thinks,
                             tools: !no_tools,
+                            thinking: None,
                             thinking_levels: Vec::new(),
                         })
                         .collect(),
@@ -1791,19 +1817,26 @@ async fn model(command: ModelCommand) -> Result<()> {
                     "no images"
                 };
                 let thinks = if model["thinks"].as_bool().unwrap_or(false) {
-                    if let Some(levels) = model["thinking_levels"].as_array()
-                        && !levels.is_empty()
-                    {
-                        format!(
-                            "thinks ({})",
-                            levels
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .collect::<Vec<_>>()
-                                .join(",")
-                        )
-                    } else {
-                        "thinks".to_owned()
+                    match thinking_line(model.get("thinking").filter(|value| !value.is_null())) {
+                        text if text != "thinks" => text,
+                        _ => {
+                            // A record written before mappings existed names
+                            // its levels the old way.
+                            if let Some(levels) = model["thinking_levels"].as_array()
+                                && !levels.is_empty()
+                            {
+                                format!(
+                                    "thinks ({})",
+                                    levels
+                                        .iter()
+                                        .filter_map(Value::as_str)
+                                        .collect::<Vec<_>>()
+                                        .join(",")
+                                )
+                            } else {
+                                "thinks".to_owned()
+                            }
+                        }
                     }
                 } else {
                     "no thinking".to_owned()
@@ -1834,6 +1867,37 @@ async fn model(command: ModelCommand) -> Result<()> {
                 .and_then(|view| view["name"].as_str())
                 .unwrap_or_default();
             println!("The default Model is now {model} ({name}).");
+        }
+        ModelCommand::Thinking { action } => {
+            let (model, levels) = match action {
+                ModelThinkingCommand::Set { model, levels } => (
+                    model,
+                    Some(
+                        levels
+                            .iter()
+                            .map(|value| parse_thinking_level(value))
+                            .collect::<Result<Vec<_>>>()?,
+                    ),
+                ),
+                ModelThinkingCommand::Reset { model } => (model, None),
+            };
+            let result =
+                client::command(&credential, CommandCall::ModelThinkingSet { model, levels })
+                    .await?;
+            let selected = result["models"].as_array().and_then(|models| {
+                models
+                    .iter()
+                    .find(|view| view["id"] == serde_json::json!(model))
+            });
+            let name = selected
+                .and_then(|view| view["name"].as_str())
+                .unwrap_or_default();
+            let thinking = selected.and_then(|view| view.get("thinking"));
+            let sends = match thinking.and_then(thinking_mapping_text) {
+                Some(text) => format!("it sends {text}"),
+                None => "it sends no reasoning control".to_owned(),
+            };
+            println!("The thinking levels of {name} are updated; {sends}.");
         }
     }
 
@@ -1866,12 +1930,57 @@ fn parse_mcp_scope(value: &str) -> Result<McpScope> {
 /// Parses a thinking level.
 fn parse_thinking(value: &str) -> Result<ThinkingLevel> {
     match value {
+        "off" => Ok(ThinkingLevel::Off),
         "minimal" => Ok(ThinkingLevel::Minimal),
         "low" => Ok(ThinkingLevel::Low),
         "medium" => Ok(ThinkingLevel::Medium),
         "high" => Ok(ThinkingLevel::High),
         "max" => Ok(ThinkingLevel::Max),
-        other => bail!("unknown thinking level {other:?}; use minimal, low, medium, high, or max"),
+        other => {
+            bail!("unknown thinking level {other:?}; use off, minimal, low, medium, high, or max")
+        }
+    }
+}
+
+/// Parses one `LEVEL` or `LEVEL=API` pair for `neha model thinking set`.
+fn parse_thinking_level(value: &str) -> Result<ThinkingLevelInput> {
+    let (level, api) = match value.split_once('=') {
+        Some((level, api)) => (level, Some(api.to_owned())),
+        None => (value, None),
+    };
+    Ok(ThinkingLevelInput {
+        level: parse_thinking(level)?,
+        api,
+    })
+}
+
+/// Renders a thinking mapping for `neha model list`.
+///
+/// A level whose entry sends nothing keeps its bare name; a value renders with
+/// a `t` suffix when it is a token budget.
+fn thinking_mapping_text(thinking: &Value) -> Option<String> {
+    let levels = thinking.get("levels")?.as_array()?;
+    Some(
+        levels
+            .iter()
+            .map(|option| {
+                let level = option["level"].as_str().unwrap_or_default();
+                match option.get("api") {
+                    Some(Value::String(value)) => format!("{level}={value}"),
+                    Some(Value::Number(value)) => format!("{level}={value}t"),
+                    _ => level.to_owned(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+    )
+}
+
+/// Prints what one Model's thinking mapping sends.
+fn thinking_line(thinking: Option<&Value>) -> String {
+    match thinking.and_then(thinking_mapping_text) {
+        Some(text) => format!("thinks ({text})"),
+        None => "thinks".to_owned(),
     }
 }
 
@@ -5721,6 +5830,63 @@ mod tests {
     }
 
     #[test]
+    fn model_thinking_set_and_reset_parse_their_levels() {
+        let model = Id::new().to_string();
+        let set = parse(&[
+            "model",
+            "thinking",
+            "set",
+            &model,
+            "--level",
+            "high=xhigh",
+            "--level",
+            "off=",
+        ]);
+        let Top::Model {
+            command: super::ModelCommand::Thinking { action },
+        } = set
+        else {
+            panic!("model thinking set parses");
+        };
+        let super::ModelThinkingCommand::Set {
+            model: set_model,
+            levels,
+        } = action
+        else {
+            panic!("set carries its levels");
+        };
+        assert_eq!(set_model.to_string(), model);
+        assert_eq!(levels, vec!["high=xhigh".to_owned(), "off=".to_owned()]);
+        assert_eq!(
+            super::parse_thinking_level("high=xhigh").unwrap(),
+            neha::surface::ThinkingLevelInput {
+                level: neha::surface::ThinkingLevel::High,
+                api: Some("xhigh".to_owned()),
+            }
+        );
+        assert_eq!(
+            super::parse_thinking_level("off").unwrap(),
+            neha::surface::ThinkingLevelInput {
+                level: neha::surface::ThinkingLevel::Off,
+                api: None,
+            }
+        );
+        assert!(
+            super::Cli::try_parse_from(["neha", "model", "thinking", "set", "m1"]).is_err(),
+            "a set needs at least one --level"
+        );
+
+        let reset = parse(&["model", "thinking", "reset", &model]);
+        let Top::Model {
+            command: super::ModelCommand::Thinking { action },
+        } = reset
+        else {
+            panic!("model thinking reset parses");
+        };
+        assert!(matches!(action, super::ModelThinkingCommand::Reset { .. }));
+    }
+
+    #[test]
     fn a_provider_protocol_and_thinking_level_parse() {
         assert_eq!(
             parse_protocol("chat-completions").unwrap(),
@@ -5735,6 +5901,10 @@ mod tests {
             neha::surface::ProviderProtocol::AnthropicMessages
         );
         assert!(parse_protocol("grpc").is_err());
+        assert_eq!(
+            parse_thinking("off").unwrap(),
+            neha::surface::ThinkingLevel::Off
+        );
         assert_eq!(
             parse_thinking("minimal").unwrap(),
             neha::surface::ThinkingLevel::Minimal

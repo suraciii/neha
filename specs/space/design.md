@@ -205,7 +205,7 @@ The view also carries the followed run's plan progress, `done` and `total`, when
 
 An old `ChatView` with no `status` reads as idle, and with no `active_run` reads as null. Replaying the record builds the same projection from the run and approval events: a `RunStarted` with no end in the record reads as working, and several waiting runs name the one with the earliest sequence.
 
-A client reads the state from a snapshot and follows the live events from the snapshot's cursor. When the client's cursor reaches the snapshot's, the state it holds equals the state the projection gives.
+A client reads the state from a snapshot and follows the live events from the snapshot's cursor, and every frame carries the shape that client's handshake reads. When the client's cursor reaches the snapshot's, the state it holds equals the state the projection gives.
 
 ## Secrets
 

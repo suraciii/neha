@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use ts_rs::TS;
 
 use flate2::read::GzDecoder;
-use neha::surface::{ModelSpec, ProviderProtocol, ThinkingLevel};
+use neha::surface::{ModelSpec, ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel};
 use reqwest::StatusCode;
 use reqwest::header::{ETAG, IF_NONE_MATCH};
 use serde::{Deserialize, Serialize};
@@ -31,7 +31,7 @@ pub const DEFAULT_URL: &str = "https://models.dev/api.json";
 const SEED: &[u8] = include_bytes!("../data/models.dev.json.gz");
 
 /// The version of the cache file this build reads and writes.
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 
 /// The directory under the home that holds the catalog cache.
 const CACHE_DIRECTORY: &str = "catalog";
@@ -53,15 +53,6 @@ const OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 
 /// The base address of Anthropic when the catalog does not name one.
 const ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com/v1";
-
-/// Every thinking level a Model may support, weakest first.
-const ALL_THINKING_LEVELS: [ThinkingLevel; 5] = [
-    ThinkingLevel::Minimal,
-    ThinkingLevel::Low,
-    ThinkingLevel::Medium,
-    ThinkingLevel::High,
-    ThinkingLevel::Max,
-];
 
 /// Reads the catalog and keeps the last good copy in memory.
 pub struct CatalogStore {
@@ -471,7 +462,7 @@ impl Catalog {
                 let models = models
                     .into_iter()
                     .map(|(key, model)| {
-                        let model = model.into_catalog_model(key, &npm);
+                        let model = model.into_catalog_model(key);
                         (model.id.clone(), model)
                     })
                     .collect();
@@ -552,20 +543,27 @@ impl CatalogProvider {
     }
 
     /// Returns the provider's Models as the Space declares them.
+    ///
+    /// The thinking mapping follows the protocol the Space will speak to the
+    /// Provider, which an Admin's override may change from the vendor's own.
     #[must_use]
-    pub fn models_for_space(&self) -> Vec<ModelSpec> {
+    pub fn models_for_space(&self, protocol: ProviderProtocol) -> Vec<ModelSpec> {
         self.models
             .values()
-            .map(|model| ModelSpec {
-                name: model.id.clone(),
-                context_limit: model.context_limit,
-                max_output: model.max_output,
-                reads_images: model.reads_images,
-                // A reasoning Model with no level this build can spell is
-                // not offered as a thinking Model.
-                thinks: model.reasoning && !model.thinking_levels.is_empty(),
-                tools: model.tool_call,
-                thinking_levels: model.thinking_levels.clone(),
+            .map(|model| {
+                let thinking = model.thinking_for(protocol);
+                ModelSpec {
+                    name: model.id.clone(),
+                    context_limit: model.context_limit,
+                    max_output: model.max_output,
+                    reads_images: model.reads_images,
+                    // A Model whose options name no value this build can send
+                    // is not offered as a thinking Model.
+                    thinks: thinking.as_ref().is_some_and(Thinking::is_thinking),
+                    tools: model.tool_call,
+                    thinking,
+                    thinking_levels: Vec::new(),
+                }
             })
             .collect()
     }
@@ -632,8 +630,9 @@ pub struct CatalogModel {
     pub context_limit: u32,
     /// The largest output in tokens.
     pub max_output: u32,
-    /// The thinking levels the Model supports; empty means it cannot think.
-    pub thinking_levels: Vec<ThinkingLevel>,
+    /// The reasoning options the vendor names, kept raw so a connection can
+    /// derive the values its protocol accepts.
+    pub(crate) reasoning_options: Vec<WireReasoningOption>,
     /// The day the vendor released the Model, when the catalog names one.
     ///
     /// `default_model_name` orders the Models by it; the wire model drops the
@@ -642,6 +641,14 @@ pub struct CatalogModel {
     /// The lifecycle status the catalog names, such as `deprecated`.
     #[serde(default)]
     pub status: Option<String>,
+}
+
+impl CatalogModel {
+    /// Returns the thinking mapping this Model derives for a protocol.
+    #[must_use]
+    pub fn thinking_for(&self, protocol: ProviderProtocol) -> Option<Thinking> {
+        thinking_mapping(self.reasoning, &self.reasoning_options, protocol)
+    }
 }
 
 /// The cache state of one Space's catalog.
@@ -770,48 +777,75 @@ fn unix_now() -> i64 {
     }
 }
 
-/// Returns the thinking level an `effort` value names, if any.
-fn effort_level(value: &str) -> Option<ThinkingLevel> {
-    // Only effort names an adapter can spell exactly are offered: `none`
-    // and `xhigh` have no ThinkingLevel that maps back to them.
-    match value {
-        "minimal" => Some(ThinkingLevel::Minimal),
-        "low" => Some(ThinkingLevel::Low),
-        "medium" => Some(ThinkingLevel::Medium),
-        "high" => Some(ThinkingLevel::High),
-        "max" => Some(ThinkingLevel::Max),
-        _ => None,
-    }
-}
-
-/// Returns the thinking levels a Model supports, weakest first.
-fn thinking_levels(
+/// Returns the mapping a Model derives for the protocol the Space speaks.
+///
+/// The connected protocol decides: Anthropic Messages takes a token budget,
+/// so its default table stands whatever options the catalog names. An
+/// effort-based protocol maps the exact effort values the vendor names, and
+/// the cheapest reading of the catalog's silence is the protocol's default.
+fn thinking_mapping(
     reasoning: bool,
     options: &[WireReasoningOption],
-    npm: &str,
-) -> Vec<ThinkingLevel> {
+    protocol: ProviderProtocol,
+) -> Option<Thinking> {
     if !reasoning {
-        return Vec::new();
+        return None;
     }
-    // The Anthropic adapter sends a token budget, so every ThinkingLevel has
-    // a valid spelling there regardless of which options the catalog names.
-    if npm == "@ai-sdk/anthropic" {
-        return ALL_THINKING_LEVELS.to_vec();
+    if protocol == ProviderProtocol::AnthropicMessages {
+        return Some(Thinking::defaults(protocol));
+    }
+    let efforts: Vec<&str> = options
+        .iter()
+        .filter(|option| option.kind == "effort")
+        .flat_map(|option| option.values.iter().map(String::as_str))
+        .collect();
+    if efforts.is_empty() && options.is_empty() {
+        // The snapshot names no reasoning option: the protocol's own default
+        // mapping is the only known answer.
+        return Some(Thinking::defaults(protocol));
     }
 
     let mut levels = Vec::new();
-    for option in options.iter().filter(|option| option.kind == "effort") {
-        levels.extend(option.values.iter().filter_map(|value| effort_level(value)));
+    for (level, value) in [
+        (ThinkingLevel::Minimal, "minimal"),
+        (ThinkingLevel::Low, "low"),
+        (ThinkingLevel::Medium, "medium"),
+        (ThinkingLevel::High, "high"),
+    ] {
+        if efforts.contains(&value) {
+            levels.push(neha::surface::ThinkingOption {
+                level,
+                api: Some(ThinkingApi::Text(value.to_owned())),
+            });
+        }
     }
-    if levels.is_empty() && options.is_empty() {
-        // The snapshot names no reasoning option: the adapter's usual
-        // effort values are the only known answer.
-        return ALL_THINKING_LEVELS.to_vec();
+    // `xhigh` is the only value beyond `max` an OpenAI-style protocol names
+    // for the top level; a catalog that names both keeps `max`.
+    if efforts.contains(&"max") {
+        levels.push(neha::surface::ThinkingOption {
+            level: ThinkingLevel::Max,
+            api: Some(ThinkingApi::Text("max".to_owned())),
+        });
+    } else if efforts.contains(&"xhigh") {
+        levels.push(neha::surface::ThinkingOption {
+            level: ThinkingLevel::Max,
+            api: Some(ThinkingApi::Text("xhigh".to_owned())),
+        });
     }
-    levels.sort_unstable();
-    levels.dedup();
+    if levels.is_empty() {
+        // An explicit option list with no value this build can spell names no
+        // level: `none` is not the same request as sending nothing.
+        return Some(Thinking { levels });
+    }
+    levels.insert(
+        0,
+        neha::surface::ThinkingOption {
+            level: ThinkingLevel::Off,
+            api: None,
+        },
+    );
 
-    levels
+    Some(Thinking { levels })
 }
 
 /// The models.dev provider map, before it becomes the catalog.
@@ -858,7 +892,7 @@ struct WireModel {
 
 impl WireModel {
     /// Turns one wire model into the catalog's Model.
-    fn into_catalog_model(self, key: String, npm: &str) -> CatalogModel {
+    fn into_catalog_model(self, key: String) -> CatalogModel {
         let Self {
             id,
             name,
@@ -874,7 +908,7 @@ impl WireModel {
         let name = if name.is_empty() { id.clone() } else { name };
 
         CatalogModel {
-            thinking_levels: thinking_levels(reasoning, &reasoning_options, npm),
+            reasoning_options,
             id,
             name,
             reasoning,
@@ -916,8 +950,8 @@ struct WireLimit {
 }
 
 /// One reasoning option on the wire.
-#[derive(Debug, Deserialize)]
-struct WireReasoningOption {
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct WireReasoningOption {
     #[serde(default, rename = "type")]
     kind: String,
     #[serde(default)]
@@ -946,10 +980,10 @@ mod tests {
 
     use super::{
         Catalog, CatalogConfig, CatalogStore, DEFAULT_URL, WireReasoningOption, is_due,
-        thinking_levels,
+        thinking_mapping,
     };
     use crate::home::Home;
-    use neha::surface::{ModelSpec, ProviderProtocol, ThinkingLevel};
+    use neha::surface::{ModelSpec, ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel};
 
     fn home() -> (tempfile::TempDir, Home) {
         let dir = tempfile::tempdir().unwrap();
@@ -1187,25 +1221,48 @@ mod tests {
         let openai = catalog.provider("openai").unwrap();
 
         let pro = &openai.models["gpt-5.2-pro"];
+        let pro_thinking = pro.thinking_for(ProviderProtocol::OpenAiResponses).unwrap();
         assert_eq!(
-            pro.thinking_levels,
-            [ThinkingLevel::Medium, ThinkingLevel::High],
-            "xhigh has no exact level and is not offered as Max"
+            pro_thinking.levels(),
+            [
+                ThinkingLevel::Off,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High,
+                ThinkingLevel::Max
+            ],
+            "xhigh is the top level when the catalog names no max"
+        );
+        assert_eq!(
+            pro_thinking.api_for(ThinkingLevel::Max),
+            Some(Some(&ThinkingApi::Text("xhigh".to_owned())))
         );
         let five = &openai.models["gpt-5.1"];
+        let five_thinking = five
+            .thinking_for(ProviderProtocol::OpenAiResponses)
+            .unwrap();
         assert_eq!(
-            five.thinking_levels,
+            five_thinking.levels(),
             [
+                ThinkingLevel::Off,
                 ThinkingLevel::Low,
                 ThinkingLevel::Medium,
                 ThinkingLevel::High
             ],
             "none has no exact level and is not offered as Minimal"
         );
+        assert_eq!(
+            five_thinking.api_for(ThinkingLevel::Minimal),
+            None,
+            "a level the options do not name is not accepted"
+        );
 
         let anthropic = catalog.provider("anthropic").unwrap();
         let claude = &anthropic.models["claude-sonnet-5"];
-        assert_eq!(claude.thinking_levels, super::ALL_THINKING_LEVELS);
+        assert_eq!(
+            claude.thinking_for(ProviderProtocol::AnthropicMessages),
+            Some(Thinking::defaults(ProviderProtocol::AnthropicMessages)),
+            "Anthropic Messages reads the protocol's budget table"
+        );
 
         // `attachment` says a file can be attached, not that it is an image.
         let pdf = &catalog.provider("nano-gpt").unwrap().models["qwen/qwen3-32b"];
@@ -1241,7 +1298,10 @@ mod tests {
             }"#,
         );
 
-        let models = catalog.provider("vendor").unwrap().models_for_space();
+        let models = catalog
+            .provider("vendor")
+            .unwrap()
+            .models_for_space(ProviderProtocol::ChatCompletions);
 
         assert_eq!(
             models,
@@ -1253,7 +1313,23 @@ mod tests {
                     reads_images: true,
                     thinks: true,
                     tools: true,
-                    thinking_levels: vec![ThinkingLevel::Low, ThinkingLevel::High],
+                    thinking: Some(Thinking {
+                        levels: vec![
+                            neha::surface::ThinkingOption {
+                                level: ThinkingLevel::Off,
+                                api: None,
+                            },
+                            neha::surface::ThinkingOption {
+                                level: ThinkingLevel::Low,
+                                api: Some(ThinkingApi::Text("low".to_owned())),
+                            },
+                            neha::surface::ThinkingOption {
+                                level: ThinkingLevel::High,
+                                api: Some(ThinkingApi::Text("high".to_owned())),
+                            },
+                        ],
+                    }),
+                    thinking_levels: Vec::new(),
                 },
                 ModelSpec {
                     name: "two".to_owned(),
@@ -1262,6 +1338,7 @@ mod tests {
                     reads_images: false,
                     thinks: false,
                     tools: false,
+                    thinking: None,
                     thinking_levels: Vec::new(),
                 },
             ]
@@ -1297,26 +1374,38 @@ mod tests {
     }
 
     #[test]
-    fn thinking_levels_follow_the_reasoning_options() {
+    fn thinking_mappings_follow_the_reasoning_options_and_protocol() {
         let option = |kind: &str, values: &[&str]| WireReasoningOption {
             kind: kind.to_owned(),
             values: values.iter().map(|value| (*value).to_owned()).collect(),
         };
-        let all = vec![
-            ThinkingLevel::Minimal,
-            ThinkingLevel::Low,
-            ThinkingLevel::Medium,
-            ThinkingLevel::High,
-            ThinkingLevel::Max,
-        ];
+        let levels = |mapping: Option<Thinking>| {
+            mapping
+                .unwrap()
+                .levels()
+                .into_iter()
+                .filter(|level| *level != ThinkingLevel::Off)
+                .collect::<Vec<_>>()
+        };
+        let effort = ProviderProtocol::ChatCompletions;
 
         assert_eq!(
-            thinking_levels(false, &[option("effort", &["high"])], "@ai-sdk/openai"),
-            []
+            thinking_mapping(false, &[option("effort", &["high"])], effort),
+            None
         );
-        assert_eq!(thinking_levels(true, &[], "@ai-sdk/openai"), all);
         assert_eq!(
-            thinking_levels(
+            levels(thinking_mapping(true, &[], effort)),
+            vec![
+                ThinkingLevel::Minimal,
+                ThinkingLevel::Low,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High,
+                ThinkingLevel::Max
+            ],
+            "an absent option list uses the protocol's defaults"
+        );
+        assert_eq!(
+            levels(thinking_mapping(
                 true,
                 &[option(
                     "effort",
@@ -1324,53 +1413,75 @@ mod tests {
                         "none", "minimal", "low", "medium", "high", "xhigh", "max", "default"
                     ]
                 )],
-                "@ai-sdk/openai"
-            ),
-            all,
-            "every representable effort value maps into the five levels"
+                effort
+            )),
+            vec![
+                ThinkingLevel::Minimal,
+                ThinkingLevel::Low,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High,
+                ThinkingLevel::Max
+            ],
+            "every representable effort value maps into the levels"
+        );
+        let top = thinking_mapping(
+            true,
+            &[option("effort", &["medium", "high", "xhigh"])],
+            effort,
+        )
+        .unwrap();
+        assert_eq!(
+            top.levels(),
+            [
+                ThinkingLevel::Off,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High,
+                ThinkingLevel::Max
+            ]
         );
         assert_eq!(
-            thinking_levels(
+            top.api_for(ThinkingLevel::Max),
+            Some(Some(&ThinkingApi::Text("xhigh".to_owned()))),
+            "xhigh is the top level when the catalog names no max"
+        );
+        assert_eq!(
+            levels(thinking_mapping(
                 true,
-                &[option("effort", &["medium", "high", "xhigh"])],
-                "@ai-sdk/openai"
-            ),
-            [ThinkingLevel::Medium, ThinkingLevel::High],
-            "xhigh has no exact level"
+                &[option("effort", &["none"])],
+                effort
+            )),
+            Vec::new(),
+            "an explicit list with no recognized value accepts no level"
         );
         assert_eq!(
-            thinking_levels(true, &[option("effort", &["none"])], "@ai-sdk/openai"),
-            [],
-            "none cannot be spelled as a level"
-        );
-        assert_eq!(
-            thinking_levels(
+            levels(thinking_mapping(
                 true,
                 &[option("effort", &["high", "low"])],
-                "@ai-sdk/openai"
-            ),
+                effort
+            )),
             [ThinkingLevel::Low, ThinkingLevel::High],
             "levels are ordered weakest first"
         );
         assert_eq!(
-            thinking_levels(true, &[option("toggle", &[])], "@ai-sdk/openai"),
-            [],
+            levels(thinking_mapping(true, &[option("toggle", &[])], effort)),
+            Vec::new(),
             "a toggle has no exact effort level"
         );
         assert_eq!(
-            thinking_levels(true, &[option("budget_tokens", &[])], "@ai-sdk/openai"),
-            []
+            thinking_mapping(
+                true,
+                &[option("toggle", &[])],
+                ProviderProtocol::AnthropicMessages
+            ),
+            Some(Thinking::defaults(ProviderProtocol::AnthropicMessages)),
+            "Anthropic Messages takes the protocol's budget table"
         );
         assert_eq!(
-            thinking_levels(true, &[option("toggle", &[])], "@ai-sdk/anthropic"),
-            all
-        );
-        assert_eq!(
-            thinking_levels(
+            levels(thinking_mapping(
                 true,
                 &[option("toggle", &[]), option("effort", &["low"])],
-                "@ai-sdk/openai"
-            ),
+                effort
+            )),
             [ThinkingLevel::Low],
             "mixed options offer only the exact effort levels"
         );
@@ -1588,7 +1699,7 @@ mod tests {
         assert!(cache_path.is_file());
         let envelope: serde_json::Value =
             serde_json::from_slice(&std::fs::read(cache_path).unwrap()).unwrap();
-        assert_eq!(envelope["version"], json!(1));
+        assert_eq!(envelope["version"], json!(2));
         assert_eq!(envelope["source"], json!(server.url));
         assert_eq!(envelope["etag"], json!("v1"));
 
@@ -1691,7 +1802,7 @@ mod tests {
         assert!(store.status().await.unwrap().builtin);
 
         let mut envelope: serde_json::Value = serde_json::from_slice(&valid).unwrap();
-        envelope["version"] = json!(2);
+        envelope["version"] = json!(3);
         std::fs::write(&cache_path, serde_json::to_vec(&envelope).unwrap()).unwrap();
         let store = CatalogStore::open(&home, &config);
         let catalog = store.catalog().await.unwrap();

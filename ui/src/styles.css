@@ -2187,6 +2187,33 @@ code,
   flex: 1;
 }
 
+/* A Model row opens its thinking-level editor under the row, so the row wraps
+   and the editor takes the whole width. */
+.row--model {
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+.model-thinking {
+  display: grid;
+  gap: 10px;
+  flex-basis: 100%;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+}
+
+/* One offered level: the enable control beside the value it sends. */
+.model-thinking__rows {
+  display: grid;
+  gap: 8px;
+}
+
+.model-thinking__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+}
+
 .row__name {
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
@@ -3121,6 +3148,10 @@ textarea.library__script__content {
   }
   .field-row {
     grid-template-columns: 1fr;
+  }
+  .model-thinking__row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
   }
   .library__script {
     grid-template-columns: minmax(0, 1fr) auto;

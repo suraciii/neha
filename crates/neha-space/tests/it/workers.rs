@@ -253,6 +253,7 @@ async fn a_worker_is_created_and_started_on_demand() {
                 reads_images: false,
                 thinks: false,
                 tools: true,
+                thinking: None,
                 thinking_levels: Vec::new(),
             }],
             default_model: Some("test-model".to_owned()),

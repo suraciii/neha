@@ -18,7 +18,7 @@ import {
   renderApp,
   useView,
 } from "./test/view";
-import type { MemoryEntry, Model, Rule } from "./types";
+import type { MemoryEntry, Model, Rule, ThinkingLevel } from "./types";
 
 vi.mock("./lib/ws", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./lib/ws")>()),
@@ -26,6 +26,14 @@ vi.mock("./lib/ws", async (importOriginal) => ({
 }));
 
 type View = ReturnType<typeof renderApp>;
+
+// The mapping a Space records for a Model that thinks: every accepted level
+// sends its own name unless a test says otherwise.
+function sends(...levels: ThinkingLevel[]): Model["thinking"] {
+  return {
+    levels: levels.map((level) => ({ level, api: level === "off" ? null : level })),
+  };
+}
 
 // A Model that thinks before it answers, and one that cannot call tools.
 const thinker: Model = {
@@ -38,6 +46,7 @@ const thinker: Model = {
   thinks: true,
   tools: true,
   is_default: true,
+  thinking: sends("minimal", "medium", "high"),
   thinking_levels: ["minimal", "medium", "high"],
 };
 
@@ -52,6 +61,7 @@ const plain: Model = {
   thinks: false,
   tools: true,
   is_default: false,
+  thinking: null,
   thinking_levels: [],
 };
 
@@ -65,6 +75,7 @@ const quiet: Model = {
   thinks: false,
   tools: false,
   is_default: false,
+  thinking: null,
   thinking_levels: [],
 };
 
@@ -286,7 +297,13 @@ describe("App management", () => {
   it("keeps only a level the newly chosen Model accepts", async () => {
     space.models = [
       thinker,
-      { ...quiet, thinks: true, tools: true, thinking_levels: ["minimal", "low", "medium"] },
+      {
+        ...quiet,
+        thinks: true,
+        tools: true,
+        thinking: sends("minimal", "low", "medium"),
+        thinking_levels: ["minimal", "low", "medium"],
+      },
     ];
     const view = await openBots();
     choose(view, "bot_model", "m1");
@@ -832,7 +849,13 @@ describe("App management", () => {
   it("makes one Model the default every Bot starts from", async () => {
     space.models = [
       thinker,
-      { ...quiet, tools: true, is_default: false, thinking_levels: ["low"] },
+      {
+        ...quiet,
+        tools: true,
+        is_default: false,
+        thinking: sends("low"),
+        thinking_levels: ["low"],
+      },
     ];
     const view = await openSettings("Models");
 
@@ -1282,6 +1305,294 @@ describe("App management", () => {
     expect(space.defaults).toEqual([]);
   });
 
+  it("edits a manual Model's thinking values and the Bot page accepts the level", async () => {
+    space.providers = [
+      { id: "v1", protocol: "chat_completions", base_url: "http://manual", vendor: null },
+      {
+        id: "v2",
+        protocol: "openai_responses",
+        base_url: "https://api.openai.com/v1",
+        vendor: "openai",
+      },
+    ];
+    space.models = [
+      {
+        ...thinker,
+        thinking: sends("minimal", "high"),
+        thinking_levels: ["minimal", "high"],
+      },
+      { ...plain, id: "m3", provider: "v2", thinking: null, thinking_levels: [] },
+    ];
+    const view = await openSettings("Models");
+
+    // Only a manual Provider's Model is editable; the catalog's keeps its own
+    // values.
+    const rows = view.container.querySelectorAll(".rows .row");
+    expect(rows[0]?.textContent).toContain("Thinking levels");
+    expect(rows[1]?.querySelector(".link-btn")).toBeNull();
+
+    flush(() => fireEvent.click(button(view, "Thinking levels")));
+    await waitFor(() => expect(field<HTMLInputElement>(view, "thinking_api_high")).toBeTruthy());
+    expect(field<HTMLInputElement>(view, "thinking_api_high").value).toBe("high");
+    // A row is offered only when the Model's mapping names it, so Off stays
+    // absent here even though the protocol has a value for it.
+    expect(field<HTMLInputElement>(view, "thinking_offered_high").checked).toBe(true);
+    expect(field<HTMLInputElement>(view, "thinking_offered_off").checked).toBe(false);
+    // Off sends no reasoning control, so its value is not editable.
+    expect(field<HTMLInputElement>(view, "thinking_api_off").disabled).toBe(true);
+    type(view, "thinking_api_high", "xhigh");
+    press(view, "Save");
+
+    await waitFor(() =>
+      expect(space.frames.some((frame) => frame.name === "model_thinking_set")).toBe(true),
+    );
+    const call = space.frames.find((frame) => frame.name === "model_thinking_set");
+    expect(call).toBeTruthy();
+    if (!call) throw new Error("no model_thinking_set frame");
+    // Only the offered levels travel, and the mapping was not widened.
+    expect(call.args).toEqual({
+      model: "m1",
+      levels: [
+        { level: "minimal", api: "minimal" },
+        { level: "high", api: "xhigh" },
+      ],
+    });
+    await waitFor(() =>
+      expect(space.models[0]?.thinking?.levels).toContainEqual({
+        level: "high",
+        api: "xhigh",
+      }),
+    );
+
+    // The Bot page reads the same mapping, so the level the Model gained is
+    // offered and the Bot may choose it.
+    const bots = await openBots();
+    choose(bots, "bot_model", "m1");
+    await waitFor(() =>
+      expect(
+        Array.from(field<HTMLSelectElement>(bots, "bot_thinking").options).map(
+          (option) => option.value,
+        ),
+      ).toContain("high"),
+    );
+    choose(bots, "bot_thinking", "high");
+    press(bots, "Save Model");
+    await waitFor(() =>
+      expect(space.updates).toContainEqual(
+        expect.objectContaining({ bot: "b1", thinking: "high" }),
+      ),
+    );
+  });
+
+  it("saves exactly the levels a mapping offers", async () => {
+    space.providers = [
+      { id: "v1", protocol: "chat_completions", base_url: "http://manual", vendor: null },
+    ];
+    space.models = [
+      {
+        ...thinker,
+        thinking: sends("low", "high"),
+        thinking_levels: ["low", "high"],
+      },
+    ];
+    const view = await openSettings("Models");
+    flush(() => fireEvent.click(button(view, "Thinking levels")));
+    await waitFor(() =>
+      expect(field<HTMLInputElement>(view, "thinking_offered_low").checked).toBe(true),
+    );
+    expect(field<HTMLInputElement>(view, "thinking_offered_high").checked).toBe(true);
+    for (const level of ["off", "minimal", "medium", "max"]) {
+      expect(field<HTMLInputElement>(view, `thinking_offered_${level}`).checked).toBe(false);
+    }
+
+    type(view, "thinking_api_high", "xhigh");
+    press(view, "Save");
+    await waitFor(() =>
+      expect(space.frames.some((frame) => frame.name === "model_thinking_set")).toBe(true),
+    );
+    const call = space.frames.find((frame) => frame.name === "model_thinking_set");
+    if (!call) throw new Error("no model_thinking_set frame");
+    expect(call.args).toEqual({
+      model: "m1",
+      levels: [
+        { level: "low", api: "low" },
+        { level: "high", api: "xhigh" },
+      ],
+    });
+    // The edit changes values, not the offered set: the resulting level set is
+    // the fixture's.
+    await waitFor(() =>
+      expect(space.models[0]?.thinking?.levels.map((option) => option.level)).toEqual([
+        "low",
+        "high",
+      ]),
+    );
+  });
+
+  it("keeps an offered level with no value as null", async () => {
+    space.providers = [
+      { id: "v1", protocol: "chat_completions", base_url: "http://manual", vendor: null },
+    ];
+    space.models = [
+      {
+        ...thinker,
+        thinking: sends("low", "high"),
+        thinking_levels: ["low", "high"],
+      },
+    ];
+    const view = await openSettings("Models");
+    flush(() => fireEvent.click(button(view, "Thinking levels")));
+    await waitFor(() =>
+      expect(field<HTMLInputElement>(view, "thinking_offered_low").checked).toBe(true),
+    );
+
+    type(view, "thinking_api_low", "");
+    press(view, "Save");
+    await waitFor(() =>
+      expect(space.frames.some((frame) => frame.name === "model_thinking_set")).toBe(true),
+    );
+    const call = space.frames.find((frame) => frame.name === "model_thinking_set");
+    if (!call) throw new Error("no model_thinking_set frame");
+    // An empty value on an offered level is null, not a removed level.
+    expect(call.args).toEqual({
+      model: "m1",
+      levels: [
+        { level: "low", api: null },
+        { level: "high", api: "high" },
+      ],
+    });
+    await waitFor(() =>
+      expect(space.models[0]?.thinking?.levels).toEqual([
+        { level: "low", api: null },
+        { level: "high", api: "high" },
+      ]),
+    );
+  });
+
+  it("onboards a manual Provider and sets its thinking values in the browser", async () => {
+    space.providers = [];
+    space.models = [];
+    const view = renderApp();
+
+    // The onboarding page connects a manual Provider; its Model arrives with
+    // no thinking mapping.
+    await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
+    type(view, "base_url", "http://127.0.0.1:8000/v1");
+    type(view, "api_key", "sk-test");
+    type(view, "model", "manual-model");
+    await waitFor(() => expect(button(view, "Connect Provider").disabled).toBe(false));
+    press(view, "Connect Provider");
+    await waitFor(() => expect(space.models).toHaveLength(1));
+    expect(space.models[0]?.thinking).toBeNull();
+    const added = space.frames.find((frame) => frame.name === "provider_add");
+    if (!added) throw new Error("no provider_add frame");
+    expect(added.args).toMatchObject({
+      base_url: "http://127.0.0.1:8000/v1",
+      models: [{ name: "manual-model" }],
+    });
+
+    // The same page opens Settings > Models and the Model offers its editor.
+    await waitFor(() => expect(element(view, ".rail__item:nth-of-type(4)")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(4)")));
+    await waitFor(() => expect(view.container.querySelectorAll(".conv")).toHaveLength(7));
+    flush(() => fireEvent.click(button(view, "Models")));
+    await waitFor(() => expect(element(view, ".page__body")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Thinking levels")));
+    await waitFor(() =>
+      expect(field<HTMLInputElement>(view, "thinking_offered_high")).toBeTruthy(),
+    );
+
+    // The empty draft offers nothing, and Save waits for a level that thinks.
+    expect(field<HTMLInputElement>(view, "thinking_offered_high").checked).toBe(false);
+    expect(button(view, "Save").disabled).toBe(true);
+    flush(() => fireEvent.click(field<HTMLInputElement>(view, "thinking_offered_high")));
+    type(view, "thinking_api_high", "xhigh");
+    await waitFor(() => expect(button(view, "Save").disabled).toBe(false));
+    press(view, "Save");
+
+    await waitFor(() =>
+      expect(space.frames.some((frame) => frame.name === "model_thinking_set")).toBe(true),
+    );
+    const call = space.frames.find((frame) => frame.name === "model_thinking_set");
+    if (!call) throw new Error("no model_thinking_set frame");
+    expect(call.args).toEqual({
+      model: "m1",
+      levels: [{ level: "high", api: "xhigh" }],
+    });
+    await waitFor(() =>
+      expect(space.models[0]?.thinking?.levels).toEqual([{ level: "high", api: "xhigh" }]),
+    );
+  });
+
+  it("opens an empty editor for a Model with an explicit null mapping", async () => {
+    space.providers = [
+      { id: "v1", protocol: "chat_completions", base_url: "http://manual", vendor: null },
+    ];
+    space.models = [{ ...plain, id: "m1", provider: "v1", thinking: null }];
+    const view = await openSettings("Models");
+
+    expect(element(view, ".row--model").textContent).toContain("Atlas plain");
+    flush(() => fireEvent.click(button(view, "Thinking levels")));
+    await waitFor(() =>
+      expect(field<HTMLInputElement>(view, "thinking_offered_high")).toBeTruthy(),
+    );
+    for (const level of ["off", "minimal", "low", "medium", "high", "max"]) {
+      expect(field<HTMLInputElement>(view, `thinking_offered_${level}`).checked).toBe(false);
+    }
+    // Reset needs a mapping to restore, and only a non-Off level enables Save.
+    expect(
+      Array.from(view.container.querySelectorAll("button")).some(
+        (known) => known.textContent?.trim() === "Reset levels",
+      ),
+    ).toBe(false);
+    expect(button(view, "Save").disabled).toBe(true);
+    flush(() => fireEvent.click(field<HTMLInputElement>(view, "thinking_offered_off")));
+    expect(button(view, "Save").disabled).toBe(true);
+    flush(() => fireEvent.click(field<HTMLInputElement>(view, "thinking_offered_high")));
+
+    type(view, "thinking_api_high", "xhigh");
+    await waitFor(() => expect(button(view, "Save").disabled).toBe(false));
+    press(view, "Save");
+    await waitFor(() =>
+      expect(space.frames.some((frame) => frame.name === "model_thinking_set")).toBe(true),
+    );
+    const call = space.frames.find((frame) => frame.name === "model_thinking_set");
+    if (!call) throw new Error("no model_thinking_set frame");
+    expect(call.args).toEqual({
+      model: "m1",
+      levels: [
+        { level: "off", api: null },
+        { level: "high", api: "xhigh" },
+      ],
+    });
+    await waitFor(() =>
+      expect(space.models[0]?.thinking?.levels).toEqual([
+        { level: "off", api: null },
+        { level: "high", api: "xhigh" },
+      ]),
+    );
+  });
+
+  it("offers no thinking editor when an older Space omits the field", async () => {
+    space.providers = [
+      { id: "v1", protocol: "chat_completions", base_url: "http://manual", vendor: null },
+    ];
+    // A Space written before a Model carried a mapping omits the property; its
+    // level list is all the older reader has.
+    const legacy: Record<string, unknown> = {
+      ...thinker,
+      thinking_levels: ["low", "high"],
+    };
+    delete legacy.thinking;
+    space.models = [legacy as unknown as Model];
+    const view = await openSettings("Models");
+
+    expect(element(view, ".row--model").textContent).toContain("Atlas");
+    expect(view.container.querySelector(".link-btn")).toBeNull();
+    expect(view.container.querySelector(".model-thinking")).toBeNull();
+    expect(space.frames.some((frame) => frame.name === "model_thinking_set")).toBe(false);
+  });
+
   it("sends no override when Advanced stays closed", async () => {
     space.providers = [];
     space.vendors = [
@@ -1447,7 +1758,13 @@ describe("App management", () => {
   it("shows the default Model another client chose", async () => {
     space.models = [
       thinker,
-      { ...quiet, tools: true, is_default: false, thinking_levels: ["low"] },
+      {
+        ...quiet,
+        tools: true,
+        is_default: false,
+        thinking: sends("low"),
+        thinking_levels: ["low"],
+      },
     ];
     const view = await openSettings("Models");
 

@@ -353,6 +353,7 @@ const en = {
   "common.loading": "Loading…",
   "common.working": "Working…",
 
+  "level.off": "Off",
   "level.minimal": "Minimal",
   "level.low": "Low",
   "level.medium": "Medium",
@@ -491,6 +492,14 @@ const en = {
     "This Model cannot call tools, so it cannot be the default.",
   "settings.models.setDefault": "Make default",
   "settings.models.setDefault.done": "Default Model saved",
+  "settings.models.thinking": "Thinking levels",
+  "settings.models.thinking.hint":
+    "Check the levels the Model offers and choose the value each sends; an empty value sends no reasoning control. A catalog vendor's Models keep their own values.",
+  "settings.models.thinking.off": "send nothing",
+  "settings.models.thinking.value": "value",
+  "settings.models.thinking.valueFor": "Value for {level}",
+  "settings.models.thinking.reset": "Reset levels",
+  "settings.models.thinking.done": "Thinking levels saved",
   "settings.catalog.hint":
     "The catalog names every vendor Neha can speak to and what their Models can do.",
   "settings.catalog.source": "Source",
@@ -954,6 +963,7 @@ const zh: Record<MessageKey, string> = {
   "common.loading": "加载中…",
   "common.working": "处理中…",
 
+  "level.off": "关闭",
   "level.minimal": "Minimal",
   "level.low": "Low",
   "level.medium": "Medium",
@@ -1088,6 +1098,14 @@ const zh: Record<MessageKey, string> = {
   "settings.models.setDefault.noTools": "这个 Model 不能调用工具，不能设为默认。",
   "settings.models.setDefault": "设为默认",
   "settings.models.setDefault.done": "默认 Model 已保存",
+  "settings.models.thinking": "思考档位",
+  "settings.models.thinking.hint":
+    "选择 Model 提供的档位，并设置每个档位发送的值；留空则不发送任何思考设置。目录厂商的 Model 使用自己的值。",
+  "settings.models.thinking.off": "不发送",
+  "settings.models.thinking.value": "值",
+  "settings.models.thinking.valueFor": "{level}的值",
+  "settings.models.thinking.reset": "重置档位",
+  "settings.models.thinking.done": "思考档位已保存",
   "settings.catalog.hint": "目录列出 Neha 支持的所有厂商，以及它们的 Model 能做什么。",
   "settings.catalog.source": "来源",
   "settings.catalog.builtin": "内置快照",

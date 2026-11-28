@@ -96,7 +96,11 @@ fn main() {
         neha::surface::ProviderConnect,
         neha::surface::ProviderProtocol,
         neha::surface::ServerFrame,
+        neha::surface::Thinking,
+        neha::surface::ThinkingApi,
         neha::surface::ThinkingLevel,
+        neha::surface::ThinkingLevelInput,
+        neha::surface::ThinkingOption,
         // The rest of the shared vocabulary.
         neha::error::ErrorCode,
         neha::usage::Usage,

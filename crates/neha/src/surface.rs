@@ -31,6 +31,14 @@ pub const PLAN_CAPABILITY: &str = "plan";
 /// The capability a caller names to receive a package install's report.
 pub const PACKAGE_REPORT_CAPABILITY: &str = "package_report";
 
+/// The capability a caller names to read a Model's thinking mapping in
+/// Provider event payloads and the `off` thinking level.
+///
+/// A caller that does not name it receives the shape written before those
+/// existed: a Provider event carries no mapping on its Model entries, and a
+/// Bot set to `off` arrives as the level clear an older vocabulary knows.
+pub const THINKING_CAPABILITY: &str = "thinking";
+
 /// Returns the capability a caller must name to read one event kind the
 /// protocol version does not already carry.
 ///
@@ -111,6 +119,20 @@ pub enum CommandCall {
     ModelDefault {
         /// The Model the Space uses by default from now on.
         model: Id,
+    },
+    /// Replaces the values a manual Model sends for its thinking levels.
+    ///
+    /// Only an Admin changes one, and only for a Model of a manual Provider: a
+    /// catalog vendor's Models keep the values their catalog entry derives.
+    ModelThinkingSet {
+        /// The Model to change.
+        model: Id,
+        /// One entry per accepted level, or absent to reset the Model.
+        ///
+        /// A reset restores the defaults of the Model's protocol for a Model
+        /// that has a mapping, and leaves a Model that has none untouched.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        levels: Option<Vec<ThinkingLevelInput>>,
     },
     /// Adds a real Computer the User just paired.
     ComputerAdd {
@@ -555,6 +577,8 @@ pub enum ProviderProtocol {
 #[ts(export_to = "surface.ts")]
 #[serde(rename_all = "snake_case")]
 pub enum ThinkingLevel {
+    /// The Bot asks for no reasoning control; the Provider decides.
+    Off,
     /// Fastest and cheapest.
     Minimal,
     /// A little more thought.
@@ -569,13 +593,174 @@ pub enum ThinkingLevel {
 
 impl ThinkingLevel {
     /// Every level, cheapest first.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
+        Self::Off,
         Self::Minimal,
         Self::Low,
         Self::Medium,
         Self::High,
         Self::Max,
     ];
+}
+
+/// The value one thinking level sends to the Provider API.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(untagged)]
+pub enum ThinkingApi {
+    /// A textual reasoning-effort value, such as `xhigh`.
+    Text(String),
+    /// An extended-thinking budget in tokens, for Anthropic Messages.
+    Tokens(u32),
+}
+
+/// One thinking level a Model offers and the value its Provider API receives.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ThinkingOption {
+    /// The level the Bot may choose.
+    pub level: ThinkingLevel,
+    /// The value the Provider API receives for it.
+    ///
+    /// `null` sends no reasoning control at all.
+    #[serde(default)]
+    pub api: Option<ThinkingApi>,
+}
+
+/// The thinking levels a Model offers, each with the value it sends.
+///
+/// A level that is absent from the list is one the Model does not accept. The
+/// list always serializes its `api` field, so an accepted level with a `null`
+/// value reads differently from a missing level.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct Thinking {
+    /// One entry per thinking level the Model accepts.
+    pub levels: Vec<ThinkingOption>,
+}
+
+impl Thinking {
+    /// The default mapping of every built-in protocol.
+    ///
+    /// This is the one table a built-in adapter reads: a Bot's level resolves
+    /// to the value beside it, and `null` sends no reasoning control.
+    #[must_use]
+    pub fn defaults(protocol: ProviderProtocol) -> Self {
+        let levels = match protocol {
+            ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses => vec![
+                ThinkingOption {
+                    level: ThinkingLevel::Off,
+                    api: None,
+                },
+                ThinkingOption {
+                    level: ThinkingLevel::Minimal,
+                    api: Some(ThinkingApi::Text("minimal".to_owned())),
+                },
+                ThinkingOption {
+                    level: ThinkingLevel::Low,
+                    api: Some(ThinkingApi::Text("low".to_owned())),
+                },
+                ThinkingOption {
+                    level: ThinkingLevel::Medium,
+                    api: Some(ThinkingApi::Text("medium".to_owned())),
+                },
+                ThinkingOption {
+                    level: ThinkingLevel::High,
+                    api: Some(ThinkingApi::Text("high".to_owned())),
+                },
+                ThinkingOption {
+                    level: ThinkingLevel::Max,
+                    api: Some(ThinkingApi::Text("max".to_owned())),
+                },
+            ],
+            ProviderProtocol::AnthropicMessages => vec![
+                ThinkingOption {
+                    level: ThinkingLevel::Off,
+                    api: None,
+                },
+                ThinkingOption {
+                    level: ThinkingLevel::Minimal,
+                    api: Some(ThinkingApi::Tokens(1024)),
+                },
+                ThinkingOption {
+                    level: ThinkingLevel::Low,
+                    api: Some(ThinkingApi::Tokens(2048)),
+                },
+                ThinkingOption {
+                    level: ThinkingLevel::Medium,
+                    api: Some(ThinkingApi::Tokens(4096)),
+                },
+                ThinkingOption {
+                    level: ThinkingLevel::High,
+                    api: Some(ThinkingApi::Tokens(8192)),
+                },
+                ThinkingOption {
+                    level: ThinkingLevel::Max,
+                    api: Some(ThinkingApi::Tokens(16384)),
+                },
+            ],
+        };
+
+        Self { levels }
+    }
+
+    /// Returns the mapping restricted to the levels named, in this order.
+    ///
+    /// A level this mapping does not offer is dropped; a duplicated level
+    /// appears once.
+    #[must_use]
+    pub fn restrict(&self, levels: &[ThinkingLevel]) -> Self {
+        Self {
+            levels: self
+                .levels
+                .iter()
+                .filter(|option| levels.contains(&option.level))
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// Returns the entry this mapping holds for a level.
+    #[must_use]
+    pub fn option(&self, level: ThinkingLevel) -> Option<&ThinkingOption> {
+        self.levels.iter().find(|option| option.level == level)
+    }
+
+    /// Returns the value the Provider API receives for a level.
+    ///
+    /// The outer `None` means this mapping does not offer the level. The inner
+    /// `None` means it offers the level and sends no reasoning control.
+    #[must_use]
+    pub fn api_for(&self, level: ThinkingLevel) -> Option<Option<&ThinkingApi>> {
+        self.option(level).map(|option| option.api.as_ref())
+    }
+
+    /// Returns the levels this mapping offers, cheapest first.
+    ///
+    /// The levels a Bot may choose are exactly these: a level the mapping does
+    /// not offer is one the Model does not accept.
+    #[must_use]
+    pub fn levels(&self) -> Vec<ThinkingLevel> {
+        let mut levels: Vec<ThinkingLevel> =
+            self.levels.iter().map(|option| option.level).collect();
+        levels.sort_unstable();
+        levels.dedup();
+        levels
+    }
+
+    /// Returns whether the mapping offers a level.
+    #[must_use]
+    pub fn accepts(&self, level: ThinkingLevel) -> bool {
+        self.option(level).is_some()
+    }
+
+    /// Returns whether the mapping makes the Model a thinking Model.
+    #[must_use]
+    pub fn is_thinking(&self) -> bool {
+        self.levels
+            .iter()
+            .any(|option| option.level != ThinkingLevel::Off)
+    }
 }
 
 /// A Model as the Admin declares it.
@@ -596,7 +781,15 @@ pub struct ModelSpec {
     /// Whether the Model can call tools.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub tools: bool,
+    /// The value each thinking level sends to the Provider API.
+    ///
+    /// An absent mapping keeps the legacy `thinking_levels` reading below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<Thinking>,
     /// The thinking levels the Model supports; empty means every level.
+    ///
+    /// This is the field a client written before `thinking` sends; the Space
+    /// materializes it against its protocol's default values.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thinking_levels: Vec<ThinkingLevel>,
 }
@@ -609,6 +802,22 @@ fn default_true() -> bool {
 /// Whether a capability keeps its broad default on the wire.
 fn is_true(value: &bool) -> bool {
     *value
+}
+
+/// One thinking level an Admin sets for a manual Model.
+///
+/// The API value stays a string on the wire, so a client needs no knowledge of
+/// the Provider's protocol: the Space reads it as a textual effort value on an
+/// OpenAI protocol and as a token budget on Anthropic Messages.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ThinkingLevelInput {
+    /// The level the Bot may choose.
+    pub level: ThinkingLevel,
+    /// The value the Provider API receives; empty sends no reasoning control.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<String>,
 }
 
 /// The parameters of `bot_create`.
@@ -839,7 +1048,8 @@ mod tests {
         BotComputer, BotCreate, BotUpdate, COMPACTION_CAPABILITY, ClientFrame, CommandCall,
         MEMORY_CAPABILITY, McpSignInStart, MessageSend, ModelSpec, PACKAGE_REPORT_CAPABILITY,
         PLAN_CAPABILITY, PROTOCOL_VERSION, ProviderAdd, ProviderConnect, ProviderProtocol,
-        ServerFrame, ThinkingLevel, event_capability,
+        ServerFrame, Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption,
+        event_capability,
     };
     use crate::error::ErrorCode;
     use crate::id::Id;
@@ -995,6 +1205,7 @@ mod tests {
 
                 thinks: false,
                 tools: true,
+                thinking: None,
                 thinking_levels: Vec::new(),
             }],
             default_model: Some("test-model".to_owned()),
@@ -1158,6 +1369,131 @@ mod tests {
     }
 
     #[test]
+    fn a_model_thinking_mapping_round_trips() {
+        let mapping = Thinking {
+            levels: vec![
+                ThinkingOption {
+                    level: ThinkingLevel::Off,
+                    api: None,
+                },
+                ThinkingOption {
+                    level: ThinkingLevel::High,
+                    api: Some(ThinkingApi::Text("xhigh".to_owned())),
+                },
+            ],
+        };
+        let text = serde_json::to_string(&mapping).unwrap();
+        assert_eq!(
+            text, r#"{"levels":[{"level":"off","api":null},{"level":"high","api":"xhigh"}]}"#,
+            "an accepted level keeps its null value"
+        );
+        assert_eq!(serde_json::from_str::<Thinking>(&text).unwrap(), mapping);
+
+        let tokens = Thinking {
+            levels: vec![ThinkingOption {
+                level: ThinkingLevel::Low,
+                api: Some(ThinkingApi::Tokens(2048)),
+            }],
+        };
+        let text = serde_json::to_string(&tokens).unwrap();
+        assert_eq!(
+            text, r#"{"levels":[{"level":"low","api":2048}]}"#,
+            "a token budget is a number, not a string"
+        );
+        assert_eq!(serde_json::from_str::<Thinking>(&text).unwrap(), tokens);
+    }
+
+    #[test]
+    fn the_default_mapping_names_the_value_each_level_sends() {
+        let openai = Thinking::defaults(ProviderProtocol::ChatCompletions);
+        assert_eq!(
+            openai.api_for(ThinkingLevel::High),
+            Some(Some(&ThinkingApi::Text("high".to_owned())))
+        );
+        assert_eq!(openai.api_for(ThinkingLevel::Off), Some(None));
+        assert_eq!(
+            openai.api_for(ThinkingLevel::Max),
+            Some(Some(&ThinkingApi::Text("max".to_owned())))
+        );
+        assert_eq!(openai.levels(), ThinkingLevel::ALL.to_vec());
+        assert!(openai.is_thinking());
+
+        let responses = Thinking::defaults(ProviderProtocol::OpenAiResponses);
+        assert_eq!(responses.levels(), openai.levels());
+        assert_eq!(
+            responses.api_for(ThinkingLevel::Low),
+            Some(Some(&ThinkingApi::Text("low".to_owned())))
+        );
+
+        let anthropic = Thinking::defaults(ProviderProtocol::AnthropicMessages);
+        assert_eq!(
+            anthropic.api_for(ThinkingLevel::Minimal),
+            Some(Some(&ThinkingApi::Tokens(1024)))
+        );
+        assert_eq!(
+            anthropic.api_for(ThinkingLevel::Max),
+            Some(Some(&ThinkingApi::Tokens(16384)))
+        );
+        assert_eq!(anthropic.api_for(ThinkingLevel::Off), Some(None));
+
+        let restricted = anthropic.restrict(&[ThinkingLevel::Off, ThinkingLevel::High]);
+        assert_eq!(
+            restricted.levels(),
+            vec![ThinkingLevel::Off, ThinkingLevel::High]
+        );
+        assert_eq!(
+            restricted.api_for(ThinkingLevel::Low),
+            None,
+            "a level outside the restriction is not offered"
+        );
+    }
+
+    #[test]
+    fn model_thinking_set_round_trips_and_resets_by_omission() {
+        let model = Id::new();
+        let command = CommandCall::ModelThinkingSet {
+            model,
+            levels: Some(vec![
+                ThinkingLevelInput {
+                    level: ThinkingLevel::Off,
+                    api: None,
+                },
+                ThinkingLevelInput {
+                    level: ThinkingLevel::High,
+                    api: Some("xhigh".to_owned()),
+                },
+            ]),
+        };
+        let text = serde_json::to_string(&command).unwrap();
+        assert!(text.contains("\"name\":\"model_thinking_set\""), "{text}");
+        assert!(text.contains("\"level\":\"high\""), "{text}");
+        assert!(text.contains("\"api\":\"xhigh\""), "{text}");
+        assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
+
+        // An omitted list resets the Model.
+        let reset: CommandCall = serde_json::from_str(&format!(
+            "{{\"name\":\"model_thinking_set\",\"args\":{{\"model\":\"{model}\"}}}}"
+        ))
+        .unwrap();
+        assert_eq!(
+            reset,
+            CommandCall::ModelThinkingSet {
+                model,
+                levels: None
+            }
+        );
+        let text = serde_json::to_string(&CommandCall::ModelThinkingSet {
+            model,
+            levels: None,
+        })
+        .unwrap();
+        assert!(
+            !text.contains("levels"),
+            "a reset omits the level list: {text}"
+        );
+    }
+
+    #[test]
     fn provider_protocols_and_thinking_levels_round_trip() {
         for (protocol, wire) in [
             (ProviderProtocol::ChatCompletions, "chat_completions"),
@@ -1170,6 +1506,7 @@ mod tests {
             );
         }
         for (level, wire) in [
+            (ThinkingLevel::Off, "off"),
             (ThinkingLevel::Minimal, "minimal"),
             (ThinkingLevel::Low, "low"),
             (ThinkingLevel::Medium, "medium"),

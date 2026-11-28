@@ -1369,6 +1369,43 @@ export class FakeCommands {
         };
         return { status: { ...space.catalog }, changed: true } as T;
       }
+      case "provider_add": {
+        // The browser's onboarding connects a manual Provider: a current Space
+        // records each Model with an explicit null mapping until an Admin sets
+        // one.
+        const asked = args as {
+          protocol: string;
+          base_url: string;
+          models: {
+            name: string;
+            context_limit: number;
+            max_output: number;
+            reads_images?: boolean;
+          }[];
+        };
+        const provider: Provider = {
+          id: `v${space.providers.length + 1}`,
+          protocol: asked.protocol,
+          base_url: asked.base_url,
+          vendor: null,
+        };
+        const added: Model[] = asked.models.map((spec, index) => ({
+          id: `m${space.models.length + index + 1}`,
+          provider: provider.id,
+          name: spec.name,
+          context_limit: spec.context_limit,
+          max_output: spec.max_output,
+          reads_images: spec.reads_images ?? false,
+          thinks: false,
+          tools: true,
+          thinking: null,
+          thinking_levels: [],
+          is_default: index === 0,
+        }));
+        space.providers = [...space.providers, provider];
+        space.models = [...space.models, ...added];
+        return { provider: provider.id, protocol: provider.protocol, models: added } as T;
+      }
       case "provider_connect": {
         const asked = args as Record<string, unknown> & { vendor: string; api_key: string };
         space.connects.push(asked);
@@ -1407,6 +1444,46 @@ export class FakeCommands {
             .filter((known) => known.provider === provider)
             .map((known) => ({ ...known })),
           default_model: asked.model,
+        } as T;
+      }
+      case "model_thinking_set": {
+        const asked = args as {
+          model: string;
+          levels?: { level: ThinkingLevel; api?: string | null }[];
+        };
+        const known = space.models.find((entry) => entry.id === asked.model);
+        if (known) {
+          // A reset restores a mapping only for a Model that had one; a Model
+          // the Space records without one stays a nonthinking Model.
+          known.thinking =
+            asked.levels === undefined
+              ? known.thinking === null
+                ? null
+                : {
+                    levels: (["off", "minimal", "low", "medium", "high", "max"] as const).map(
+                      (level) => ({ level, api: level === "off" ? null : level }),
+                    ),
+                  }
+              : {
+                  levels: asked.levels.map(({ level, api }) => ({
+                    level,
+                    api: api ?? null,
+                  })),
+                };
+          known.thinks = known.thinking?.levels.some((option) => option.level !== "off") ?? false;
+          known.thinking_levels =
+            known.thinking?.levels
+              .map((option) => option.level)
+              .filter((level) => level !== "off") ?? [];
+          space.models = [...space.models];
+          emit("neha.provider.models_updated", { provider: known.provider });
+        }
+        return {
+          provider: known?.provider ?? "",
+          models: space.models
+            .filter((entry) => entry.provider === known?.provider)
+            .map((entry) => ({ ...entry })),
+          default_model: space.models.find((entry) => entry.is_default)?.id ?? null,
         } as T;
       }
       case "message_send": {

@@ -1,5 +1,5 @@
 import qrcode from "qrcode-generator";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 
 import { locale, type MessageKey, t } from "../i18n";
 import { dayLabel, timeOfDay } from "../lib/format";
@@ -33,7 +33,7 @@ const PROTOCOL_LABEL: Record<string, MessageKey> = {
 };
 
 // How much thought a Model can give, cheapest first.
-const LEVELS: ThinkingLevel[] = ["minimal", "low", "medium", "high", "max"];
+const LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "max"];
 
 // What each role is called in the User's words.
 const ROLE_LABEL: Record<Role, MessageKey> = {
@@ -88,6 +88,12 @@ interface SettingsPageProps {
   }) => Promise<boolean>;
   onRefresh: (provider: string) => Promise<boolean>;
   onDefault: (model: string) => Promise<boolean>;
+  // Replaces the values a manual Model sends for its thinking levels, or
+  // resets them to the protocol's defaults when the levels are null.
+  onThinking: (
+    model: string,
+    levels: { level: ThinkingLevel; api: string | null }[] | null,
+  ) => Promise<boolean>;
   onCatalog: () => Promise<boolean>;
   // Makes an invitation and answers it once, so its link and QR code show in
   // the panel that creates them. The Space never reads the link back.
@@ -186,19 +192,107 @@ function sharingOf(computer: Computer): string {
     : t("computer.sharing.shared");
 }
 
+// One level of a Model's thinking mapping in the editor: whether the Model
+// offers it, and the value it sends. The two are separate: an offered level
+// with an empty value sends no reasoning control, while a level that is not
+// offered is removed from the mapping.
+interface ThinkingRow {
+  offered: boolean;
+  api: string;
+}
+
+// A draft that offers nothing: what a Model without a mapping starts from.
+function emptyThinkingRows(): Record<string, ThinkingRow> {
+  const rows: Record<string, ThinkingRow> = {};
+  for (const level of LEVELS) rows[level] = { offered: false, api: "" };
+  return rows;
+}
+
+// The draft a mapped Model starts from: every level off, then the levels the
+// Model offers with the values it sends.
+function thinkingRows(thinking: NonNullable<Model["thinking"]>): Record<string, ThinkingRow> {
+  const rows = emptyThinkingRows();
+  for (const option of thinking.levels) {
+    rows[option.level] = {
+      offered: true,
+      api: option.api === null ? "" : String(option.api),
+    };
+  }
+  return rows;
+}
+
 // One Model, with what it can do and the offer to make it the default. A Model
 // that cannot call tools cannot answer a Chat, so the Space refuses it as the
 // default, and the page says so rather than offering a change that fails.
+//
+// A manual Provider's Model may state a thinking mapping, and an Admin edits it
+// here. A current Space answers `thinking: null` for a Model without one (a
+// freshly onboarded Provider names no capabilities): the editor opens empty,
+// and saving a mapping is what makes the Model think. A Space written before
+// the field omits `thinking` entirely; that reader cannot tell a mapping from a
+// guess, so it offers no editor. A catalog vendor's Model keeps the values its
+// catalog entry derives, so no editor is offered for it either.
 function ModelRow(props: {
   model: Model;
   baseUrl: string;
   admin: boolean;
   busy: boolean;
+  manual: boolean;
   onDefault: (model: string) => void;
+  onThinking: (
+    model: string,
+    levels: { level: ThinkingLevel; api: string | null }[] | null,
+  ) => Promise<boolean>;
 }) {
   const model = () => props.model;
+  // A current Space always sends `thinking` (null for a Model without a
+  // mapping); an older Space omits it, and its omission is the only sign that
+  // this client cannot edit the Model's thinking.
+  const knownThinking = () => model() as Model & { thinking?: Model["thinking"] };
+  const hasThinkingField = () => "thinking" in knownThinking();
+  const mapped = () => hasThinkingField() && knownThinking().thinking != null;
+  const [open, setOpen] = createSignal(false);
+  const [saved, setSaved] = createSignal(false);
+  // The editor starts from what the Model sends now, or empty when it sends
+  // null. The draft is derived in the effect's compute function, because a
+  // signal initializer must not read the Model's signal.
+  const [rows, setRows] = createSignal<Record<string, ThinkingRow> | null>(null);
+  createEffect(
+    () => {
+      const known = knownThinking();
+      if (!("thinking" in known)) return null;
+      const thinking = known.thinking;
+      return thinking == null ? emptyThinkingRows() : thinkingRows(thinking);
+    },
+    (draft) => {
+      setRows(draft);
+    },
+  );
+  const row = (level: ThinkingLevel): ThinkingRow => rows()?.[level] ?? { offered: false, api: "" };
+  // A mapping needs a level other than off to make a Model a thinking Model.
+  const canSave = () => LEVELS.some((level) => level !== "off" && row(level).offered);
+
+  function setRow(level: ThinkingLevel, next: ThinkingRow) {
+    setRows({ ...rows(), [level]: next });
+    setSaved(false);
+  }
+
+  async function saveThinking() {
+    if (props.busy || !canSave()) return;
+    const levels = LEVELS.filter((level) => row(level).offered).map((level) => {
+      const value = row(level).api.trim();
+      return { level, api: level === "off" || value === "" ? null : value };
+    });
+    if (await props.onThinking(model().id, levels)) setSaved(true);
+  }
+
+  async function resetThinking() {
+    if (props.busy) return;
+    if (await props.onThinking(model().id, null)) setSaved(true);
+  }
+
   return (
-    <div class="row">
+    <div class="row row--model">
       <span class="row__text">
         <span class="row__name mono">{model().name}</span>
         <span class="row__meta">{props.baseUrl}</span>
@@ -226,6 +320,78 @@ function ModelRow(props: {
         >
           {t("settings.models.setDefault")}
         </button>
+      </Show>
+      <Show when={props.admin && props.manual && hasThinkingField()}>
+        <button
+          class="link-btn"
+          type="button"
+          aria-expanded={open() ? "true" : "false"}
+          onClick={() => setOpen((shown) => !shown)}
+        >
+          <Icon name={open() ? "chevron-up" : "chevron-down"} size="sm" />
+          {t("settings.models.thinking")}
+        </button>
+      </Show>
+      <Show when={open()}>
+        <div class="model-thinking">
+          <span class="field__hint">{t("settings.models.thinking.hint")}</span>
+          <div class="model-thinking__rows">
+            <For each={LEVELS}>
+              {(level) => (
+                <div class="model-thinking__row">
+                  <label class="check">
+                    <input
+                      type="checkbox"
+                      name={`thinking_offered_${level}`}
+                      checked={row(level).offered}
+                      disabled={props.busy}
+                      onChange={(event) =>
+                        setRow(level, { ...row(level), offered: event.currentTarget.checked })
+                      }
+                    />
+                    <span>{t(`level.${level}`)}</span>
+                  </label>
+                  <input
+                    class="input mono"
+                    name={`thinking_api_${level}`}
+                    value={level === "off" ? t("settings.models.thinking.off") : row(level).api}
+                    placeholder={t("settings.models.thinking.value")}
+                    aria-label={t("settings.models.thinking.valueFor", {
+                      level: t(`level.${level}`),
+                    })}
+                    disabled={props.busy || level === "off" || !row(level).offered}
+                    onInput={(event) =>
+                      setRow(level, { ...row(level), api: event.currentTarget.value })
+                    }
+                  />
+                </div>
+              )}
+            </For>
+          </div>
+          <div class="panel__foot panel__foot--end">
+            <Show when={mapped()}>
+              <button
+                class="btn btn--quiet"
+                type="button"
+                disabled={props.busy}
+                onClick={() => void resetThinking()}
+              >
+                {t("settings.models.thinking.reset")}
+              </button>
+            </Show>
+            <button
+              class="btn btn--primary"
+              type="button"
+              disabled={props.busy || !canSave()}
+              onClick={() => void saveThinking()}
+            >
+              {t("common.save")}
+            </button>
+          </div>
+          <Show when={saved()}>
+            <span class="field__hint">{t("settings.models.thinking.done")}</span>
+          </Show>
+        </div>
       </Show>
     </div>
   );
@@ -310,6 +476,17 @@ export default function SettingsPage(props: SettingsPageProps) {
     if (props.busy) return;
     setNote(null);
     if (await props.onDefault(model)) setNote(t("settings.models.setDefault.done"));
+  }
+
+  async function saveThinking(
+    model: string,
+    levels: { level: ThinkingLevel; api: string | null }[] | null,
+  ): Promise<boolean> {
+    if (props.busy) return false;
+    setNote(null);
+    const done = await props.onThinking(model, levels);
+    if (done) setNote(t("settings.models.thinking.done"));
+    return done;
   }
 
   async function catalog() {
@@ -798,7 +975,12 @@ export default function SettingsPage(props: SettingsPageProps) {
                               baseUrl={baseUrlOf(props.providers, model)}
                               admin={props.account.is_admin}
                               busy={props.busy}
+                              manual={
+                                props.providers.find((known) => known.id === model.provider)
+                                  ?.vendor == null
+                              }
                               onDefault={(id) => void makeDefault(id)}
+                              onThinking={(id, levels) => saveThinking(id, levels)}
                             />
                           )}
                         </For>
