@@ -1347,6 +1347,14 @@ code,
   color: var(--ink-2);
 }
 
+.chat__compacted--static {
+  cursor: default;
+}
+
+.chat__compacted--static:hover {
+  color: var(--ink-4);
+}
+
 .chat__compacted::before,
 .chat__compacted::after {
   content: "";

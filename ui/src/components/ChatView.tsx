@@ -575,22 +575,33 @@ export default function ChatView(props: ChatViewProps) {
 
 // The boundary a Chat's compaction left. The mark starts closed and shows no
 // summary; choosing it opens the summary the Model reads in place of the
-// compacted span.
+// compacted span. A record that carries no summary keeps the plain mark: there
+// is nothing to disclose, so the mark offers no control.
 function CompactionMarker(props: { summary: string | null }) {
+  const summary = () => props.summary ?? "";
   const [expanded, setExpanded] = createSignal(false);
   return (
     <div class="chat__compaction">
-      <button
-        class="chat__compacted"
-        type="button"
-        aria-expanded={expanded() ? "true" : "false"}
-        onClick={() => setExpanded((open) => !open)}
+      <Show
+        when={summary() !== ""}
+        fallback={
+          <p class="chat__compacted chat__compacted--static" role="note">
+            <span>{t("chat.compacted")}</span>
+          </p>
+        }
       >
-        <span>{t("chat.compacted")}</span>
-        <Icon name="chevron-down" size="sm" class="chat__compacted-chev" />
-      </button>
-      <Show when={expanded()}>
-        <p class="chat__compacted-summary">{props.summary}</p>
+        <button
+          class="chat__compacted"
+          type="button"
+          aria-expanded={expanded() ? "true" : "false"}
+          onClick={() => setExpanded((open) => !open)}
+        >
+          <span>{t("chat.compacted")}</span>
+          <Icon name="chevron-down" size="sm" class="chat__compacted-chev" />
+        </button>
+      </Show>
+      <Show when={expanded() && summary() !== ""}>
+        <p class="chat__compacted-summary">{summary()}</p>
       </Show>
     </div>
   );
