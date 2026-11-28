@@ -5,6 +5,7 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
 import { ApiError, api } from "./lib/api";
+import { ProtocolError } from "./lib/ws";
 import { appCard, appHtml, serveFiles, space } from "./test/fakeSpace";
 import { drain, element, mobile, openChat, renderApp, useView, type View } from "./test/view";
 import type { FileSummary } from "./types";
@@ -227,6 +228,50 @@ describe("App with a draft for each Chat", () => {
     await waitFor(() => expect(frame.isConnected).toBe(false));
   });
 
+  it("takes no File back when the upload answers after the reader left", async () => {
+    serveFiles();
+    twoChats();
+    space.showAppCard(appCard, appHtml);
+    const view = await openChat();
+    const { frame, spy } = await mountedApp(view);
+    const held = heldUpload();
+    type(view, "held send");
+    attach(view, new File(["hello"], "notes.txt", { type: "text/plain" }));
+    await waitFor(() => expect(view.container.querySelector(".attachment")).toBeTruthy());
+    submit(view);
+    // The upload is on its way and nothing has been sent.
+    await waitFor(() => expect(held.spy).toHaveBeenCalled());
+    expect(space.sent).toEqual([]);
+
+    await openOtherChat(view);
+    // The view the reader left is still mounted, hidden, and its app has not
+    // answered the teardown request yet.
+    await waitFor(() => expect(view.container.querySelector(".chat-pane--retiring")).toBeTruthy());
+    expect(frame.isConnected).toBe(true);
+
+    // The reader comes back to the very composer they left, and only then does
+    // the upload answer: nothing was sent, and the File belonged to the visit
+    // that ended while the upload was on its way.
+    await reopenFirstChat(view);
+    held.taken(notes);
+    await drain();
+    flush();
+    await drain();
+
+    expect(draftText(view)).toBe("held send");
+    expect(view.container.querySelector(".attachment")).toBeNull();
+    expect(space.sent).toEqual([]);
+
+    // The app answers at last, so nothing is left waiting.
+    const teardown = await waitFor(() => {
+      const asked = teardownOf(spy);
+      expect(asked).toBeTruthy();
+      return asked!;
+    });
+    fromCard(frame, { jsonrpc: "2.0", id: teardown.id, result: {} });
+    await waitFor(() => expect(frame.isConnected).toBe(false));
+  });
+
   it("keeps each Chat's draft its own when one Chat sends", async () => {
     twoChats();
     const view = await openChat();
@@ -301,6 +346,53 @@ describe("App with a draft for each Chat", () => {
     // The failed send puts no older text back over the newer one.
     expect(draftText(view)).toBe("newer words");
     expect(view.container.querySelector(".attachment")).toBeNull();
+  });
+
+  it("keeps a cleared draft clear when a held upload fails", async () => {
+    const view = await openChat();
+    const held = heldUpload();
+    type(view, "first try");
+    attach(view, new File(["hello"], "notes.txt", { type: "text/plain" }));
+    await waitFor(() => expect(view.container.querySelector(".attachment")).toBeTruthy());
+    submit(view);
+    await waitFor(() => expect(held.spy).toHaveBeenCalled());
+
+    // The User writes something else, then takes it back: the draft they left is
+    // the empty one, and a send that sent nothing must not fill it.
+    type(view, "something else");
+    type(view, "");
+    held.refused();
+    await waitFor(() => expect(view.container.querySelector('[role="alert"]')).toBeTruthy());
+    await drain();
+    flush();
+    await drain();
+
+    expect(draftText(view)).toBe("");
+    expect(view.container.querySelector(".attachment")).toBeNull();
+  });
+
+  it("leaves the draft alone when a send's answer is lost", async () => {
+    const view = await openChat();
+    space.loseSendAnswer(new ProtocolError("timeout", "The Space did not answer in time."));
+    type(view, "did it go?");
+    submit(view);
+    await waitFor(() => expect(view.container.querySelector('[role="alert"]')).toBeTruthy());
+
+    // The Space took the Message and never answered, so the client cannot say
+    // the send failed: the Message is in the record all the same.
+    expect(space.sent).toEqual([{ chat: "h1", text: "did it go?" }]);
+
+    // The refresh is what tells the User what happened: the Message the Space
+    // recorded joins the stream. The draft the send cleared stays clear, because
+    // a delivery nobody can confirm is no refusal.
+    const recorded = space.messages.find((message) => message.text === "did it go?");
+    await waitFor(() =>
+      expect(view.container.querySelector(`[data-message="${recorded?.id}"]`)).toBeTruthy(),
+    );
+    await drain();
+    flush();
+    await drain();
+    expect(draftText(view)).toBe("");
   });
 
   it("keeps a Chat's draft on a phone the same way", async () => {
