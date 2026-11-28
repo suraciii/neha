@@ -329,6 +329,12 @@ export interface SendResult {
   cwd?: string;
 }
 
+// What a send left behind. `sent` names a Message the Space took, `failed` one
+// the Space refused or never received, and `unknown` one whose delivery the
+// client cannot confirm: the command may have reached the Space before its
+// acknowledgement was lost.
+export type SendOutcome = "sent" | "failed" | "unknown";
+
 export interface ApiErrorBody {
   // The Space's stable code, or the client's name for a failure that arrived
   // without one.

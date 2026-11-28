@@ -59,6 +59,7 @@ import type {
   RunActivity,
   RunProgress,
   RunView,
+  SendOutcome,
   SendResult,
   Skill,
   ThinkingLevel,
@@ -214,6 +215,14 @@ interface State {
   runs: Record<string, ChatRuns>;
   // The Chats that received a Bot Message while another Chat was on screen.
   unread: Record<string, boolean>;
+  // The composer's draft for each Chat, by Chat. A draft is the client's own
+  // state: the Space record holds no draft, and a File picked in the composer
+  // belongs to none.
+  drafts: Record<string, string>;
+  // How many edits the User made to each Chat's draft. A send that sent nothing
+  // puts its text back only while this count has not moved, so text the User
+  // wrote since is never overwritten.
+  draftEdits: Record<string, number>;
   // The approvals that still wait for the User, by approval. Each one is its
   // own entry, so a Chat with two of them needs two answers.
   pending: Record<string, Approval>;
@@ -261,6 +270,8 @@ function emptyState(): State {
     queue: null,
     runs: {},
     unread: {},
+    drafts: {},
+    draftEdits: {},
     pending: {},
     deciding: null,
     busy: false,
@@ -391,6 +402,16 @@ export default function App() {
     setState((draft) => {
       if (typeof patch === "function") patch(draft);
       else Object.assign(draft, patch);
+    });
+  }
+  // Writes the composer's draft for one Chat. The page keeps one per Chat, so a
+  // Chat the User leaves and returns to shows the text they left in it. An edit
+  // is the User's own: the count it moves is what a send that sent nothing reads
+  // to know the text moved on.
+  function setDraft(chatId: string, text: string, edited = false) {
+    setState((draft) => {
+      draft.drafts[chatId] = text;
+      if (edited) draft.draftEdits[chatId] = (draft.draftEdits[chatId] ?? 0) + 1;
     });
   }
   function setPreview(chatId: string, next: Preview) {
@@ -2395,27 +2416,32 @@ export default function App() {
     }
   }
 
-  // Resolves false when nothing left the composer, so it keeps the Message.
-  async function sendMessage(text: string, file: File | null): Promise<boolean> {
+  // What a send left behind, so the composer knows whether to take its Message
+  // back. A refusal, an upload that failed, and a reader who moved on before the
+  // Message left are all definite: nothing was sent. A lost acknowledgement is
+  // not, so the draft stays where the User left it.
+  async function sendMessage(text: string, file: File | null): Promise<SendOutcome> {
     const chat = state.activeChat;
     const bot = state.activeBot;
-    if (!chat || !bot || state.submitting) return false;
+    if (!chat || !bot || state.submitting) return "failed";
     // The Chat already works or waits for an answer, so its composer is closed.
     // The card sends through this same boundary, so it is refused the same way:
     // a Card must not be able to enqueue a second Run while the Bot is busy.
-    if (busyChat()) return false;
-    if (!text && !file) return false;
+    if (busyChat()) return "failed";
+    if (!text && !file) return "failed";
     const generation = runGeneration;
 
     update({ submitting: true, error: null });
     let uploaded: FileSummary | null = null;
     if (file) {
       uploaded = await upload(chat, file, generation);
-      // The reader moved on; the accepted File belongs to the old Chat.
-      if (!isCurrentChat(chat, generation)) return true;
+      // The reader moved on before the Message left: the File the Space took
+      // belongs to no Message, and nothing was sent, so the composer of the Chat
+      // the reader left takes its text back.
+      if (!isCurrentChat(chat, generation)) return "failed";
       if (!uploaded) {
         update({ submitting: false });
-        return false;
+        return "failed";
       }
       const saved = uploaded;
       setState((draft) => {
@@ -2445,7 +2471,7 @@ export default function App() {
       );
       // The Space accepted the Message into its Bot's queue. The Chat now works
       // on it and takes no second Message until the Run is done.
-      if (!isCurrentChat(chat, generation)) return true;
+      if (!isCurrentChat(chat, generation)) return "sent";
       if (settledRuns.has(result.run)) {
         // The record already reported this Run finished before the answer came.
         queueRefresh();
@@ -2457,14 +2483,29 @@ export default function App() {
       }
       queueRefresh();
     } catch (reason) {
-      if (!isCurrentChat(chat, generation)) return true;
-      update({ error: reason });
-      await refreshActive(chat, generation);
+      // The Space refused the Message, so nothing was sent and the composer
+      // takes its text back — in the Chat the reader is in, or the one they left
+      // for, whose draft the page still holds. A lost acknowledgement is not a
+      // refusal: the command may have reached the Space, so the draft stays where
+      // the User left it, and the refresh is what tells them what happened.
+      if (isCurrentChat(chat, generation)) {
+        update({ error: reason });
+        await refreshActive(chat, generation);
+      }
+      return lostAcknowledgement(reason) ? "unknown" : "failed";
     } finally {
       if (isCurrentChat(chat, generation)) update({ submitting: false });
     }
 
-    return true;
+    return "sent";
+  }
+
+  // Whether a command's acknowledgement was lost rather than answered. The
+  // transport states whether it knows the outcome: a command that never left the
+  // client or that the Space refused is certain, while a command that was sent
+  // and never answered may have been recorded all the same.
+  function lostAcknowledgement(reason: unknown): boolean {
+    return reason instanceof ProtocolError && !reason.certain;
   }
 
   // Uploads one File, or shows why that failed and resolves null.
@@ -3837,8 +3878,12 @@ export default function App() {
                             }}
                             deciding={deciding()}
                             error={error()}
+                            draft={state.drafts[pane.id] ?? ""}
+                            edits={state.draftEdits[pane.id] ?? 0}
+                            onDraft={(text) => setDraft(pane.id, text)}
+                            onEdit={(text) => setDraft(pane.id, text, true)}
                             onSend={(text, file) =>
-                              retiring() ? Promise.resolve(false) : sendMessage(text, file)
+                              retiring() ? Promise.resolve("failed") : sendMessage(text, file)
                             }
                             onDecide={(approval, allow, lasting) => {
                               if (!retiring()) decideApproval(approval, allow, lasting);

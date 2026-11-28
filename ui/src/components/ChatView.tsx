@@ -14,6 +14,7 @@ import type {
   Message,
   RunActivity,
   RunProgress,
+  SendOutcome,
 } from "../types";
 import ActivityCard from "./ActivityCard";
 import AppCard from "./AppCard";
@@ -52,8 +53,23 @@ interface ChatViewProps {
   // The approval whose answer is on its way to the Space.
   deciding: string | null;
   error: string | null;
-  // Resolves false when nothing left the composer, which keeps its Message.
-  onSend: (text: string, file: File | null) => Promise<boolean>;
+  // The draft the composer holds for this Chat. The page keeps one per Chat, so
+  // a Chat the User returns to shows the text they left in it.
+  draft: string;
+  // How many edits the User made to that draft. The page counts them, so a send
+  // that sent nothing tells the text it was given from text the User has
+  // written since, in this Chat or in a later visit of it.
+  edits: number;
+  // Writes that draft without counting an edit: the empty text a send leaves,
+  // and the text a send that sent nothing puts back.
+  onDraft: (text: string) => void;
+  // A User's own edit of that draft: what they type, and what a suggestion fills
+  // in. The page counts these, so a later send knows the text moved on.
+  onEdit: (text: string) => void;
+  // What a send left behind, so the composer knows whether to take its Message
+  // back. `unknown` means the client cannot confirm the delivery, so the draft
+  // stays where the User left it.
+  onSend: (text: string, file: File | null) => Promise<SendOutcome>;
   onDecide: (approval: Approval, allow: boolean, lasting: boolean) => void;
   onBack: () => void;
   // The reader left this Chat: the view is kept mounted, hidden by the page,
@@ -132,7 +148,6 @@ function orderRows(previous: ChatRow[], snapshot: ChatRowSource[]): ChatRow[] {
 }
 
 export default function ChatView(props: ChatViewProps) {
-  const [draft, setDraft] = createSignal("");
   const [attachment, setAttachment] = createSignal<File | null>(null);
   let stream: HTMLDivElement | undefined;
   let composer: HTMLTextAreaElement | undefined;
@@ -179,6 +194,26 @@ export default function ChatView(props: ChatViewProps) {
     () => props.retiring === true && !rows().some((row) => row.app),
     (settled) => {
       if (settled) props.onRetired?.();
+    },
+  );
+
+  // The visit this composer belongs to: one mount, one visit of the Chat. The
+  // page keeps a view mounted — hidden — while its apps answer the host's
+  // teardown request, so a Chat the reader leaves and returns to reuses this
+  // very composer, and each leave starts a new visit.
+  const [visit, setVisit] = createSignal(0);
+
+  // The reader left this Chat, and its view stays mounted — hidden — while its
+  // apps answer the host's teardown request. A File the composer picked belongs
+  // to the visit that just ended, so it goes now rather than when the frame
+  // unmounts: a quick return reuses this very composer. The draft is the page's
+  // own, and it stays for the Chat.
+  createEffect(
+    () => props.retiring,
+    (leaving) => {
+      if (!leaving) return;
+      setVisit((count) => count + 1);
+      setAttachment(null);
     },
   );
 
@@ -239,7 +274,7 @@ export default function ChatView(props: ChatViewProps) {
     !props.submitting &&
     !props.busy &&
     !!props.bot &&
-    (draft().trim() !== "" || attachment() !== null);
+    (props.draft.trim() !== "" || attachment() !== null);
 
   // How many requests a waiting Run has ahead. A running Run shows the Bot
   // working instead, so the two never show together.
@@ -254,14 +289,22 @@ export default function ChatView(props: ChatViewProps) {
 
   async function send(event?: SubmitEvent) {
     event?.preventDefault();
-    const text = draft().trim();
+    const text = props.draft;
     const file = attachment();
+    // The visit and the edit count this send belongs to. A File belongs to the
+    // visit that picked it, and text the User has written since moved the draft
+    // on, so neither is put back over what the composer holds now.
+    const started = visit();
+    const edits = props.edits;
     if (!canSend()) return;
-    setDraft("");
+    props.onDraft("");
     setAttachment(null);
-    if (!(await props.onSend(text, file))) {
-      setDraft(text);
-      setAttachment(file);
+    const outcome = await props.onSend(text.trim(), file);
+    // Nothing left the composer, so it takes its text back: the text it was
+    // given, and only while the User has written nothing since.
+    if (outcome === "failed" && props.edits === edits) {
+      props.onDraft(text);
+      if (visit() === started) setAttachment(file);
     }
     if (composer) composer.focus();
   }
@@ -389,7 +432,7 @@ export default function ChatView(props: ChatViewProps) {
                       <button
                         class="chip chip--button"
                         type="button"
-                        onClick={() => setDraft(text())}
+                        onClick={() => props.onEdit(text())}
                       >
                         {text()}
                       </button>
@@ -533,9 +576,9 @@ export default function ChatView(props: ChatViewProps) {
               ? t("chat.placeholder", { name: props.bot.name })
               : t("chat.placeholder.empty")
           }
-          value={draft()}
+          value={props.draft}
           disabled={!props.bot || props.busy}
-          onInput={(event) => setDraft(event.currentTarget.value)}
+          onInput={(event) => props.onEdit(event.currentTarget.value)}
           onKeyDown={onKeyDown}
         />
         <div class="composer__foot">

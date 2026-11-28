@@ -9,11 +9,18 @@ export const PROTOCOL_VERSION = 4;
 
 export class ProtocolError extends Error {
   readonly code: string;
+  /**
+   * Whether the command's outcome is known. A command that never left the
+   * client or that the Space answered with an error is certain; one the client
+   * sent and never heard back about may have been recorded all the same.
+   */
+  readonly certain: boolean;
 
-  constructor(code: string, message: string) {
+  constructor(code: string, message: string, certain = true) {
     super(message);
     this.name = "ProtocolError";
     this.code = code;
+    this.certain = certain;
   }
 }
 
@@ -226,7 +233,7 @@ export class Commands {
     return new Promise<T>((resolve, reject) => {
       const timer = window.setTimeout(() => {
         this.pending.delete(id);
-        reject(new ProtocolError("timeout", "The Space did not answer in time."));
+        reject(new ProtocolError("timeout", "The Space did not answer in time.", false));
       }, timeoutMs);
       this.pending.set(id, {
         resolve: (value) => resolve(value as T),
@@ -441,10 +448,16 @@ export class Commands {
   }
 
   private rejectAll(error: Error): void {
+    // Every command still pending here was dispatched and its answer was lost,
+    // so its outcome is uncertain: the Space may have recorded it.
+    const lost =
+      error instanceof ProtocolError
+        ? new ProtocolError(error.code, error.message, false)
+        : new ProtocolError("closed", error.message, false);
     for (const [id, pending] of this.pending) {
       this.pending.delete(id);
       window.clearTimeout(pending.timer);
-      pending.reject(error);
+      pending.reject(lost);
     }
   }
 }

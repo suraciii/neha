@@ -127,6 +127,12 @@ A Chat with no Messages shows the Bot's name and starting prompts.
 
 The composer sends one Message. Enter sends; Shift and Enter insert a new line. The composer does not accept an empty Message.
 
+The composer keeps one draft for each Chat. Returning to a Chat restores the draft it held. Sending a Message clears that Chat's draft.
+
+A draft is the client's own state, and the Space record holds none. A File picked in the composer is not part of a draft: leaving the Chat takes it away.
+
+A Message the Space refused, or that never left the composer, leaves its draft in the composer. The composer puts the sent text back only while the User has written none since. A Message whose delivery the client cannot confirm is not put back.
+
 While a Run is active, the Chat shows that the Bot is working and does not accept another Message from the same User.
 
 A failed Run leaves a Bot Message that states the failure. The Chat keeps the Message in its place.

@@ -16,14 +16,14 @@ import {
   loadCardHtml,
   plainJson,
 } from "../lib/cards";
-import type { Card, FileSummary } from "../types";
+import type { Card, FileSummary, SendOutcome } from "../types";
 
 interface AppCardProps {
   card: Card;
   // The File that holds the Card's HTML, as the Chat lists it.
   file: FileSummary | null;
   // Puts the text a Card asks for in the Chat, through the Chat's own send.
-  onSend: (text: string) => Promise<boolean>;
+  onSend: (text: string) => Promise<SendOutcome>;
   // The Chat retired this Card's row: the row is hidden but stays attached, and
   // the host asks the app to tear its resource down. The app's answer (or the
   // bounded wait) closes the row, and only then may `onClosed` take it away.
@@ -362,9 +362,12 @@ export default function AppCard(props: AppCardProps) {
           return;
         }
         void props.onSend(text).then(
-          (sent) => {
-            if (sent) answer(id, {});
-            else refuse(id, -32603, "the Chat did not take the message");
+          (outcome) => {
+            // A delivery the client cannot confirm is answered as taken: the
+            // Message may be in the Space already, and a Card told otherwise
+            // would send its words a second time.
+            if (outcome === "failed") refuse(id, -32603, "the Chat did not take the message");
+            else answer(id, {});
           },
           () => refuse(id, -32603, "the Chat did not take the message"),
         );

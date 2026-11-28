@@ -18,6 +18,8 @@ class FakeSocket {
   // The version the fake Space speaks; a test sets another to model a Space
   // that is not the one this client expects.
   static accepts = SERVER_PROTOCOL_VERSION;
+  // A socket that closes before it ever opens, so no session is established.
+  static failsToOpen = false;
 
   readyState = FakeSocket.CONNECTING;
   readonly sent: Array<Record<string, unknown>> = [];
@@ -26,6 +28,11 @@ class FakeSocket {
   constructor() {
     FakeSocket.instances.push(this);
     queueMicrotask(() => {
+      if (FakeSocket.failsToOpen) {
+        this.readyState = FakeSocket.CLOSED;
+        this.emit("close");
+        return;
+      }
       this.readyState = FakeSocket.OPEN;
       this.emit("open");
     });
@@ -89,6 +96,7 @@ afterEach(() => {
   FakeSocket.instances = [];
   FakeSocket.pages = [{ cursor: "5" }];
   FakeSocket.accepts = SERVER_PROTOCOL_VERSION;
+  FakeSocket.failsToOpen = false;
 });
 
 describe("record subscription", () => {
@@ -260,6 +268,58 @@ describe("record subscription", () => {
     const socket = FakeSocket.instances[0]!;
     expect(socket.sent.find((frame) => frame.type === "subscribe")).not.toHaveProperty("cursor");
     expect(handlers.onSnapshot).toHaveBeenCalledWith([], "5", false);
+    await commands.close();
+  });
+});
+
+describe("command delivery", () => {
+  it("knows a command that never left the client was not delivered", async () => {
+    // The session closes before it opens, so the command is never dispatched
+    // and the failure is certain.
+    FakeSocket.failsToOpen = true;
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const commands = new Commands();
+    await expect(commands.command("provider_list")).rejects.toMatchObject({
+      name: "ProtocolError",
+      code: "closed",
+      certain: true,
+    });
+    const socket = FakeSocket.instances[0]!;
+    expect(socket.sent.some((frame) => frame.type === "command")).toBe(false);
+    await commands.close();
+  });
+
+  it("marks a dispatched command whose answer never came as uncertain", async () => {
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const commands = new Commands();
+    const answer = commands.command("provider_list");
+    const socket = await vi.waitFor(() => {
+      const found = FakeSocket.instances[0];
+      expect(found?.sent.some((frame) => frame.type === "command")).toBe(true);
+      return found!;
+    });
+    socket.close();
+    await expect(answer).rejects.toMatchObject({ code: "closed", certain: false });
+    await commands.close();
+  });
+
+  it("keeps a command the Space refused certain", async () => {
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const commands = new Commands();
+    const answer = commands.command("provider_list");
+    const socket = await vi.waitFor(() => {
+      const found = FakeSocket.instances[0];
+      expect(found?.sent.some((frame) => frame.type === "command")).toBe(true);
+      return found!;
+    });
+    const frame = socket.sent.find((entry) => entry.type === "command");
+    socket.message({
+      type: "error",
+      id: frame?.id,
+      code: "forbidden",
+      message: "only an Admin reads that",
+    });
+    await expect(answer).rejects.toMatchObject({ code: "forbidden", certain: true });
     await commands.close();
   });
 });

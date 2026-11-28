@@ -280,6 +280,10 @@ function project(known: Chat): Chat {
 // A send or a decision can be held open, so a test can act while the Space
 // has not answered yet.
 let sendGate: Promise<void> | null = null;
+// A send whose answer is lost: the Message is recorded, as a Space that took it
+// and never answered records it. The test states the answer, the way it states a
+// refusal.
+let sendAckLost: unknown = null;
 let openSend: (() => void) | null = null;
 // A create can be held open, so a test can act while the Space has not answered
 // it yet.
@@ -645,6 +649,7 @@ export const space = {
     space.refuse = {};
     space.seq = 100;
     ruleGate = null;
+    sendAckLost = null;
   },
   holdSends() {
     sendGate = new Promise<void>((resolve) => {
@@ -655,6 +660,11 @@ export const space = {
     openSend?.();
     openSend = null;
     sendGate = null;
+  },
+  // Makes the next `message_send` record its Message and lose the answer given,
+  // as a Space that took the Message and never answered does.
+  loseSendAnswer(error: unknown) {
+    sendAckLost = error;
   },
   // Holds a create open, so a test can act while the Space has not answered it.
   holdCreates() {
@@ -1308,6 +1318,11 @@ export class FakeCommands {
             file: sent.file ?? null,
           });
           space.runs[run] = { status: "queued", position };
+          if (sendAckLost !== null) {
+            const lost = sendAckLost;
+            sendAckLost = null;
+            throw lost;
+          }
           return { run, status: "queued", position } as T;
         } finally {
           space.sendsDone += 1;
