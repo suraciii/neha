@@ -2500,13 +2500,12 @@ export default function App() {
     return "sent";
   }
 
-  // Whether a command's acknowledgement was lost rather than answered. A refusal
-  // is an answer: the Space heard the command and turned it down. A timeout, or a
-  // connection that closed before the answer came, is not, so the command may
-  // have been recorded all the same.
+  // Whether a command's acknowledgement was lost rather than answered. The
+  // transport states whether it knows the outcome: a command that never left the
+  // client or that the Space refused is certain, while a command that was sent
+  // and never answered may have been recorded all the same.
   function lostAcknowledgement(reason: unknown): boolean {
-    if (!(reason instanceof ProtocolError)) return false;
-    return reason.code === "timeout" || reason.code === "closed";
+    return reason instanceof ProtocolError && !reason.certain;
   }
 
   // Uploads one File, or shows why that failed and resolves null.

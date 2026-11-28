@@ -373,7 +373,9 @@ describe("App with a draft for each Chat", () => {
 
   it("leaves the draft alone when a send's answer is lost", async () => {
     const view = await openChat();
-    space.loseSendAnswer(new ProtocolError("timeout", "The Space did not answer in time."));
+    // The transport marks a dispatched command whose answer never came as
+    // uncertain: the Space may have recorded it.
+    space.loseSendAnswer(new ProtocolError("timeout", "The Space did not answer in time.", false));
     type(view, "did it go?");
     submit(view);
     await waitFor(() => expect(view.container.querySelector('[role="alert"]')).toBeTruthy());
@@ -393,6 +395,22 @@ describe("App with a draft for each Chat", () => {
     flush();
     await drain();
     expect(draftText(view)).toBe("");
+  });
+
+  it("takes its text back when the connection closes before the Message is sent", async () => {
+    // The transport saw the session close before it dispatched the command, so
+    // it knows the Message never left: the draft comes back.
+    space.refuse["message_send"] = new ProtocolError(
+      "closed",
+      "The Space connection closed before the session opened.",
+    );
+    const view = await openChat();
+    type(view, "never sent");
+    submit(view);
+    await waitFor(() => expect(view.container.querySelector('[role="alert"]')).toBeTruthy());
+    expect(space.sent).toEqual([]);
+    await drain();
+    expect(draftText(view)).toBe("never sent");
   });
 
   it("keeps a Chat's draft on a phone the same way", async () => {
