@@ -41,6 +41,10 @@ The greeting a Computer sends when its channel opens states whether its machine 
 
 The Space keeps the statement after the Computer's channel drops, and its view carries it. Before a Computer's first greeting in this Space's process the Space knows nothing about its access, and shows and allows none of it. A client offers only the access the statement names, and a command that widens access past it is refused.
 
+The greeting carries `permissions`: the operating-system permissions the Computer reports, each with a `kind` and a `state`. A `DeviceFrame::Permissions` frame replaces that list, and the daemon MAY send one at any time. The Space keeps the last list after the channel drops, as it keeps the access statement.
+
+A client's check asks the Space to read a Computer's permissions again. The Space asks the Computer, and the Computer answers with a fresh `DeviceFrame::Permissions` frame.
+
 The view also names whether the machine fences a Bot's run, and it names nothing at all before the first greeting. A Computer that has not answered is not a Computer without a fence, so a client that knows nothing says it waits and claims nothing about what a Bot's shell runs as.
 
 ## The machine
@@ -156,6 +160,22 @@ The Space relays a Computer's screen to its clients. Watching a screen and takin
 Taking control gives the keyboard and mouse to the User and pauses every Bot on that screen. Each Bot's other work continues.
 
 On a Local Computer, input from its own keyboard or mouse that Neha did not inject gives control to the User. A Bot does not replay an action that this interrupted, and observes the screen again before it acts after the User is done.
+
+## Permissions
+
+A Local Computer that operates the screen reports the operating-system permissions its screen actions need. Each permission names its kind and one state: granted, denied, or unknown.
+
+| Platform | Permission kinds |
+| --- | --- |
+| macOS | `accessibility`, `screen_recording` |
+| Linux | `atspi`, `portal_screencast` |
+| Windows | none |
+
+An `unknown` state means the Computer could not observe the permission, or has not answered yet. It is never a report of denial.
+
+Before the first report the Space knows no permission, and its view carries none.
+
+A permission state is the Computer's own report; the Space judges no permission. A Computer names no permission kind its platform does not have, and a Hosted Computer reports none.
 
 ## Credentials
 

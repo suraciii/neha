@@ -84,6 +84,14 @@ On a Local Computer, the User who touches its own keyboard or mouse takes contro
 
 A Bot can ask the User to take control, for example to sign in.
 
+## Permissions
+
+A Local Computer that operates the screen reports the operating-system permissions its screen actions need. [Design](design.md#permissions) owns each permission's kind and how its state reads.
+
+The machine's owner grants a permission in the machine's own system settings; Neha never grants one. A User on another machine reads that the authorization happens on the Computer's machine.
+
+A User can check the permissions again, and the Computer reports its current state. A Hosted Computer reports no operating-system permission.
+
 ## What a Bot can do
 
 A Bot runs commands, reads and writes files, and operates the screen of its Computer. On a Hosted Computer, a Bot operates the browser. Programs with windows of their own run only on a Local Computer.
@@ -138,4 +146,5 @@ The Computer record stays. It is shown offline, its Bots stay assigned and wait,
 - Removing the last Bot from a Hosted Computer does not remove its worker or Workspace root.
 - Saving a Workspace and restoring one are not yet specified.
 - A Hosted Computer has no screen, browser, Vault credential, or Take control yet.
+- A Local Computer's screen control and its permission report are not yet available.
 - Revoking a Hosted Computer's credential is not yet specified.

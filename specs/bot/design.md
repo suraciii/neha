@@ -13,6 +13,7 @@ Owned by bot. A Bot's work depends on [Computer](../computer/product.md) for whe
 3. What a Bot has seen is reconstructible from the record.
 4. A Bot does only what Neha can enforce on its Computer, at an MCP server, or in the record.
 5. A run stops between two of its actions and never inside one.
+6. A Question or an Approval of one run does not affect a pending card of another run. Each card keeps its own decision.
 
 ## Where work runs
 

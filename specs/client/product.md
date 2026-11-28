@@ -225,6 +225,8 @@ The owner resets a Hosted Computer from that list. The reset asks for confirmati
 
 The owner revokes a Local Computer from that list. The revocation asks for confirmation, disconnects the machine, and leaves the Computer listed offline until it pairs again. [Computer](../computer/product.md#revoking-a-local-computer) covers revocation.
 
+A Computer that reports screen permissions shows them in the Computers list: each row names the permission and its state, with an action to check again and an action to open the machine's system settings. A permission the Computer has not reported shows as unknown, never as granted or denied. A Hosted Computer shows no permission row.
+
 A Bot moves on its own page, between the Computers its owner owns.
 
 ## Language
