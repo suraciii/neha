@@ -465,13 +465,11 @@ export default function ChatView(props: ChatViewProps) {
                       </Show>
                     </div>
                   </article>
-                  {/* The boundary the Chat's compaction left. The summary is
-                      the Model's; the stream only marks where it starts and
-                      still shows every Message above it. */}
+                  {/* The boundary the Chat's compaction left. The stream
+                      still shows every Message above it, and choosing the
+                      mark opens the summary that stands in for that span. */}
                   <Show when={message.compacted}>
-                    <p class="chat__compacted" role="note">
-                      {t("chat.compacted")}
-                    </p>
+                    <CompactionMarker summary={message.compacted_summary ?? null} />
                   </Show>
                 </div>
               );
@@ -572,5 +570,28 @@ export default function ChatView(props: ChatViewProps) {
         />
       </form>
     </section>
+  );
+}
+
+// The boundary a Chat's compaction left. The mark starts closed and shows no
+// summary; choosing it opens the summary the Model reads in place of the
+// compacted span.
+function CompactionMarker(props: { summary: string | null }) {
+  const [expanded, setExpanded] = createSignal(false);
+  return (
+    <div class="chat__compaction">
+      <button
+        class="chat__compacted"
+        type="button"
+        aria-expanded={expanded() ? "true" : "false"}
+        onClick={() => setExpanded((open) => !open)}
+      >
+        <span>{t("chat.compacted")}</span>
+        <Icon name="chevron-down" size="sm" class="chat__compacted-chev" />
+      </button>
+      <Show when={expanded()}>
+        <p class="chat__compacted-summary">{props.summary}</p>
+      </Show>
+    </div>
   );
 }

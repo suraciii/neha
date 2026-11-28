@@ -794,7 +794,9 @@ export const space = {
   // never the stream's. The record keeps every Message.
   compact(upToSeq: string, summary = "Earlier Messages were summarized.") {
     space.messages = space.messages.map((message) =>
-      message.seq === upToSeq ? { ...message, compacted: true } : { ...message },
+      message.seq === upToSeq
+        ? { ...message, compacted: true, compacted_summary: summary }
+        : { ...message },
     );
     emit("neha.chat.compacted", {
       chat: space.chat.id,

@@ -1,6 +1,8 @@
-// What a Chat shows where its compaction left the boundary: the summary stays
-// the Model's, and the stream marks where it starts without hiding a Message.
-import { waitFor } from "@solidjs/testing-library";
+// What a Chat shows where its compaction left the boundary: the stream marks
+// where the summary starts, keeps every Message, and opens the summary only
+// when the reader chooses the mark.
+import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
 import { space } from "./test/fakeSpace";
@@ -14,14 +16,17 @@ vi.mock("./lib/ws", async (importOriginal) => ({
 
 useView();
 
+const SUMMARY = "Earlier Messages covered the launch plan.";
+
 // One Message of the Chat's record as chat_read answers it. The boundary
-// Message carries the compacted mark; every other Message leaves it away.
+// Message carries the compacted mark and its summary; every other Message
+// leaves both away.
 function messageOf(
   id: string,
   author: "user" | "bot",
   text: string,
   seq: string,
-  compacted = false,
+  summary: string | null = null,
 ): Message {
   return {
     id,
@@ -33,7 +38,7 @@ function messageOf(
     seq,
     run: null,
     file: null,
-    ...(compacted ? { compacted: true } : {}),
+    ...(summary === null ? {} : { compacted: true, compacted_summary: summary }),
   };
 }
 
@@ -41,18 +46,28 @@ function messageOf(
 function compactedChat() {
   space.messages = [
     messageOf("m1", "user", "Please plan the launch.", "1"),
-    messageOf("m2", "bot", "Here is the plan.", "2", true),
+    messageOf("m2", "bot", "Here is the plan.", "2", SUMMARY),
     messageOf("m3", "user", "Start with the first step.", "3"),
   ];
 }
 
 // The mark the Chat shows at a compaction boundary, when it shows one.
-function marker(view: View): HTMLElement | null {
-  return view.container.querySelector<HTMLElement>(".chat__compacted");
+function marker(view: View): HTMLButtonElement | null {
+  return view.container.querySelector<HTMLButtonElement>(".chat__compacted");
+}
+
+// The summary the mark opens, when the mark is open.
+function summaryOf(view: View): HTMLElement | null {
+  return view.container.querySelector<HTMLElement>(".chat__compacted-summary");
+}
+
+// Chooses the mark once, the way a reader does.
+function choose(view: View): void {
+  flush(() => fireEvent.click(marker(view)!));
 }
 
 describe("App chat compaction", () => {
-  it("marks the boundary after its Message and keeps every Message", async () => {
+  it("keeps the mark closed and opens its summary on a choice", async () => {
     compactedChat();
     const view = await openChat();
 
@@ -70,21 +85,44 @@ describe("App chat compaction", () => {
     expect(stream.indexOf("Earlier Messages were compacted")).toBeLessThan(
       stream.indexOf("Start with the first step."),
     );
+
+    // Closed by default: the summary is not in the stream.
+    expect(marker(view)?.getAttribute("aria-expanded")).toBe("false");
+    expect(summaryOf(view)).toBeNull();
+    expect(stream).not.toContain(SUMMARY);
+
+    // A choice opens the summary that stands in for the compacted span.
+    choose(view);
+    expect(marker(view)?.getAttribute("aria-expanded")).toBe("true");
+    expect(summaryOf(view)?.textContent).toBe(SUMMARY);
+    expect(element(view, ".chat__stream").textContent).toContain(SUMMARY);
+
+    // A second choice closes it again.
+    choose(view);
+    expect(marker(view)?.getAttribute("aria-expanded")).toBe("false");
+    expect(summaryOf(view)).toBeNull();
+
     // The Messages above the boundary still show: compaction changes only what
     // the Model reads.
-    expect(stream).toContain("Please plan the launch.");
+    expect(element(view, ".chat__stream").textContent).toContain("Please plan the launch.");
   });
 
-  it("keeps the mark when the page reloads", async () => {
+  it("keeps the mark, its summary, and its closed state when the page reloads", async () => {
     compactedChat();
     const view = await openChat();
     expect(marker(view)).toBeTruthy();
+    choose(view);
 
-    // A reload reads the Chat's record again. The mark comes from the Message's
-    // own field, so it is there rather than only in the page's live state.
+    // A reload reads the Chat's record again. The mark and its summary come
+    // from the Message's own fields, so they are there rather than only in the
+    // page's live state, and the mark starts closed again.
     const reloaded = renderApp();
     await waitFor(() => expect(marker(reloaded)).toBeTruthy());
     expect(marker(reloaded)?.textContent).toBe("Earlier Messages were compacted");
+    expect(marker(reloaded)?.getAttribute("aria-expanded")).toBe("false");
+    expect(summaryOf(reloaded)).toBeNull();
+    choose(reloaded);
+    expect(summaryOf(reloaded)?.textContent).toBe(SUMMARY);
   });
 
   it("marks a compaction that lands while the Chat is open", async () => {
@@ -96,16 +134,18 @@ describe("App chat compaction", () => {
     expect(marker(view)).toBeNull();
 
     // Another client's Run compacts the Chat. The record writes the boundary,
-    // and the page reads the Chat again rather than showing the summary.
-    const summary = "Earlier Messages covered the launch plan.";
-    space.compact("2", summary);
+    // and the page reads the Chat again.
+    space.compact("2", SUMMARY);
 
     await waitFor(() => expect(marker(view)).toBeTruthy());
-    expect(marker(view)?.textContent).toBe("Earlier Messages were compacted");
-    // The summary is the Model's: the stream never shows it.
-    const stream = element(view, ".chat__stream").textContent ?? "";
-    expect(stream).not.toContain(summary);
+    expect(marker(view)?.getAttribute("aria-expanded")).toBe("false");
+    expect(element(view, ".chat__stream").textContent).not.toContain(SUMMARY);
+
+    choose(view);
+    expect(summaryOf(view)?.textContent).toBe(SUMMARY);
+
     // The history stays whole around the new mark.
+    const stream = element(view, ".chat__stream").textContent;
     expect(stream).toContain("Please plan the launch.");
     expect(stream).toContain("Here is the plan.");
   });

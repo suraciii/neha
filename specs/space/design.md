@@ -173,7 +173,9 @@ The event is authored by the Bot with the acting User.
 
 The event marks the span up to `up_to_seq` as compacted, where `up_to_seq` is the sequence of the last Message the summary includes. The record keeps every original Message.
 
-A Chat's read still returns an array of Messages; the Message at `up_to_seq` carries an optional `compacted` field that defaults to false and is true only there. A reader that does not know the field ignores it and still reads every original Message, and no extra read command is needed.
+A Chat's read still returns an array of Messages. The Message at `up_to_seq` carries an optional `compacted` field that defaults to false and is true only there.
+
+That Message also carries `compacted_summary`, the summary text the Model reads in place of the span. A reader that knows neither field ignores them and still reads every original Message; no extra read command is needed.
 
 Each Chat or Group and Bot has zero or one current boundary. A new boundary's `up_to_seq` is greater than the current one's, the projection uses the latest boundary, and the record keeps every compaction event.
 

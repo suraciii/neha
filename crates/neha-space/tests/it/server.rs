@@ -28254,6 +28254,13 @@ fn compacted_flags(messages: &[serde_json::Value]) -> Vec<bool> {
         .collect()
 }
 
+fn compacted_summaries(messages: &[serde_json::Value]) -> Vec<Option<&str>> {
+    messages
+        .iter()
+        .map(|message| message["compacted_summary"].as_str())
+        .collect()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_long_chat_compacts_before_the_run() {
     let (dir, running, invite) = running().await;
@@ -28355,6 +28362,11 @@ async fn a_long_chat_compacts_before_the_run() {
         compacted_flags(&chat_messages),
         [false, false, false, true, false, false]
     );
+    assert_eq!(
+        compacted_summaries(&chat_messages),
+        [None, None, None, Some(summary), None, None],
+        "only the boundary Message carries the summary the Model reads"
+    );
     let boundary_seq = chat_messages[3]["seq"].clone();
     let listed = command(&mut socket, Id::new(), CommandCall::MemoryList { bot }).await;
     assert!(
@@ -28402,6 +28414,11 @@ async fn a_long_chat_compacts_before_the_run() {
     assert_eq!(
         compacted_flags(&replayed),
         [false, false, false, true, false, false]
+    );
+    assert_eq!(
+        compacted_summaries(&replayed),
+        compacted_summaries(&chat_messages),
+        "a replay reads back the same summary"
     );
     socket.close(None).await.unwrap();
     provider_task.abort();
