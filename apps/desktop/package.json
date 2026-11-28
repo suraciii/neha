@@ -54,5 +54,8 @@
       "allowToChangeInstallationDirectory": true,
       "artifactName": "Neha-Setup-${version}.${ext}"
     }
+  },
+  "dependencies": {
+    "electron-log": "^5.4.4"
   }
 }

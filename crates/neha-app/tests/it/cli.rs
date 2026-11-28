@@ -6992,3 +6992,25 @@ fn the_cli_lists_revokes_and_replaces_invitations() {
 
     drop(server);
 }
+
+#[test]
+fn diagnostics_prints_only_a_local_report() {
+    let directory = tempfile::tempdir().expect("directory");
+    let (_server, _url) = space_with_admin(directory.path(), None);
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+
+    let text = run(&home, &credential, &["diagnostics"]);
+    assert!(text.contains("# Neha diagnostics"), "{text}");
+    assert!(text.contains("## Counts"), "{text}");
+    assert!(text.contains("accounts: 1"), "{text}");
+    assert!(text.contains("## Configuration"), "{text}");
+
+    let json: serde_json::Value =
+        serde_json::from_str(&run(&home, &credential, &["diagnostics", "--json"]))
+            .expect("--json prints one JSON object");
+    assert_eq!(json["report"], "neha-diagnostics/1");
+    assert_eq!(json["counts"]["accounts"], 1);
+    assert!(json["build"]["version"].is_string());
+    assert!(!json.to_string().contains("correct horse battery"));
+}

@@ -330,6 +330,21 @@ fn local_pairing_client() -> Result<reqwest::Client> {
 /// The ticket is normally in the file `neha serve` wrote. This path covers a
 /// Space that started without an Admin: once a User has signed in, the CLI can
 /// ask the Space for the ticket itself.
+/// Fetches the Admin's local diagnostics report.
+pub async fn diagnostics(credential: &Credential) -> Result<Value> {
+    let response = reqwest::Client::new()
+        .get(format!("{}/api/diagnostics", credential.url))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .context("the Space could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the Space's diagnostics report is not JSON")
+}
+
 pub async fn request_ticket(space_url: &str, token: &str) -> Result<String> {
     let body: Value = accepted(
         local_pairing_client()?

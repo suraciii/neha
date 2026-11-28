@@ -100,3 +100,12 @@ launcher's consent and remote choices. The nightly Windows installer job install
 the app, captures the chooser, opens the local invitation page, and opens a
 remote invitation page. Windows runtime tests cover the Local Computer fence. A GUI
 session on a developer machine is still the place to inspect the window chrome.
+
+## Logs
+
+The shell writes `neha-desktop.log` in Electron's per-user logs directory
+(`%APPDATA%\Neha\logs` on Windows, `~/Library/Logs/Neha` on macOS,
+`~/.config/Neha/logs` on Linux) and rotates it at 5 MB. The file stays on this
+machine: it is never uploaded, and it can contain local paths. **Neha → Open
+Logs Folder** opens it; a failed start shows the last lines with the path.
+Startup stdout is not copied because it can carry an invitation secret.

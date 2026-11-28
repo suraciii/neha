@@ -29216,3 +29216,38 @@ fn counter_value(body: &str, method: &str, route: &str, status_class: &str) -> u
     }
     0
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn diagnostics_answers_the_admin_and_refuses_a_member() {
+    let (_dir, running, invite) = running().await;
+    let client = reqwest::Client::new();
+    let (account, token) = admin(&running, &invite).await;
+    let _ = account;
+
+    let answer = client
+        .get(format!("{}/api/diagnostics", running.url()))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 200);
+    let report: serde_json::Value = answer.json().await.unwrap();
+    assert_eq!(report["report"], "neha-diagnostics/1");
+    assert_eq!(report["counts"]["accounts"], 1);
+    assert!(report["build"]["version"].is_string());
+    assert!(
+        report["notice"]
+            .as_str()
+            .unwrap()
+            .contains("no message content")
+    );
+
+    let member_token = add_joined_account(&running, "Bob").await;
+    let refused = client
+        .get(format!("{}/api/diagnostics", running.url()))
+        .bearer_auth(member_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 403);
+}

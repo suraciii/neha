@@ -36,6 +36,14 @@ static TOKEN: OnceLock<Option<String>> = OnceLock::new();
 static TOKEN_PROBLEM: OnceLock<Option<&'static str>> = OnceLock::new();
 static STARTED: OnceLock<std::time::Instant> = OnceLock::new();
 
+/// Returns how long this process has been up, in seconds.
+#[must_use]
+pub fn uptime_seconds() -> u64 {
+    STARTED
+        .get()
+        .map_or(0, |started| started.elapsed().as_secs())
+}
+
 /// The token the endpoint requires, when it is enabled.
 pub fn token() -> Option<String> {
     #[cfg(any(test, feature = "test-support"))]

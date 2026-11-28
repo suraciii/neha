@@ -69,6 +69,12 @@ enum Top {
     },
     /// Show the account and Space this CLI uses.
     Whoami,
+    /// Print a local, content-free report for support.
+    Diagnostics {
+        /// Print JSON instead of a Markdown report.
+        #[arg(long)]
+        json: bool,
+    },
     /// Approve a CLI's device code from this signed-in client.
     Device {
         #[command(subcommand)]
@@ -804,6 +810,7 @@ pub async fn run() -> Result<()> {
             device_code,
         } => login(name, server, device_code).await,
         Top::Whoami => whoami().await,
+        Top::Diagnostics { json } => diagnostics(json).await,
         Top::Device { command } => device_command(command).await,
         Top::User { command } => user(command).await,
         Top::Invitation { command } => invitation(command).await,
@@ -1348,6 +1355,89 @@ async fn device_command(command: DeviceCommand) -> Result<()> {
             println!("Approved a sign-in for {} on {}.", account, credential.url);
         }
     }
+
+    Ok(())
+}
+
+async fn diagnostics(json: bool) -> Result<()> {
+    let credential = Credential::load()?;
+    let report = client::diagnostics(&credential).await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    let notice = report["notice"].as_str().unwrap_or("");
+    println!("# Neha diagnostics");
+    println!();
+    println!("> {notice}");
+    println!();
+    let field = |section: &str, name: &str| {
+        report[section][name]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| report[section][name].to_string())
+    };
+    println!("## Build");
+    for name in [
+        "version",
+        "schema_version",
+        "protocol_version",
+        "os",
+        "arch",
+    ] {
+        println!("- {name}: {}", field("build", name));
+    }
+    println!();
+    println!("## Runtime");
+    for name in [
+        "uptime_seconds",
+        "address",
+        "storage",
+        "workers",
+        "catalog_refresh_hours",
+    ] {
+        println!("- {name}: {}", field("runtime", name));
+    }
+    println!();
+    println!("## Counts");
+    for name in ["accounts", "bots", "chats", "approvals_pending"] {
+        println!("- {name}: {}", field("counts", name));
+    }
+    for kind in ["computers", "runs"] {
+        for (name, value) in report["counts"][kind]
+            .as_object()
+            .map(|values| values.iter().collect::<Vec<_>>())
+            .unwrap_or_default()
+        {
+            println!("- {kind}.{name}: {value}");
+        }
+    }
+    println!();
+    println!("## Recent runs");
+    println!("| run | bot | status | queued_seq |");
+    println!("| --- | --- | --- | --- |");
+    for run in report["recent_runs"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+    {
+        println!(
+            "| {} | {} | {} | {} |",
+            run["run"].as_str().unwrap_or(""),
+            run["bot"].as_str().unwrap_or(""),
+            run["status"].as_str().unwrap_or(""),
+            run["queued_seq"].as_str().unwrap_or("")
+        );
+    }
+    println!();
+    println!("## Configuration");
+    println!("- log: {}", field("configuration", "log"));
+    println!("- log_format: {}", field("configuration", "log_format"));
+    println!(
+        "- metrics_enabled: {}",
+        field("configuration", "metrics_enabled")
+    );
 
     Ok(())
 }
