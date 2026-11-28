@@ -6631,6 +6631,66 @@ async fn a_declared_providers_thinking_mapping_is_checked_and_normalized() {
         "a blank value is null rather than an empty effort string"
     );
 
+    // A blank value on `off` is the same no-value case, so a declaration may
+    // carry it; a non-empty one is still refused.
+    let added = command(
+        &mut socket,
+        Id::new(),
+        mapped_provider_add(
+            ProviderProtocol::ChatCompletions,
+            "http://127.0.0.1:6/v1".to_owned(),
+            mapped_model(
+                "blank-off",
+                vec![
+                    (ThinkingLevel::Off, Some(ThinkingApi::Text(String::new()))),
+                    (
+                        ThinkingLevel::High,
+                        Some(ThinkingApi::Text("xhigh".to_owned())),
+                    ),
+                ],
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        thinking_levels_of(&added["models"][0]),
+        vec![
+            ("off".to_owned(), None),
+            ("high".to_owned(), Some("xhigh".to_owned())),
+        ],
+        "off accepts a blank value as no value"
+    );
+    let before = running.test_fields().store.last_seq().await.unwrap();
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        mapped_provider_add(
+            ProviderProtocol::ChatCompletions,
+            "http://127.0.0.1:7/v1".to_owned(),
+            mapped_model(
+                "value-off",
+                vec![
+                    (
+                        ThinkingLevel::Off,
+                        Some(ThinkingApi::Text("none".to_owned())),
+                    ),
+                    (ThinkingLevel::High, None),
+                ],
+            ),
+        ),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("carries no API value")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        running.test_fields().store.last_seq().await.unwrap(),
+        before,
+        "a refused declaration records nothing"
+    );
+
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
@@ -6646,7 +6706,7 @@ async fn a_legacy_thinking_declaration_is_checked_and_normalized() {
         &mut socket,
         Id::new(),
         provider_add_models(
-            "http://127.0.0.1:6/v1".to_owned(),
+            "http://127.0.0.1:8/v1".to_owned(),
             vec![model_spec(
                 "legacy",
                 true,
@@ -6916,6 +6976,27 @@ struct LegacyBotCreated {
     model: Option<String>,
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct LegacyBotUpdated {
+    bot: String,
+    #[serde(default)]
+    full_access: Option<bool>,
+    #[serde(default)]
+    full_access_version: Option<u16>,
+    #[serde(default)]
+    grants: Option<Vec<String>>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    thinking: Option<LegacyThinkingLevel>,
+    #[serde(default)]
+    reset_model: bool,
+    #[serde(default)]
+    reset_thinking: bool,
+}
+
 /// Decodes one event's data as the strict base decoder would.
 fn legacy_data<T: serde::de::DeserializeOwned>(event: &neha::record::Event) -> T {
     serde_json::from_value(event.data.clone()).unwrap_or_else(|error| {
@@ -6971,25 +7052,29 @@ async fn subscribe_events(socket: &mut Socket, cursor: Seq) -> Vec<neha::record:
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_older_client_decodes_delivered_provider_and_bot_events() {
+async fn event_payloads_follow_the_readers_thinking_capability() {
     let (_dir, running, invite) = running().await;
     let (mut admin_socket, token) = admin(&running, &invite).await;
     let before = running.test_fields().store.last_seq().await.unwrap();
 
-    // A reader that subscribes before the writes receives the live frames;
-    // a second one catches up from the same cursor afterwards. The current
-    // browser refetches the Providers and Bots a frame names, and the command
-    // surface carries a Model's mapping, so it reads neither the projected
-    // `thinking` keys nor `off` levels.
-    let mut reader = open_socket(&running, &token).await;
-    assert!(subscribe_events(&mut reader, before).await.is_empty());
+    // Two readers subscribe from the same cursor: one names the thinking
+    // capability and reads the recorded payload, the other does not and reads
+    // the shape written before mappings and `off` existed. Both catch up from
+    // the same cursor afterwards.
+    let mut legacy = open_socket(&running, &token).await;
+    let mut current =
+        open_socket_with(&running, &token, &[neha::surface::THINKING_CAPABILITY]).await;
+    assert!(subscribe_events(&mut legacy, before).await.is_empty());
+    assert!(subscribe_events(&mut current, before).await.is_empty());
+    let mut legacy_live: Vec<neha::record::Event> = Vec::new();
+    let mut current_live: Vec<neha::record::Event> = Vec::new();
 
     let added = command(
         &mut admin_socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
             protocol: ProviderProtocol::ChatCompletions,
-            base_url: "http://127.0.0.1:8/v1".to_owned(),
+            base_url: "http://127.0.0.1:9/v1".to_owned(),
             api_key: "sk-test".to_owned(),
             models: vec![
                 model_spec("thinker", true, true, Vec::new()),
@@ -7009,7 +7094,7 @@ async fn an_older_client_decodes_delivered_provider_and_bot_events() {
                 ),
             ],
             default_model: Some("thinker".to_owned()),
-            // The Space default is a level the base vocabulary cannot name.
+            // The Space default is a level the older vocabulary cannot name.
             thinking: Some(ThinkingLevel::Off),
             vendor: None,
             discover: false,
@@ -7031,46 +7116,108 @@ async fn an_older_client_decodes_delivered_provider_and_bot_events() {
     let thinker = model_of(&added, "thinker");
     let restricted = model_of(&added, "restricted");
 
-    // The live Provider event decodes in the base vocabulary: the Space
-    // default `off` is absent, and each Model keeps the older accepted-level
-    // list.
-    let event = next_live_event(&mut reader, neha::record::EventKind::ProviderAdded).await;
-    let delivered: LegacyProviderAdded = legacy_data(&event);
+    // A Provider add: the legacy reader's strict decoder rejects any mapping
+    // left on a Model entry, and sees no `off` Space default.
+    let event = next_live_event(&mut legacy, neha::record::EventKind::ProviderAdded).await;
+    let legacy_added: LegacyProviderAdded = legacy_data(&event);
     assert_eq!(
-        delivered.thinking, None,
-        "an Off Space default is absent for an older reader"
+        legacy_added.thinking, None,
+        "the Off Space default is absent for a reader without the capability"
     );
-    let restricted_data = delivered
-        .models
+    assert_eq!(
+        legacy_added
+            .models
+            .iter()
+            .find(|model| model.name == "restricted")
+            .unwrap()
+            .thinking_levels,
+        vec![LegacyThinkingLevel::Low, LegacyThinkingLevel::High],
+        "the accepted-level list stays"
+    );
+    legacy_live.push(event);
+    // The current reader receives the recorded payload.
+    let event = next_live_event(&mut current, neha::record::EventKind::ProviderAdded).await;
+    assert_eq!(event.data["thinking"], json!("off"));
+    let recorded = event.data["models"]
+        .as_array()
+        .unwrap()
         .iter()
-        .find(|model| model.name == "restricted")
+        .find(|model| model["name"] == "restricted")
         .unwrap();
     assert_eq!(
-        restricted_data.thinking_levels,
-        vec![LegacyThinkingLevel::Low, LegacyThinkingLevel::High]
+        thinking_levels_of(recorded),
+        vec![
+            ("off".to_owned(), None),
+            ("low".to_owned(), Some("low".to_owned())),
+            ("high".to_owned(), Some("high".to_owned())),
+        ],
+        "the current reader decodes the mapping it can represent"
     );
+    current_live.push(event);
 
-    // A Bot at Off arrives without the level for the same reason.
-    command(
+    // A Bot created at High: the older vocabulary names that level, so the
+    // field stays for the legacy reader.
+    let created = command(
         &mut admin_socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
             name: "Scout".to_owned(),
             computer: None,
-            thinking: Some(ThinkingLevel::Off),
+            thinking: Some(ThinkingLevel::High),
             model: Some(thinker),
         }),
     )
     .await;
-    let event = next_live_event(&mut reader, neha::record::EventKind::BotCreated).await;
-    let bot: LegacyBotCreated = legacy_data(&event);
-    assert_eq!(
-        bot.thinking, None,
-        "an Off level is absent for an older reader"
-    );
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let event = next_live_event(&mut legacy, neha::record::EventKind::BotCreated).await;
+    let legacy_bot: LegacyBotCreated = legacy_data(&event);
+    assert_eq!(legacy_bot.thinking, Some(LegacyThinkingLevel::High));
+    legacy_live.push(event);
+    let event = next_live_event(&mut current, neha::record::EventKind::BotCreated).await;
+    assert_eq!(event.data["thinking"], json!("high"));
+    current_live.push(event);
 
-    // An Admin edit re-states the Provider's Models; the live event still
-    // decodes with the restricted accepted-level list.
+    // The Admin sets the Bot to Off: the legacy reader must see the clear its
+    // vocabulary has, or it would keep High.
+    command(
+        &mut admin_socket,
+        Id::new(),
+        CommandCall::BotUpdate(BotUpdate {
+            bot,
+            name: None,
+            reset_model: false,
+            reset_thinking: false,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            grant_remove: None,
+            model: None,
+            thinking: Some(ThinkingLevel::Off),
+        }),
+    )
+    .await;
+    let event = next_live_event(&mut legacy, neha::record::EventKind::BotUpdated).await;
+    let legacy_update: LegacyBotUpdated = legacy_data(&event);
+    assert_eq!(
+        legacy_update.thinking, None,
+        "an Off level is absent for a reader without the capability"
+    );
+    assert!(
+        legacy_update.reset_thinking,
+        "the older vocabulary clears the level with reset_thinking"
+    );
+    legacy_live.push(event);
+    let event = next_live_event(&mut current, neha::record::EventKind::BotUpdated).await;
+    assert_eq!(
+        event.data["thinking"],
+        json!("off"),
+        "the current reader receives the recorded level"
+    );
+    current_live.push(event);
+
+    // The Admin changes High to xhigh: the legacy reader sees no mapping on
+    // the edited Model entries, the current reader sees the new value.
     command(
         &mut admin_socket,
         Id::new(),
@@ -7089,62 +7236,96 @@ async fn an_older_client_decodes_delivered_provider_and_bot_events() {
         },
     )
     .await;
-    let event = next_live_event(&mut reader, neha::record::EventKind::ProviderModelsUpdated).await;
-    let updated: LegacyProviderModelsUpdated = legacy_data(&event);
-    let restricted_after = updated
-        .models
+    let event = next_live_event(&mut legacy, neha::record::EventKind::ProviderModelsUpdated).await;
+    let legacy_updated: LegacyProviderModelsUpdated = legacy_data(&event);
+    assert_eq!(
+        legacy_updated
+            .models
+            .iter()
+            .find(|model| model.name == "restricted")
+            .unwrap()
+            .thinking_levels,
+        vec![LegacyThinkingLevel::High],
+        "the projected accepted-level list follows the edit"
+    );
+    legacy_live.push(event);
+    let event = next_live_event(&mut current, neha::record::EventKind::ProviderModelsUpdated).await;
+    let edited = event.data["models"]
+        .as_array()
+        .unwrap()
         .iter()
-        .find(|model| model.name == "restricted")
+        .find(|model| model["name"] == "restricted")
         .unwrap();
     assert_eq!(
-        restricted_after.thinking_levels,
-        vec![LegacyThinkingLevel::High],
-        "the projected legacy list follows the edit"
+        thinking_levels_of(edited),
+        vec![
+            ("off".to_owned(), None),
+            ("high".to_owned(), Some("xhigh".to_owned())),
+        ],
+        "the current reader receives the recorded mapping"
     );
+    current_live.push(event);
 
-    // A catch-up snapshot from before the writes carries the same projected
-    // events, so a reconnecting base client decodes them too.
-    let mut late = open_socket(&running, &token).await;
-    let snapshot = subscribe_events(&mut late, before).await;
-    let provider_added = snapshot
+    // A catch-up snapshot from before the writes carries the same payloads as
+    // the live frames, for each reader.
+    let mut late_legacy = open_socket(&running, &token).await;
+    let legacy_snapshot = subscribe_events(&mut late_legacy, before).await;
+    for event in &legacy_live {
+        let delivered = legacy_snapshot
+            .iter()
+            .find(|other| other.seq == event.seq)
+            .expect("the snapshot holds the live event");
+        assert_eq!(
+            delivered.data, event.data,
+            "the legacy snapshot's {:?} matches the live one",
+            event.kind
+        );
+    }
+    let legacy_added: LegacyProviderAdded = legacy_data(
+        legacy_snapshot
+            .iter()
+            .find(|event| event.kind == neha::record::EventKind::ProviderAdded)
+            .unwrap(),
+    );
+    assert_eq!(legacy_added.thinking, None);
+    let legacy_update: LegacyBotUpdated = legacy_data(
+        legacy_snapshot
+            .iter()
+            .find(|event| event.kind == neha::record::EventKind::BotUpdated)
+            .unwrap(),
+    );
+    assert_eq!(legacy_update.thinking, None);
+    assert!(legacy_update.reset_thinking);
+    let mut late_current =
+        open_socket_with(&running, &token, &[neha::surface::THINKING_CAPABILITY]).await;
+    let current_snapshot = subscribe_events(&mut late_current, before).await;
+    for event in &current_live {
+        let delivered = current_snapshot
+            .iter()
+            .find(|other| other.seq == event.seq)
+            .expect("the snapshot holds the live event");
+        assert_eq!(
+            delivered.data, event.data,
+            "the current snapshot's {:?} matches the live one",
+            event.kind
+        );
+    }
+    let current_added = current_snapshot
         .iter()
         .find(|event| event.kind == neha::record::EventKind::ProviderAdded)
-        .expect("the snapshot holds the Provider event");
-    let delivered: LegacyProviderAdded = legacy_data(provider_added);
-    assert_eq!(delivered.thinking, None);
-    assert_eq!(
-        delivered
-            .models
-            .iter()
-            .find(|model| model.name == "restricted")
-            .unwrap()
-            .thinking_levels,
-        vec![LegacyThinkingLevel::Low, LegacyThinkingLevel::High]
-    );
-    let bot_created = snapshot
+        .unwrap();
+    assert_eq!(current_added.data["thinking"], json!("off"));
+    let current_update = current_snapshot
         .iter()
-        .find(|event| event.kind == neha::record::EventKind::BotCreated)
-        .expect("the snapshot holds the Bot event");
-    let bot: LegacyBotCreated = legacy_data(bot_created);
-    assert_eq!(bot.thinking, None);
-    let models_updated = snapshot
-        .iter()
-        .find(|event| event.kind == neha::record::EventKind::ProviderModelsUpdated)
-        .expect("the snapshot holds the update event");
-    let updated: LegacyProviderModelsUpdated = legacy_data(models_updated);
-    assert_eq!(
-        updated
-            .models
-            .iter()
-            .find(|model| model.name == "restricted")
-            .unwrap()
-            .thinking_levels,
-        vec![LegacyThinkingLevel::High]
-    );
+        .find(|event| event.kind == neha::record::EventKind::BotUpdated)
+        .unwrap();
+    assert_eq!(current_update.data["thinking"], json!("off"));
 
     admin_socket.close(None).await.unwrap();
-    reader.close(None).await.unwrap();
-    late.close(None).await.unwrap();
+    legacy.close(None).await.unwrap();
+    current.close(None).await.unwrap();
+    late_legacy.close(None).await.unwrap();
+    late_current.close(None).await.unwrap();
     running.shutdown().await;
 }
 

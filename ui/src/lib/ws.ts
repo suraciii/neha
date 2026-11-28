@@ -329,15 +329,16 @@ export class Commands {
           return;
         }
         if (this.following) this.following.frameSent = false;
-        // The client states the Presentation kinds it reads. A Space sends the
-        // memory, compaction, and plan events only to a client that names their
-        // capabilities, so an older client that stays silent never receives
-        // them.
+        // The client states the Presentation kinds it reads, and that it reads
+        // the recorded thinking shape rather than the pre-mapping one. A Space
+        // sends the memory, compaction, and plan events only to a client that
+        // names their capabilities, so an older client that stays silent never
+        // receives them.
         socket.send(
           JSON.stringify({
             type: "hello",
             version: PROTOCOL_VERSION,
-            capabilities: ["memory", "compaction", "plan"],
+            capabilities: ["memory", "compaction", "plan", "thinking"],
           }),
         );
         this.hello = new Promise<void>((helloResolve, helloReject) => {

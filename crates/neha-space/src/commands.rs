@@ -7132,6 +7132,17 @@ fn checked_thinking(
     levels: Vec<ThinkingOption>,
     protocol: ProviderProtocol,
 ) -> Result<Thinking, ApiError> {
+    let mut levels = levels;
+    // A blank API value sends nothing before the structural checks decide what
+    // the level means: `off` may carry it, and the declared and edited paths
+    // agree on that.
+    for option in &mut levels {
+        if let Some(ThinkingApi::Text(value)) = &option.api
+            && value.trim().is_empty()
+        {
+            option.api = None;
+        }
+    }
     for (index, option) in levels.iter().enumerate() {
         if levels[..index]
             .iter()
@@ -7155,7 +7166,6 @@ fn checked_thinking(
             "a thinking mapping needs at least one level other than off; include one, and a reset restores the protocol's defaults only for a Model that has a mapping",
         ));
     }
-    let mut levels = levels;
     for option in &mut levels {
         option.api = checked_thinking_api(option.api.take(), protocol)?;
     }

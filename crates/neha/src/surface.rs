@@ -31,6 +31,14 @@ pub const PLAN_CAPABILITY: &str = "plan";
 /// The capability a caller names to receive a package install's report.
 pub const PACKAGE_REPORT_CAPABILITY: &str = "package_report";
 
+/// The capability a caller names to read a Model's thinking mapping in
+/// Provider event payloads and the `off` thinking level.
+///
+/// A caller that does not name it receives the shape written before those
+/// existed: a Provider event carries no mapping on its Model entries, and a
+/// Bot set to `off` arrives as the level clear an older vocabulary knows.
+pub const THINKING_CAPABILITY: &str = "thinking";
+
 /// Returns the capability a caller must name to read one event kind the
 /// protocol version does not already carry.
 ///

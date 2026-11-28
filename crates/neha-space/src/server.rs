@@ -35,7 +35,9 @@ use neha::error::ErrorCode;
 use neha::file::MAX_FILE_BYTES;
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, McpScope};
-use neha::surface::{ClientFrame, CommandCall, MAX_FRAME_BYTES, PROTOCOL_VERSION, ServerFrame};
+use neha::surface::{
+    ClientFrame, CommandCall, MAX_FRAME_BYTES, PROTOCOL_VERSION, ServerFrame, THINKING_CAPABILITY,
+};
 use neha_computer::channel::{CHANNEL_VERSION, DeviceFrame, HostFrame, MAX_CHANNEL_FRAME_BYTES};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -4876,7 +4878,7 @@ fn spawn_forwarder(
                         continue;
                     }
                     let frame = ServerFrame::Event {
-                        event: project_event(event),
+                        event: project_event(event, &capabilities),
                     };
                     if !frame_fits(&frame) {
                         let _ = out
@@ -4932,17 +4934,24 @@ enum StreamError {
     Closed,
 }
 
-/// Projects a recorded event onto the shape a client written before the
-/// thinking vocabulary decodes.
+/// Projects a recorded event onto the shape a reader without the thinking
+/// capability decodes.
 ///
-/// Events are notifications: a current client refetches the Providers and Bots
+/// A caller that names the thinking capability reads the recorded payload; a
+/// caller that does not reads the shape written before the mapping existed.
+/// Its `ModelData` rejects the new `thinking` field, and its level vocabulary
+/// has no `off`, so the keys are removed for that reader alone. Events are
+/// notifications either way: a current client refetches the Providers and Bots
 /// it cares about, and the command surface (`model_list`, `provider_list`,
-/// `bot_show`) carries a Model's thinking mapping, so the projection loses
-/// nothing anyone reads. An older client decodes every frame strictly,
-/// though: its `ModelData` rejects the new `thinking` field, and its level
-/// vocabulary has no `off`. Removing those keys keeps that client receiving
-/// events. Only the wire frame changes; the recorded event stays as written.
-fn project_event(event: neha::record::Event) -> neha::record::Event {
+/// `bot_show`) carries a Model's thinking mapping. Only the wire frame
+/// changes; the recorded event stays as written.
+fn project_event(
+    event: neha::record::Event,
+    capabilities: &HashSet<String>,
+) -> neha::record::Event {
+    if capabilities.contains(THINKING_CAPABILITY) {
+        return event;
+    }
     let mut event = event;
     let kind = event.kind;
     let Some(data) = event.data.as_object_mut() else {
@@ -4965,6 +4974,11 @@ fn project_event(event: neha::record::Event) -> neha::record::Event {
     // keeps its protocol default, and a Bot inherits its Model's level.
     if data.get("thinking").is_some_and(|level| level == "off") {
         data.remove("thinking");
+        if kind == EventKind::BotUpdated {
+            // The older vocabulary clears a level with `reset_thinking`;
+            // without it the reader would keep the level it already had.
+            data.insert("reset_thinking".to_owned(), Value::Bool(true));
+        }
     }
     event
 }
@@ -5030,7 +5044,7 @@ async fn catch_up(
             .filter(|event| {
                 visible_to(account, event, administers) && admits(capabilities, event.kind)
             })
-            .map(project_event)
+            .map(|event| project_event(event, capabilities))
             .collect();
         if events.is_empty() {
             cursor = page_next;

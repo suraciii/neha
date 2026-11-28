@@ -59,6 +59,8 @@ A caller that names no Presentation kinds reads every kind its protocol version 
 
 A caller that does not name a later kind receives no frame for it, and its cursor advances past it. An older handshake still receives `neha.message.added` and the other kinds its version carries, and it skips only the new ones.
 
+A caller that names the `thinking` capability reads a Model's thinking mapping in Provider event payloads and the `off` thinking level. A caller that does not receives the shape written before those existed: Provider Model events carry no mapping, and a Bot set to `off` arrives as a level clear.
+
 A caller declares the Presentation event kinds it reads as a capability, and the command surface defines the capability names and the fixed set of kinds each one admits. `memory` admits `neha.memory.added`, `neha.memory.removed`, and `neha.memory.answered`; `compaction` admits `neha.chat.compacted`; `plan` admits `neha.run.planned`; `package_report` admits `neha.plugin.reported`.
 
 A capability admits no kind added after it was published; a later kind needs a new capability name.
