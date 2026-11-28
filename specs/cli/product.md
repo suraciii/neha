@@ -194,6 +194,8 @@ Each entry prints its state in brackets before its title, and a line break or a 
 
 `neha chat read <chat>` prints the Chat's Messages oldest first. Where a compacted span ends, it marks that earlier Messages were compacted and prints no summary.
 
+A `neha chat send` that meets a waiting Credential request asks for the value with a prompt that hides it and submits it.
+
 ## Memory
 
 The Bot's owner and a User allowed to use the Bot read its memory from the CLI. [Bot](../bot/product.md#memory) owns what a memory entry is, its kinds and scopes, and who reads and clears one.
@@ -203,6 +205,16 @@ The Bot's owner and a User allowed to use the Bot read its memory from the CLI. 
 The command prints each kind's total used size and its limit. With no entry, it says to ask the Bot in a Chat to remember something.
 
 `neha bot memory remove <bot> <entry>` removes the entry with that id when the User can clear it, and refuses one the User cannot clear. The memory commands read and remove entries; a User adds and changes memory in a Chat.
+
+## Vault
+
+`neha vault list` prints the User's Vault entries: each entry's id, label, kind, hint, and the Bots that MAY use it. `neha vault requests` prints the Credential requests that wait for the User, with each request's id, Bot, Chat, label, and purpose.
+
+`neha vault set secret <name> --label <label> --hint <hint>` saves a `secret` entry. The value comes from `NEHA_VAULT_VALUE` or a prompt that hides it at a terminal, never from the command line.
+
+`neha vault remove <entry>` removes one of the User's entries, and `neha vault submit <request>` reads a value at a prompt that hides it and submits it for a waiting request. No command prints a value.
+
+[Bot](../bot/product.md#credentials) covers what a Bot does with an entry, and the browser's [Vault](../client/product.md#vault) lists the same entries.
 
 ## Approvals
 

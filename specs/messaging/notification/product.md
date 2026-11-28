@@ -15,7 +15,7 @@ Owned by messaging. A Notification depends on [Chat](../chat/product.md) and [Gr
 | Event | Who is notified |
 | --- | --- |
 | A Bot finishes work | The User it acts for, in a Chat; in a Group only at the Everything level |
-| A Bot waits for a User: a Question or an Approval | The User it acts for |
+| A Bot waits for a User: a Question, an Approval, or a Credential request | The User it acts for |
 | A User is addressed with `@` in a Group | That User |
 | `@all` in a Group | Every member |
 | A Bot posts in a Group without addressing anyone | Nobody |
@@ -24,9 +24,9 @@ A Bot's progress never starts a Notification.
 
 ## Needs attention
 
-A User sees a Needs attention view: the Approvals waiting on them. A failed run and an offline Computer wait for no answer, so the view holds neither.
+A User sees a Needs attention view: the Approvals and Credential requests waiting on them. A failed run and an offline Computer wait for no answer, so the view holds neither.
 
-The view lists one entry for each waiting Approval, named by its id, and not one entry for a Chat.
+The view lists one entry for each waiting Approval or Credential request, named by its id, and not one entry for a Chat.
 
 The view lists only what the User can read.
 
@@ -65,7 +65,7 @@ A subscription belongs to one device. The Space stores it and sends only to the 
 
 The payload names the Bot and what happened, not the content of the work, and carries a same-origin address, never a token.
 
-Opening a Notification opens the Chat or Group at the Message that started it. A result opens the Bot's reply Message; a waiting Approval opens its Card.
+Opening a Notification opens the Chat or Group at the Message that started it. A result opens the Bot's reply Message; a waiting Approval or Credential request opens its Card.
 
 ## Gaps
 

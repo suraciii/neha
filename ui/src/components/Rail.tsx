@@ -1,7 +1,8 @@
 import { Show } from "solid-js";
 
 import { t } from "../i18n";
-import type { Account } from "../types";
+import { attentionCountLabel } from "../lib/attention";
+import type { Account, AttentionEntry } from "../types";
 import Avatar from "./Avatar";
 import Brand from "./Brand";
 import Icon from "./Icon";
@@ -13,18 +14,15 @@ export type RailView = "chats" | "attention" | "bots" | "settings" | "integratio
 interface RailProps {
   account: Account;
   view: RailView;
-  // How many approvals wait for the User right now.
-  attentionCount: number;
+  // The approvals and credential requests that wait for the User right now.
+  attention: AttentionEntry[];
   onSelect: (view: RailView) => void;
 }
 
 export default function Rail(props: RailProps) {
-  // How many approvals wait, in the User's words: one, many, or none.
-  const countLabel = (): string | null => {
-    const count = props.attentionCount;
-    if (count === 0) return null;
-    return t(count === 1 ? "attention.count.one" : "attention.count.many", { count });
-  };
+  // How many items wait, in the User's words: one, many, or none.
+  const countLabel = (): string | null =>
+    props.attention.length === 0 ? null : attentionCountLabel(props.attention);
   const attentionLabel = () => {
     const count = countLabel();
     return count ? `${t("attention.title")}: ${count}` : t("attention.title");
@@ -59,7 +57,7 @@ export default function Rail(props: RailProps) {
           <Icon name="bell" size="lg" />
           <Show when={countLabel()}>
             <span class="rail__count" role="status">
-              {props.attentionCount}
+              {props.attention.length}
             </span>
           </Show>
         </button>

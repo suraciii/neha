@@ -15,12 +15,14 @@ import type {
   RunActivity,
   RunProgress,
   SendOutcome,
+  VaultRequest,
 } from "../types";
 import ActivityCard from "./ActivityCard";
 import AppCard from "./AppCard";
 import ApprovalCard from "./ApprovalCard";
 import Avatar from "./Avatar";
 import CardPlaceholder from "./CardPlaceholder";
+import CredentialCard from "./CredentialCard";
 import FileCard from "./FileCard";
 import Icon from "./Icon";
 
@@ -32,6 +34,9 @@ interface ChatViewProps {
   files: Record<string, FileSummary>;
   // The Chat's approval cards: those still waiting and the ones answered here.
   approvals: Approval[];
+  // The Chat's credential request cards: those still waiting and the ones
+  // answered here.
+  credentials: VaultRequest[];
   // A command is in flight; the composer waits for its answer.
   submitting: boolean;
   // What the Chat is doing, from the merged projection of its Runs. The
@@ -45,13 +50,16 @@ interface ChatViewProps {
   busy: boolean;
   // The followed Run's tool activity, while it has any.
   activity: RunActivity | null;
-  // The approval the User asked to see, so the Chat scrolls to its card.
+  // The card the User asked to see, an approval or a credential request, so the
+  // Chat scrolls to it.
   focus: string | null;
   // The Message a notification named, so the Chat scrolls to it.
   focusMessage: string | null;
   onFocused: () => void;
   // The approval whose answer is on its way to the Space.
   deciding: string | null;
+  // The credential request whose answer is on its way to the Space.
+  answering: string | null;
   error: string | null;
   // The draft the composer holds for this Chat. The page keeps one per Chat, so
   // a Chat the User returns to shows the text they left in it.
@@ -71,6 +79,11 @@ interface ChatViewProps {
   // stays where the User left it.
   onSend: (text: string, file: File | null) => Promise<SendOutcome>;
   onDecide: (approval: Approval, allow: boolean, lasting: boolean) => void;
+  // Saves the value the User typed for one request. The value leaves with the
+  // command and is never kept on this page.
+  onSaveCredential: (request: VaultRequest, value: string) => void;
+  // Declines one credential request, so its Run ends.
+  onDeclineCredential: (request: VaultRequest) => void;
   onBack: () => void;
   // The reader left this Chat: the view is kept mounted, hidden by the page,
   // until every app in it answered the host's teardown request (or the page's
@@ -235,18 +248,23 @@ export default function ChatView(props: ChatViewProps) {
     );
   }
 
-  // An approval the attention list named is the one the User came to read, so
-  // the Chat brings its card into view once the record has delivered it. The
-  // cards arrive with the Chat's reads, so the ask also waits for their count.
+  // A card a notification or the attention list named is the one the User came
+  // to read, so the Chat brings it into view once the record has delivered it
+  // and gives it focus. The cards arrive with the Chat's reads, so the ask also
+  // waits for their count.
   createEffect(
-    () => ({ approval: props.focus, count: props.approvals.length }),
-    ({ approval }) => {
-      if (!approval) return;
-      const card = findAttribute("data-approval", approval);
+    () => ({ card: props.focus, count: props.approvals.length + props.credentials.length }),
+    ({ card: wanted }) => {
+      if (!wanted) return;
+      const card = findAttribute("data-approval", wanted) ?? findAttribute("data-request", wanted);
       if (!card) return;
       queueMicrotask(() => {
         if (typeof card.scrollIntoView !== "function") return;
         card.scrollIntoView({ block: "center" });
+        // A Card that can take focus (the Credential request Card) takes it, so
+        // the reader lands on the answer it asks for. Other cards have no
+        // tabindex, so focusing one changes nothing.
+        card.focus();
         props.onFocused();
       });
     },
@@ -325,15 +343,27 @@ export default function ChatView(props: ChatViewProps) {
   }
 
   const title = () => props.bot?.name ?? t("chat.title");
-  // What the Chat waits for: an approval, or the Bot's work.
+  // What the Chat waits for: an approval or a credential request, or the Bot's
+  // work.
   const waiting = () => props.status === "waiting";
   const failed = () => props.status === "failed";
+  const approvalWaiting = () =>
+    props.approvals.some((approval) => approval.decided !== true && approval.decided !== false);
+  const credentialWaiting = () =>
+    props.credentials.some((request) => request.saved !== true && request.declined !== true);
+  // The wait the header names. An approval it holds comes first; a credential
+  // request the page has not read yet still reads as the approval wait the
+  // header has always named.
+  const waitingLabel = () =>
+    credentialWaiting() && !approvalWaiting() ? t("chat.waiting.credential") : t("chat.waiting");
 
   // Why the composer takes no Message: the Run waits in the queue, waits for an
-  // approval, or works.
+  // answer, or works.
   const closedReason = () =>
     waiting()
-      ? t("chat.composer.waiting", { name: title() })
+      ? credentialWaiting() && !approvalWaiting()
+        ? t("chat.composer.waiting.credential", { name: title() })
+        : t("chat.composer.waiting", { name: title() })
       : t("chat.composer.busy", { name: title() });
 
   return (
@@ -367,11 +397,11 @@ export default function ChatView(props: ChatViewProps) {
           <span
             class="chat__attention"
             role="status"
-            aria-label={t("chat.waiting")}
-            title={t("chat.waiting")}
+            aria-label={waitingLabel()}
+            title={waitingLabel()}
           >
             <Icon name="alert" size="sm" />
-            <span class="chat__attention-long">{t("chat.waiting")}</span>
+            <span class="chat__attention-long">{waitingLabel()}</span>
             <span class="chat__attention-short">{t("chat.waiting.short")}</span>
           </span>
         </Show>
@@ -410,7 +440,7 @@ export default function ChatView(props: ChatViewProps) {
         <Show
           // A retired Card's hidden row is still a row: the stream stays while
           // the app answers the host's teardown request.
-          when={rows().length > 0 || props.approvals.length > 0}
+          when={rows().length > 0 || props.approvals.length > 0 || props.credentials.length > 0}
           fallback={
             <div class="chat__empty">
               <Show when={props.bot}>
@@ -526,6 +556,18 @@ export default function ChatView(props: ChatViewProps) {
                 botName={props.bot?.name ?? "Bot"}
                 pending={props.deciding === approval.approval}
                 onDecide={props.onDecide}
+              />
+            )}
+          </For>
+
+          <For each={props.credentials}>
+            {(request) => (
+              <CredentialCard
+                request={request}
+                botName={props.bot?.name ?? "Bot"}
+                pending={props.answering === request.request}
+                onSave={props.onSaveCredential}
+                onDecline={props.onDeclineCredential}
               />
             )}
           </For>

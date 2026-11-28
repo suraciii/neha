@@ -14,7 +14,10 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::{
+    STANDARD as BASE64_STANDARD, STANDARD_NO_PAD as BASE64_STANDARD_NO_PAD,
+    URL_SAFE as BASE64_URL_SAFE, URL_SAFE_NO_PAD as BASE64_URL_SAFE_NO_PAD,
+};
 use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
@@ -29,7 +32,11 @@ use neha::seq::Seq;
 use neha::surface::{
     BotComputer, BotCreate, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate, FileSummary,
     McpSignInStart, MessageSend, ModelSpec, ProviderAdd, ProviderConnect, ProviderProtocol,
-    SkillAdd, Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption,
+    SkillAdd, Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, VaultSet,
+};
+use neha::vault::{
+    MAX_ENTRIES as MAX_VAULT_ENTRIES, VaultBots, VaultKind, check_hint, check_kind_usable,
+    check_label, check_name, check_value, secret_variable,
 };
 use rand::Rng as _;
 use serde_json::{Value, json};
@@ -57,7 +64,7 @@ use crate::server::{
 use crate::state::{
     ApprovalView, BotView, ChatView, ComputerView, InvitationView, McpServerView, MemoryView,
     ModelView, ProviderView, RemovedMcpView, RuleView, RunStatus, State, UserView,
-    legacy_thinking_levels,
+    VaultRequestView, legacy_thinking_levels,
 };
 use crate::store::{
     AppendRequest, AppendResult, CommandRecord, ContinuationWrite, Projection, Store,
@@ -71,7 +78,7 @@ use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
 use neha_loop::tools::{MemoryCall, PlanCall};
 use neha_loop::{
     Decision, LoopError, RecordedCall as LoopCall, Recorder, Resume, RunOutcome, RunRequest,
-    SpaceCall, call_id,
+    SpaceCall, VaultAnswer, call_id,
 };
 
 const RESULT_RUNNING: &str = "running";
@@ -83,6 +90,12 @@ const RUN_POLL: Duration = Duration::from_millis(100);
 /// resource's decoded blob), so a caller cannot tell which block did it.
 const MCP_CREDENTIAL_REFUSAL: &str =
     "the MCP server's answer carried its credential, so nothing was recorded";
+/// The answer one MCP call gives when its content hides a Vault value.
+///
+/// A binary payload cannot be redacted, so an answer that carries one is
+/// refused whole instead of being staged with a Card that could publish it.
+const MCP_VAULT_REFUSAL: &str =
+    "the MCP server's answer carried a Vault value, so nothing was recorded";
 /// What a command wrote and whether work follows.
 pub struct Outcome {
     /// The cursor of the command's last event.
@@ -270,6 +283,14 @@ pub async fn execute(
             context
                 .secrets
                 .command_fingerprint("password-change", &payload)
+        }
+        // A Vault command carries a value the record never keeps. Its
+        // fingerprint is keyed with the Space's master key, so a stolen command
+        // table cannot confirm a guessed short value offline.
+        CommandCall::VaultSet(_) | CommandCall::VaultSubmit { .. } => {
+            let payload =
+                serde_json::to_vec(&command).map_err(|_| ApiError::internal("bad command"))?;
+            context.secrets.command_fingerprint("vault", &payload)
         }
         _ => fingerprint(&command)?,
     };
@@ -646,6 +667,21 @@ pub async fn execute(
         }),
         CommandCall::MemoryRemove { bot, memory } => {
             memory_remove(context, account, command_id, fingerprint, bot, memory).await
+        }
+        CommandCall::VaultList { chat } => {
+            read(context.state, |state| vault_list(state, account.id, chat))
+        }
+        CommandCall::VaultSet(arguments) => {
+            vault_set(context, account, command_id, fingerprint, arguments).await
+        }
+        CommandCall::VaultRemove { entry } => {
+            vault_remove(context, account, command_id, fingerprint, entry).await
+        }
+        CommandCall::VaultSubmit { request, value } => {
+            vault_submit(context, account, command_id, fingerprint, request, value).await
+        }
+        CommandCall::VaultDecline { request } => {
+            vault_decline(context, account, command_id, fingerprint, request).await
         }
         CommandCall::UserList => read(context.state, |state| {
             serde_json::to_value(members(state)).map_err(json_error)
@@ -1102,13 +1138,16 @@ async fn rule_add(
         return Err(ApiError::invalid_argument("a rule needs a tool"));
     }
     // A lasting rule covers a Computer action; a record tool is an operation
-    // the rules never see. A server's tool may share a built-in name, and a
-    // server rule names its server, so only a rule with no server can mistake
-    // a record tool for a Computer action.
+    // the rules never see. A Vault tool is one too: its call never asks the
+    // approvals, so a rule about it could never match. A server's tool may
+    // share a built-in name, and a server rule names its server, so only a
+    // rule with no server can mistake one for a Computer action.
     if server.is_none()
         && skill.is_none()
         && script.is_none()
-        && (neha_loop::tools::is_memory(&tool) || neha_loop::tools::is_plan(&tool))
+        && (neha_loop::tools::is_memory(&tool)
+            || neha_loop::tools::is_plan(&tool)
+            || neha_loop::tools::is_vault(&tool))
     {
         return Err(ApiError::invalid_argument(
             "a lasting rule names a Computer action, not a record tool",
@@ -2860,7 +2899,7 @@ fn loopback_redirect_base(redirect: &str) -> Option<String> {
 fn random_nonce() -> String {
     let mut bytes = [0_u8; 32];
     rand::rng().fill_bytes(&mut bytes);
-    URL_SAFE_NO_PAD.encode(bytes)
+    BASE64_URL_SAFE_NO_PAD.encode(bytes)
 }
 
 /// Answers what became of a browser sign-in.
@@ -4270,6 +4309,496 @@ async fn memory_remove(
         committed: appended.events.last().map(|event| event.seq),
         result,
         queued: None,
+        events: appended.events,
+    })
+}
+
+/// Lists the caller's Vault entries and credential requests.
+///
+/// Without a Chat it answers the requests still waiting on the caller, oldest
+/// first. For one Chat it answers every request of that Chat, answered ones
+/// included, so a Chat can keep showing what became of each Card. The value of
+/// an entry is sealed in the Space's store and is never part of an answer: a
+/// client shows the metadata and asks for a value only through the card that
+/// saves one.
+fn vault_list(state: &State, viewer: Id, chat: Option<Id>) -> Result<Value, ApiError> {
+    let entries: Vec<Value> = state
+        .vault_entries_of(viewer)
+        .into_iter()
+        .map(|entry| {
+            json!({
+                "entry": entry.entry,
+                "kind": entry.kind,
+                "name": entry.name,
+                "label": entry.label,
+                "hint": entry.hint,
+                "bots": entry.bots,
+                "owner": entry.owner,
+            })
+        })
+        .collect();
+    let requests: Vec<&crate::state::VaultRequestView> = match chat {
+        Some(chat) => state.vault_requests_in(viewer, chat),
+        None => state.vault_requests_for(viewer),
+    };
+    let requests: Vec<Value> = requests
+        .into_iter()
+        .map(|request| {
+            json!({
+                "request": request.request,
+                "run": request.run,
+                "chat": request.chat,
+                "bot": request.bot,
+                "kind": request.kind,
+                "name": request.name,
+                "label": request.label,
+                "purpose": request.purpose,
+                "replace": request.replace,
+                "saved": request.saved,
+                "declined": request.declined,
+            })
+        })
+        .collect();
+
+    Ok(json!({"entries": entries, "requests": requests}))
+}
+
+/// Returns the refusal a Vault rule gives, in words a caller reads.
+///
+/// The validation text is the Model's own tool error, so it never names a
+/// value: `check_value` refuses the shape, not the bytes.
+fn vault_refusal(error: neha::vault::VaultError) -> ApiError {
+    ApiError::invalid_argument(error.to_string())
+}
+
+/// Saves one Vault entry for the caller.
+///
+/// The entry's value is sealed first and the record only names the entry: an
+/// append that fails discards the sealed value, so no value outlives the
+/// event that would have made it reachable.
+async fn vault_set(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: VaultSet,
+) -> Result<Outcome, ApiError> {
+    // The name, the limit, and the append are one decision: two saves must not
+    // both see the same name free or both cross the limit.
+    let _answers = context.approvals.lock().await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let VaultSet {
+        kind,
+        name,
+        label,
+        hint,
+        value,
+    } = arguments;
+    check_kind_usable(kind).map_err(vault_refusal)?;
+    check_name(&name).map_err(vault_refusal)?;
+    // A secret's name derives the variable its value arrives in; a name that
+    // would shadow a reserved variable can never be delivered.
+    secret_variable(&name).map_err(vault_refusal)?;
+    check_label(&label).map_err(vault_refusal)?;
+    check_hint(&hint).map_err(vault_refusal)?;
+    check_value(&value).map_err(vault_refusal)?;
+    {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if state.vault_count(account.id) >= MAX_VAULT_ENTRIES {
+            return Err(ApiError::conflict(
+                "the Vault holds its most entries, so remove one first",
+            ));
+        }
+        if state.vault_entry_named(account.id, &name).is_some() {
+            return Err(ApiError::invalid_argument(
+                "the Vault already holds an entry under that name",
+            ));
+        }
+    }
+    let entry = Id::new();
+    context
+        .secrets
+        .store_vault_value(entry, &value)
+        .map_err(|_| ApiError::internal("cannot store the Vault entry"))?;
+    let draft = EventDraft::new(
+        EventKind::VaultSaved,
+        Author::User(account.id),
+        json!({
+            "entry": entry,
+            "owner": account.id,
+            "kind": kind,
+            "name": name,
+            "label": label,
+            "hint": hint,
+            "bots": VaultBots::All,
+            "request": null,
+            "replaced": null,
+        }),
+    )
+    .acting(account.id);
+    let result = json!({"entry": entry, "user": account.id});
+    let appended = match append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await
+    {
+        Ok(appended) => appended,
+        Err(error) => {
+            let _ = context.secrets.discard_vault_value(entry);
+            return Err(error);
+        }
+    };
+    if appended.existing {
+        let _ = context.secrets.discard_vault_value(entry);
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: None,
+        events: appended.events,
+    })
+}
+
+/// Removes one of the caller's Vault entries.
+///
+/// The entry answers as absent to anyone else, and its sealed value is
+/// discarded once the record says the entry is gone.
+async fn vault_remove(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    entry: Id,
+) -> Result<Outcome, ApiError> {
+    let _answers = context.approvals.lock().await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let entry = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .vault_entry(entry)
+            .filter(|view| view.owner == account.id)
+            .map(|view| view.entry)
+            .ok_or_else(|| ApiError::not_found("no such Vault entry"))?
+    };
+    let draft = EventDraft::new(
+        EventKind::VaultRemoved,
+        Author::User(account.id),
+        json!({"entry": entry}),
+    )
+    .acting(account.id);
+    let result = json!({"entry": entry, "user": account.id});
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    // The entry is gone from the record; a value that cannot be removed now is
+    // unreachable, and a later cleanup retries what this failed to remove.
+    let _ = context.secrets.discard_vault_value(entry);
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: None,
+        events: appended.events,
+    })
+}
+
+/// Answers a credential request with a value the Space seals.
+///
+/// The save is the request's entry: its name, kind, label, and purpose come
+/// from the card, and the entry names the request so the projection can resume
+/// the run. Only the User the Bot acts for answers, and only once.
+async fn vault_submit(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    request: Id,
+    value: String,
+) -> Result<Outcome, ApiError> {
+    // The answer, the entry, and the append are one decision: a second answer
+    // must conflict instead of saving a second entry.
+    let _answers = context.approvals.lock().await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let request = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let request = state
+            .vault_requests
+            .get(&request)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such credential request"))?;
+        if request.acting != account.id {
+            return Err(ApiError::forbidden(
+                "only the User the Bot acts for answers a credential request",
+            ));
+        }
+        if request.saved || request.declined {
+            return Err(ApiError::conflict(
+                "the credential request is already answered",
+            ));
+        }
+        if state
+            .runs
+            .get(&request.run)
+            .is_none_or(|run| run.status != RunStatus::Waiting)
+        {
+            return Err(ApiError::conflict(
+                "the run that asked for the credential is no longer waiting",
+            ));
+        }
+        // The card can wait while the owner's Vault changes, so the record's
+        // own rules are checked here: a save the projection would refuse must
+        // be a conflict, never an event the record cannot replay.
+        match request.replace {
+            Some(replaced) => {
+                let held = state.vault_entry(replaced);
+                if !held.is_some_and(|entry| {
+                    entry.owner == request.acting && entry.name == request.name
+                }) {
+                    return Err(ApiError::conflict(
+                        "the Vault entry this request replaces changed, so ask for the credential again",
+                    ));
+                }
+            }
+            None => {
+                // The card can wait while the owner's Vault fills: a save this
+                // build would refuse on replay must be a conflict here, before
+                // anything is sealed.
+                if state.vault_count(request.acting) >= MAX_VAULT_ENTRIES {
+                    return Err(ApiError::conflict(
+                        "the Vault holds its most entries, so remove one first",
+                    ));
+                }
+                if state
+                    .vault_entry_named(request.acting, &request.name)
+                    .is_some()
+                {
+                    return Err(ApiError::conflict(
+                        "the Vault holds an entry under this name now, so ask for the credential again",
+                    ));
+                }
+            }
+        }
+        request
+    };
+    check_value(&value).map_err(vault_refusal)?;
+    // The request is the entry: the record already names it, so the sealed
+    // value lands on the identifier the resume path reads.
+    let entry = request.request;
+    context
+        .secrets
+        .store_vault_value(entry, &value)
+        .map_err(|_| ApiError::internal("cannot store the Vault entry"))?;
+    let draft = EventDraft::new(
+        EventKind::VaultSaved,
+        Author::User(account.id),
+        json!({
+            "entry": entry,
+            "owner": request.acting,
+            "kind": request.kind,
+            "name": request.name,
+            "label": request.label,
+            "hint": request.purpose,
+            "bots": VaultBots::Chosen(vec![request.bot]),
+            "request": request.request,
+            "replaced": request.replace,
+        }),
+    )
+    .acting(account.id);
+    let result = json!({
+        "request": request.request,
+        "entry": entry,
+        "run": request.run,
+        "user": account.id,
+    });
+    let appended = match append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await
+    {
+        Ok(appended) => appended,
+        Err(error) => {
+            let _ = context.secrets.discard_vault_value(entry);
+            return Err(error);
+        }
+    };
+    if appended.existing {
+        let _ = context.secrets.discard_vault_value(entry);
+        if let Some(replaced) = request.replace {
+            let _ = context.secrets.discard_vault_value(replaced);
+        }
+        return recorded_outcome(context.store, command_id).await;
+    }
+    // The replaced entry is gone from the record, so its sealed value is
+    // unreachable; removing it is cleanup, not the answer's success.
+    if let Some(replaced) = request.replace {
+        let _ = context.secrets.discard_vault_value(replaced);
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        // The saved entry lets the run continue.
+        queued: Some(request.bot),
+        events: appended.events,
+    })
+}
+
+/// Declines a credential request and fails the run that waited on it.
+///
+/// The decline, the Bot's explanation, and the failed run land in one
+/// transaction, like a denied approval: a subscriber sees the answer and the
+/// final state in the record's order, and the Bot's queue continues.
+async fn vault_decline(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    request: Id,
+) -> Result<Outcome, ApiError> {
+    let _answers = context.approvals.lock().await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let request = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .vault_requests
+            .get(&request)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such credential request"))?
+    };
+    if request.acting != account.id {
+        return Err(ApiError::forbidden(
+            "only the User the Bot acts for answers a credential request",
+        ));
+    }
+    if request.saved || request.declined {
+        return Err(ApiError::conflict(
+            "the credential request is already answered",
+        ));
+    }
+    let run = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .runs
+            .get(&request.run)
+            .cloned()
+            .ok_or_else(|| ApiError::internal("the waiting run is gone"))?
+    };
+    let text = "I asked you for a credential and you declined, so I stopped.";
+    let reply = Id::new();
+    let usage = known_usage(context.state, run.id);
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::VaultDeclined,
+            Author::User(account.id),
+            json!({
+                "request": request.request,
+                "run": run.id,
+                "user": account.id,
+            }),
+        )
+        .acting(account.id),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::Bot(request.bot),
+            json!({"message": reply, "chat": run.chat, "text": text, "run": run.id}),
+        )
+        .acting(account.id),
+        EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(request.bot),
+            json!({
+                "run": run.id,
+                "status": RunStatus::Failed,
+                "reply": reply,
+                "usage": usage,
+                "error": text,
+            }),
+        )
+        .acting(account.id),
+    ];
+    let result = json!({
+        "request": request.request,
+        "run": run.id,
+        "user": account.id,
+    });
+    let confirmation = Some((
+        run.command,
+        json!({
+            "run": run.id,
+            "message": run.message,
+            "status": RunStatus::Failed,
+            "reply": reply,
+            "text": text,
+            "usage": usage,
+            "error": text,
+        }),
+    ));
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        drafts,
+        Some(result.clone()),
+        confirmation,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        // The failed run frees the Bot's queue for the next one.
+        queued: Some(request.bot),
         events: appended.events,
     })
 }
@@ -5816,7 +6345,7 @@ fn package_asset_data_url(
     url.push_str("data:");
     url.push_str(asset.media_type());
     url.push_str(";base64,");
-    url.push_str(&STANDARD.encode(bytes));
+    url.push_str(&BASE64_STANDARD.encode(bytes));
 
     Some(url)
 }
@@ -11172,6 +11701,83 @@ pub async fn resume_run(
     }
 }
 
+/// One Vault entry a run's actions receive through their environment.
+///
+/// The value is unsealed only here: it enters the action's env and is scrubbed
+/// from everything the run records. It never enters the record itself.
+struct SecretEnv {
+    /// The entry's identifier, for the audit.
+    entry: Id,
+    /// The variable the value arrives under.
+    variable: String,
+    /// The unsealed value.
+    value: String,
+}
+
+/// Reads the Vault entries one Bot may use for one User into its actions' env.
+///
+/// Only entries of kind `secret` have an exit in this build: each arrives under
+/// the variable its name derives. An entry whose value is gone is skipped. A
+/// value the Space cannot read is an error that names the entry, never its
+/// bytes: a run's start fails on it, and an action that needed it fails alone.
+fn secret_environment(
+    state: &Mutex<State>,
+    secrets: &Secrets,
+    owner: Id,
+    bot: Id,
+) -> Result<Vec<SecretEnv>, String> {
+    let entries = vault_secret_entries(state, owner, bot)?;
+    let mut environment = Vec::with_capacity(entries.len());
+    for (entry, name) in entries {
+        // A name the Vault accepted derives a variable: the name's alphabet
+        // and the reserved-name rule were checked before the entry was saved.
+        let variable = secret_variable(&name)
+            .map_err(|error| format!("the Vault entry \"{name}\" cannot be delivered: {error}"))?;
+        match secrets.vault_value(entry) {
+            Ok(Some(value)) => environment.push(SecretEnv {
+                entry,
+                variable,
+                value,
+            }),
+            Ok(None) => {}
+            Err(_) => {
+                tracing::warn!(
+                    target: "neha::vault",
+                    event = "vault.fail",
+                    entry = %entry,
+                    name = %name,
+                    "cannot read a Vault entry"
+                );
+                return Err(format!("I could not read the Vault entry \"{name}\"."));
+            }
+        }
+    }
+
+    Ok(environment)
+}
+
+/// The Vault entries one Bot may use for one User, by identifier and name.
+///
+/// Only entries of kind `secret` have an exit in this build. The list is read
+/// from the record now, so an entry the User removed while the run works is
+/// already gone.
+fn vault_secret_entries(
+    state: &Mutex<State>,
+    owner: Id,
+    bot: Id,
+) -> Result<Vec<(Id, String)>, String> {
+    let state = state
+        .lock()
+        .map_err(|_| "the Space state is locked".to_owned())?;
+
+    Ok(state
+        .usable_vault_entries(owner, bot)
+        .into_iter()
+        .filter(|entry| entry.kind == VaultKind::Secret)
+        .map(|entry| (entry.entry, entry.name.clone()))
+        .collect())
+}
+
 /// Returns the environment a run's shell uses to reach its Space.
 ///
 /// The token is issued per run and lives only in this process; the environment
@@ -11329,8 +11935,19 @@ async fn finish_run_with(
     let mut base_usage = base_usage;
     let mut start_step = None;
     let computer = pending.computer;
-    let bot_env = bot_environment(state, &pending, links.hosted_workers(), links)?;
-    let secret = bot_env
+    // A Vault entry the Bot may use is checked before the Computer starts: a
+    // run that promised a credential must not start without it. Each action
+    // resolves its own entries again, so a removal takes effect mid-run.
+    if secret_environment(state, secrets, pending.acting, pending.bot.id).is_err() {
+        let outcome = RunOutcome::Reply {
+            text: "I could not read a Vault entry.".to_owned(),
+            usage: neha::usage::Usage::default(),
+            succeeded: false,
+        };
+        return finish_completion(store, state, pending, outcome).await;
+    }
+    let system_env = bot_environment(state, &pending, links.hosted_workers(), links)?;
+    let secret = system_env
         .iter()
         .find(|(key, _)| key == "NEHA_BOT_TOKEN")
         .map(|(_, value)| value.clone());
@@ -11375,7 +11992,7 @@ async fn finish_run_with(
                 if let Some(folder) = &pending.once_grant {
                     runtime = runtime.with_once_grant(folder);
                 }
-                runtime.with_env(bot_env.clone())
+                runtime.with_env(system_env.clone())
             })
         }
         _ => {
@@ -11402,9 +12019,11 @@ async fn finish_run_with(
                         .map_err(|error| error.to_string())
                 });
             match prepared {
-                Ok(runtime) => {
-                    RunRuntime::Managed(runtime.with_timeout(tool_timeout).with_env(bot_env))
-                }
+                Ok(runtime) => RunRuntime::Managed(
+                    runtime
+                        .with_timeout(tool_timeout)
+                        .with_env(system_env.clone()),
+                ),
                 Err(error) => {
                     let outcome = RunOutcome::Reply {
                         text: format!("I could not start my Computer: {error}"),
@@ -11455,6 +12074,8 @@ async fn finish_run_with(
     let runtime = RedactingRuntime {
         inner: runtime,
         secret,
+        system_env,
+        computer,
         state,
         home,
         blobs,
@@ -11471,8 +12092,40 @@ async fn finish_run_with(
         if let Some(action) = unknown {
             match verify_recovered_action(&runtime, &action).await {
                 Ok((output, error)) => {
-                    record_recovered_action(store, state, events, &pending, &action, output, error)
-                        .await?;
+                    // The recovered output may repeat a Vault value, so it is
+                    // scrubbed with the entries that apply now. If the selection
+                    // cannot be read it cannot be scrubbed: the action records
+                    // a value-free failure instead of the unscrubbed output.
+                    match runtime.recovered_action_values() {
+                        Ok(values) => {
+                            record_recovered_action(
+                                store,
+                                state,
+                                events,
+                                &pending,
+                                &action,
+                                output,
+                                error,
+                                RecordedActionStatus::Succeeded,
+                                runtime.scrubbed(&values),
+                            )
+                            .await?;
+                        }
+                        Err(refusal) => {
+                            record_recovered_action(
+                                store,
+                                state,
+                                events,
+                                &pending,
+                                &action,
+                                String::new(),
+                                Some(refusal),
+                                RecordedActionStatus::Failed,
+                                runtime.scrubbed(&[]),
+                            )
+                            .await?;
+                        }
+                    }
                     let current = state
                         .lock()
                         .map_err(|_| ApiError::internal("state lock"))?
@@ -11595,6 +12248,7 @@ async fn finish_run_with(
     );
     let mut recorder = RunRecorder {
         log: log.clone(),
+        secrets,
         calls: HashMap::new(),
         mcp: offered.mcp.clone(),
         identities: HashMap::new(),
@@ -11733,6 +12387,7 @@ async fn verify_recovered_action<R: neha_computer::ComputerRuntime>(
 }
 
 /// Records the verified result of one action that started before a stop.
+#[allow(clippy::too_many_arguments)]
 async fn record_recovered_action(
     store: &Store,
     state: &Mutex<State>,
@@ -11741,6 +12396,8 @@ async fn record_recovered_action(
     action: &crate::state::ActionView,
     output: String,
     error: Option<String>,
+    status: RecordedActionStatus,
+    scrubbed: Scrubbed<'_>,
 ) -> Result<(), ApiError> {
     let drafts = vec![
         EventDraft::new(
@@ -11751,11 +12408,11 @@ async fn record_recovered_action(
                 "step": action.step,
                 "action": action.id,
                 "tool": action.tool,
-                "status": RecordedActionStatus::Succeeded,
-                "output": output,
+                "status": status,
+                "output": scrubbed.text(&output),
                 "truncated": false,
                 "omitted_bytes": 0,
-                "error": error,
+                "error": error.map(|error| scrubbed.text(&error)),
             }),
         )
         .acting(pending.acting),
@@ -11815,6 +12472,12 @@ fn prepare_resume(
         return Err(ApiError::internal(
             "an action started and never returned; it cannot run again",
         ));
+    }
+    // A run that waits for a credential request continues from that request,
+    // not from an approval: the request names the step and the call the saved
+    // entry answers.
+    if let Some(request) = state.saved_vault_request(run.id) {
+        return prepare_vault_resume(&state, run, request, mcp);
     }
     let approval = state
         .approvals
@@ -11909,6 +12572,114 @@ fn prepare_resume(
             .collect(),
         from,
         approved_action: Some(approval.action),
+        usage: reply.usage.unwrap_or_default(),
+        recovered: false,
+        continuation: None,
+    };
+
+    Ok((messages, resume, base_usage))
+}
+
+/// Rebuilds the Messages and the [`Resume`] a credential request continues.
+///
+/// The request names the step and the call it answers, so the resume starts
+/// exactly there: the calls before it replay from the record, the Vault call
+/// itself asks the recorder for the saved entry's answer, and the step then
+/// continues with the calls after it.
+fn prepare_vault_resume(
+    state: &State,
+    run: &crate::state::RunView,
+    request: &VaultRequestView,
+    mcp: &McpCatalog,
+) -> Result<(Vec<neha_loop::Message>, Resume, neha::usage::Usage), ApiError> {
+    let replies = state.run_replies(run.id);
+    let reply = replies
+        .iter()
+        .find(|reply| reply.step == request.step)
+        .ok_or_else(|| ApiError::internal("the credential request's step has no recorded reply"))?;
+    // The position is the record's own ordinal, never a call identifier the
+    // Model chose: duplicate identifiers must not let a finished call run
+    // again under another call's card.
+    let from = usize::try_from(request.index)
+        .map_err(|_| ApiError::internal("the credential request index is out of range"))?;
+    let Some(call) = reply.calls.get(from) else {
+        return Err(ApiError::internal(
+            "the credential request index is out of range",
+        ));
+    };
+    if call.tool != neha_loop::tools::REQUEST_CREDENTIAL
+        || call.call != request.call
+        || call.server.is_some()
+    {
+        return Err(ApiError::internal(
+            "the credential request does not name its position's call",
+        ));
+    }
+
+    let mut messages = history_messages(state, run.chat, run.bot, run.started.unwrap_or(run.seq));
+    let mut base_usage = neha::usage::Usage::default();
+    for recorded in replies.iter().filter(|reply| reply.step < request.step) {
+        let completed = run
+            .steps
+            .iter()
+            .find(|step| step.index == recorded.step)
+            .ok_or_else(|| ApiError::internal("a reply has no completed step"))?;
+        if completed.tool_calls as usize != recorded.calls.len() {
+            return Err(ApiError::internal("a step's calls do not match its result"));
+        }
+        let actions: Vec<&crate::state::ActionView> = run
+            .actions
+            .iter()
+            .filter(|action| action.step == recorded.step)
+            .collect();
+        append_replay(
+            state,
+            run.id,
+            &mut messages,
+            recorded.step,
+            recorded,
+            &actions,
+            mcp,
+        )
+        .map_err(ApiError::internal)?;
+        base_usage += recorded.usage.unwrap_or_default();
+    }
+    // The calls before the request replay from the record: a Computer result
+    // is the one the record gives back and a record operation's answer is the
+    // one it kept. The request's own call runs in the resumed step and the
+    // recorder answers it with the saved entry.
+    let step_actions: Vec<&crate::state::ActionView> = run
+        .actions
+        .iter()
+        .filter(|action| action.step == request.step)
+        .collect();
+    append_results(
+        state,
+        run.id,
+        &mut messages,
+        request.step,
+        &reply.calls[..from],
+        &step_actions,
+        mcp,
+    )
+    .map_err(ApiError::internal)?;
+    let resume = Resume {
+        step: request.step,
+        content: reply.content.clone(),
+        calls: reply
+            .calls
+            .iter()
+            .map(|call| LoopCall {
+                call: call.call.clone(),
+                tool: recorded_model_name(mcp, call),
+                server: call.server,
+                tool_name: call.server.map(|_| call.tool.clone()),
+                arguments: call.arguments.clone(),
+                refused: call.refused.clone(),
+            })
+            .collect(),
+        from,
+        approved_action: None,
         usage: reply.usage.unwrap_or_default(),
         recovered: false,
         continuation: None,
@@ -12103,6 +12874,33 @@ pub(crate) fn prepare_recovery(
             from = index;
             break;
         }
+        // A Vault call has its recorded answer when it finished; a request the
+        // User has not saved yet leaves the step at it. A save resumes the run
+        // through the request's own path, so only an answered call is evidence
+        // here.
+        if is_vault_call(call) {
+            if call.refused.is_some() {
+                // A refusal recorded before the Vault tool existed kept the
+                // failed Action it ran as. Consume that action when the record
+                // holds it, so the step's calls still line up with its results.
+                let historical = action_iter.as_slice().first().is_some_and(|action| {
+                    call_matches_action(action, call, mcp)
+                        && action.finished
+                        && action.status == RecordedActionStatus::Failed
+                });
+                if historical {
+                    action_iter.next();
+                }
+                from = index + 1;
+                continue;
+            }
+            if state.vault_answer(run.id, next_step, &call.call).is_some() {
+                from = index + 1;
+                continue;
+            }
+            from = index;
+            break;
+        }
         let Some(action) = action_iter.next() else {
             from = index;
             break;
@@ -12229,6 +13027,16 @@ fn is_plan_call(call: &neha::record::RecordedCall) -> bool {
     call.server.is_none() && neha_loop::tools::is_plan(&call.tool)
 }
 
+/// Returns whether a recorded call runs a Vault tool.
+///
+/// A Vault call is a record operation by the Space, not an action: the record
+/// keeps its answer and none of the started or finished action events. A
+/// server's tool may share a built-in name, and the record keeps its server,
+/// so only a call with no server is the loop's own.
+fn is_vault_call(call: &neha::record::RecordedCall) -> bool {
+    call.server.is_none() && neha_loop::tools::is_vault(&call.tool)
+}
+
 /// Returns the answer the Model reads for one replayed plan call.
 ///
 /// A successful plan call's answer is derived from the list the record keeps.
@@ -12274,6 +13082,32 @@ fn replayed_memory_answer(
         .unwrap_or_else(|| REPLAYED_MEMORY_RESULT.to_owned())
 }
 
+/// The text the Model reads for a Vault call whose answer the record does not
+/// keep.
+///
+/// The record now keeps every Vault tool answer; this stand-in only covers a
+/// record written before `neha.vault.answered` existed, so a replay stays
+/// possible without inventing a result.
+const REPLAYED_VAULT_RESULT: &str = "the Vault tool ran; its result is not kept in the record";
+
+/// Returns the answer the Model reads for one replayed Vault call.
+///
+/// The record keeps the exact answer; a record written before the answer event
+/// existed falls back to the refusal it kept in the reply, and only then to
+/// [`REPLAYED_VAULT_RESULT`].
+fn replayed_vault_answer(
+    state: &State,
+    run: Id,
+    step: u32,
+    call: &neha::record::RecordedCall,
+) -> String {
+    state
+        .vault_answer(run, step, &call.call)
+        .map(str::to_owned)
+        .or_else(|| call.refused.clone())
+        .unwrap_or_else(|| REPLAYED_VAULT_RESULT.to_owned())
+}
+
 /// Appends one completed step's assistant Message and tool results to a replay.
 fn append_replay(
     state: &State,
@@ -12302,8 +13136,8 @@ fn append_replay(
 /// Appends the results of a step's calls the resumed step replays.
 ///
 /// The calls are the prefix the resumed step does not run again: a Computer
-/// action's result is the one the record gives back, and a memory call's
-/// answer is the one it recorded.
+/// action's result is the one the record gives back, and a memory, plan, or
+/// Vault call's answer is the one it recorded.
 fn append_results(
     state: &State,
     run: Id,
@@ -12344,6 +13178,34 @@ fn append_results(
             history.push(neha_loop::Message::tool_result(
                 call_id(&call.call, step, index),
                 replayed_plan_answer(state, run, step, call)?,
+            ));
+            continue;
+        }
+        // A Vault call that finished has its recorded answer; a call without
+        // one is the call the resumed step continues at.
+        if is_vault_call(call) {
+            // A refusal recorded before the Vault tool existed ran as an
+            // unknown Computer action: the record keeps the refusal and the
+            // failed Action the loop started. Consume that action so the
+            // results the step recorded still line up; the answer is its
+            // failure.
+            let historical = call.refused.is_some()
+                && actions.as_slice().first().is_some_and(|action| {
+                    call_matches_action(action, call, mcp)
+                        && action.finished
+                        && action.status == RecordedActionStatus::Failed
+                });
+            if historical {
+                let action = actions.next().expect("the matching action is next");
+                history.push(neha_loop::Message::tool_result(
+                    call_id(&call.call, step, index),
+                    action_result_text(action),
+                ));
+                continue;
+            }
+            history.push(neha_loop::Message::tool_result(
+                call_id(&call.call, step, index),
+                replayed_vault_answer(state, run, step, call),
             ));
             continue;
         }
@@ -12520,6 +13382,12 @@ async fn finish_completion(
 struct RedactingRuntime<'a> {
     inner: RunRuntime,
     secret: Option<String>,
+    /// The Space's own variables every action starts with. The Vault's are
+    /// resolved for each action, so an entry removed while the run works drops
+    /// out at the next one.
+    system_env: Vec<(String, String)>,
+    /// The Computer the run's actions run on.
+    computer: Id,
     state: &'a Mutex<State>,
     /// The Space's home, where a package's directory and data live.
     home: &'a Home,
@@ -12536,6 +13404,22 @@ struct RedactingRuntime<'a> {
     log: Option<RunLog<'a>>,
     /// The MCP tools this run offers, by the name the Model sees.
     mcp: McpCatalog,
+}
+
+/// The Vault entries one run's action receives, resolved when it runs.
+///
+/// A run's Vault can change while it works: the User may remove an entry, or
+/// answer another request. Every action resolves its own entries, and the
+/// environment, the `neha.vault.used` audit, and the result scrubber all read
+/// this one selection.
+#[derive(Default)]
+struct VaultSelection {
+    /// The variables the action's env adds, after the Space's own.
+    environment: Vec<(String, String)>,
+    /// The entries the audit names.
+    entries: Vec<Id>,
+    /// The values the recorded result must not carry.
+    values: Vec<String>,
 }
 
 /// The client one accepted MCP answer's app is read from.
@@ -12575,30 +13459,326 @@ impl McpCallClient {
     }
 }
 
-/// Replaces one run's secret in a Computer action's result.
+/// The secrets one run's recorded results must not carry.
+#[derive(Clone, Copy)]
+struct Scrubbed<'a> {
+    /// The run's short-lived token: replaced wherever it appears, as before.
+    token: Option<&'a str>,
+    /// The Vault values the run's actions carry: replaced in their plain and
+    /// encoded forms.
+    values: &'a [String],
+}
+
+impl Scrubbed<'_> {
+    /// Returns the text with every secret removed, in one pass over the text as
+    /// it was: a replacement cannot feed a later match, so a short value
+    /// spelled inside the marker never grows the answer.
+    fn text(&self, text: &str) -> String {
+        self.text_with(text, None)
+    }
+
+    /// Returns the text with every secret removed, plus one extra plain secret
+    /// the caller names: the MCP server's credential, when the answer carries
+    /// one. The credential is replaced plainly only, as it always was.
+    fn text_with(&self, text: &str, extra: Option<&str>) -> String {
+        let mut spans = redaction_spans(text, self.values);
+        for secret in [self.token, extra]
+            .into_iter()
+            .flatten()
+            .filter(|secret| !secret.is_empty())
+        {
+            spans = merge_span_lists(&spans, &form_spans(text, secret));
+        }
+
+        replace_spans(text, spans)
+    }
+}
+
+/// Returns one text with the MCP credential and the run's Vault values
+/// removed, in one pass.
+fn scrubbed_credential_text(text: &str, credential: &str, scrubbed: Scrubbed<'_>) -> String {
+    scrubbed.text_with(text, (!credential.is_empty()).then_some(credential))
+}
+
+/// Replaces one run's token and Vault values in a Computer action's result.
 ///
-/// It uses the same [`redacted_text`] rule the MCP path uses, so a test that
-/// wraps a runtime without a Space holds the run's own implementation.
+/// It uses the same [`Scrubbed::text`] rule every recorded path uses, so a
+/// test that wraps a runtime without a Space holds the run's own
+/// implementation.
 fn redacted_result(
     mut result: neha_computer::ActionResult,
-    secret: Option<&str>,
+    scrubbed: Scrubbed<'_>,
 ) -> neha_computer::ActionResult {
-    let secret = secret.unwrap_or_default();
-    result.output.text = redacted_text(&result.output.text, secret);
+    result.output.text = scrubbed.text(&result.output.text);
     if let Some(error) = &mut result.error {
-        *error = redacted_text(error, secret);
+        *error = scrubbed.text(error);
     }
 
     result
 }
 
-impl RedactingRuntime<'_> {
-    fn redact_text(&self, text: &str) -> String {
-        redacted_text(text, self.secret.as_deref().unwrap_or_default())
+/// The byte spans of every secret form of every Vault value in one text.
+///
+/// The selection's forms are deduplicated first, so the same value attached to
+/// many entries is searched once, and each match is merged into the result as
+/// it is found. Working memory is the merged list, whose length is bounded by
+/// the text's own length, not by the number of entries.
+///
+/// The spans are found in the text as it was, then merged, so a value that
+/// contains another value, a value listed twice, or a value spelled inside the
+/// marker cannot make the result grow or leave a fragment behind. A longer
+/// match absorbs a shorter one it contains, so a padded base64 form is
+/// replaced whole and never exposes the rest of a longer value.
+fn redaction_spans(text: &str, values: &[String]) -> Vec<(usize, usize)> {
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for form in distinct_forms(values) {
+        // One form's matches are ordered, so they merge in one linear pass;
+        // the two ordered lists then merge in one linear sweep. Nothing is
+        // inserted in the middle, so interleaved forms stay linear.
+        merged = merge_span_lists(&merged, &form_spans(text, &form));
     }
 
-    fn redact(&self, result: neha_computer::ActionResult) -> neha_computer::ActionResult {
-        redacted_result(result, self.secret.as_deref())
+    merged
+}
+
+/// One form's matches in one text, merged into ordered, disjoint intervals.
+///
+/// The matches arrive in order, so a match can only extend or follow the last
+/// interval: merging them is linear in the text, not quadratic in the matches.
+fn form_spans(text: &str, form: &str) -> Vec<(usize, usize)> {
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    each_span(text, form, |start, end| {
+        push_span(&mut spans, start, end);
+    });
+
+    spans
+}
+
+/// Merges two ordered, disjoint span lists into one in a single sweep.
+fn merge_span_lists(first: &[(usize, usize)], second: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut merged = Vec::with_capacity(first.len() + second.len());
+    let mut left = first.iter().copied().peekable();
+    let mut right = second.iter().copied().peekable();
+    loop {
+        let next = match (left.peek(), right.peek()) {
+            (Some(left_span), Some(right_span)) if left_span.0 <= right_span.0 => left.next(),
+            (Some(_), Some(_)) => right.next(),
+            (Some(_), None) => left.next(),
+            (None, Some(_)) => right.next(),
+            (None, None) => break,
+        };
+        let (start, end) = next.expect("the merge names one of its sides");
+        push_span(&mut merged, start, end);
+    }
+
+    merged
+}
+
+/// The distinct spellings one selection of Vault values may appear in.
+fn distinct_forms(values: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut forms = Vec::new();
+    for value in values {
+        for form in value_forms(value) {
+            if seen.insert(form.clone()) {
+                forms.push(form);
+            }
+        }
+    }
+
+    forms
+}
+
+/// Calls `found` for every occurrence of one form in one text, overlapping
+/// ones included.
+///
+/// A form that overlaps its own match must not leave the rest of the secret
+/// spelled behind the marker. The search advances one character at a time, so
+/// a form starting inside a multi-byte character is never split.
+fn each_span(text: &str, form: &str, mut found: impl FnMut(usize, usize)) {
+    if form.is_empty() {
+        return;
+    }
+    let mut search = 0;
+    while let Some(offset) = text[search..].find(form) {
+        let start = search + offset;
+        found(start, start + form.len());
+        let step = text[start..].chars().next().map_or(1, char::len_utf8);
+        search = start + step;
+    }
+}
+
+/// Appends one span to an ordered, disjoint list, merging it with the last
+/// interval when it overlaps, touches, or starts at the same byte.
+///
+/// The caller passes spans in order, so one comparison with the tail is
+/// enough; nothing is inserted in the middle.
+fn push_span(spans: &mut Vec<(usize, usize)>, start: usize, end: usize) {
+    match spans.last_mut() {
+        Some(last) if start <= last.1 => last.1 = last.1.max(end),
+        _ => spans.push((start, end)),
+    }
+}
+
+/// Builds one text with every span replaced by the marker.
+fn replace_spans(text: &str, spans: Vec<(usize, usize)>) -> String {
+    if spans.is_empty() {
+        return text.to_owned();
+    }
+    let mut output = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for (start, end) in spans {
+        output.push_str(&text[cursor..start]);
+        output.push_str("[redacted]");
+        cursor = end;
+    }
+    output.push_str(&text[cursor..]);
+
+    output
+}
+
+/// The spellings one Vault value may appear in.
+///
+/// The plain value is always searched. A value long enough to be worth
+/// encoding is also searched in the base64 forms (standard and URL-safe,
+/// padded and unpadded) and in its percent-encoded form, because an action's
+/// output may print bytes a shell or an HTTP request encoded. A short value's
+/// encodings are common text, so they are left alone.
+fn value_forms(value: &str) -> Vec<String> {
+    if value.is_empty() {
+        return Vec::new();
+    }
+    let mut forms = vec![value.to_owned()];
+    if value.len() >= neha::vault::MIN_SCRUB_BYTES {
+        forms.extend(encoded_forms(value));
+    }
+    forms.sort_unstable();
+    forms.dedup();
+
+    forms
+}
+
+/// Returns the encoded forms one Vault value can appear as, without its plain
+/// form. The forms are deduplicated: one value can spell the same encoding
+/// twice (the two base64 alphabets agree, or padding is absent anyway).
+fn encoded_forms(value: &str) -> Vec<String> {
+    let mut forms = vec![
+        BASE64_STANDARD.encode(value),
+        BASE64_STANDARD_NO_PAD.encode(value),
+        BASE64_URL_SAFE.encode(value),
+        BASE64_URL_SAFE_NO_PAD.encode(value),
+        percent_encoded(value),
+    ];
+    forms.sort_unstable();
+    forms.dedup();
+
+    forms
+}
+
+/// Returns the percent-encoded form a URL would carry one value in.
+fn percent_encoded(value: &str) -> String {
+    let unchanged =
+        |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~');
+    if value.bytes().all(unchanged) {
+        // A value URL encoding leaves untouched is already its plain form.
+        return value.to_owned();
+    }
+    let mut encoded = String::with_capacity(value.len() * 3);
+    for byte in value.bytes() {
+        if unchanged(byte) {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+
+    encoded
+}
+
+impl RedactingRuntime<'_> {
+    /// Returns this run's redaction rule for one action's Vault values.
+    fn scrubbed<'b>(&'b self, values: &'b [String]) -> Scrubbed<'b> {
+        Scrubbed {
+            token: self.secret.as_deref(),
+            values,
+        }
+    }
+
+    /// Resolves the Vault entries one action receives now.
+    ///
+    /// It reads the record and the sealed store each time, on purpose: the
+    /// Vault is the User's, and the User may remove an entry while the Bot
+    /// works. The run's start checked that the entries it promised are
+    /// readable; a value that became unreadable since fails the action that
+    /// needed it, naming the entry and never its bytes.
+    fn vault_selection(&self) -> Result<VaultSelection, String> {
+        let Some(secrets) = self.secrets else {
+            return Ok(VaultSelection {
+                environment: self.system_env.clone(),
+                ..VaultSelection::default()
+            });
+        };
+        let environment = secret_environment(self.state, secrets, self.acting, self.bot)?;
+        let mut selection = VaultSelection {
+            environment: self.system_env.clone(),
+            entries: Vec::with_capacity(environment.len()),
+            values: Vec::with_capacity(environment.len()),
+        };
+        for secret in environment {
+            selection
+                .environment
+                .push((secret.variable, secret.value.clone()));
+            selection.entries.push(secret.entry);
+            selection.values.push(secret.value);
+        }
+
+        Ok(selection)
+    }
+
+    /// Returns a failed action with the run's secrets removed from the text.
+    ///
+    /// An MCP server's own error is server-supplied text: it can echo a Vault
+    /// value an earlier action gave the server, so it passes through the same
+    /// scrubber as an answer before it reaches the record and the Model.
+    fn refused(&self, scrubbed: Scrubbed<'_>, detail: String) -> ActionResult {
+        ActionResult::failed(scrubbed.text(&detail))
+    }
+
+    /// The values a recovered action's output is scrubbed with.
+    ///
+    /// A recovered action's output can repeat a Vault value an earlier action
+    /// received, so the selection must be readable before the output enters
+    /// the record. When it cannot be read the action records a value-free
+    /// failure instead of the unscrubbed output.
+    fn recovered_action_values(&self) -> Result<Vec<String>, String> {
+        self.vault_selection().map(|selection| selection.values)
+    }
+
+    /// Records one `neha.vault.used` per entry this action carries.
+    ///
+    /// The audit is written before the action runs: a use that cannot be
+    /// recorded stops the action, so a credential never runs unaudited. An
+    /// action whose selection is empty records nothing.
+    async fn audit_vault_use(&self, entries: &[Id]) -> Result<(), LoopError> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let Some(log) = &self.log else {
+            return Err(LoopError::Record(
+                "this runtime cannot record a Vault use".to_owned(),
+            ));
+        };
+        let drafts = entries
+            .iter()
+            .map(|entry| {
+                log.bot_draft(
+                    EventKind::VaultUsed,
+                    json!({"entry": entry, "bot": self.bot, "computer": self.computer}),
+                )
+            })
+            .collect();
+
+        log.append(drafts).await
     }
 
     /// Returns what the Model sees when it loads a skill.
@@ -12623,6 +13803,15 @@ impl RedactingRuntime<'_> {
     /// Text enters the answer as text, an image as a File, and anything else
     /// as JSON text.
     async fn mcp_call(&self, action: Id, model_name: &str, arguments: &Value) -> ActionResult {
+        // A server's answer and its errors can echo any Vault value the run's
+        // selected entries hold, so the selection must be readable before
+        // anything is sent. When it is not, the call fails value-free without
+        // contacting the server: a partially scrubbed answer would be worse.
+        let selection = match self.vault_selection() {
+            Ok(selection) => selection,
+            Err(error) => return ActionResult::failed(error),
+        };
+        let scrubbed = self.scrubbed(&selection.values);
         let (identity, chat, server) = {
             let state = match self.state.lock() {
                 Ok(state) => state,
@@ -12696,10 +13885,10 @@ impl RedactingRuntime<'_> {
                 };
                 let mut client = client.with_headers(&server.headers);
                 if let Err(error) = client.open().await {
-                    return ActionResult::failed(format!(
-                        "the MCP server {:?} did not answer: {error}",
-                        server.name
-                    ));
+                    return self.refused(
+                        scrubbed,
+                        format!("the MCP server {:?} did not answer: {error}", server.name),
+                    );
                 }
                 let answer = match client.call(&identity, arguments).await {
                     Ok(answer) => answer,
@@ -12710,10 +13899,13 @@ impl RedactingRuntime<'_> {
                         ));
                     }
                     Err(error) => {
-                        return ActionResult::failed(format!(
-                            "the MCP server {:?} did not answer {model_name:?}: {error}",
-                            server.name
-                        ));
+                        return self.refused(
+                            scrubbed,
+                            format!(
+                                "the MCP server {:?} did not answer {model_name:?}: {error}",
+                                server.name
+                            ),
+                        );
                     }
                 };
                 (answer, Some(credential), McpCallClient::Http(client))
@@ -12732,10 +13924,13 @@ impl RedactingRuntime<'_> {
                 ) {
                     Ok(spec) => spec,
                     Err(reason) => {
-                        return ActionResult::failed(format!(
-                            "the MCP server {:?} cannot be launched: {reason}",
-                            server.name
-                        ));
+                        return self.refused(
+                            scrubbed,
+                            format!(
+                                "the MCP server {:?} cannot be launched: {reason}",
+                                server.name
+                            ),
+                        );
                     }
                 };
                 let credential = spec.credential.clone();
@@ -12765,10 +13960,13 @@ impl RedactingRuntime<'_> {
                         McpCallClient::Stdio { client, deadline },
                     ),
                     Ok(Err(error)) => {
-                        return ActionResult::failed(format!(
-                            "the MCP server {:?} did not answer {model_name:?}: {error}",
-                            server.name
-                        ));
+                        return self.refused(
+                            scrubbed,
+                            format!(
+                                "the MCP server {:?} did not answer {model_name:?}: {error}",
+                                server.name
+                            ),
+                        );
                     }
                     Err(_) => {
                         return ActionResult::failed(format!(
@@ -12787,6 +13985,7 @@ impl RedactingRuntime<'_> {
             &answer,
             chat,
             credential.as_deref(),
+            scrubbed,
             &mut client,
         )
         .await
@@ -12808,6 +14007,7 @@ impl RedactingRuntime<'_> {
         answer: &crate::mcp::McpAnswer,
         chat: Id,
         credential: Option<&str>,
+        scrubbed: Scrubbed<'_>,
         client: &mut McpCallClient,
     ) -> ActionResult {
         let credential = credential.unwrap_or_default();
@@ -12825,9 +14025,12 @@ impl RedactingRuntime<'_> {
             if content.carries_credential(credential) {
                 return ActionResult::failed(MCP_CREDENTIAL_REFUSAL);
             }
+            if content_carries_vault(content, scrubbed.values) {
+                return ActionResult::failed(MCP_VAULT_REFUSAL);
+            }
             match content {
                 crate::mcp::McpContent::Text(text) => {
-                    parts.push(redacted_text(text, credential));
+                    parts.push(scrubbed_credential_text(text, credential, scrubbed));
                 }
                 crate::mcp::McpContent::Image { media_type, data } => {
                     if data.len() as u64 > neha::file::MAX_FILE_BYTES {
@@ -12866,7 +14069,7 @@ impl RedactingRuntime<'_> {
                     // `_meta`, and every field a future version adds survive,
                     // and the payload the credential check searched once
                     // decoded is the payload the Model reads.
-                    parts.push(serialized_redacted(raw, credential));
+                    parts.push(serialized_redacted(raw, credential, scrubbed));
                 }
                 crate::mcp::McpContent::Resource { raw, .. } => {
                     // An embedded resource enters the answer as the whole
@@ -12875,10 +14078,10 @@ impl RedactingRuntime<'_> {
                     // version adds. Its text payload is a plain string, so the
                     // redaction reaches it; a binary payload's decoded bytes
                     // were searched above.
-                    parts.push(serialized_redacted(raw, credential));
+                    parts.push(serialized_redacted(raw, credential, scrubbed));
                 }
                 crate::mcp::McpContent::Other(value) => {
-                    parts.push(serialized_redacted(value, credential));
+                    parts.push(serialized_redacted(value, credential, scrubbed));
                 }
             }
         }
@@ -12892,20 +14095,23 @@ impl RedactingRuntime<'_> {
                 ));
             }
         }
-        let mut text = parts.join("\n");
-        text = redacted_text(&text, credential);
-        let mut result = self.redact(if answer.is_error {
+        // Every part was scrubbed once where it entered the answer; the join
+        // and the assembled result must not scrub again, or a short value
+        // spelled inside the marker would nest markers in the record and in
+        // the Model's next request.
+        let text = parts.join("\n");
+        let mut result = if answer.is_error {
             ActionResult::failed(text)
         } else {
             ActionResult::succeeded(ToolOutput::full(text))
-        });
+        };
         // The result is accepted and final. Only now may the app be read and
         // its Card staged: the record never sees a Card for a result the Space
         // did not accept, and an app that cannot be presented never fails the
         // call.
         let report = self
             .stage_app_card(
-                action, model_name, arguments, answer, chat, credential, client,
+                action, model_name, arguments, answer, chat, credential, scrubbed, client,
             )
             .await;
         if let Some(report) = report
@@ -12914,8 +14120,8 @@ impl RedactingRuntime<'_> {
             // A presentation failure is not the Model's business: it rides the
             // action's non-model field, which the run activity shows. The
             // report is redacted too: it enters the record like every answer.
-            let report = redacted_text(&report, credential);
-            result.error = Some(self.redact_text(&report));
+            let report = scrubbed_credential_text(&report, credential, scrubbed);
+            result.error = Some(report);
         }
 
         result
@@ -12937,6 +14143,7 @@ impl RedactingRuntime<'_> {
         answer: &crate::mcp::McpAnswer,
         chat: Id,
         credential: &str,
+        scrubbed: Scrubbed<'_>,
         client: &mut McpCallClient,
     ) -> Option<String> {
         let declared = self.mcp.get(model_name)?;
@@ -12972,22 +14179,17 @@ impl RedactingRuntime<'_> {
             return Some("the MCP server's app is not text".to_owned());
         };
         // The HTML goes through the same redaction as every other answer, so
-        // a credential a server printed into it never enters the record. The
-        // redaction can grow the bytes, so the File bound is checked on the
-        // redacted text: an app that outgrows a File records no Card at all.
-        let html = redacted_text(&html, credential);
+        // a credential or a Vault value a server printed into it never enters
+        // the record. The redaction can grow the bytes, so the File bound is
+        // checked on the redacted text: an app that outgrows a File records no
+        // Card at all.
+        let html = scrubbed_credential_text(&html, credential, scrubbed);
         if html.len() as u64 > neha::file::MAX_FILE_BYTES {
             return Some("the MCP server's app is too large".to_owned());
         }
-        let input = without_credential(arguments.clone(), credential);
-        let card = CardData {
-            kind: APP_CARD_KIND.to_owned(),
-            file: Some(Id::new()),
-            input: matches!(input, Value::Object(_) | Value::Array(_) | Value::Null)
-                .then_some(input),
-            result: Some(without_credential(answer.raw.clone(), credential)),
-            csp: Some(csp),
-        };
+        // The policy, the File name, and every field of the Card are strings
+        // the record keeps: the run's scrubber reaches all of them.
+        let card = scrubbed_app_card(arguments, &answer.raw, credential, &csp, scrubbed);
         if card.validate().is_err() {
             return Some("the MCP server's app does not fit a Card".to_owned());
         }
@@ -13027,7 +14229,11 @@ impl RedactingRuntime<'_> {
                     json!({
                         "file": file,
                         "chat": chat,
-                        "name": app_file_name(&declared.tool),
+                        "name": app_file_name(&scrubbed_credential_text(
+                            &declared.tool,
+                            credential,
+                            scrubbed,
+                        )),
                         "media_type": crate::mcp::APP_MIME_TYPE,
                         "size": html.len(),
                         "sha256": sha256,
@@ -13038,7 +14244,7 @@ impl RedactingRuntime<'_> {
                     json!({
                         "message": message,
                         "chat": chat,
-                        "text": "",
+                        "text": scrubbed_credential_text("", credential, scrubbed),
                         "card": card,
                     }),
                 ),
@@ -13139,9 +14345,26 @@ impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
         action: neha_computer::Action,
     ) -> impl std::future::Future<Output = neha_computer::ActionResult> + Send {
         async move {
+            // One selection decides the environment, the audit, and the
+            // scrubber of this action: the Vault may have changed since the
+            // one before it.
+            let selection = match self.vault_selection() {
+                Ok(selection) => selection,
+                // A value that became unreadable fails only the action that
+                // needed it; the entry's name says which one.
+                Err(error) => return neha_computer::ActionResult::failed(error),
+            };
+            self.inner.set_env(selection.environment.clone());
+            // A refused call never reaches here, so the audit marks only the
+            // actions that actually run.
+            if let Err(error) = self.audit_vault_use(&selection.entries).await {
+                return neha_computer::ActionResult::failed(format!(
+                    "the Vault's use could not be recorded: {error}"
+                ));
+            }
             let result = self.inner.execute(action).await;
 
-            self.redact(result)
+            redacted_result(result, self.scrubbed(&selection.values))
         }
     }
 
@@ -13213,6 +14436,19 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                             "the script's bytes are not the ones the Space recorded",
                         ));
                     }
+                    // A script runs through the inner runtime, so its
+                    // environment, its use, and its scrubber are resolved here
+                    // before it starts.
+                    let selection = match self.vault_selection() {
+                        Ok(selection) => selection,
+                        Err(error) => return Ok(ActionResult::failed(error)),
+                    };
+                    self.inner.set_env(selection.environment.clone());
+                    if let Err(error) = self.audit_vault_use(&selection.entries).await {
+                        return Ok(ActionResult::failed(format!(
+                            "the Vault's use could not be recorded: {error}"
+                        )));
+                    }
                     let result = self
                         .inner
                         .execute(Action::RunScript {
@@ -13221,7 +14457,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                             arguments,
                         })
                         .await;
-                    Ok(self.redact(result))
+                    Ok(redacted_result(result, self.scrubbed(&selection.values)))
                 }
             }
         }
@@ -13462,61 +14698,35 @@ fn mcp_declaration_fits(tool: &crate::mcp::McpTool) -> bool {
             .is_ok_and(|schema| schema.len() <= MAX_MCP_SCHEMA_BYTES)
 }
 
-/// Replaces one credential in text.
+/// Serializes one JSON value with every decoded string redacted.
 ///
-/// The empty string means the call found no credential: replacing it would
-/// interleave the marker between every character, so the absence is answered
-/// directly.
-fn redacted_text(text: &str, credential: &str) -> String {
-    if credential.is_empty() {
-        text.to_owned()
-    } else {
-        text.replace(credential, "[redacted]")
-    }
+/// The strings are redacted before they are serialized: a credential or a
+/// Vault value that JSON escapes would not match once quoted, and the Model
+/// reads the serialized block.
+fn serialized_redacted(value: &Value, credential: &str, scrubbed: Scrubbed<'_>) -> String {
+    serde_json::to_string(&scrubbed_credential_json(
+        value.clone(),
+        credential,
+        scrubbed,
+    ))
+    .unwrap_or_default()
 }
 
-/// Serializes one JSON value with every decoded string redacted of the token.
-fn serialized_redacted(value: &Value, credential: &str) -> String {
-    if credential.is_empty() {
-        return serde_json::to_string(value).unwrap_or_default();
-    }
-    fn redacted(value: &Value, credential: &str) -> Value {
-        match value {
-            Value::String(text) => Value::String(text.replace(credential, "[redacted]")),
-            Value::Array(items) => Value::Array(
-                items
-                    .iter()
-                    .map(|item| redacted(item, credential))
-                    .collect(),
-            ),
-            Value::Object(entries) => Value::Object(
-                entries
-                    .iter()
-                    .map(|(key, entry)| (key.clone(), redacted(entry, credential)))
-                    .collect(),
-            ),
-            other => other.clone(),
-        }
-    }
-    serde_json::to_string(&redacted(value, credential)).unwrap_or_default()
-}
-
-/// Returns a decoded JSON value with the credential removed from every string.
+/// Returns a decoded JSON value with its strings redacted of the MCP credential
+/// and the run's Vault values.
 ///
-/// A Card never holds the credential, whatever a server put into the tool's
-/// answer: a string is replaced, and so is an object's key. The credential is
-/// a bearer token, so its characters cannot break the JSON around it. A call
-/// that found no credential has nothing to remove.
-fn without_credential(value: Value, credential: &str) -> Value {
-    if credential.is_empty() {
-        return value;
-    }
+/// A Card never holds either, whatever a server put into the tool's answer: a
+/// string is replaced, and so is an object's key. The replacement runs over the
+/// decoded text, so a value JSON would escape is still found. A scalar that is
+/// not a string is redacted by its textual form: a server can echo a numeric
+/// secret (a PIN) as a number instead.
+fn scrubbed_credential_json(value: Value, credential: &str, scrubbed: Scrubbed<'_>) -> Value {
     match value {
-        Value::String(text) => Value::String(text.replace(credential, "[redacted]")),
+        Value::String(text) => Value::String(scrubbed_credential_text(&text, credential, scrubbed)),
         Value::Array(items) => Value::Array(
             items
                 .into_iter()
-                .map(|item| without_credential(item, credential))
+                .map(|item| scrubbed_credential_json(item, credential, scrubbed))
                 .collect(),
         ),
         Value::Object(entries) => Value::Object(
@@ -13524,23 +14734,117 @@ fn without_credential(value: Value, credential: &str) -> Value {
                 .into_iter()
                 .map(|(key, value)| {
                     (
-                        key.replace(credential, "[redacted]"),
-                        without_credential(value, credential),
+                        scrubbed_credential_text(&key, credential, scrubbed),
+                        scrubbed_credential_json(value, credential, scrubbed),
                     )
                 })
                 .collect(),
         ),
-        other => other,
+        Value::Number(number) => scrubbed_scalar(
+            number.to_string(),
+            Value::Number(number),
+            credential,
+            scrubbed,
+        ),
+        Value::Bool(flag) => {
+            scrubbed_scalar(flag.to_string(), Value::Bool(flag), credential, scrubbed)
+        }
+        Value::Null => scrubbed_scalar("null".to_owned(), Value::Null, credential, scrubbed),
     }
+}
+
+/// Redacts one JSON scalar by its textual form.
+///
+/// A scalar keeps its type when its text carries no secret; otherwise it
+/// becomes the marker string, so every reader of the Card sees the refusal the
+/// same way.
+fn scrubbed_scalar(text: String, value: Value, credential: &str, scrubbed: Scrubbed<'_>) -> Value {
+    if scrubbed_credential_text(&text, credential, scrubbed) == text {
+        value
+    } else {
+        Value::String("[redacted]".to_owned())
+    }
+}
+
+/// Builds the app Card one accepted answer shows.
+///
+/// Every string the record keeps goes through the run's scrubber: the tool's
+/// arguments, the answer's raw result, and the policy. The credential is
+/// removed as it always was.
+fn scrubbed_app_card(
+    arguments: &Value,
+    raw: &Value,
+    credential: &str,
+    csp: &str,
+    scrubbed: Scrubbed<'_>,
+) -> CardData {
+    let input = scrubbed_credential_json(arguments.clone(), credential, scrubbed);
+    let result = scrubbed_credential_json(raw.clone(), credential, scrubbed);
+    CardData {
+        kind: APP_CARD_KIND.to_owned(),
+        file: Some(Id::new()),
+        input: matches!(input, Value::Object(_) | Value::Array(_) | Value::Null).then_some(input),
+        result: Some(result),
+        csp: Some(scrubbed_credential_text(csp, credential, scrubbed)),
+    }
+}
+
+/// Whether one MCP content block hides an attached Vault value in bytes the
+/// record would keep even after its strings are redacted.
+///
+/// A text block is redacted as text. An image's bytes, an audio payload, and a
+/// resource's blob are opaque: the decoded bytes are searched for the plain
+/// value and for the encoded forms an answer may carry.
+fn content_carries_vault(content: &crate::mcp::McpContent, values: &[String]) -> bool {
+    let forms = distinct_forms(values);
+    match content {
+        crate::mcp::McpContent::Image { media_type, data } => {
+            text_carries_forms(media_type, &forms) || bytes_carry_forms(data, &forms)
+        }
+        crate::mcp::McpContent::Audio { data, .. } => base64_carries_forms(data, &forms),
+        crate::mcp::McpContent::Resource {
+            blob: Some(blob), ..
+        } => base64_carries_forms(blob, &forms),
+        crate::mcp::McpContent::Text(_)
+        | crate::mcp::McpContent::Resource { blob: None, .. }
+        | crate::mcp::McpContent::Other(_) => false,
+    }
+}
+
+/// Whether decoded bytes spell any of the forms somewhere in them.
+fn bytes_carry_forms(bytes: &[u8], forms: &[String]) -> bool {
+    forms.iter().any(|form| {
+        !form.is_empty()
+            && bytes
+                .windows(form.len())
+                .any(|window| window == form.as_bytes())
+    })
+}
+
+/// Whether one base64 payload decodes to bytes that spell any of the forms.
+///
+/// The MCP wire carries standard base64, so a payload is read exactly as the
+/// client reads one; a string that is not base64 hides nothing recoverable.
+fn base64_carries_forms(payload: &str, forms: &[String]) -> bool {
+    forms
+        .iter()
+        .any(|form| crate::mcp::base64_carries_credential(payload, form))
+}
+
+/// Whether a plain string spells any of the forms.
+fn text_carries_forms(text: &str, forms: &[String]) -> bool {
+    forms
+        .iter()
+        .any(|form| !form.is_empty() && text.contains(form))
 }
 
 /// Whether a value a Card carries still holds the credential.
 ///
-/// [`without_credential`] replaces the literal token in every string, so the
-/// only form a server can leave is an encoded one: a string that is standard
-/// base64 is decoded exactly as the MCP client decodes a payload, and its bytes
-/// are searched for the credential. Ordinary text that is not base64 carries
-/// nothing this can recover.
+/// [`scrubbed_credential_json`] replaces the literal token in every string, so
+/// the only form a server can leave is an encoded one: a string that is
+/// standard base64 is decoded exactly as the MCP client decodes a payload, and
+/// its bytes are searched for the credential. Ordinary text that is not base64
+/// carries nothing this can recover.
 fn carries_credential(value: &Value, credential: &str) -> bool {
     match value {
         Value::String(text) => crate::mcp::base64_carries_credential(text, credential),
@@ -13789,6 +15093,19 @@ enum RunRuntime {
     Managed(LocalRuntime),
     /// A Bot's folder on a real Computer, across its channel.
     Remote(RemoteRuntime),
+}
+
+impl RunRuntime {
+    /// Replaces the environment the next action sees.
+    ///
+    /// The Vault is resolved per action, so an entry the User removes while the
+    /// Bot works stops arriving at the next one.
+    fn set_env(&self, env: Vec<(String, String)>) {
+        match self {
+            Self::Managed(runtime) => runtime.set_env(env),
+            Self::Remote(runtime) => runtime.set_env(env),
+        }
+    }
 }
 
 impl ComputerRuntime for RunRuntime {
@@ -14091,6 +15408,8 @@ impl RunLog<'_> {
 /// Records the steps and actions of one run.
 struct RunRecorder<'a> {
     log: RunLog<'a>,
+    /// The Vault, where a forgotten entry's sealed value lives.
+    secrets: &'a Secrets,
     /// The calls of each step the loop asked about, so an approval can name
     /// the call's position in its step.
     calls: HashMap<u32, Vec<LoopCall>>,
@@ -14795,6 +16114,54 @@ impl Recorder for RunRecorder<'_> {
         )))
     }
 
+    async fn vault(&mut self, step: u32, call: &LoopCall) -> Result<VaultAnswer, LoopError> {
+        // The answer, the entry it saves, and the removal it makes hold the
+        // Space's write lock, the same one a credential card's submit takes.
+        let _write = self.log.approvals.lock().await;
+        // A call the record already answered does not run again: a replay
+        // returns the exact text the Model read the first time.
+        if let Some(answer) = self.recorded_vault_answer(step, call)? {
+            return Ok(VaultAnswer::Answered(answer));
+        }
+        // A request this run made for this call decides the answer: a saved
+        // one answers the call, a declined one is refused, and a pending one
+        // still waits for the User.
+        if let Some(request) = self.vault_request_at(step, call)? {
+            return self.answer_vault_request(step, call, &request).await;
+        }
+        // A call the loop refused is answered with that refusal: the Space
+        // never asks for a credential the loop would not run.
+        let parsed = match &call.refused {
+            Some(refusal) => Err(refusal.clone()),
+            None => neha_loop::tools::vault(&call.tool, &call.arguments.to_string()),
+        };
+        let answer = match parsed {
+            Ok(request @ neha_loop::tools::VaultCall::Request { .. }) => {
+                if let Some(refusal) = self.request_credential(step, call, &request).await? {
+                    refusal
+                } else {
+                    // The request is recorded; the run waits for the User.
+                    return Ok(VaultAnswer::Wait);
+                }
+            }
+            Ok(neha_loop::tools::VaultCall::List) => self.vault_list_answer()?,
+            Ok(neha_loop::tools::VaultCall::Forget { name }) => {
+                let (mut drafts, answer, removed) = self.forget_credential(&name)?;
+                drafts.push(self.vault_answered(step, call, &answer)?);
+                self.log.append(drafts).await?;
+                // The entry is gone from the record; a value that cannot be
+                // removed now is unreachable, and a later cleanup retries it.
+                if let Some(entry) = removed {
+                    let _ = self.secrets.discard_vault_value(entry);
+                }
+                return Ok(VaultAnswer::Answered(answer));
+            }
+            Err(refusal) => refusal,
+        };
+        self.answer_vault_call(step, call, &answer).await?;
+        Ok(VaultAnswer::Answered(answer))
+    }
+
     async fn compact(
         &mut self,
         _step: u32,
@@ -14917,6 +16284,218 @@ impl RunRecorder<'_> {
             .map(neha_loop::tools::plan_output))
     }
 
+    /// Returns the answer the record keeps for one Vault call, when it has
+    /// one. A replay returns it instead of running the call again.
+    fn recorded_vault_answer(
+        &self,
+        step: u32,
+        call: &LoopCall,
+    ) -> Result<Option<String>, LoopError> {
+        let state = self
+            .log
+            .state
+            .lock()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+
+        Ok(state
+            .vault_answer(self.log.run, step, &call.call)
+            .map(str::to_owned))
+    }
+
+    /// Returns the credential request this run made for one call, if any.
+    fn vault_request_at(
+        &self,
+        step: u32,
+        call: &LoopCall,
+    ) -> Result<Option<VaultRequestView>, LoopError> {
+        let state = self
+            .log
+            .state
+            .lock()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+
+        Ok(state
+            .vault_requests
+            .values()
+            .find(|request| {
+                request.run == self.log.run && request.step == step && request.call == call.call
+            })
+            .cloned())
+    }
+
+    /// Answers one Vault call from the request it already made.
+    async fn answer_vault_request(
+        &mut self,
+        step: u32,
+        call: &LoopCall,
+        request: &VaultRequestView,
+    ) -> Result<VaultAnswer, LoopError> {
+        // A declined request is answered with a refusal only defensively: the
+        // decline fails the run, and its own answer event is never recorded.
+        if request.declined {
+            return Ok(VaultAnswer::Answered(
+                "The credential request was declined, so there is no entry to read.".to_owned(),
+            ));
+        }
+        if !request.saved {
+            return Ok(VaultAnswer::Wait);
+        }
+        let answer = neha_loop::tools::request_output(&request.name);
+        self.answer_vault_call(step, call, &answer).await?;
+
+        Ok(VaultAnswer::Answered(answer))
+    }
+
+    /// Plans one credential request, records it, and returns a refusal when
+    /// the request cannot be made.
+    async fn request_credential(
+        &mut self,
+        step: u32,
+        call: &LoopCall,
+        request: &neha_loop::tools::VaultCall,
+    ) -> Result<Option<String>, LoopError> {
+        let neha_loop::tools::VaultCall::Request {
+            label,
+            purpose,
+            kind,
+            name,
+            replace,
+        } = request
+        else {
+            return Err(LoopError::Record(
+                "a credential request is not a request".to_owned(),
+            ));
+        };
+        let (label, purpose, name) = (label.as_str(), purpose.as_str(), name.as_str());
+        let (kind, replace) = (*kind, *replace);
+        let replaced = {
+            let state = self
+                .log
+                .state
+                .lock()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            match plan_credential_request(
+                &state,
+                self.log.acting,
+                kind,
+                name,
+                label,
+                purpose,
+                replace,
+            ) {
+                Ok(replaced) => replaced,
+                Err(refusal) => return Ok(Some(refusal)),
+            }
+        };
+        let index = self.call_index(step, call)?;
+        let request = Id::new();
+        // The request names the call it answers and the entry it replaces; the
+        // projection records the run as waiting for the User.
+        self.log
+            .append(vec![self.log.bot_draft(
+                EventKind::VaultRequested,
+                json!({
+                    "request": request,
+                    "run": self.log.run,
+                    "chat": self.log.chat,
+                    "bot": self.log.bot,
+                    "acting": self.log.acting,
+                    "step": step,
+                    "index": index,
+                    "call": call.call,
+                    "kind": kind,
+                    "name": name,
+                    "label": label,
+                    "purpose": purpose,
+                    "replace": replaced,
+                }),
+            )])
+            .await?;
+
+        Ok(None)
+    }
+
+    /// Returns the answer to one `list_vault` call.
+    fn vault_list_answer(&self) -> Result<String, LoopError> {
+        let state = self
+            .log
+            .state
+            .lock()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+        let entries: Vec<(String, VaultKind, String)> = state
+            .usable_vault_entries(self.log.acting, self.log.bot)
+            .into_iter()
+            .map(|entry| (entry.name.clone(), entry.kind, entry.hint.clone()))
+            .collect();
+
+        Ok(neha_loop::tools::list_output(&entries))
+    }
+
+    /// Plans one `forget_credential` call: its removal event and its answer,
+    /// or the refusal when the Bot may not use that entry.
+    fn forget_credential(
+        &self,
+        name: &str,
+    ) -> Result<(Vec<EventDraft>, String, Option<Id>), LoopError> {
+        let entry = {
+            let state = self
+                .log
+                .state
+                .lock()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            state
+                .usable_vault_entries(self.log.acting, self.log.bot)
+                .into_iter()
+                .find(|entry| entry.name == name)
+                .map(|entry| entry.entry)
+        };
+        let Some(entry) = entry else {
+            return Ok((
+                Vec::new(),
+                format!("The Vault holds no entry named \"{name}\" that you may forget."),
+                None,
+            ));
+        };
+        let draft = self
+            .log
+            .bot_draft(EventKind::VaultRemoved, json!({"entry": entry}));
+
+        Ok((
+            vec![draft],
+            format!("Forgot the Vault entry \"{name}\"."),
+            Some(entry),
+        ))
+    }
+
+    /// Appends the answer one Vault tool call gives its Bot.
+    async fn answer_vault_call(
+        &mut self,
+        step: u32,
+        call: &LoopCall,
+        answer: &str,
+    ) -> Result<(), LoopError> {
+        let draft = self.vault_answered(step, call, answer)?;
+        self.log.append(vec![draft]).await
+    }
+
+    /// Returns the event that records one Vault call's answer.
+    fn vault_answered(
+        &self,
+        step: u32,
+        call: &LoopCall,
+        answer: &str,
+    ) -> Result<EventDraft, LoopError> {
+        Ok(self.log.bot_draft(
+            EventKind::VaultAnswered,
+            json!({
+                "run": self.log.run,
+                "step": step,
+                "call": call.call,
+                "answer": answer,
+            }),
+        ))
+    }
+
     /// Returns the event that records one memory call's answer.
     fn memory_answered(
         &self,
@@ -14951,6 +16530,51 @@ impl RunRecorder<'_> {
             .position(|known| known.call == call.call)
             .and_then(|index| u32::try_from(index).ok())
             .ok_or_else(|| LoopError::Record("the approved call is not in its step".to_owned()))
+    }
+}
+
+/// Checks one credential request against the acting User's Vault.
+///
+/// It returns the entry the request replaces when the name is taken and the
+/// request replaces it. The rules are the ones the projection enforces too:
+/// a usable kind, the name and text bounds, one entry per name, the entry
+/// limit, and one pending request per name. The refusal text is the Model's
+/// own tool error.
+fn plan_credential_request(
+    state: &State,
+    acting: Id,
+    kind: VaultKind,
+    name: &str,
+    label: &str,
+    purpose: &str,
+    replace: bool,
+) -> Result<Option<Id>, String> {
+    check_kind_usable(kind).map_err(|error| error.to_string())?;
+    check_name(name).map_err(|error| error.to_string())?;
+    // A secret's name derives the variable its value arrives in: a name that
+    // would shadow a reserved variable could never be delivered.
+    secret_variable(name).map_err(|error| error.to_string())?;
+    check_label(label).map_err(|error| error.to_string())?;
+    check_hint(purpose).map_err(|error| error.to_string())?;
+    if state
+        .vault_requests_for(acting)
+        .iter()
+        .any(|request| request.name == name)
+    {
+        return Err(format!(
+            "a credential request for \"{name}\" is already pending"
+        ));
+    }
+    match state.vault_entry_named(acting, name) {
+        Some(existing) if replace => Ok(Some(existing.entry)),
+        Some(_) => Err(format!(
+            "the Vault already holds an entry named \"{name}\"; call request_credential again \
+             with \"replace\": true"
+        )),
+        None if state.vault_count(acting) >= MAX_VAULT_ENTRIES => {
+            Err("the Vault holds its most entries, so remove one first".to_owned())
+        }
+        None => Ok(None),
     }
 }
 
@@ -16471,7 +18095,7 @@ fn fingerprint(command: &CommandCall) -> Result<String, ApiError> {
     let bytes = serde_json::to_vec(command).map_err(|_| ApiError::internal("bad command"))?;
     let digest = Sha256::digest(&bytes);
 
-    Ok(format!("v1:{}", URL_SAFE_NO_PAD.encode(digest)))
+    Ok(format!("v1:{}", BASE64_URL_SAFE_NO_PAD.encode(digest)))
 }
 
 fn json_error(error: serde_json::Error) -> ApiError {
@@ -16499,9 +18123,9 @@ mod tests {
 
     use super::{
         CommandContext, LoopCall, McpCatalog, MemoryPrompt, MemoryWrite, PendingRun,
-        REPLAYED_MEMORY_RESULT, RecoveryPlan, SkillLibrary, ambiguous_path, ambiguous_path_at,
-        grant_folder, grants_with, lasting_rule_path_at, memory_list, memory_prompt,
-        normalized_grants, path_covers, path_matches, path_matches_at, path_parent,
+        REPLAYED_MEMORY_RESULT, RecoveryPlan, SkillLibrary, VaultAnswer, ambiguous_path,
+        ambiguous_path_at, grant_folder, grants_with, lasting_rule_path_at, memory_list,
+        memory_prompt, normalized_grants, path_covers, path_matches, path_matches_at, path_parent,
         persistable_grant, pinned_access, plan_memory, plugin_list, plugin_remove,
         plugin_set_enabled, prepare_recovery, prepare_resume, resolve_action_path, resumed_access,
         rule_covers, rule_matches, run_access, system_prompt, under_root,
@@ -16515,14 +18139,16 @@ mod tests {
     use crate::runs::RunQueue;
     use crate::secrets::Secrets;
     use crate::server::{PairingAttempts, PendingSignIn, SignInStatus};
-    use crate::state::{AccessView, BotView, ModelView, ProviderView, RuleView};
+    use crate::state::{AccessView, BotView, ModelView, ProviderView, RuleView, VaultView};
     use crate::store::{AppendRequest, Store};
     use neha::error::ErrorCode;
     use neha::id::Id;
     use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
     use neha::record::{EventDraft, EventKind, RuleEffect};
     use neha::seq::Seq;
-    use neha::surface::{CommandCall, McpSignInStart};
+    use neha::surface::{CommandCall, McpSignInStart, VaultSet};
+    use neha::vault::{MAX_ENTRIES as MAX_VAULT_ENTRIES, VaultBots, VaultKind};
+    use neha_loop::Recorder;
     use neha_loop::tools::MemoryCall;
 
     /// A Space's connections, opened in one temporary home.
@@ -16890,6 +18516,94 @@ mod tests {
         (format!("http://{address}"), log, task)
     }
 
+    /// Runs a fake MCP server whose tool call reports `message` as an error.
+    async fn fake_mcp_error_server(
+        message: String,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<Vec<Received>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use axum::Router;
+        use axum::body::{Body, Bytes};
+        use axum::http::{HeaderMap, header::CONTENT_TYPE};
+        use axum::response::Response;
+        use axum::routing::post;
+
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = log.clone();
+        let app = Router::new().route(
+            "/",
+            post(move |headers: HeaderMap, body: Bytes| {
+                let log = seen.clone();
+                let message = message.clone();
+                async move {
+                    let request: Value = serde_json::from_slice(&body).unwrap();
+                    log.lock().unwrap().push(Received {
+                        message: request.clone(),
+                        headers,
+                    });
+                    match request["method"].as_str() {
+                        Some("initialize") => Response::builder()
+                            .header(CONTENT_TYPE, "application/json")
+                            .header("mcp-session-id", "session-1")
+                            .body(Body::from(
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": request["id"],
+                                    "result": {
+                                        "protocolVersion": crate::mcp::PROTOCOL_VERSION,
+                                        "capabilities": {"tools": {}},
+                                        "serverInfo": {"name": "fake", "version": "1"},
+                                    },
+                                })
+                                .to_string(),
+                            ))
+                            .unwrap(),
+                        Some("tools/list") => Response::builder()
+                            .header(CONTENT_TYPE, "application/json")
+                            .body(Body::from(
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": request["id"],
+                                    "result": {
+                                        "tools": [{
+                                            "name": "search",
+                                            "description": "Search.",
+                                            "inputSchema": {"type": "object"},
+                                        }],
+                                    },
+                                })
+                                .to_string(),
+                            ))
+                            .unwrap(),
+                        // The server's own error text: it can echo a secret an
+                        // earlier action handed to the server.
+                        Some("tools/call") => Response::builder()
+                            .header(CONTENT_TYPE, "application/json")
+                            .body(Body::from(
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": request["id"],
+                                    "error": {"code": -32000, "message": message},
+                                })
+                                .to_string(),
+                            ))
+                            .unwrap(),
+                        _ => Response::builder().status(202).body(Body::empty()).unwrap(),
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        (format!("http://{address}"), log, task)
+    }
+
     /// Runs a fake authorization server token endpoint on a loopback port and
     /// counts its requests.
     async fn fake_token_endpoint() -> (
@@ -17039,6 +18753,7 @@ mod tests {
             usage: None,
             error: None,
             approval: None,
+            vault_request: None,
             cwd: None,
             cwd_writable: false,
             once_grant: None,
@@ -17996,6 +19711,15 @@ mod tests {
         ));
         seq += 1;
         if let Some((second_calls, second_actions)) = second {
+            let refused: Vec<bool> = second_calls
+                .as_array()
+                .map(|calls| {
+                    calls
+                        .iter()
+                        .map(|call| !call["refused"].is_null())
+                        .collect()
+                })
+                .unwrap_or_default();
             events.push(event(
                 EventKind::RunReply,
                 bot_author,
@@ -18004,7 +19728,9 @@ mod tests {
                 seq,
             ));
             seq += 1;
-            for (action, tool, arguments, finished) in second_actions {
+            for (index, (action, tool, arguments, finished)) in
+                second_actions.into_iter().enumerate()
+            {
                 events.push(event(
                     EventKind::ActionStarted,
                     bot_author,
@@ -18014,11 +19740,18 @@ mod tests {
                 ));
                 seq += 1;
                 if finished {
+                    // A refused call never ran; the loop recorded the refusal
+                    // as its failed action so the Model could read it.
+                    let (status, output) = if refused.get(index).copied().unwrap_or(false) {
+                        ("failed", "the tool is not offered")
+                    } else {
+                        ("succeeded", "ok")
+                    };
                     events.push(event(
                         EventKind::ActionFinished,
                         bot_author,
                         Some(user),
-                        json!({"run": run, "step": 2, "action": action, "tool": tool, "status": "succeeded", "output": "ok"}),
+                        json!({"run": run, "step": 2, "action": action, "tool": tool, "status": status, "output": output}),
                         seq,
                     ));
                     seq += 1;
@@ -23164,6 +24897,8 @@ mod tests {
                 neha_computer::LocalRuntime::new(workspace.path()).unwrap(),
             ),
             secret: None,
+            system_env: Vec::new(),
+            computer: Id::new(),
             state: &space.state,
             home: &space.home,
             blobs: &space.blobs,
@@ -23192,6 +24927,151 @@ mod tests {
             sent,
             "a call without a credential sends no request"
         );
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn an_mcp_server_error_never_carries_a_vault_value() {
+        const VALUE: &str = "sk-vault-error-value";
+        let space = TestSpace::open().await;
+        let admin = account(true);
+        let owner = admin.id;
+        let (url, _log, server_task) =
+            fake_mcp_error_server(format!("the search failed near {VALUE}")).await;
+        let server = Id::new();
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let action = Id::new();
+        let entry = Id::new();
+        let workspace = tempfile::tempdir().unwrap();
+        space
+            .record(
+                Id::new(),
+                "bot",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::VaultSaved,
+                        Author::User(owner),
+                        json!({
+                            "entry": entry,
+                            "owner": owner,
+                            "kind": "secret",
+                            "name": "site-api-key",
+                            "label": "Site API key",
+                            "hint": "Use it to call the site.",
+                            "bots": "all",
+                            "request": null,
+                            "replaced": null,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::McpServerAdded,
+                        Author::User(owner),
+                        json!({
+                            "server": server,
+                            "name": "docs",
+                            "url": url,
+                            "scope": "space",
+                            "by": owner,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotMcpEnabled,
+                        Author::User(owner),
+                        json!({"bot": bot, "server": server}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": Id::new(),
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "step": 1,
+                            "action": action,
+                            "tool": "search",
+                            "arguments": {"query": "hi"},
+                            "server": server,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        space.secrets.store_vault_value(entry, VALUE).unwrap();
+        space
+            .secrets
+            .store_mcp_credential(server, Some(owner), "mcp-token")
+            .unwrap();
+        let offered =
+            super::offered_tools(&space.state, &space.home, &space.secrets, bot, owner, false)
+                .await;
+        assert!(!offered.mcp.specs().is_empty());
+        let runtime = super::RedactingRuntime {
+            inner: super::RunRuntime::Managed(
+                neha_computer::LocalRuntime::new(workspace.path()).unwrap(),
+            ),
+            secret: None,
+            system_env: Vec::new(),
+            computer,
+            state: &space.state,
+            home: &space.home,
+            blobs: &space.blobs,
+            bot,
+            run,
+            instructions_only: false,
+            acting: owner,
+            secrets: Some(&space.secrets),
+            log: None,
+            mcp: offered.mcp,
+        };
+        let answer = runtime
+            .mcp_call(action, "mcp__docs__search", &json!({"query": "hi"}))
+            .await;
+        assert_eq!(answer.status, neha_computer::ActionStatus::Failed);
+        let error = answer.error.expect("the server's error is kept");
+        assert!(!error.contains(VALUE), "{error}");
+        assert!(error.contains("[redacted]"), "{error}");
         server_task.abort();
     }
 
@@ -24471,9 +26351,9 @@ mod tests {
     #[test]
     fn a_card_refuses_a_credential_hidden_behind_base64() {
         use base64::Engine as _;
-        use base64::engine::general_purpose::STANDARD;
+        use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 
-        let hidden = STANDARD.encode("token-1");
+        let hidden = BASE64_STANDARD.encode("token-1");
         assert!(super::carries_credential(
             &json!({"content": [{
                 "type": "resource",
@@ -24498,6 +26378,10 @@ mod tests {
         let text = super::serialized_redacted(
             &json!({"resource": {"uri": "file:///report.txt", "text": "the answer is token-1"}}),
             "token-1",
+            super::Scrubbed {
+                token: None,
+                values: &[],
+            },
         );
         assert!(!text.contains("token-1"), "{text}");
         assert!(text.contains("[redacted]"), "{text}");
@@ -24506,7 +26390,7 @@ mod tests {
     #[test]
     fn an_audio_blocks_extra_fields_reach_the_model_text() {
         use base64::Engine as _;
-        use base64::engine::general_purpose::STANDARD;
+        use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 
         // The Audio variant keeps the whole block the server sent, and the
         // model-facing text is its serialized redaction: an annotation, a
@@ -24516,11 +26400,18 @@ mod tests {
         let block = json!({
             "type": "audio",
             "mimeType": "audio/wav",
-            "data": STANDARD.encode(b"clean sound"),
+            "data": BASE64_STANDARD.encode(b"clean sound"),
             "_meta": {"ui": {"annotations": {"audience": ["user"]}}},
             "annotations": [{"audience": ["user"], "priority": 0.5}],
         });
-        let text = super::serialized_redacted(&block, "token-1");
+        let text = super::serialized_redacted(
+            &block,
+            "token-1",
+            super::Scrubbed {
+                token: None,
+                values: &[],
+            },
+        );
         let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(parsed["_meta"], block["_meta"], "{text}");
         assert_eq!(parsed["annotations"], block["annotations"], "{text}");
@@ -24531,9 +26422,153 @@ mod tests {
         let text = super::serialized_redacted(
             &json!({"type": "audio", "data": "x", "_meta": {"note": "token-1"}}),
             "token-1",
+            super::Scrubbed {
+                token: None,
+                values: &[],
+            },
         );
         assert!(!text.contains("token-1"), "{text}");
         assert!(text.contains("[redacted]"), "{text}");
+    }
+
+    #[test]
+    fn an_app_card_never_keeps_a_vault_value_or_the_credential() {
+        use base64::Engine as _;
+
+        // The Card's own credential and the run's Vault value are different
+        // secrets; the Card keeps neither.
+        let value = "sk-live-vault-value";
+        let credential = "mcp-credential-token";
+        let encoded = super::BASE64_STANDARD.encode(value);
+        let values = vec![value.to_owned()];
+        let scrubbed = super::Scrubbed {
+            token: None,
+            values: &values,
+        };
+        let card = super::scrubbed_app_card(
+            &json!({"query": format!("use {value}")}),
+            &json!({
+                "content": [{"type": "text", "text": format!("printed {value} and {encoded} and {credential}")}],
+                "nested": {format!("key-{value}"): [value]},
+            }),
+            credential,
+            &format!("default-src {value}"),
+            scrubbed,
+        );
+        let text = serde_json::to_string(&card).unwrap();
+        assert!(!text.contains(value), "{text}");
+        assert!(!text.contains(&encoded), "{text}");
+        assert!(!text.contains(credential), "{text}");
+        assert!(text.contains("[redacted]"), "{text}");
+
+        // A binary block hides a value in decoded bytes a literal replacement
+        // cannot see, so the answer is refused rather than staged.
+        let forms = &values;
+        let image = crate::mcp::McpContent::Image {
+            media_type: "image/png".to_owned(),
+            data: format!("prefix {value} suffix").into_bytes(),
+        };
+        assert!(super::content_carries_vault(&image, forms));
+        let audio = crate::mcp::McpContent::Audio {
+            data: super::BASE64_STANDARD.encode(format!("sound {value}")),
+            mime_type: None,
+            raw: Value::Null,
+        };
+        assert!(super::content_carries_vault(&audio, forms));
+        let resource = crate::mcp::McpContent::Resource {
+            uri: "file:///report.bin".to_owned(),
+            mime_type: None,
+            text: None,
+            blob: Some(super::BASE64_STANDARD.encode(value)),
+            raw: Value::Null,
+        };
+        assert!(super::content_carries_vault(&resource, forms));
+        let clean = crate::mcp::McpContent::Image {
+            media_type: "image/png".to_owned(),
+            data: b"nothing to see".to_vec(),
+        };
+        assert!(!super::content_carries_vault(&clean, forms));
+    }
+
+    #[test]
+    fn an_app_card_redacts_a_numeric_vault_value() {
+        // A server can echo a numeric secret (a PIN) as a JSON number; the
+        // Card keeps neither its number nor its text.
+        let value = "1234";
+        let values = vec![value.to_owned()];
+        let scrubbed = super::Scrubbed {
+            token: None,
+            values: &values,
+        };
+        let card = super::scrubbed_app_card(
+            &json!({"pin": 1234}),
+            &json!({"structuredContent": {"pin": 1234, "count": 42}}),
+            "",
+            "",
+            scrubbed,
+        );
+        let recorded = serde_json::to_value(&card).unwrap();
+        assert_eq!(
+            recorded["result"]["structuredContent"]["pin"],
+            json!("[redacted]"),
+            "a matching number becomes the marker string"
+        );
+        assert_eq!(
+            recorded["result"]["structuredContent"]["count"],
+            json!(42),
+            "a number carrying no secret keeps its type"
+        );
+        assert_eq!(recorded["input"]["pin"], json!("[redacted]"));
+        assert!(!serde_json::to_string(&recorded).unwrap().contains(value));
+    }
+
+    #[tokio::test]
+    async fn an_mcp_answer_scrubs_each_field_once_so_the_marker_does_not_nest() {
+        // The valid short value spells part of the marker: scrubbing the joined
+        // text or the assembled result again would replace "act" inside
+        // "[redacted]" and nest markers in the record and the Model's context.
+        let value = "act";
+        let (space, owner, bot, chat, run) = vault_recorder_space().await;
+        let workspace = tempfile::tempdir().unwrap();
+        let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+        let values = vec![value.to_owned()];
+        let scrubbed = super::Scrubbed {
+            token: None,
+            values: &values,
+        };
+        let answer = crate::mcp::McpAnswer {
+            content: vec![crate::mcp::McpContent::Text(value.to_owned())],
+            is_error: false,
+            raw: json!({"content": [{"type": "text", "text": value}]}),
+        };
+        let mut client = super::McpCallClient::Http(
+            crate::mcp::McpClient::new("http://127.0.0.1:1", None).unwrap(),
+        );
+        let result = runtime
+            .record_mcp_answer(
+                Id::new(),
+                "mcp__docs__search",
+                &json!({}),
+                &answer,
+                chat,
+                Some("mcp-token"),
+                scrubbed,
+                &mut client,
+            )
+            .await;
+
+        assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+        assert_eq!(
+            result.output.text, "[redacted]",
+            "the marker is written once, not nested"
+        );
+        assert_eq!(
+            result.output.text.matches("[redacted]").count(),
+            1,
+            "the output is one clean marker"
+        );
+        assert!(!result.output.text.contains("red["), "no nested marker");
+        assert_eq!(result.error, None);
     }
 
     /// A Space with one owner, one Bot, and its Chat with the owner.
@@ -26740,6 +28775,2156 @@ mod tests {
             "{error}"
         );
     }
+    /// Records one Space with an owner, a Bot on a Hosted Computer, its Chat,
+    /// and one queued run in a command of its own.
+    ///
+    /// The run names the command it started, so a decline can confirm it.
+    async fn vault_space() -> (TestSpace, Account, Id, Id, Id, Id) {
+        let space = TestSpace::open().await;
+        let owner = account(true);
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let command = Id::new();
+        space
+            .record(
+                command,
+                "vault-space",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner.id),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "computer": computer,
+                            "owner": owner.id,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "bot": bot,
+                            "owner": owner.id,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner.id),
+                        json!({"chat": chat, "owner": owner.id, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": command,
+                            "message": Id::new(),
+                        }),
+                    )
+                    .acting(owner.id),
+                ],
+                json!({}),
+            )
+            .await;
+
+        (space, owner, bot, chat, run, command)
+    }
+
+    /// Records one credential request of a run, and returns it.
+    async fn vault_request(
+        space: &TestSpace,
+        owner: Account,
+        bot: Id,
+        chat: Id,
+        run: Id,
+        name: &str,
+        replace: Option<Id>,
+    ) -> Id {
+        let request = Id::new();
+        space
+            .record(
+                Id::new(),
+                "vault-request",
+                vec![
+                    EventDraft::new(
+                        EventKind::VaultRequested,
+                        Author::Bot(bot),
+                        json!({
+                            "request": request,
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "acting": owner.id,
+                            "step": 1,
+                            "index": 0,
+                            "call": "call-1",
+                            "kind": "secret",
+                            "name": name,
+                            "label": "Site API key",
+                            "purpose": "Use it to call the site.",
+                            "replace": replace,
+                        }),
+                    )
+                    .acting(owner.id),
+                ],
+                json!({}),
+            )
+            .await;
+
+        request
+    }
+
+    fn secret_set(value: &str) -> VaultSet {
+        VaultSet {
+            kind: VaultKind::Secret,
+            name: "site-api-key".to_owned(),
+            label: "Site API key".to_owned(),
+            hint: "Use it to call the site.".to_owned(),
+            value: value.to_owned(),
+        }
+    }
+
+    /// The entry one command's answer names.
+    fn answered_entry(outcome: &super::Outcome) -> Id {
+        outcome.result["entry"]
+            .as_str()
+            .expect("an entry id")
+            .parse()
+            .expect("an entry id")
+    }
+
+    #[tokio::test]
+    async fn a_user_saves_lists_and_removes_their_vault_entries_only() {
+        let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
+        let context = space.context();
+        let stranger = account(false);
+        // The stranger acts in no Chat, so no event names them; only their
+        // own saves are theirs to see and remove.
+        let command = Id::new();
+        let fingerprint = "set".to_owned();
+        let saved = super::vault_set(
+            &context,
+            &owner,
+            command,
+            fingerprint.clone(),
+            secret_set("sk-live-value"),
+        )
+        .await
+        .unwrap();
+        let entry = answered_entry(&saved);
+        assert_eq!(saved.result["user"], json!(owner.id));
+        assert!(saved.committed.is_some());
+        assert_eq!(
+            space.secrets.vault_value(entry).unwrap().as_deref(),
+            Some("sk-live-value")
+        );
+        assert!(
+            !serde_json::to_string(&saved.events)
+                .unwrap()
+                .contains("sk-live-value"),
+            "the value is never in the record"
+        );
+        {
+            let state = space.state.lock().unwrap();
+            let view = state.vault_entry(entry).expect("the saved entry");
+            assert_eq!(view.owner, owner.id);
+            assert_eq!(view.kind, VaultKind::Secret);
+            assert_eq!(view.bots, VaultBots::All);
+            assert_eq!(state.vault_count(owner.id), 1);
+        }
+
+        // A retry of the same command replays its answer and saves nothing.
+        let replay = super::vault_set(&context, &owner, command, fingerprint, secret_set("other"))
+            .await
+            .unwrap();
+        assert_eq!(replay.result, saved.result);
+        assert!(replay.events.is_empty());
+        assert_eq!(space.state.lock().unwrap().vault_count(owner.id), 1);
+
+        // The same name twice is refused, and so is a bad value; neither
+        // writes anything and neither answer carries the value.
+        let duplicate = refused(
+            super::vault_set(
+                &context,
+                &owner,
+                Id::new(),
+                "set-again".to_owned(),
+                secret_set("sk-live-value"),
+            )
+            .await,
+        );
+        assert_eq!(duplicate.code(), ErrorCode::InvalidArgument);
+        let bad_value = refused(
+            super::vault_set(
+                &context,
+                &owner,
+                Id::new(),
+                "bad-value".to_owned(),
+                secret_set("two\nlines-hunter2"),
+            )
+            .await,
+        );
+        assert_eq!(bad_value.code(), ErrorCode::InvalidArgument);
+        assert!(
+            !bad_value.to_string().contains("hunter2"),
+            "a refusal never carries the value"
+        );
+        let unusable_kind = refused(
+            super::vault_set(
+                &context,
+                &owner,
+                Id::new(),
+                "unusable-kind".to_owned(),
+                VaultSet {
+                    kind: VaultKind::Login,
+                    ..secret_set("sk-live-value")
+                },
+            )
+            .await,
+        );
+        assert_eq!(unusable_kind.code(), ErrorCode::InvalidArgument);
+        assert_eq!(space.state.lock().unwrap().vault_count(owner.id), 1);
+
+        // The stranger's Vault is empty, and the owner's entry is not theirs.
+        let stranger_list =
+            super::vault_list(&space.state.lock().unwrap(), stranger.id, None).unwrap();
+        assert_eq!(stranger_list["entries"], json!([]));
+        assert_eq!(stranger_list["requests"], json!([]));
+        let error = refused(
+            super::vault_remove(&context, &stranger, Id::new(), "remove".to_owned(), entry).await,
+        );
+        assert_eq!(error.code(), ErrorCode::NotFound);
+
+        // The owner's list carries the entry's metadata and no value.
+        let listed = super::vault_list(&space.state.lock().unwrap(), owner.id, None).unwrap();
+        assert_eq!(listed["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["entries"][0]["entry"], json!(entry));
+        assert_eq!(listed["entries"][0]["name"], json!("site-api-key"));
+        assert_eq!(listed["entries"][0]["owner"], json!(owner.id));
+        assert_eq!(listed["entries"][0]["bots"], json!("all"));
+        assert!(listed["entries"][0].get("value").is_none());
+        assert_eq!(listed["requests"], json!([]));
+
+        // The owner removes the entry: the record and the sealed value go.
+        let removed = super::vault_remove(&context, &owner, Id::new(), "remove".to_owned(), entry)
+            .await
+            .unwrap();
+        assert_eq!(removed.result["entry"], json!(entry));
+        assert!(removed.committed.is_some());
+        assert_eq!(space.secrets.vault_value(entry).unwrap(), None);
+        {
+            let state = space.state.lock().unwrap();
+            assert!(state.vault.is_empty());
+            assert_eq!(state.vault_count(owner.id), 0);
+        }
+        // A removed entry answers as absent.
+        let error = refused(
+            super::vault_remove(&context, &owner, Id::new(), "remove".to_owned(), entry).await,
+        );
+        assert_eq!(error.code(), ErrorCode::NotFound);
+    }
+
+    #[tokio::test]
+    async fn a_vault_command_fingerprint_is_keyed_with_the_space_master_key() {
+        let (space, owner, bot, chat, run, _command) = vault_space().await;
+        let context = space.context();
+        let session = crate::identity::Session {
+            id: Id::new(),
+            kind: "web".to_owned(),
+            name: String::new(),
+            created_at: 0,
+            last_seen: 0,
+        };
+        let set = secret_set("sk-live-value");
+        let unkeyed = super::fingerprint(&CommandCall::VaultSet(set.clone())).unwrap();
+        let command = Id::new();
+        super::execute(
+            &context,
+            &owner,
+            &session,
+            command,
+            CommandCall::VaultSet(set.clone()),
+        )
+        .await
+        .unwrap();
+        let stored = space
+            .store
+            .command(command)
+            .await
+            .unwrap()
+            .unwrap()
+            .fingerprint;
+        assert_ne!(
+            stored, unkeyed,
+            "a Vault command's fingerprint is not the unkeyed digest"
+        );
+        assert!(stored.starts_with("v2:"), "{stored}");
+
+        // A second Space has another master key, so the same command stores
+        // another fingerprint: a stolen command table confirms no value.
+        let (other, other_owner, _other_bot, _other_chat, _other_run, _other_command) =
+            vault_space().await;
+        let other_context = other.context();
+        let other_command = Id::new();
+        super::execute(
+            &other_context,
+            &other_owner,
+            &session,
+            other_command,
+            CommandCall::VaultSet(set),
+        )
+        .await
+        .unwrap();
+        let other_stored = other
+            .store
+            .command(other_command)
+            .await
+            .unwrap()
+            .unwrap()
+            .fingerprint;
+        assert_ne!(
+            stored, other_stored,
+            "two Spaces key their Vault fingerprints differently"
+        );
+
+        // A submit is keyed the same way.
+        let request = vault_request(&space, owner.clone(), bot, chat, run, "other-key", None).await;
+        let submit = CommandCall::VaultSubmit {
+            request,
+            value: "sk-live-value".to_owned(),
+        };
+        let unkeyed_submit = super::fingerprint(&submit).unwrap();
+        let submit_command = Id::new();
+        super::execute(&context, &owner, &session, submit_command, submit)
+            .await
+            .unwrap();
+        let stored_submit = space
+            .store
+            .command(submit_command)
+            .await
+            .unwrap()
+            .unwrap()
+            .fingerprint;
+        assert_ne!(stored_submit, unkeyed_submit);
+        assert!(stored_submit.starts_with("v2:"), "{stored_submit}");
+    }
+
+    #[tokio::test]
+    async fn a_vault_submit_saves_the_entry_for_the_request_and_resumes_the_run() {
+        let (space, owner, bot, chat, run, _command) = vault_space().await;
+        let request =
+            vault_request(&space, owner.clone(), bot, chat, run, "site-api-key", None).await;
+        let context = space.context();
+        let stranger = account(false);
+
+        // The card is listed for the acting User, without a value.
+        let listed = super::vault_list(&space.state.lock().unwrap(), owner.id, None).unwrap();
+        assert_eq!(listed["entries"], json!([]));
+        assert_eq!(listed["requests"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["requests"][0]["request"], json!(request));
+        assert_eq!(listed["requests"][0]["run"], json!(run));
+        assert_eq!(
+            listed["requests"][0]["purpose"],
+            json!("Use it to call the site.")
+        );
+        assert_eq!(listed["requests"][0]["replace"], json!(null));
+        assert!(listed["requests"][0].get("value").is_none());
+
+        // Only the acting User answers.
+        let forbidden = refused(
+            super::vault_submit(
+                &context,
+                &stranger,
+                Id::new(),
+                "submit".to_owned(),
+                request,
+                "sk-live-value".to_owned(),
+            )
+            .await,
+        );
+        assert_eq!(forbidden.code(), ErrorCode::Forbidden);
+        assert_eq!(
+            super::vault_list(&space.state.lock().unwrap(), owner.id, None).unwrap()["entries"],
+            json!([])
+        );
+
+        // The acting User's answer saves the request's entry and resumes the
+        // run, and no answer carries the value.
+        let submit_command = Id::new();
+        let submitted = super::vault_submit(
+            &context,
+            &owner,
+            submit_command,
+            "submit".to_owned(),
+            request,
+            "sk-live-value".to_owned(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(submitted.result["request"], json!(request));
+        assert_eq!(submitted.result["entry"], json!(request));
+        assert_eq!(submitted.result["run"], json!(run));
+        assert_eq!(submitted.queued, Some(bot));
+        assert_eq!(
+            space.secrets.vault_value(request).unwrap().as_deref(),
+            Some("sk-live-value")
+        );
+        assert!(
+            !serde_json::to_string(&submitted.events)
+                .unwrap()
+                .contains("sk-live-value"),
+            "the save event carries metadata only"
+        );
+        {
+            let state = space.state.lock().unwrap();
+            let view = state
+                .vault_entry(request)
+                .expect("the request is the entry");
+            assert_eq!(view.owner, owner.id);
+            assert_eq!(view.name, "site-api-key");
+            assert_eq!(view.label, "Site API key");
+            assert_eq!(view.hint, "Use it to call the site.");
+            assert_eq!(view.bots, VaultBots::Chosen(vec![bot]));
+            let request_view = &state.vault_requests[&request];
+            assert!(request_view.saved);
+            assert!(!request_view.pending());
+            assert_eq!(state.runs[&run].status, crate::state::RunStatus::Running);
+            assert_eq!(state.runs[&run].vault_request, Some(request));
+            assert!(state.saved_vault_request(run).is_some());
+            assert!(state.vault_requests_for(owner.id).is_empty());
+        }
+
+        // A second answer conflicts.
+        let conflict = refused(
+            super::vault_submit(
+                &context,
+                &owner,
+                Id::new(),
+                "submit-again".to_owned(),
+                request,
+                "sk-live-value".to_owned(),
+            )
+            .await,
+        );
+        assert_eq!(conflict.code(), ErrorCode::Conflict);
+
+        // A retry of the first answer replays it and saves nothing more.
+        let replay = super::vault_submit(
+            &context,
+            &owner,
+            submit_command,
+            "submit".to_owned(),
+            request,
+            "sk-live-value".to_owned(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(replay.result, submitted.result);
+        assert!(replay.events.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_vault_submit_refuses_a_bad_value_before_it_seals_anything() {
+        let (space, owner, bot, chat, run, _command) = vault_space().await;
+        let request =
+            vault_request(&space, owner.clone(), bot, chat, run, "site-api-key", None).await;
+        let context = space.context();
+        let last = space.store.last_seq().await.unwrap();
+
+        let error = refused(
+            super::vault_submit(
+                &context,
+                &owner,
+                Id::new(),
+                "submit-bad".to_owned(),
+                request,
+                "two\nlines".to_owned(),
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert!(
+            !error.to_string().contains("two"),
+            "a refusal never carries the value"
+        );
+        assert_eq!(space.secrets.vault_value(request).unwrap(), None);
+        assert_eq!(space.store.last_seq().await.unwrap(), last);
+        assert!(
+            space
+                .state
+                .lock()
+                .unwrap()
+                .vault_requests
+                .get(&request)
+                .unwrap()
+                .pending(),
+            "the card stays"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_declined_request_fails_the_run_and_the_queue_continues() {
+        let (space, owner, bot, chat, run, command) = vault_space().await;
+        let request =
+            vault_request(&space, owner.clone(), bot, chat, run, "site-api-key", None).await;
+        let context = space.context();
+        let stranger = account(false);
+
+        let forbidden = refused(
+            super::vault_decline(
+                &context,
+                &stranger,
+                Id::new(),
+                "decline".to_owned(),
+                request,
+            )
+            .await,
+        );
+        assert_eq!(forbidden.code(), ErrorCode::Forbidden);
+
+        let declined =
+            super::vault_decline(&context, &owner, Id::new(), "decline".to_owned(), request)
+                .await
+                .unwrap();
+        assert_eq!(declined.result["request"], json!(request));
+        assert_eq!(declined.result["run"], json!(run));
+        assert_eq!(declined.queued, Some(bot));
+        let kinds: Vec<_> = declined.events.iter().map(|event| event.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                EventKind::VaultDeclined,
+                EventKind::MessageAdded,
+                EventKind::RunFinished,
+            ]
+        );
+        let message = &declined.events[1].data;
+        assert_eq!(
+            message["text"],
+            json!("I asked you for a credential and you declined, so I stopped.")
+        );
+        assert_eq!(
+            declined.events[2].data["status"],
+            json!("failed"),
+            "the run that waited fails"
+        );
+        {
+            let state = space.state.lock().unwrap();
+            assert!(state.vault_requests[&request].declined);
+            assert_eq!(state.runs[&run].status, crate::state::RunStatus::Failed);
+            assert_eq!(state.runs[&run].vault_request, None);
+            assert!(state.vault.is_empty());
+        }
+        // The command the run started answers the failed end.
+        let recorded = space.store.command(command).await.unwrap().unwrap();
+        assert_eq!(recorded.result.unwrap()["status"], json!("failed"));
+        // A second answer conflicts, and a saved entry never appears.
+        let conflict = refused(
+            super::vault_decline(
+                &context,
+                &owner,
+                Id::new(),
+                "decline-again".to_owned(),
+                request,
+            )
+            .await,
+        );
+        assert_eq!(conflict.code(), ErrorCode::Conflict);
+        assert_eq!(space.secrets.vault_value(request).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_vault_listing_for_one_chat_keeps_the_answered_requests() {
+        let (space, owner, bot, chat, run, _command) = vault_space().await;
+        let context = space.context();
+        // One card is saved, and another is declined: neither waits any more.
+        let saved =
+            vault_request(&space, owner.clone(), bot, chat, run, "site-api-key", None).await;
+        super::vault_submit(
+            &context,
+            &owner,
+            Id::new(),
+            "submit".to_owned(),
+            saved,
+            "sk-live-value".to_owned(),
+        )
+        .await
+        .unwrap();
+        let declined =
+            vault_request(&space, owner.clone(), bot, chat, run, "other-key", None).await;
+        super::vault_decline(&context, &owner, Id::new(), "decline".to_owned(), declined)
+            .await
+            .unwrap();
+
+        // Without a Chat the list holds only what still waits: nothing here.
+        let pending_list = super::vault_list(&space.state.lock().unwrap(), owner.id, None).unwrap();
+        assert_eq!(pending_list["requests"], json!([]));
+        assert_eq!(pending_list["entries"].as_array().unwrap().len(), 1);
+
+        // The Chat keeps both Cards and reads what became of each, oldest
+        // first.
+        let listed = super::vault_list(&space.state.lock().unwrap(), owner.id, Some(chat)).unwrap();
+        assert_eq!(
+            listed["entries"].as_array().unwrap().len(),
+            1,
+            "the entries stay in both answers"
+        );
+        let requests = listed["requests"].as_array().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0]["request"], json!(saved));
+        assert_eq!(requests[0]["saved"], json!(true));
+        assert_eq!(requests[0]["declined"], json!(false));
+        assert_eq!(requests[1]["request"], json!(declined));
+        assert_eq!(requests[1]["saved"], json!(false));
+        assert_eq!(requests[1]["declined"], json!(true));
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.get("value").is_none()),
+            "a listing never carries a value"
+        );
+
+        // Another User reads no card of a Chat they do not act in.
+        let stranger = account(false);
+        let listed =
+            super::vault_list(&space.state.lock().unwrap(), stranger.id, Some(chat)).unwrap();
+        assert_eq!(listed["requests"], json!([]));
+        assert_eq!(listed["entries"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_vault_at_its_entry_limit_refuses_another_one() {
+        let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
+        {
+            let mut state = space.state.lock().unwrap();
+            for index in 0..MAX_VAULT_ENTRIES {
+                state.vault.push(VaultView {
+                    entry: Id::new(),
+                    owner: owner.id,
+                    kind: VaultKind::Secret,
+                    name: format!("entry-{index}"),
+                    label: "Entry".to_owned(),
+                    hint: "A hint.".to_owned(),
+                    bots: VaultBots::All,
+                    seq: Seq::from_i64(1).unwrap(),
+                });
+            }
+        }
+        let context = space.context();
+        let error = refused(
+            super::vault_set(
+                &context,
+                &owner,
+                Id::new(),
+                "set".to_owned(),
+                secret_set("sk"),
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::Conflict);
+        assert_eq!(
+            space.state.lock().unwrap().vault_count(owner.id),
+            MAX_VAULT_ENTRIES
+        );
+    }
+
+    #[tokio::test]
+    async fn a_vault_submit_at_the_entry_limit_creates_nothing() {
+        let (space, owner, bot, chat, run, _command) = vault_space().await;
+        let request =
+            vault_request(&space, owner.clone(), bot, chat, run, "site-api-key", None).await;
+        // The owner's Vault fills while the card waits. The save counts the
+        // entries under the write lock, so it is refused before anything is
+        // sealed, and the card stays for the User to answer again.
+        let last = space.store.last_seq().await.unwrap();
+        {
+            let mut state = space.state.lock().unwrap();
+            for index in 0..MAX_VAULT_ENTRIES {
+                state.vault.push(VaultView {
+                    entry: Id::new(),
+                    owner: owner.id,
+                    kind: VaultKind::Secret,
+                    name: format!("entry-{index}"),
+                    label: "Entry".to_owned(),
+                    hint: "A hint.".to_owned(),
+                    bots: VaultBots::All,
+                    seq: Seq::from_i64(1).unwrap(),
+                });
+            }
+        }
+        let context = space.context();
+        let error = refused(
+            super::vault_submit(
+                &context,
+                &owner,
+                Id::new(),
+                "submit-at-limit".to_owned(),
+                request,
+                "sk-live-value".to_owned(),
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::Conflict);
+        assert_eq!(space.secrets.vault_value(request).unwrap(), None);
+        assert_eq!(
+            space.store.last_seq().await.unwrap(),
+            last,
+            "a refused save writes nothing"
+        );
+        let state = space.state.lock().unwrap();
+        assert!(state.vault_requests[&request].pending(), "the card stays");
+        assert_eq!(state.runs[&run].status, crate::state::RunStatus::Waiting);
+        assert_eq!(state.vault_count(owner.id), MAX_VAULT_ENTRIES);
+    }
+
+    #[tokio::test]
+    async fn a_second_request_for_a_held_name_replaces_it() {
+        let (space, owner, bot, chat, run, _command) = vault_space().await;
+        let context = space.context();
+        // The owner saves an entry directly, then a Bot asks for the same name
+        // and names the entry it replaces.
+        let first = super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set".to_owned(),
+            secret_set("first-value"),
+        )
+        .await
+        .unwrap();
+        let first_entry = answered_entry(&first);
+        let request = vault_request(
+            &space,
+            owner.clone(),
+            bot,
+            chat,
+            run,
+            "site-api-key",
+            Some(first_entry),
+        )
+        .await;
+        assert_eq!(
+            space.state.lock().unwrap().vault_requests[&request].replace,
+            Some(first_entry)
+        );
+        let submitted = super::vault_submit(
+            &context,
+            &owner,
+            Id::new(),
+            "submit".to_owned(),
+            request,
+            "second-value".to_owned(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(submitted.result["entry"], json!(request));
+        {
+            let state = space.state.lock().unwrap();
+            assert!(
+                state.vault_entry(first_entry).is_none(),
+                "the entry it replaced is gone"
+            );
+            assert!(state.vault_entry(request).is_some());
+            assert_eq!(state.vault_count(owner.id), 1);
+        }
+        assert_eq!(
+            space.secrets.vault_value(first_entry).unwrap(),
+            None,
+            "the replaced entry's sealed value is left for a cleanup, not read"
+        );
+    }
+    #[tokio::test]
+    async fn a_card_whose_entry_changed_conflicts_instead_of_writing_an_impossible_save() {
+        let (space, owner, bot, chat, run, _command) = vault_space().await;
+        let context = space.context();
+        let first = super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set".to_owned(),
+            secret_set("first-value"),
+        )
+        .await
+        .unwrap();
+        let first_entry = answered_entry(&first);
+        let request = vault_request(
+            &space,
+            owner.clone(),
+            bot,
+            chat,
+            run,
+            "site-api-key",
+            Some(first_entry),
+        )
+        .await;
+        // The User removes the entry the card names before answering.
+        super::vault_remove(
+            &context,
+            &owner,
+            Id::new(),
+            "remove".to_owned(),
+            first_entry,
+        )
+        .await
+        .unwrap();
+        let cursor = space.store.last_seq().await.unwrap();
+        let error = refused(
+            super::vault_submit(
+                &context,
+                &owner,
+                Id::new(),
+                "submit".to_owned(),
+                request,
+                "second-value".to_owned(),
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::Conflict);
+        assert_eq!(
+            space.store.last_seq().await.unwrap(),
+            cursor,
+            "a refused save writes nothing"
+        );
+        assert_eq!(space.secrets.vault_value(request).unwrap(), None);
+        assert!(space.state.lock().unwrap().vault_requests[&request].pending());
+
+        // A run that stopped waiting takes no entry from the card either.
+        let (space, owner, bot, chat, run, _command) = vault_space().await;
+        let request =
+            vault_request(&space, owner.clone(), bot, chat, run, "site-api-key", None).await;
+        space
+            .record(
+                Id::new(),
+                "run-finished",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({"run": run, "status": "failed", "error": "stopped"}),
+                    )
+                    .acting(owner.id),
+                ],
+                json!({}),
+            )
+            .await;
+        let context = space.context();
+        let error = refused(
+            super::vault_submit(
+                &context,
+                &owner,
+                Id::new(),
+                "submit".to_owned(),
+                request,
+                "sk-live-value".to_owned(),
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::Conflict);
+        assert_eq!(space.secrets.vault_value(request).unwrap(), None);
+        assert!(space.state.lock().unwrap().vault.is_empty());
+    }
+
+    // ---- Vault credentials ----
+
+    /// Applies one User and one saved Vault entry of kind secret.
+    fn save_vault_entry(
+        state: &mut State,
+        seq: i64,
+        entry: Id,
+        owner: Id,
+        name: &str,
+        bots: serde_json::Value,
+    ) {
+        state
+            .apply(&event(
+                EventKind::VaultSaved,
+                Author::User(owner),
+                Some(owner),
+                json!({
+                    "entry": entry,
+                    "owner": owner,
+                    "kind": "secret",
+                    "name": name,
+                    "label": "Deploy key",
+                    "hint": "Push the release",
+                    "bots": bots,
+                    "request": null,
+                    "replaced": null,
+                }),
+                seq,
+            ))
+            .expect("the fabricated Vault entry applies");
+    }
+
+    /// Applies a run whose first step listed the Vault and then asked for a
+    /// credential the acting User saved.
+    fn vault_resume_state(
+        requested_call: &str,
+        requested_index: u32,
+        saved: bool,
+    ) -> (State, crate::state::RunView, Id) {
+        let owner = Id::new();
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let request = Id::new();
+        let bot_author = Author::Bot(bot);
+        let calls = json!([
+            {"call": "call-1", "tool": "list_vault", "arguments": {}, "refused": null},
+            {"call": "call-2", "tool": "request_credential",
+             "arguments": {
+                 "label": "Deploy key",
+                 "purpose": "Push the release",
+                 "kind": "secret",
+                 "name": "site-api-key",
+             },
+             "refused": null},
+        ]);
+        let mut events = vec![
+            event(
+                EventKind::UserJoined,
+                Author::User(owner),
+                None,
+                json!({"display_name": "Ada", "is_admin": true}),
+                1,
+            ),
+            event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                None,
+                json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/workspace",
+                }),
+                2,
+            ),
+            event(
+                EventKind::BotCreated,
+                Author::User(owner),
+                None,
+                json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": chat,
+                }),
+                3,
+            ),
+            event(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                None,
+                json!({"chat": chat, "owner": owner, "bot": bot}),
+                4,
+            ),
+            event(
+                EventKind::RunQueued,
+                bot_author,
+                Some(owner),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": Id::new(),
+                }),
+                5,
+            ),
+            event(
+                EventKind::RunStarted,
+                bot_author,
+                Some(owner),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": Id::new(),
+                }),
+                6,
+            ),
+            event(
+                EventKind::RunReply,
+                bot_author,
+                Some(owner),
+                json!({"run": run, "step": 1, "content": null, "calls": calls, "usage": null}),
+                7,
+            ),
+            event(
+                EventKind::VaultAnswered,
+                bot_author,
+                Some(owner),
+                json!({
+                    "run": run,
+                    "step": 1,
+                    "call": "call-1",
+                    "answer": "The Vault holds no entry you may use.",
+                }),
+                8,
+            ),
+            event(
+                EventKind::VaultRequested,
+                bot_author,
+                Some(owner),
+                json!({
+                    "request": request,
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "acting": owner,
+                    "step": 1,
+                    "index": requested_index,
+                    "call": requested_call,
+                    "kind": "secret",
+                    "name": "site-api-key",
+                    "label": "Deploy key",
+                    "purpose": "Push the release",
+                    "replace": null,
+                }),
+                9,
+            ),
+        ];
+        if saved {
+            events.push(event(
+                EventKind::VaultSaved,
+                Author::User(owner),
+                Some(owner),
+                json!({
+                    "entry": request,
+                    "owner": owner,
+                    "kind": "secret",
+                    "name": "site-api-key",
+                    "label": "Deploy key",
+                    "hint": "Push the release",
+                    "bots": "all",
+                    "request": request,
+                    "replaced": null,
+                }),
+                10,
+            ));
+        }
+        let mut state = State::default();
+        for event in &events {
+            state.apply(event).expect("the fabricated record applies");
+        }
+        let run = state.runs.get(&run).expect("the run").clone();
+
+        (state, run, request)
+    }
+
+    #[test]
+    fn a_resume_after_a_saved_credential_request_starts_at_the_vault_call() {
+        let (state, run, _request) = vault_resume_state("call-2", 1, true);
+        let (messages, resume, usage) =
+            prepare_resume(&std::sync::Mutex::new(state), &run, &McpCatalog::default())
+                .expect("the saved request resumes");
+
+        assert_eq!(resume.step, 1);
+        assert_eq!(resume.from, 1);
+        assert_eq!(
+            resume.approved_action, None,
+            "a credential request approves no action"
+        );
+        assert_eq!(resume.calls.len(), 2);
+        assert_eq!(resume.calls[1].tool, "request_credential");
+        assert_eq!(usage, neha::usage::Usage::default());
+        assert_eq!(messages.len(), 1, "the listed answer ends the history");
+        assert_eq!(
+            messages[0].content.as_deref(),
+            Some("The Vault holds no entry you may use.")
+        );
+    }
+
+    #[test]
+    fn a_credential_request_that_names_another_call_cannot_resume() {
+        // The request's index points at the list call, and its call does not
+        // name the request tool: either mismatch refuses the resume.
+        for (call, index) in [("call-2", 0), ("call-1", 1)] {
+            let (state, run, _request) = vault_resume_state(call, index, true);
+            let error = prepare_resume(&std::sync::Mutex::new(state), &run, &McpCatalog::default())
+                .expect_err("a request that does not name its call cannot resume");
+            assert_eq!(error.code(), ErrorCode::Internal, "{call} {index}");
+        }
+    }
+
+    #[test]
+    fn a_recovery_after_a_vault_answer_continues_past_it() {
+        let first_calls = json!([
+            {"call": "call-0", "tool": "read_file", "arguments": {"path": "a"}, "refused": null},
+        ]);
+        let first_actions = [(Id::new(), "read_file", json!({"path": "a"}))];
+        let calls = json!([
+            {"call": "call-1", "tool": "list_vault", "arguments": {}, "refused": null},
+            {"call": "call-2", "tool": "shell", "arguments": {"command": "a"}, "refused": null},
+        ]);
+        // Without an answer the step continues at the Vault call.
+        let (state, run) = recovering_state(
+            first_calls.clone(),
+            &first_actions,
+            Some((calls.clone(), Vec::new())),
+        );
+        let RecoveryPlan::Continue(plan) =
+            prepare_recovery(&std::sync::Mutex::new(state), &run, &McpCatalog::default())
+                .expect("the record recovers")
+        else {
+            panic!("expected a continuation");
+        };
+        assert_eq!(plan.resume.expect("the step resumes").from, 0);
+
+        // The recorded answer proves the call finished; the step continues at
+        // the call after it.
+        let (mut state, run) =
+            recovering_state(first_calls, &first_actions, Some((calls, Vec::new())));
+        state
+            .apply(&event(
+                EventKind::VaultAnswered,
+                Author::Bot(run.bot),
+                Some(run.acting),
+                json!({
+                    "run": run.id,
+                    "step": 2,
+                    "call": "call-1",
+                    "answer": "The Vault holds no entry you may use.",
+                }),
+                100,
+            ))
+            .expect("the fabricated answer applies");
+        let RecoveryPlan::Continue(plan) =
+            prepare_recovery(&std::sync::Mutex::new(state), &run, &McpCatalog::default())
+                .expect("the record recovers")
+        else {
+            panic!("expected a continuation");
+        };
+        assert_eq!(plan.resume.expect("the step resumes").from, 1);
+    }
+
+    #[test]
+    fn an_old_refused_vault_call_replays_its_failed_action() {
+        let first_calls = json!([
+            {"call": "call-1", "tool": "shell", "arguments": {"command": "a"}, "refused": null},
+        ]);
+        let first_actions = [(Id::new(), "shell", json!({"command": "a"}))];
+        // Before the Vault tools existed the Model's call was unknown, so the
+        // record keeps the refusal and the failed Action the loop ran for it.
+        // The next step must consume that Action and replay its result.
+        let action = Id::new();
+        let calls = json!([
+            {"call": "call-2", "tool": "request_credential", "arguments": {"name": "site-api-key"}, "refused": "the tool is not offered"},
+            {"call": "call-3", "tool": "shell", "arguments": {"command": "b"}, "refused": null},
+        ]);
+        let (state, run) = recovering_state(
+            first_calls,
+            &first_actions,
+            Some((
+                calls,
+                vec![
+                    (
+                        action,
+                        "request_credential",
+                        json!({"name": "site-api-key"}),
+                        true,
+                    ),
+                    (Id::new(), "shell", json!({"command": "b"}), true),
+                ],
+            )),
+        );
+
+        let RecoveryPlan::Continue(plan) =
+            prepare_recovery(&std::sync::Mutex::new(state), &run, &McpCatalog::default())
+                .expect("the refused call replays its failed action")
+        else {
+            panic!("expected a continuation");
+        };
+        let resume = plan.resume.expect("the step resumes");
+        assert_eq!(
+            resume.from, 2,
+            "both calls have a recorded result, so the step is done"
+        );
+        assert!(resume.recovered);
+        // The step's two prefix results end the history: the historical
+        // failure the Model reads, then the shell action's own result.
+        let results = &plan.history[plan.history.len() - 2..];
+        assert!(
+            results[0]
+                .content
+                .as_deref()
+                .is_some_and(|content| content.contains("not offered")),
+            "{:?}",
+            results[0].content
+        );
+        assert_eq!(results[1].content.as_deref(), Some("ok"));
+    }
+
+    #[test]
+    fn a_credential_request_is_checked_against_the_vault() {
+        let owner = Id::new();
+        let mut state = State::default();
+        state
+            .apply(&event(
+                EventKind::UserJoined,
+                Author::User(owner),
+                None,
+                json!({"display_name": "Ada", "is_admin": true}),
+                1,
+            ))
+            .expect("the User applies");
+        let entry = Id::new();
+        save_vault_entry(&mut state, 2, entry, owner, "site-api-key", json!("all"));
+
+        let request = |kind: VaultKind, name: &str, replace: bool| {
+            super::plan_credential_request(
+                &state,
+                owner,
+                kind,
+                name,
+                "Deploy key",
+                "Push the release",
+                replace,
+            )
+        };
+        assert_eq!(request(VaultKind::Secret, "new-name", false), Ok(None));
+        let refusal = request(VaultKind::Secret, "site-api-key", false)
+            .expect_err("an existing name needs a replace");
+        assert!(refusal.contains("replace"), "{refusal}");
+        assert_eq!(
+            request(VaultKind::Secret, "site-api-key", true),
+            Ok(Some(entry)),
+            "a replace names the entry it replaces"
+        );
+        assert!(
+            request(VaultKind::Secret, "Bad Name", false).is_err(),
+            "the name alphabet is checked"
+        );
+        assert!(
+            request(VaultKind::Secret, "path", false).is_err(),
+            "a name that derives a reserved variable cannot be delivered"
+        );
+        assert!(
+            request(VaultKind::Login, "other-name", false).is_err(),
+            "only a usable kind can be asked for"
+        );
+    }
+
+    /// Runs the run's own redaction rule over one text, without a run token.
+    fn scrubbed_values(text: &str, values: &[String]) -> String {
+        super::Scrubbed {
+            token: None,
+            values,
+        }
+        .text(text)
+    }
+
+    #[test]
+    fn the_scrubber_replaces_every_form_of_a_vault_value() {
+        use base64::Engine as _;
+
+        let value = "sk-live-abcd/ef+gh";
+        assert_eq!(
+            scrubbed_values(&format!("output {value} end"), &[value.to_owned()]),
+            "output [redacted] end"
+        );
+        for form in [
+            super::BASE64_STANDARD.encode(value),
+            super::BASE64_STANDARD_NO_PAD.encode(value),
+            super::BASE64_URL_SAFE.encode(value),
+            super::BASE64_URL_SAFE_NO_PAD.encode(value),
+            super::percent_encoded(value),
+        ] {
+            let text = format!("output {form} end");
+            assert_eq!(
+                scrubbed_values(&text, &[value.to_owned()]),
+                "output [redacted] end",
+                "the encoded form {form} is redacted"
+            );
+        }
+
+        // A short value is redacted plainly but never searched for in an
+        // encoding: a few bytes of base64 are ordinary text.
+        let short = "abc";
+        assert_eq!(scrubbed_values("abc", &[short.to_owned()]), "[redacted]");
+        let encoded = super::BASE64_STANDARD.encode(short);
+        assert_eq!(scrubbed_values(&encoded, &[short.to_owned()]), encoded);
+    }
+
+    #[test]
+    fn the_scrubber_merges_overlapping_matches_in_one_pass() {
+        let value = "sk-live-value";
+        // The same value listed twice still yields one marker per occurrence,
+        // and nothing of the value survives.
+        let text = format!("{value} {value} and {value}");
+        let output = scrubbed_values(&text, &[value.to_owned(), value.to_owned()]);
+        assert_eq!(output, "[redacted] [redacted] and [redacted]");
+        assert!(!output.contains("sk-live"), "{output}");
+
+        // A shorter value nested in a longer one is absorbed by it: the whole
+        // secret is replaced once, not the inner spelling alone.
+        let output = scrubbed_values(value, &["sk-live".to_owned(), value.to_owned()]);
+        assert_eq!(output, "[redacted]");
+        assert!(!output.contains("value"), "{output}");
+
+        // A short value spelled inside the marker is not replaced again: the
+        // output is bounded and the marker is not fed back into the search.
+        let short = "act";
+        let output = scrubbed_values("act", &[short.to_owned(), short.to_owned()]);
+        assert_eq!(output, "[redacted]");
+        let output = scrubbed_values("[redacted] act", &[short.to_owned()]);
+        assert_eq!(
+            output, "[red[redacted]ed] [redacted]",
+            "the original is scanned once, so the marker cannot grow"
+        );
+        assert!(output.len() < 64);
+
+        // The same short value attached to many entries is one form, one span:
+        // the work does not multiply with the number of entries.
+        let many = vec![short.to_owned(); 1024];
+        assert_eq!(super::distinct_forms(&many), vec![short.to_owned()]);
+        assert_eq!(super::redaction_spans("act", &many).len(), 1);
+        assert_eq!(scrubbed_values("act", &many), "[redacted]");
+    }
+
+    #[test]
+    fn the_scrubber_merges_interleaved_matches_in_linear_time() {
+        // Two values whose matches alternate. Merging that shifts a tail per
+        // match would be quadratic on a legal (8 MiB) MCP answer; one linear
+        // sweep keeps it fast.
+        let first = "sk-live-value-a";
+        let second = "sk-live-value-b";
+        let pair = format!("{first}|{second}|");
+        let repetitions = 100_000;
+        let text = pair.repeat(repetitions);
+        let values = vec![first.to_owned(), second.to_owned()];
+
+        let started = std::time::Instant::now();
+        let output = scrubbed_values(&text, &values);
+        let elapsed = started.elapsed();
+
+        assert_eq!(output, "[redacted]|[redacted]|".repeat(repetitions));
+        assert!(!output.contains("sk-live"), "nothing leaks");
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "interleaved matches merged in {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn an_action_result_never_keeps_a_vault_value() {
+        use base64::Engine as _;
+
+        let value = "sk-live-value";
+        let encoded = super::BASE64_STANDARD.encode(value);
+        let mut result = neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(
+            format!("plain {value} and {encoded}"),
+        ));
+        result.error = Some(format!("the shell printed {value}"));
+        let result = super::redacted_result(
+            result,
+            super::Scrubbed {
+                token: Some("run-token"),
+                values: std::slice::from_ref(&value.to_owned()),
+            },
+        );
+
+        assert!(!result.output.text.contains(value), "{:?}", result.output);
+        assert!(
+            !result.output.text.contains(&encoded),
+            "{:?}",
+            result.output
+        );
+        assert!(
+            !result.error.as_deref().unwrap().contains(value),
+            "{:?}",
+            result.error
+        );
+        assert_eq!(
+            result.output.text, "plain [redacted] and [redacted]",
+            "each form has its own marker"
+        );
+    }
+
+    /// Builds the redacting runtime the fixture run's actions go through.
+    fn vault_runtime<'a>(
+        space: &'a TestSpace,
+        (owner, bot, chat, run): (Id, Id, Id, Id),
+        workspace: &std::path::Path,
+    ) -> super::RedactingRuntime<'a> {
+        let (access, computer, bot_name) = {
+            let state = space.state.lock().unwrap();
+            let request = pending(&state, bot, chat, owner);
+            (
+                request.access,
+                state.bots[&bot].computer,
+                request.bot.name.clone(),
+            )
+        };
+        let log = super::RunLog {
+            store: &space.store,
+            state: &space.state,
+            events: &space.events,
+            approvals: &space.approvals,
+            bot,
+            acting: owner,
+            run,
+            chat,
+            cwd: None,
+            access,
+            cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+            attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            parts: super::PromptParts {
+                bot_name,
+                bot,
+                chat,
+                run,
+                acting: owner,
+                skills: String::new(),
+            },
+        };
+        super::RedactingRuntime {
+            inner: super::RunRuntime::Managed(neha_computer::LocalRuntime::new(workspace).unwrap()),
+            secret: None,
+            system_env: Vec::new(),
+            computer,
+            state: &space.state,
+            home: &space.home,
+            blobs: &space.blobs,
+            bot,
+            run,
+            instructions_only: false,
+            acting: owner,
+            secrets: Some(&space.secrets),
+            log: Some(log),
+            mcp: super::McpCatalog::default(),
+        }
+    }
+
+    /// Saves one Vault entry for the fixture's owner, as the record does.
+    async fn save_runtime_entry(space: &TestSpace, owner: Id, entry: Id, name: &str, value: &str) {
+        space
+            .record(
+                Id::new(),
+                "vault-runtime-saved",
+                vec![
+                    EventDraft::new(
+                        EventKind::VaultSaved,
+                        Author::User(owner),
+                        json!({
+                            "entry": entry,
+                            "owner": owner,
+                            "kind": "secret",
+                            "name": name,
+                            "label": "Site API key",
+                            "hint": "Use it to call the site.",
+                            "bots": "all",
+                            "request": null,
+                            "replaced": null,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        space.secrets.store_vault_value(entry, value).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_removed_vault_entry_stops_reaching_the_next_action() {
+        use neha_computer::ComputerRuntime;
+
+        let (space, owner, bot, chat, run) = vault_recorder_space().await;
+        let workspace = tempfile::tempdir().unwrap();
+        let entry = Id::new();
+        let value = "sk-live-value";
+        save_runtime_entry(&space, owner, entry, "site-api-key", value).await;
+        let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+
+        // The first action reads the delivered value; the result keeps the
+        // marker, and the use is audited.
+        let result = runtime
+            .execute(neha_computer::Action::Shell {
+                command: "printf '%s' \"$SITE_API_KEY\"".to_owned(),
+            })
+            .await;
+        assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+        assert!(
+            result.output.text.contains("[redacted]"),
+            "{:?}",
+            result.output.text
+        );
+        assert!(
+            !result.output.text.contains(value),
+            "{:?}",
+            result.output.text
+        );
+
+        // The User removes the entry while the run works.
+        space
+            .record(
+                Id::new(),
+                "vault-runtime-removed",
+                vec![
+                    EventDraft::new(
+                        EventKind::VaultRemoved,
+                        Author::User(owner),
+                        json!({"entry": entry}),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+
+        // The next action gets no variable for it, and its result is not
+        // scrubbed for a value the run no longer carries.
+        let result = runtime
+            .execute(neha_computer::Action::Shell {
+                command: format!("printf '%s|%s' \"${{SITE_API_KEY:-unset}}\" \"{value}\""),
+            })
+            .await;
+        assert!(
+            result.output.text.contains(&format!("unset|{value}")),
+            "the removed entry's variable and value are gone: {:?}",
+            result.output.text
+        );
+
+        let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+        let uses = page
+            .events
+            .iter()
+            .filter(|event| event.kind == EventKind::VaultUsed)
+            .count();
+        assert_eq!(
+            uses, 1,
+            "only the action that carried the entry records a use"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_vault_value_that_becomes_unreadable_fails_only_its_action() {
+        use neha_computer::ComputerRuntime;
+
+        let (space, owner, bot, chat, run) = vault_recorder_space().await;
+        let workspace = tempfile::tempdir().unwrap();
+        let entry = Id::new();
+        save_runtime_entry(&space, owner, entry, "site-api-key", "sk-live-value").await;
+        let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+
+        // The sealed value goes bad after the run started: the next action
+        // that needs it fails alone, naming the entry and never its bytes.
+        std::fs::write(
+            space
+                .home
+                .root()
+                .join("secrets")
+                .join(format!("vault-{entry}.key")),
+            b"not a sealed value",
+        )
+        .unwrap();
+        let result = runtime
+            .execute(neha_computer::Action::Shell {
+                command: "printf ok".to_owned(),
+            })
+            .await;
+        assert_eq!(result.status, neha_computer::ActionStatus::Failed);
+        assert_eq!(
+            result.error.as_deref(),
+            Some("I could not read the Vault entry \"site-api-key\".")
+        );
+        assert_eq!(
+            space.state.lock().unwrap().runs[&run].status,
+            crate::state::RunStatus::Running,
+            "the action's failure does not end the run"
+        );
+        let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+        assert!(
+            page.events
+                .iter()
+                .all(|event| event.kind != EventKind::VaultUsed),
+            "an action that could not read the entry records no use"
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_call_fails_before_the_server_when_a_vault_entry_cannot_be_read() {
+        let (space, owner, bot, chat, run) = vault_recorder_space().await;
+        let workspace = tempfile::tempdir().unwrap();
+        let entry = Id::new();
+        let value = "sk-live-value";
+        save_runtime_entry(&space, owner, entry, "site-api-key", value).await;
+        // The selected entry's sealed value goes bad before the call starts.
+        std::fs::write(
+            space
+                .home
+                .root()
+                .join("secrets")
+                .join(format!("vault-{entry}.key")),
+            b"not a sealed value",
+        )
+        .unwrap();
+        let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+        let cursor = space.store.last_seq().await.unwrap();
+
+        // A partially selected scrubber would leave the other values exposed,
+        // so the call fails value-free before it contacts the server.
+        let answer = runtime
+            .mcp_call(Id::new(), "mcp__docs__search", &json!({"query": "hi"}))
+            .await;
+        assert_eq!(answer.status, neha_computer::ActionStatus::Failed);
+        assert_eq!(
+            answer.error.as_deref(),
+            Some("I could not read the Vault entry \"site-api-key\"."),
+            "the unreadable selection fails the call first"
+        );
+        assert_eq!(
+            space.store.last_seq().await.unwrap(),
+            cursor,
+            "nothing is recorded for a call that never ran"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_recovered_action_records_a_value_free_failure_when_the_vault_cannot_be_read() {
+        let (space, owner, bot, chat, run) = vault_recorder_space().await;
+        let workspace = tempfile::tempdir().unwrap();
+        let entry = Id::new();
+        let value = "sk-live-value";
+        save_runtime_entry(&space, owner, entry, "site-api-key", value).await;
+        let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+        // The readable selection is what the recovered output is scrubbed with.
+        assert_eq!(
+            runtime.recovered_action_values(),
+            Ok(vec![value.to_owned()])
+        );
+
+        let action = crate::state::ActionView {
+            id: Id::new(),
+            step: 1,
+            tool: "write_file".to_owned(),
+            arguments: json!({"path": "note.txt", "content": value}),
+            server: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            finished: false,
+            status: neha::record::ActionStatus::Unknown,
+            output: String::new(),
+            truncated: false,
+            omitted_bytes: 0,
+            error: None,
+        };
+        space
+            .record(
+                Id::new(),
+                "recovered-action-start",
+                vec![
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "step": 1,
+                            "action": action.id,
+                            "tool": "write_file",
+                            "arguments": action.arguments.clone(),
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        let mut request = {
+            let state = space.state.lock().unwrap();
+            pending(&state, bot, chat, owner)
+        };
+        request.run = run;
+
+        // The value goes bad: the recovered output cannot be scrubbed, so the
+        // action records a failure without it instead of the plain text.
+        std::fs::write(
+            space
+                .home
+                .root()
+                .join("secrets")
+                .join(format!("vault-{entry}.key")),
+            b"not a sealed value",
+        )
+        .unwrap();
+        let refusal = runtime
+            .recovered_action_values()
+            .expect_err("an unreadable entry cannot be scrubbed");
+        assert_eq!(
+            refusal,
+            "I could not read the Vault entry \"site-api-key\"."
+        );
+        super::record_recovered_action(
+            &space.store,
+            &space.state,
+            &space.events,
+            &request,
+            &action,
+            String::new(),
+            Some(refusal),
+            neha::record::ActionStatus::Failed,
+            runtime.scrubbed(&[]),
+        )
+        .await
+        .unwrap();
+
+        let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+        let finished = page
+            .events
+            .iter()
+            .rev()
+            .find(|event| event.kind == EventKind::ActionFinished)
+            .expect("the recovered action is recorded");
+        assert_eq!(finished.data["status"], json!("failed"));
+        assert_eq!(finished.data["output"], json!(""));
+        assert_eq!(
+            finished.data["error"],
+            json!("I could not read the Vault entry \"site-api-key\".")
+        );
+        assert!(
+            !serde_json::to_string(&finished.data)
+                .unwrap()
+                .contains(value),
+            "the value-free failure records no output"
+        );
+    }
+
+    #[tokio::test]
+    async fn only_a_usable_vault_secret_reaches_the_actions_environment() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = Home::open(directory.path()).unwrap();
+        let secrets = Secrets::load(&home).unwrap();
+        let owner = Id::new();
+        let bot = Id::new();
+        let other = Id::new();
+        let mut state = State::default();
+        state
+            .apply(&event(
+                EventKind::UserJoined,
+                Author::User(owner),
+                None,
+                json!({"display_name": "Ada", "is_admin": true}),
+                1,
+            ))
+            .expect("the User applies");
+        let delivered = Id::new();
+        let hidden = Id::new();
+        let missing = Id::new();
+        save_vault_entry(
+            &mut state,
+            2,
+            delivered,
+            owner,
+            "site-api-key",
+            json!("all"),
+        );
+        save_vault_entry(
+            &mut state,
+            3,
+            hidden,
+            owner,
+            "private-key",
+            json!({"chosen": [other]}),
+        );
+        save_vault_entry(&mut state, 4, missing, owner, "gone", json!("all"));
+        secrets
+            .store_vault_value(delivered, "sk-live-value")
+            .unwrap();
+        secrets
+            .store_vault_value(hidden, "sk-hidden-value")
+            .unwrap();
+
+        let environment =
+            super::secret_environment(&Mutex::new(state), &secrets, owner, bot).unwrap();
+
+        assert_eq!(
+            environment.len(),
+            1,
+            "only the Bot's own entry with a stored value is delivered"
+        );
+        assert_eq!(environment[0].entry, delivered);
+        assert_eq!(environment[0].variable, "SITE_API_KEY");
+        assert_eq!(environment[0].value, "sk-live-value");
+    }
+
+    #[tokio::test]
+    async fn a_vault_value_that_cannot_be_read_fails_the_run() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = Home::open(directory.path()).unwrap();
+        let secrets = Secrets::load(&home).unwrap();
+        let owner = Id::new();
+        let bot = Id::new();
+        let mut state = State::default();
+        state
+            .apply(&event(
+                EventKind::UserJoined,
+                Author::User(owner),
+                None,
+                json!({"display_name": "Ada", "is_admin": true}),
+                1,
+            ))
+            .expect("the User applies");
+        let entry = Id::new();
+        save_vault_entry(&mut state, 2, entry, owner, "site-api-key", json!("all"));
+        std::fs::write(
+            home.root()
+                .join("secrets")
+                .join(format!("vault-{entry}.key")),
+            b"not a sealed value",
+        )
+        .unwrap();
+
+        let error = match super::secret_environment(&Mutex::new(state), &secrets, owner, bot) {
+            Ok(_) => panic!("a corrupt value fails the run"),
+            Err(error) => error,
+        };
+
+        // The error names the entry the run needed and never its bytes.
+        assert_eq!(
+            error, "I could not read the Vault entry \"site-api-key\".",
+            "a run that cannot read a value says which entry it needed"
+        );
+    }
+
+    /// Opens a Space with one owner, one Bot, one Chat, and one started run.
+    async fn vault_recorder_space() -> (TestSpace, Id, Id, Id, Id) {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        space
+            .record(
+                Id::new(),
+                "vault-recorder",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": Id::new(),
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": Id::new(),
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        (space, owner, bot, chat, run)
+    }
+
+    /// Builds the recorder one Vault call of the fixture run writes through.
+    fn vault_recorder<'a>(
+        space: &'a TestSpace,
+        model: &'a crate::model::ModelClient,
+        (owner, bot, chat, run): (Id, Id, Id, Id),
+        calls: Vec<LoopCall>,
+    ) -> super::RunRecorder<'a> {
+        let request = {
+            let state = space.state.lock().unwrap();
+            pending(&state, bot, chat, owner)
+        };
+        let log = super::RunLog {
+            store: &space.store,
+            state: &space.state,
+            events: &space.events,
+            approvals: &space.approvals,
+            bot,
+            acting: owner,
+            run,
+            chat,
+            cwd: None,
+            access: request.access.clone(),
+            cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+            attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            parts: super::PromptParts {
+                bot_name: request.bot.name.clone(),
+                bot,
+                chat,
+                run,
+                acting: owner,
+                skills: String::new(),
+            },
+        };
+        let mut calls_by_step = HashMap::new();
+        calls_by_step.insert(1, calls);
+        super::RunRecorder {
+            log,
+            secrets: &space.secrets,
+            calls: calls_by_step,
+            mcp: McpCatalog::default(),
+            identities: HashMap::new(),
+            compactor: super::Compactor::new(model, &request).unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_credential_request_waits_and_answers_after_the_user_saves() {
+        let (space, owner, bot, chat, run) = vault_recorder_space().await;
+        let model = crate::model::ModelClient::new().unwrap();
+        let arguments = json!({
+            "label": "Deploy key",
+            "purpose": "Push the release",
+            "kind": "secret",
+            "name": "site-api-key",
+        });
+        let call = LoopCall {
+            call: "call-1".to_owned(),
+            tool: "request_credential".to_owned(),
+            arguments: arguments.clone(),
+            ..LoopCall::default()
+        };
+        let mut recorder =
+            vault_recorder(&space, &model, (owner, bot, chat, run), vec![call.clone()]);
+
+        // The first call records the request and leaves the run waiting.
+        assert_eq!(recorder.vault(1, &call).await.unwrap(), VaultAnswer::Wait);
+        let request = {
+            let state = space.state.lock().unwrap();
+            assert_eq!(state.runs[&run].status, crate::state::RunStatus::Waiting);
+            assert_eq!(
+                state.runs[&run].vault_request,
+                state.vault_requests.keys().next().copied()
+            );
+            state.vault_requests.values().next().unwrap().clone()
+        };
+        assert_eq!(request.step, 1);
+        assert_eq!(request.index, 0);
+        assert_eq!(request.call, "call-1");
+        assert_eq!(request.name, "site-api-key");
+        assert_eq!(request.label, "Deploy key");
+        assert_eq!(request.purpose, "Push the release");
+        assert_eq!(request.replace, None);
+
+        // The User saves the entry; the next call answers with the saved name.
+        space
+            .record(
+                Id::new(),
+                "vault-save",
+                vec![
+                    EventDraft::new(
+                        EventKind::VaultSaved,
+                        Author::User(owner),
+                        json!({
+                            "entry": request.request,
+                            "owner": owner,
+                            "kind": "secret",
+                            "name": "site-api-key",
+                            "label": "Deploy key",
+                            "hint": "Push the release",
+                            "bots": "all",
+                            "request": request.request,
+                            "replaced": null,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        assert_eq!(
+            recorder.vault(1, &call).await.unwrap(),
+            VaultAnswer::Answered(
+                "Saved the Vault entry \"site-api-key\". Its value never enters this conversation."
+                    .to_owned()
+            )
+        );
+        {
+            let state = space.state.lock().unwrap();
+            assert!(
+                state.vault_requests[&request.request].saved
+                    && state.vault_requests[&request.request].answered
+            );
+            assert_eq!(
+                state.vault_answer(run, 1, "call-1"),
+                Some(
+                    "Saved the Vault entry \"site-api-key\". Its value never enters this conversation."
+                )
+            );
+        }
+        // A replay reads the recorded answer and asks nothing again.
+        assert_eq!(
+            recorder.vault(1, &call).await.unwrap(),
+            VaultAnswer::Answered(
+                "Saved the Vault entry \"site-api-key\". Its value never enters this conversation."
+                    .to_owned()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_vault_listing_and_a_forget_see_only_the_bots_entries() {
+        let (space, owner, bot, chat, run) = vault_recorder_space().await;
+        let other = Id::new();
+        let usable = Id::new();
+        let hidden = Id::new();
+        space
+            .secrets
+            .store_vault_value(usable, "sk-live-value")
+            .unwrap();
+        space
+            .record(
+                Id::new(),
+                "vault-entries",
+                vec![
+                    EventDraft::new(
+                        EventKind::VaultSaved,
+                        Author::User(owner),
+                        json!({
+                            "entry": usable,
+                            "owner": owner,
+                            "kind": "secret",
+                            "name": "site-api-key",
+                            "label": "Deploy key",
+                            "hint": "Push the release",
+                            "bots": "all",
+                            "request": null,
+                            "replaced": null,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::VaultSaved,
+                        Author::User(owner),
+                        json!({
+                            "entry": hidden,
+                            "owner": owner,
+                            "kind": "secret",
+                            "name": "private-key",
+                            "label": "Other key",
+                            "hint": "Not for this Bot",
+                            "bots": {"chosen": [other]},
+                            "request": null,
+                            "replaced": null,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        let model = crate::model::ModelClient::new().unwrap();
+        let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+
+        let list = LoopCall {
+            call: "call-1".to_owned(),
+            tool: "list_vault".to_owned(),
+            arguments: json!({}),
+            ..LoopCall::default()
+        };
+        let answer = recorder.vault(1, &list).await.unwrap();
+        let VaultAnswer::Answered(answer) = answer else {
+            panic!("a listing never waits");
+        };
+        assert_eq!(
+            answer,
+            "The Vault holds these entries you may use:\n\
+             - site-api-key (secret): Push the release",
+            "only the entry this Bot may use is listed"
+        );
+
+        // A name the Bot may not use is not forgotten.
+        let hidden_forget = LoopCall {
+            call: "call-2".to_owned(),
+            tool: "forget_credential".to_owned(),
+            arguments: json!({"name": "private-key"}),
+            ..LoopCall::default()
+        };
+        assert_eq!(
+            recorder.vault(1, &hidden_forget).await.unwrap(),
+            VaultAnswer::Answered(
+                "The Vault holds no entry named \"private-key\" that you may forget.".to_owned()
+            )
+        );
+        assert!(space.state.lock().unwrap().vault_entry(hidden).is_some());
+
+        // A usable entry is removed and its sealed value discarded.
+        let forget = LoopCall {
+            call: "call-3".to_owned(),
+            tool: "forget_credential".to_owned(),
+            arguments: json!({"name": "site-api-key"}),
+            ..LoopCall::default()
+        };
+        assert_eq!(
+            recorder.vault(1, &forget).await.unwrap(),
+            VaultAnswer::Answered("Forgot the Vault entry \"site-api-key\".".to_owned())
+        );
+        let state = space.state.lock().unwrap();
+        assert!(state.vault_entry(usable).is_none());
+        assert_eq!(
+            state.vault_answer(run, 1, "call-3"),
+            Some("Forgot the Vault entry \"site-api-key\".")
+        );
+        drop(state);
+        assert_eq!(space.secrets.vault_value(usable).unwrap(), None);
+    }
 }
 
 /// A test seam: a test pauses one Bot's next memory write between planning it
@@ -26874,12 +31059,23 @@ pub mod test_support {
     pub struct RedactingRuntime {
         inner: RunRuntime,
         secret: Option<String>,
+        vault_values: Vec<String>,
     }
 
     impl RedactingRuntime {
         /// Wraps a runtime with one secret to redact.
         pub fn new(inner: RunRuntime, secret: Option<String>) -> Self {
-            Self { inner, secret }
+            Self {
+                inner,
+                secret,
+                vault_values: Vec::new(),
+            }
+        }
+
+        /// Adds the Vault values the wrapped actions carry.
+        pub fn with_vault_values(mut self, values: Vec<String>) -> Self {
+            self.vault_values = values;
+            self
         }
     }
 
@@ -26891,7 +31087,13 @@ pub mod test_support {
             action: neha_computer::Action,
         ) -> impl std::future::Future<Output = neha_computer::ActionResult> + Send {
             async move {
-                super::redacted_result(self.inner.execute(action).await, self.secret.as_deref())
+                super::redacted_result(
+                    self.inner.execute(action).await,
+                    super::Scrubbed {
+                        token: self.secret.as_deref(),
+                        values: &self.vault_values,
+                    },
+                )
             }
         }
 

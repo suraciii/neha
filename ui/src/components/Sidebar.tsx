@@ -1,7 +1,8 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 
 import { computerLabel } from "../computer";
-import { t } from "../i18n";
+import { type MessageKey, t } from "../i18n";
+import { attentionCountLabel } from "../lib/attention";
 import type {
   Account,
   AttentionEntry,
@@ -19,16 +20,29 @@ import LocaleSwitch from "./LocaleSwitch";
 import NotificationSetting from "./NotificationSetting";
 import type { RailView } from "./Rail";
 
-// What the Settings surface opens: the Providers, the Models, the Computers,
-// the People, the Devices, the catalog, or the reader's own account.
+// What the Settings surface opens: the Providers, the Models, the Computers, the
+// Vault, the People, the Devices, the catalog, or the reader's own account.
 export type SettingsSection =
   | "providers"
   | "models"
   | "computers"
+  | "vault"
   | "people"
   | "devices"
   | "catalog"
   | "account";
+
+// What each Settings section is called in the User's words.
+const SECTION_LABEL: Record<SettingsSection, MessageKey> = {
+  providers: "sidebar.settings.providers",
+  models: "sidebar.settings.models",
+  computers: "sidebar.settings.computers",
+  vault: "sidebar.settings.vault",
+  people: "sidebar.settings.people",
+  devices: "sidebar.settings.devices",
+  catalog: "sidebar.settings.catalog",
+  account: "sidebar.settings.account",
+};
 
 interface SidebarProps {
   account: Account;
@@ -222,11 +236,8 @@ export default function Sidebar(props: SidebarProps) {
     const bot = botFor(chat);
     return bot ? t("sidebar.startChat", { name: bot.name }) : t("sidebar.newChat");
   };
-  // How the count of waiting approvals reads.
-  const countLabel = () =>
-    props.attention.length === 1
-      ? t("attention.count.one")
-      : t("attention.count.many", { count: props.attention.length });
+  // How the count of waiting items reads.
+  const countLabel = () => attentionCountLabel(props.attention);
 
   // A management surface fills the sidebar with its own list.
   const managing = () => props.view === "bots" || props.view === "settings";
@@ -243,6 +254,7 @@ export default function Sidebar(props: SidebarProps) {
     { section: "providers", icon: "server" },
     { section: "models", icon: "cpu" },
     { section: "computers", icon: "monitor" },
+    { section: "vault", icon: "lock" },
     { section: "people", icon: "users" },
     { section: "devices", icon: "key" },
     { section: "catalog", icon: "book" },
@@ -431,21 +443,7 @@ export default function Sidebar(props: SidebarProps) {
                 {(entry) => (
                   <ManageRow
                     icon={entry.icon}
-                    name={t(
-                      entry.section === "providers"
-                        ? "sidebar.settings.providers"
-                        : entry.section === "models"
-                          ? "sidebar.settings.models"
-                          : entry.section === "computers"
-                            ? "sidebar.settings.computers"
-                            : entry.section === "people"
-                              ? "sidebar.settings.people"
-                              : entry.section === "devices"
-                                ? "sidebar.settings.devices"
-                                : entry.section === "catalog"
-                                  ? "sidebar.settings.catalog"
-                                  : "sidebar.settings.account",
-                    )}
+                    name={t(SECTION_LABEL[entry.section])}
                     active={props.section === entry.section}
                     onSelect={() => props.onSection(entry.section)}
                   />

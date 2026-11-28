@@ -18,6 +18,9 @@ import type {
   Session,
   ThinkingLevel,
   User,
+  VaultBots,
+  VaultEntry,
+  VaultKind,
 } from "../types";
 import Icon from "./Icon";
 import type { SettingsSection } from "./Sidebar";
@@ -42,6 +45,12 @@ const ROLE_LABEL: Record<Role, MessageKey> = {
   member: "settings.people.role.member",
 };
 
+// What a kind of Vault entry is called in the User's words. Only a secret can
+// exist in this build; a kind the record still holds keeps the record's word.
+function vaultKindLabel(kind: VaultKind): string {
+  return kind === "secret" ? t("vault.kind.secret") : kind;
+}
+
 interface SettingsPageProps {
   account: Account;
   providers: Provider[];
@@ -60,6 +69,8 @@ interface SettingsPageProps {
   invitation: Invitation | null;
   // The clients signed in as this User, which the Account section lists.
   sessions: Session[];
+  // The signed-in User's Vault entries. A value is never part of one.
+  vault: VaultEntry[];
   section: SettingsSection;
   // A write is on its way to the Space.
   busy: boolean;
@@ -111,6 +122,8 @@ interface SettingsPageProps {
   onSignOutEverywhere: () => Promise<boolean>;
   // Changes the User's password, which ends the User's other sessions.
   onChangePassword: (current: string, next: string) => Promise<boolean>;
+  // Removes one Vault entry the reader owns. The value is never read back.
+  onVaultRemove: (entry: string) => Promise<boolean>;
 }
 
 // What each role is called in the User's words.
@@ -178,6 +191,15 @@ function InvitationQr(props: { link: string }) {
 // Where a Model comes from, which is the base URL of its Provider.
 function baseUrlOf(providers: Provider[], model: Model): string {
   return providers.find((known) => known.id === model.provider)?.base_url ?? "";
+}
+
+// Who may use a Vault entry: every Bot of this Space, or the ones the User
+// chose. A chosen Bot the Space no longer names keeps its identifier, so the row
+// never silently says fewer Bots than the entry allows.
+function vaultBotsLabel(bots: VaultBots, known: Bot[]): string {
+  if (bots === "all") return t("settings.vault.bots.all");
+  const names = bots.chosen.map((id) => known.find((bot) => bot.id === id)?.name ?? id);
+  return t("settings.vault.bots.chosen", { names: names.join(", ") });
 }
 
 // What a Computer is called in the User's words.
@@ -430,6 +452,9 @@ export default function SettingsPage(props: SettingsPageProps) {
   // the Space is, so both ask twice.
   const [armedRevoke, setArmedRevoke] = createSignal<string | null>(null);
   const [armedTransfer, setArmedTransfer] = createSignal<string | null>(null);
+  // The Vault entry the User armed with a first press. Removing one discards the
+  // value the Bot may use, so it asks twice.
+  const [armedVaultRemove, setArmedVaultRemove] = createSignal<string | null>(null);
 
   const canConnect = () =>
     props.account.is_admin && !props.busy && vendor() !== "" && apiKey() !== "";
@@ -567,6 +592,17 @@ export default function SettingsPage(props: SettingsPageProps) {
     if (await props.onRevokeInvitation(invitation)) setNote(t("settings.people.revoke.done"));
   }
 
+  async function removeVault(entry: string) {
+    if (props.busy) return;
+    if (armedVaultRemove() !== entry) {
+      setArmedVaultRemove(entry);
+      return;
+    }
+    setArmedVaultRemove(null);
+    setNote(null);
+    if (await props.onVaultRemove(entry)) setNote(t("settings.vault.remove.done"));
+  }
+
   async function changeRole(user: User, role: "admin" | "member") {
     if (props.busy) return;
     setNote(null);
@@ -591,13 +627,15 @@ export default function SettingsPage(props: SettingsPageProps) {
         ? t("sidebar.settings.models")
         : props.section === "computers"
           ? t("sidebar.settings.computers")
-          : props.section === "devices"
-            ? t("sidebar.settings.devices")
-            : props.section === "people"
-              ? t("sidebar.settings.people")
-              : props.section === "catalog"
-                ? t("sidebar.settings.catalog")
-                : t("sidebar.settings.account");
+          : props.section === "vault"
+            ? t("sidebar.settings.vault")
+            : props.section === "devices"
+              ? t("sidebar.settings.devices")
+              : props.section === "people"
+                ? t("sidebar.settings.people")
+                : props.section === "catalog"
+                  ? t("sidebar.settings.catalog")
+                  : t("sidebar.settings.account");
 
   // The Bots that work on one Computer, and what each of them may write. A
   // Local Computer's access belongs to its Bots, so this is where the summary
@@ -1262,6 +1300,58 @@ export default function SettingsPage(props: SettingsPageProps) {
                   </button>
                 </div>
               </form>
+            </div>
+          </section>
+        </Show>
+
+        <Show when={props.section === "vault"}>
+          <section class="panel">
+            <div class="panel__head">
+              <div>
+                <h2>{t("sidebar.settings.vault")}</h2>
+              </div>
+              <span class="badge">{props.vault.length}</span>
+            </div>
+            <div class="panel__body">
+              <p class="panel__note">{t("settings.vault.hint")}</p>
+              <Show
+                when={props.vault.length > 0}
+                fallback={
+                  <div class="side-empty">
+                    <p class="side-empty__title">{t("settings.vault.empty.title")}</p>
+                    <p class="side-empty__text">{t("settings.vault.empty.text")}</p>
+                  </div>
+                }
+              >
+                <div class="rows">
+                  <For each={props.vault}>
+                    {(entry) => (
+                      <div class="row">
+                        <span class="row__text">
+                          <span class="row__name">{entry.label}</span>
+                          <span class="row__meta">
+                            {vaultKindLabel(entry.kind)} · {entry.hint}
+                          </span>
+                          <span class="row__meta">{vaultBotsLabel(entry.bots, props.bots)}</span>
+                        </span>
+                        <button
+                          class={`btn ${
+                            armedVaultRemove() === entry.entry ? "btn--danger" : "btn--quiet"
+                          }`}
+                          type="button"
+                          disabled={props.busy}
+                          onClick={() => void removeVault(entry.entry)}
+                        >
+                          <Icon name="trash" size="sm" />
+                          {armedVaultRemove() === entry.entry
+                            ? t("settings.vault.remove.armed")
+                            : t("common.remove")}
+                        </button>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
             </div>
           </section>
         </Show>

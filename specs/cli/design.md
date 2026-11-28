@@ -23,7 +23,7 @@ The browser client reads and writes through the command surface, as the CLI does
 
 ## Management
 
-Management is what a signed-in User changes on the Space: its Providers and Models, a Bot and its memory, the access and Workspace of that Bot's Computer, the rules, and its Users' roles and invitations. An authenticated browser session and the CLI reach the same management commands.
+Management is what a signed-in User changes on the Space: its Providers and Models, the Vault, a Bot and its memory, the access and Workspace of that Bot's Computer, the rules, and its Users' roles and invitations. An authenticated browser session and the CLI reach the same management commands.
 
 The browser's Bot page, Settings, and Computers list issue the same commands the CLI issues for a Bot, its memory, a Model, and a Computer, and Settings' People section issues the invitation, role, and transfer commands. Turning full access on means the same consent in both.
 
@@ -41,7 +41,7 @@ A `--space` that names a non-loopback origin pairs through the Space's code flow
 
 The daemon holds no record and runs the actions the Space sends with the machine's rights. [Computer](../computer/design.md#the-channel) covers the connection it makes and what crosses it.
 
-The `neha computer add`, `neha computer list`, `neha computer reset`, `neha bot create --computer`, and `neha bot move` commands are part of the command surface, and so are `neha approval` and `neha rule`.
+The `neha computer add`, `neha computer list`, `neha computer reset`, `neha bot create --computer`, and `neha bot move` commands are part of the command surface, and so are `neha approval`, `neha rule`, and `neha vault`.
 
 ## Commands and events
 
@@ -61,7 +61,9 @@ A caller that does not name a later kind receives no frame for it, and its curso
 
 A caller that names the `thinking` capability reads a Model's thinking mapping in Provider event payloads and the `off` thinking level. A caller that does not receives the shape written before those existed: Provider Model events carry no mapping, and a Bot set to `off` arrives as a level clear.
 
-A caller declares the Presentation event kinds it reads as a capability, and the command surface defines the capability names and the fixed set of kinds each one admits. `memory` admits `neha.memory.added`, `neha.memory.removed`, and `neha.memory.answered`; `compaction` admits `neha.chat.compacted`; `plan` admits `neha.run.planned`; `package_report` admits `neha.plugin.reported`.
+A caller declares the Presentation event kinds it reads as a capability, and the command surface defines the capability names and the fixed set of kinds each one admits.
+
+`memory` admits `neha.memory.added`, `neha.memory.removed`, and `neha.memory.answered`; `compaction` admits `neha.chat.compacted`; `plan` admits `neha.run.planned`; `package_report` admits `neha.plugin.reported`; `vault` admits `neha.vault.requested`, `neha.vault.saved`, `neha.vault.answered`, `neha.vault.declined`, `neha.vault.removed`, and `neha.vault.used`.
 
 A capability admits no kind added after it was published; a later kind needs a new capability name.
 

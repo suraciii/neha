@@ -31,7 +31,7 @@ A Chat shows one of three states.
 | State | When it starts | When it ends |
 | --- | --- | --- |
 | Working | The Bot starts working on a request | The work ends, or the Bot stops for the User |
-| Waiting | A Question or an Approval from the Bot lands | The User answers |
+| Waiting | A Question, an Approval, or a Credential request from the Bot lands | The User answers |
 | Unread | A Message lands while the User is not looking at the Chat | The User opens the Chat |
 
 The state shows on the Chat's row in the sidebar, next to the Bot's name and the latest Message.

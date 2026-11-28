@@ -512,7 +512,7 @@ data: Record<string, unknown>, };
 /**
  * The kinds of event the record carries.
  */
-export type EventKind = "neha.user.joined" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.provider.added" | "neha.provider.models_updated" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.computer.created" | "neha.computer.updated" | "neha.chat.created" | "neha.message.added" | "neha.file.added" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.approval.requested" | "neha.approval.decided" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned";
+export type EventKind = "neha.user.joined" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.provider.added" | "neha.provider.models_updated" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.computer.created" | "neha.computer.updated" | "neha.chat.created" | "neha.message.added" | "neha.file.added" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.approval.requested" | "neha.approval.decided" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.vault.removed" | "neha.vault.used";
 
 /**
  * The data of `neha.file.added`.
@@ -1154,3 +1154,193 @@ user: string,
  * The role it now holds.
  */
 role: Role, };
+
+/**
+ * The data of `neha.vault.answered`.
+ *
+ * The exact answer one Vault tool call gave its Bot: its run, step, and call,
+ * and the text the Model read. The answer covers a saved entry, a removed one,
+ * an empty Vault, and a refusal alike, so a replay returns it instead of
+ * running the call again.
+ */
+export type VaultAnswered = { 
+/**
+ * The run.
+ */
+run: string, 
+/**
+ * The step the call belongs to.
+ */
+step: number, 
+/**
+ * The call's identifier, the one its tool result answers under.
+ */
+call: string, 
+/**
+ * The exact text the Model read.
+ */
+answer: string, };
+
+/**
+ * Who may use a Vault entry.
+ */
+export type VaultBots = "all" | { "chosen": Array<string> };
+
+/**
+ * The data of `neha.vault.declined`.
+ */
+export type VaultDeclined = { 
+/**
+ * The request the User declined.
+ */
+request: string, 
+/**
+ * The run that waited for it.
+ */
+run: string, 
+/**
+ * The User who declined.
+ */
+user: string, };
+
+/**
+ * What a Vault entry is for.
+ */
+export type VaultKind = "key" | "login" | "card" | "contact" | "secret";
+
+/**
+ * The data of `neha.vault.removed`.
+ */
+export type VaultRemoved = { 
+/**
+ * The entry.
+ */
+entry: string, };
+
+/**
+ * The data of `neha.vault.requested`.
+ *
+ * One credential request: a Bot asks the acting User for a Vault entry of a
+ * kind, under a name, with a label and a purpose the card reads. The request
+ * waits until the User saves the entry (a `neha.vault.saved` names the request)
+ * or declines it. `replace` names the entry the request replaces when the
+ * owner already holds one under the name.
+ */
+export type VaultRequested = { 
+/**
+ * The request.
+ */
+request: string, 
+/**
+ * The run that waits for the answer.
+ */
+run: string, 
+/**
+ * The Chat the card appears in.
+ */
+chat: string, 
+/**
+ * The Bot that asks.
+ */
+bot: string, 
+/**
+ * The User the Bot acts for; they answer.
+ */
+acting: string, 
+/**
+ * The step the request belongs to.
+ */
+step: number, 
+/**
+ * The call's position among the step's calls, from zero.
+ */
+index: number, 
+/**
+ * The tool-call identifier.
+ */
+call: string, 
+/**
+ * The kind of entry the Bot asks for.
+ */
+kind: VaultKind, 
+/**
+ * The name the entry takes.
+ */
+name: string, 
+/**
+ * The text the card's title reads.
+ */
+label: string, 
+/**
+ * Why the Bot asks, in words the User reads.
+ */
+purpose: string, 
+/**
+ * The entry this request replaces, when the name is taken.
+ */
+replace?: string | null, };
+
+/**
+ * The data of `neha.vault.saved`.
+ *
+ * One entry the acting User saved: its metadata, the request it answers when a
+ * card asked for it, and the entry it replaces. The value is not here: the
+ * Space seals it in its own store under `entry`.
+ */
+export type VaultSaved = { 
+/**
+ * The entry.
+ */
+entry: string, 
+/**
+ * The User whose Vault holds it.
+ */
+owner: string, 
+/**
+ * Its kind.
+ */
+kind: VaultKind, 
+/**
+ * The name a tool names.
+ */
+name: string, 
+/**
+ * The text the User read for it.
+ */
+label: string, 
+/**
+ * When a Bot should use it.
+ */
+hint: string, 
+/**
+ * The Bots that may use it.
+ */
+bots: VaultBots, 
+/**
+ * The request it answers, when a card asked for it.
+ */
+request?: string | null, 
+/**
+ * The entry it replaces, when it replaced one.
+ */
+replaced?: string | null, };
+
+/**
+ * The data of `neha.vault.used`.
+ *
+ * One Vault entry delivered in one Computer action. The record keeps one event
+ * per entry per action, and never the value.
+ */
+export type VaultUsed = { 
+/**
+ * The entry.
+ */
+entry: string, 
+/**
+ * The Bot whose action used it.
+ */
+bot: string, 
+/**
+ * The Computer the action ran on.
+ */
+computer: string, };

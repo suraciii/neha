@@ -24,6 +24,7 @@ import Sidebar, { type SettingsSection } from "./components/Sidebar";
 import SkillsView from "./components/SkillsView";
 import { type MessageKey, t } from "./i18n";
 import { ApiError, api } from "./lib/api";
+import { attentionId } from "./lib/attention";
 import { readCard } from "./lib/cards";
 import { indexFiles, MAX_FILE_BYTES, MAX_FILE_LABEL, mediaTypeFor } from "./lib/files";
 import { watchViewportHeight } from "./lib/viewport";
@@ -72,6 +73,11 @@ import type {
   ThinkingLevel,
   ToolAction,
   User,
+  VaultDeclineResult,
+  VaultEntry,
+  VaultList,
+  VaultRequest,
+  VaultSubmitResult,
 } from "./types";
 
 type AuthMode = "join" | "login" | "missing-invite";
@@ -216,6 +222,9 @@ interface State {
   // The active Chat's approval cards, oldest first: those still waiting and
   // the ones answered on this page.
   approvals: Approval[];
+  // The active Chat's credential request cards, oldest first: those still
+  // waiting and the ones answered on this page.
+  credentials: VaultRequest[];
   activeBot: Bot | null;
   activeComputer: Computer | null;
   // A command (upload or send) is in flight; the composer waits for it.
@@ -238,8 +247,13 @@ interface State {
   // The approvals that still wait for the User, by approval. Each one is its
   // own entry, so a Chat with two of them needs two answers.
   pending: Record<string, Approval>;
+  // The credential requests that still wait for the User, by request. Each one
+  // is its own entry, so a Chat with two of them needs two answers.
+  requests: Record<string, VaultRequest>;
   // The approval whose answer is on its way to the Space.
   deciding: string | null;
+  // The credential request whose answer is on its way to the Space.
+  answering: string | null;
   busy: boolean;
   error: unknown | null;
   // The Bot page: the Bot on screen, the Computer it works on, the Computers it
@@ -249,9 +263,11 @@ interface State {
   computers: Computer[];
   rules: Rule[];
   memories: MemoryList;
-  // The Settings surface: every vendor the catalog knows, and the cache state.
+  // The Settings surface: every vendor the catalog knows, the cache state, and
+  // the Vault entries the signed-in User holds.
   vendors: CatalogVendor[];
   catalog: CatalogStatus | null;
+  vault: VaultEntry[];
   // The People section: every User who signed in, and the one invitation that
   // still admits a User. A Member reads the Users and no invitation.
   users: User[];
@@ -278,6 +294,7 @@ function emptyState(): State {
     messages: [],
     files: {},
     approvals: [],
+    credentials: [],
     activeBot: null,
     activeComputer: null,
     submitting: false,
@@ -287,7 +304,9 @@ function emptyState(): State {
     drafts: {},
     draftEdits: {},
     pending: {},
+    requests: {},
     deciding: null,
+    answering: null,
     busy: false,
     error: null,
     pageBot: null,
@@ -297,6 +316,7 @@ function emptyState(): State {
     memories: emptyMemories(),
     vendors: [],
     catalog: null,
+    vault: [],
     users: [],
     invitation: null,
     sessions: [],
@@ -315,12 +335,14 @@ interface FrozenChat {
   messages: Message[];
   files: Record<string, FileSummary>;
   approvals: Approval[];
+  credentials: VaultRequest[];
   submitting: boolean;
   status: ChatStatus;
   queue: RunProgress | null;
   busy: boolean;
   activity: RunActivity | null;
   deciding: string | null;
+  answering: string | null;
   error: string | null;
 }
 
@@ -503,7 +525,8 @@ export default function App() {
   function pushTrail(entry: RailView) {
     setManageTrail((trail) => (trail[trail.length - 1] === entry ? trail : [...trail, entry]));
   }
-  // The approval the User asked to see, so its Chat scrolls to its card.
+  // The Card the User asked to see, an approval or a credential request, so its
+  // Chat scrolls to it and gives it focus.
   const [focus, setFocus] = createSignal<string | null>(null);
   // The Message a notification named, in the Chat it opened.
   const [focusMessage, setFocusMessage] = createSignal<string | null>(null);
@@ -606,6 +629,10 @@ export default function App() {
   // Runs the record already reported finished: a late command result or answer
   // must not revive them.
   const settledRuns = new Set<string>();
+  // The credential requests this page watched being answered. A read the Space
+  // sent before the answer describes the record as it was then, so an answer
+  // that lists one again must not put it back.
+  const answeredRequests = new Set<string>();
   // The Chat each Run this page heard about works in, from the events that name
   // both. A Run's end names no Chat, so the page remembers it here.
   const runChats = new Map<string, string>();
@@ -659,12 +686,14 @@ export default function App() {
       // state it is closing.
       files: state.files,
       approvals: [...state.approvals],
+      credentials: [...state.credentials],
       submitting: state.submitting,
       status: chatStatus(),
       queue: state.queue,
       busy: busyChat(),
       activity: shownActivity(),
       deciding: state.deciding,
+      answering: state.answering,
       error: errorText(),
     };
   }
@@ -1343,9 +1372,9 @@ export default function App() {
   }
 
   // Reads the Space's word again after a snapshot: what every Chat is doing,
-  // and every approval that still waits. This calibrates the whole attention
-  // list, not only the Chat on screen, because the events a page missed can
-  // leave an approval waiting in any Chat.
+  // and every approval and credential request that still waits. This calibrates
+  // the whole attention list, not only the Chat on screen, because the events a
+  // page missed can leave an answer waiting in any Chat.
   async function calibrate() {
     // The events that land while these reads run are replayed over the answer,
     // in order: the answer describes the record as it was when the reads were
@@ -1391,6 +1420,18 @@ export default function App() {
         seedRun(approval.chat, approval.run, "waiting");
         seeded.add(approval.chat);
       }
+      // The Vault read names the entries the Settings section lists and the
+      // credential requests that still wait. A failed read leaves the page to
+      // its events, as a failed approvals read does.
+      const vault = await readVault();
+      if (vault) {
+        for (const request of vault.requests) {
+          if (settledRuns.has(request.run)) continue;
+          noteRun(request.run, request.chat);
+          seedRun(request.chat, request.run, "waiting");
+          seeded.add(request.chat);
+        }
+      }
       setState((draft) => {
         // The Space's answer is the authority: an approval it no longer lists
         // is answered, wherever the page last heard about it.
@@ -1399,6 +1440,18 @@ export default function App() {
         }
         for (const approval of approvals) draft.pending[approval.approval] = approval;
       });
+      if (vault) {
+        adoptVault(vault);
+        // The Space's answer is the authority: a request it no longer lists is
+        // answered. What landed while the reads ran is replayed over it, so an
+        // ask the page already showed stays shown.
+        setState((draft) => {
+          const waiting = new Set(vault.requests.map((request) => request.request));
+          for (const [id] of Object.entries(draft.requests)) {
+            if (!waiting.has(id)) delete draft.requests[id];
+          }
+        });
+      }
       // The Chat on screen takes the Space's word about itself over the copy it
       // holds: the header, the badge and the composer read the same projection,
       // and the page follows the Run the Space names for it — the one that
@@ -1681,6 +1734,45 @@ export default function App() {
       forgetAttention(approval);
       return;
     }
+    if (event.kind === "neha.vault.requested") {
+      const request = vaultRequested(event);
+      if (!request) return;
+      noteRun(request.run, request.chat);
+      holdRun(request.chat, request.run, "waiting");
+      // Every credential request that waits is its own entry, wherever it runs.
+      rememberRequest(request);
+      if (request.chat !== state.activeChat?.id) return;
+      showCredential(request);
+      // The Run stops here until the User answers, and no longer holds a place.
+      if (isFollowing(request.run)) advanceRun(request.run, "waiting");
+      else if (!followed) followRun(request.run, "waiting");
+      else if (followed.step === "queued") void refreshRunPlace(followed.run);
+      return;
+    }
+    if (event.kind === "neha.vault.saved") {
+      const request = typeof data.request === "string" ? data.request : null;
+      if (request === null) {
+        // An entry saved from the CLI answers no Card; the Settings list reads
+        // the entry it added.
+        void refreshVault();
+        return;
+      }
+      applyCredentialAnswer(request, "saved");
+      void refreshVault();
+      return;
+    }
+    if (event.kind === "neha.vault.declined") {
+      const request = typeof data.request === "string" ? data.request : null;
+      if (request === null) return;
+      applyCredentialAnswer(request, "declined", typeof data.run === "string" ? data.run : null);
+      return;
+    }
+    if (event.kind === "neha.vault.removed") {
+      // A removal, from this page or another client, changes the entries the
+      // Settings section lists.
+      void refreshVault();
+      return;
+    }
     if (chat && state.activeChat?.id === chat) {
       queueRefresh();
     }
@@ -1785,6 +1877,141 @@ export default function App() {
       if (generation === runGeneration) update({ error: reason });
     } finally {
       if (generation === runGeneration) update({ deciding: null });
+    }
+  }
+
+  // Reads the caller's Vault: the entries the Settings section lists and the
+  // credential requests that still wait for the reader. A failed read answers
+  // null, so the page keeps what its events told it.
+  async function readVault(): Promise<VaultList | null> {
+    try {
+      return await commands.command<VaultList>("vault_list", {});
+    } catch {
+      return null;
+    }
+  }
+
+  // Reads one Chat's credential request Cards, answered ones included, so a
+  // verdict outlives the visit that gave it. A failed read answers null.
+  async function readChatVault(chat: string): Promise<VaultList | null> {
+    try {
+      return await commands.command<VaultList>("vault_list", { chat });
+    } catch {
+      return null;
+    }
+  }
+
+  // Takes the Space's word about the Vault: the entries, and the credential
+  // requests that still wait. The read says nothing about a request this page
+  // already watched being answered, so that one stays away; the Cards of the
+  // Chat on screen are read on their own, with their answers.
+  function adoptVault(list: VaultList) {
+    const waiting = list.requests.filter(
+      (request) => !isRequestAnswered(request) && !answeredRequests.has(request.request),
+    );
+    setState((draft) => {
+      draft.vault = list.entries.map((entry) => ({ ...entry }));
+      for (const request of waiting) draft.requests[request.request] = { ...request };
+    });
+  }
+
+  // Takes the Cards of the Chat on screen: what the Space lists for it, answered
+  // ones included, and the ones this page answered after the read was sent.
+  function adoptChatCredentials(requests: VaultRequest[]) {
+    setState((draft) => {
+      draft.credentials = mergeCredentials(requests, draft.credentials);
+    });
+  }
+
+  // Reads the Vault again after the record says an entry or a request changed.
+  async function refreshVault() {
+    const list = await readVault();
+    if (list) adoptVault(list);
+  }
+
+  // A credential request that waits for the User, so the attention list can
+  // name it. Opening its Chat does not clear it: only the User's answer does.
+  function rememberRequest(request: VaultRequest) {
+    setState((draft) => {
+      draft.requests[request.request] = request;
+    });
+  }
+
+  // Puts a new credential request card in the Chat, in the order the requests
+  // arrived.
+  function showCredential(request: VaultRequest) {
+    setState((draft) => {
+      if (draft.credentials.some((known) => known.request === request.request)) return;
+      draft.credentials.push(request);
+      draft.credentials.sort(byRequest);
+    });
+  }
+
+  // Applies an answer this page sent or heard about: the Card keeps the verdict,
+  // the request stops waiting, and the Run it held either works again or ends.
+  function applyCredentialAnswer(
+    request: string,
+    answer: "saved" | "declined",
+    run?: string | null,
+  ) {
+    const known = state.requests[request];
+    answeredRequests.add(request);
+    setState((draft) => {
+      delete draft.requests[request];
+      const card = draft.credentials.find((candidate) => candidate.request === request);
+      if (!card) return;
+      card.saved = answer === "saved";
+      card.declined = answer === "declined";
+    });
+    const held = run ?? known?.run ?? null;
+    if (!held) return;
+    if (answer === "saved") {
+      // The User answered, so the Run works again; the record writes the rest.
+      if (isFollowing(held)) resumeRun(held);
+      return;
+    }
+    // A declined request ends its Run, and the record writes the failure.
+    const chat = runChats.get(held) ?? known?.chat;
+    if (chat) endRun(chat, held, { failed: true, error: null });
+    if (isFollowing(held)) clearFollowed();
+  }
+
+  // Answers one credential request with the value the User typed. The value
+  // leaves with the command and is never kept on this page.
+  async function saveCredential(request: VaultRequest, value: string) {
+    if (state.answering) return;
+    const generation = runGeneration;
+    update({ answering: request.request, error: null });
+    try {
+      const answer = await commands.command<VaultSubmitResult>("vault_submit", {
+        request: request.request,
+        value,
+      });
+      if (generation !== runGeneration) return;
+      applyCredentialAnswer(answer.request, "saved", answer.run);
+      void refreshVault();
+    } catch (reason) {
+      if (generation === runGeneration) update({ error: reason });
+    } finally {
+      if (generation === runGeneration) update({ answering: null });
+    }
+  }
+
+  // Declines one credential request, so its Run ends.
+  async function declineCredential(request: VaultRequest) {
+    if (state.answering) return;
+    const generation = runGeneration;
+    update({ answering: request.request, error: null });
+    try {
+      const answer = await commands.command<VaultDeclineResult>("vault_decline", {
+        request: request.request,
+      });
+      if (generation !== runGeneration) return;
+      applyCredentialAnswer(answer.request, "declined", answer.run);
+    } catch (reason) {
+      if (generation === runGeneration) update({ error: reason });
+    } finally {
+      if (generation === runGeneration) update({ answering: null });
     }
   }
 
@@ -2611,7 +2838,8 @@ export default function App() {
       const requested = query.get("chat");
       const requestedApproval = query.get("approval");
       const requestedMessage = query.get("message");
-      if (requested || requestedApproval || requestedMessage) {
+      const requestedCredential = query.get("credential");
+      if (requested || requestedApproval || requestedMessage || requestedCredential) {
         history.replaceState(history.state, "", `${location.pathname}${location.hash}`);
       }
       const active = state.activeChat
@@ -2631,7 +2859,12 @@ export default function App() {
       if (requested && target) {
         remember({ chat: target.id, view: "chats", section: null, bot: null });
       }
-      if (target) await selectChat(target, requestedApproval, requestedMessage);
+      // A notification names the Card it is about: an Approval or a credential
+      // request. Both are Cards in the stream, so the Chat's focus path takes
+      // either identifier.
+      if (target) {
+        await selectChat(target, requestedApproval ?? requestedCredential, requestedMessage);
+      }
     } catch (reason) {
       update({ error: reason });
     } finally {
@@ -2682,11 +2915,13 @@ export default function App() {
       messages: [],
       files: {},
       approvals: [],
+      credentials: [],
       activeBot: null,
       activeComputer: null,
       submitting: false,
       queue: null,
       deciding: null,
+      answering: null,
       error: null,
     });
     setFocus(focus ?? null);
@@ -2696,11 +2931,12 @@ export default function App() {
       draft.unread[chat.id] = false;
     });
     try {
-      const [messages, files, approvals, bot] = await Promise.all([
+      const [messages, files, approvals, bot, vault] = await Promise.all([
         commands.command<Message[]>("chat_read", { chat: chat.id }),
         commands.command<FileSummary[]>("file_list", { chat: chat.id }),
         commands.command<Approval[]>("approval_list", { chat: chat.id }),
         commands.command<BotResult>("bot_show", { bot: chat.bot }),
+        readChatVault(chat.id),
       ]);
       if (generation !== runGeneration) return;
       // The answer about the Bot names its Chat too, and it is the newest word
@@ -2715,6 +2951,15 @@ export default function App() {
         activeBot: bot.bot,
         activeComputer: bot.computer,
       });
+      if (vault) adoptChatCredentials(vault.requests);
+      // The Cards are mounted now. A focus a link or notification named was set
+      // before this Chat's reads answered, so ask for it again while the Cards
+      // are here: a Card that was not in the stream at the first ask still
+      // takes the focus the notification promised.
+      if (focus) {
+        setFocus(null);
+        setFocus(focus);
+      }
       mergeFiles(files);
       await restoreRun(answered, shown, generation);
     } catch (reason) {
@@ -2794,12 +3039,14 @@ export default function App() {
   async function refreshActive(chat: Chat, generation: number) {
     if (!isCurrentChat(chat, generation)) return;
     try {
-      const [messages, files, approvals] = await Promise.all([
+      const [messages, files, approvals, vault] = await Promise.all([
         commands.command<Message[]>("chat_read", { chat: chat.id }),
         commands.command<FileSummary[]>("file_list", { chat: chat.id }),
         commands.command<Approval[]>("approval_list", { chat: chat.id }),
+        readChatVault(chat.id),
       ]);
       if (!isCurrentChat(chat, generation)) return;
+      if (vault) adoptChatCredentials(vault.requests);
       const shown = withCards(chat.id, messages);
       // A refresh that answers with the same record must not remount its rows:
       // the rows keep their identity, and an open app's frame keeps its state.
@@ -3028,11 +3275,13 @@ export default function App() {
       messages: [],
       files: {},
       approvals: [],
+      credentials: [],
       activeBot: null,
       activeComputer: null,
       submitting: false,
       queue: null,
       deciding: null,
+      answering: null,
       error: null,
     });
   }
@@ -3442,6 +3691,21 @@ export default function App() {
     }
   }
 
+  // Removes one Vault entry the reader owns. The value is never read: the entry
+  // leaves the list and the Space discards what it sealed.
+  async function removeVaultEntry(entry: string): Promise<boolean> {
+    update({ managing: true, manageError: null });
+    try {
+      await commands.command("vault_remove", { entry });
+      await refreshVault();
+      update({ managing: false });
+      return true;
+    } catch (reason) {
+      update({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
   // Opens one Bot's page from a Computer in the Settings surface, leaving the
   // Settings where Back returns to.
   function openBotPage(bot: Bot) {
@@ -3586,6 +3850,9 @@ export default function App() {
       // Space; an invitation read belongs to the Space Owner and the Admins.
       adoptUsers(users);
       update({ vendors, catalog, computers, managing: false });
+      // The Vault read is the section's own: the rest of the surface never
+      // waits for it, and the Vault fills in when the answer lands.
+      void refreshVault();
       if (state.account?.is_admin) {
         try {
           const invitations = await commands.command<Invitation[]>("invitation_list");
@@ -4032,17 +4299,17 @@ export default function App() {
     return progress;
   });
 
-  // Every approval that waits for the User, one entry each. Opening its Chat
-  // does not answer it, so a Chat the User is reading stays listed until its
-  // answer is sent.
+  // Every approval and credential request that waits for the User, one entry
+  // each. Opening its Chat does not answer it, so a Chat the User is reading
+  // stays listed until its answer is sent.
   const attentionEntries = createMemo<AttentionEntry[]>(() =>
-    Object.values(state.pending)
-      .sort((left, right) => left.approval.localeCompare(right.approval))
-      .flatMap((approval) => {
+    [
+      ...Object.values(state.pending).flatMap((approval): AttentionEntry[] => {
         const chat = state.chats.find((known) => known.id === approval.chat);
         if (!chat) return [];
         return [
           {
+            kind: "approval",
             approval,
             chat,
             botName: state.bots.find((bot) => bot.id === chat.bot)?.name ?? "Bot",
@@ -4050,19 +4317,36 @@ export default function App() {
           },
         ];
       }),
+      ...Object.values(state.requests)
+        .filter((request) => !isRequestAnswered(request))
+        .flatMap((request): AttentionEntry[] => {
+          const chat = state.chats.find((known) => known.id === request.chat);
+          if (!chat) return [];
+          return [
+            {
+              kind: "credential",
+              request,
+              chat,
+              botName: state.bots.find((bot) => bot.id === chat.bot)?.name ?? "Bot",
+              detail: request.label,
+            },
+          ];
+        }),
+    ].sort((left, right) => attentionId(left).localeCompare(attentionId(right))),
   );
 
-  // Opens the Chat an approval waits in and shows its card.
+  // Opens the Chat an item waits in and shows its card.
   function openAttention(entry: AttentionEntry) {
     setView("chats");
+    const card = attentionId(entry);
     if (state.activeChat?.id === entry.chat.id) {
-      setFocus(entry.approval.approval);
+      setFocus(card);
       return;
     }
-    // Opening a Chat from an approval is a step of its own, the way choosing one
+    // Opening a Chat from an item is a step of its own, the way choosing one
     // from the list is.
     remember({ chat: entry.chat.id, view: "chats", section: null, bot: null });
-    void selectChat(entry.chat, entry.approval.approval);
+    void selectChat(entry.chat, card);
   }
 
   // What the Chat on screen is doing, from the merged projection of its Runs.
@@ -4112,7 +4396,7 @@ export default function App() {
               <Rail
                 account={account()}
                 view={view()}
-                attentionCount={attentionEntries().length}
+                attention={attentionEntries()}
                 onSelect={(next) => {
                   if (next === "integrations" || next === "skills") selectView(next);
                   else if (next === "bots" || next === "settings") openManage(next);
@@ -4358,6 +4642,7 @@ export default function App() {
                       users={state.users}
                       invitation={state.invitation}
                       sessions={state.sessions}
+                      vault={state.vault}
                       section={section()}
                       busy={state.managing}
                       error={manageErrorText()}
@@ -4382,6 +4667,7 @@ export default function App() {
                       onSignOut={() => signOut()}
                       onSignOutEverywhere={() => signOutEverywhere()}
                       onChangePassword={(current, next) => changePassword(current, next)}
+                      onVaultRemove={(entry) => removeVaultEntry(entry)}
                     />
                   </Show>
                 </Show>
@@ -4427,6 +4713,10 @@ export default function App() {
                         () => state.approvals,
                         (values) => values.approvals,
                       );
+                      const credentials = shown(
+                        () => state.credentials,
+                        (values) => values.credentials,
+                      );
                       const submitting = shown(
                         () => state.submitting,
                         (values) => values.submitting,
@@ -4450,6 +4740,10 @@ export default function App() {
                       const deciding = shown(
                         () => state.deciding,
                         (values) => values.deciding,
+                      );
+                      const answering = shown(
+                        () => state.answering,
+                        (values) => values.answering,
                       );
                       const error = shown(
                         () => errorText(),
@@ -4475,6 +4769,7 @@ export default function App() {
                             messages={messages()}
                             files={files()}
                             approvals={approvals()}
+                            credentials={credentials()}
                             submitting={submitting()}
                             status={status()}
                             queue={queue()}
@@ -4488,6 +4783,7 @@ export default function App() {
                               setFocusMessage(null);
                             }}
                             deciding={deciding()}
+                            answering={answering()}
                             error={error()}
                             draft={state.drafts[pane.id] ?? ""}
                             edits={state.draftEdits[pane.id] ?? 0}
@@ -4498,6 +4794,12 @@ export default function App() {
                             }
                             onDecide={(approval, allow, lasting) => {
                               if (!retiring()) decideApproval(approval, allow, lasting);
+                            }}
+                            onSaveCredential={(request, value) => {
+                              if (!retiring()) void saveCredential(request, value);
+                            }}
+                            onDeclineCredential={(request) => {
+                              if (!retiring()) void declineCredential(request);
                             }}
                             onBack={() => {
                               if (!retiring()) closeChat();
@@ -4604,6 +4906,41 @@ function mergeApprovals(listed: Approval[], shown: Approval[]): Approval[] {
   return [...merged.values()].sort(byApproval);
 }
 
+// Whether the User answered this credential request.
+function isRequestAnswered(request: VaultRequest): boolean {
+  return request.saved === true || request.declined === true;
+}
+
+// Credential requests arrive in order of their identifiers, which carry the
+// time.
+function byRequest(left: VaultRequest, right: VaultRequest): number {
+  return left.request.localeCompare(right.request);
+}
+
+// The Cards one Chat's read keeps: what the Space lists, and the ones this page
+// already holds. A read sent before an answer describes the record as it was
+// then, so a verdict the page watched land wins over the listed Card. A Card the
+// read answers the same way it was already known keeps its object, so the view
+// keeps its element: a re-read must not refocus the User away from the Card a
+// notification brought them to.
+function mergeCredentials(listed: VaultRequest[], shown: VaultRequest[]): VaultRequest[] {
+  const merged = new Map<string, VaultRequest>();
+  for (const request of shown) merged.set(request.request, request);
+  for (const request of listed) {
+    const current = merged.get(request.request);
+    if (!current) {
+      merged.set(request.request, request);
+      continue;
+    }
+    // The answer this page watched is newer than the read's.
+    if (isRequestAnswered(current) && !isRequestAnswered(request)) continue;
+    // The Card answers the same way: keep the object the element is keyed by.
+    if (current.saved === request.saved && current.declined === request.declined) continue;
+    merged.set(request.request, request);
+  }
+  return [...merged.values()].sort(byRequest);
+}
+
 // The approval a `neha.approval.requested` event carries, when it is whole.
 // The event's optional fields keep their three states: a string, null, or absent.
 function approvalRequested(event: RecordEvent): Approval | null {
@@ -4657,6 +4994,50 @@ function approvalRequested(event: RecordEvent): Approval | null {
   card.call = text("call");
   card.index = typeof data.index === "number" ? data.index : null;
 
+  return card;
+}
+
+// The credential request a `neha.vault.requested` event carries, when it is
+// whole. The kind is passed through: only the Space decides which kind it asks
+// for, and a kind the record does not hold is no request at all.
+function vaultRequested(event: RecordEvent): VaultRequest | null {
+  const data = event.data;
+  const text = (key: string): string | null => {
+    const value = data[key];
+    return typeof value === "string" ? value : null;
+  };
+  const request = text("request");
+  const run = text("run");
+  const chat = text("chat");
+  const bot = text("bot");
+  const name = text("name");
+  const label = text("label");
+  const purpose = text("purpose");
+  const kind = data.kind;
+  if (!request || !run || !chat || !bot || !name || !label || !purpose) return null;
+  if (
+    kind !== "key" &&
+    kind !== "login" &&
+    kind !== "card" &&
+    kind !== "contact" &&
+    kind !== "secret"
+  )
+    return null;
+  const card: VaultRequest = {
+    request,
+    run,
+    chat,
+    bot,
+    kind,
+    name,
+    label,
+    purpose,
+    saved: false,
+    declined: false,
+  };
+  // A null here is the Space saying that no entry is replaced, which is not the
+  // same as saying nothing.
+  if ("replace" in data) card.replace = text("replace");
   return card;
 }
 

@@ -159,6 +159,23 @@ A memory event goes only to its author or acting User, so the owner never receiv
 
 The owner reads an entry's metadata through the command surface.
 
+## Vault events
+
+The record holds these kinds for the Vault and a Credential request:
+
+| Kind | Author | What it records |
+| --- | --- | --- |
+| `neha.vault.requested` | Bot, acting | The request: its id, run, step, index, and call; the Chat, Bot, and acting User; the kind, name, label, and purpose; and the entry it replaces |
+| `neha.vault.saved` | User | The entry: its id, owner, kind, name, label, and hint; the Bots that MAY use it; the request it answers; and the entry it replaces |
+| `neha.vault.answered` | Bot, acting | The run, step, and call, and the answer a credential tool gave |
+| `neha.vault.declined` | User | The request, its run, and the User who declined |
+| `neha.vault.removed` | User, or Bot acting | The entry's id |
+| `neha.vault.used` | Bot, acting | The entry, the Bot, and the Computer of one action that carried the value |
+
+The six kinds are Presentation events, and a caller reads them by declaring the `vault` capability that [CLI](../cli/design.md#versions) defines.
+
+A Vault event goes only to its author or acting User, as [Event visibility](#event-visibility) states. No event carries a Vault value: the record holds the entry's metadata alone.
+
 ## Chat events
 
 The record holds this kind for a compacted conversation:
@@ -210,6 +227,8 @@ A client reads the state from a snapshot and follows the live events from the sn
 ## Secrets
 
 The Vault and the keys of Providers are encrypted on disk. The key that decrypts them lives in the operating system's key store, or in a file that only the Space's account can read where no key store exists.
+
+A Vault entry's value is sealed under the Vault's master key.
 
 ## Who can read the record
 

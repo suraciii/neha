@@ -482,6 +482,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
                 usage: None,
                 error: None,
                 approval: None,
+                vault_request: None,
                 cwd: None,
                 cwd_writable: false,
                 once_grant: None,
@@ -663,6 +664,7 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
                 usage: None,
                 error: None,
                 approval: None,
+                vault_request: None,
                 cwd: None,
                 cwd_writable: false,
                 once_grant: None,
@@ -840,6 +842,7 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
                 usage: None,
                 error: None,
                 approval: None,
+                vault_request: None,
                 cwd: None,
                 cwd_writable: false,
                 once_grant: None,
@@ -1039,8 +1042,9 @@ use neha::seq::Seq;
 use neha::surface::{
     BotComputer, BotCreate, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate, MessageSend,
     ModelSpec, ProviderAdd, ProviderConnect, ProviderProtocol, Thinking, ThinkingApi,
-    ThinkingLevel, ThinkingLevelInput, ThinkingOption,
+    ThinkingLevel, ThinkingLevelInput, ThinkingOption, VaultSet,
 };
+use neha::vault::VaultKind;
 use serde_json::Value;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -18511,6 +18515,1967 @@ async fn a_restart_fails_a_denied_run() {
     second.shutdown().await;
 }
 
+// The Vault's integration tests: a Bot asks for a credential, the acting User
+// saves it, and the saved entry reaches the Bot's actions through their
+// environment without ever entering the record or the Model's context.
+
+/// Reads the live record of a running Space.
+async fn live_record(running: &Running) -> Vec<neha::record::Event> {
+    running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events
+}
+
+/// Reads one identifier out of a command result or an event field.
+fn id_of(value: &Value) -> Id {
+    serde_json::from_value(value.clone()).expect("an identifier")
+}
+
+/// Returns the events of one kind whose data names one run.
+fn events_of_run(
+    events: &[neha::record::Event],
+    kind: EventKind,
+    run: Id,
+) -> Vec<&neha::record::Event> {
+    events
+        .iter()
+        .filter(|event| event.kind == kind && event.data["run"] == json!(run))
+        .collect()
+}
+
+/// Asserts that a plaintext never appears in any of these JSON values.
+fn assert_no_plaintext(what: &str, plaintext: &str, values: &[Value]) {
+    for value in values {
+        let shown = value.to_string();
+        assert!(
+            !shown.contains(plaintext),
+            "{what} carries the plaintext value: {shown}"
+        );
+    }
+}
+
+/// Asserts that every spelling of a short value in one JSON value sits inside
+/// the replacement marker.
+///
+/// The value itself spells part of "[redacted]", so a leaf may hold it only as
+/// part of a marker: the counts must agree, and a leaf that leaks the value
+/// outside a marker fails. Keys are not scanned: a record's field names
+/// ("action") are not secrets.
+fn assert_value_only_inside_markers(what: &str, plaintext: &str, value: &Value) {
+    match value {
+        Value::String(text) => assert_eq!(
+            text.matches(plaintext).count(),
+            text.matches("[redacted]").count(),
+            "{what} spells the plain value outside the marker: {text:?}"
+        ),
+        Value::Array(items) => {
+            for item in items {
+                assert_value_only_inside_markers(what, plaintext, item);
+            }
+        }
+        Value::Object(entries) => {
+            for value in entries.values() {
+                assert_value_only_inside_markers(what, plaintext, value);
+            }
+        }
+        Value::Number(_) | Value::Bool(_) | Value::Null => {}
+    }
+}
+
+/// Asserts that no string value in one JSON value carries one plaintext.
+///
+/// Keys are not scanned: a record's field names ("action") are not secrets.
+fn assert_no_string_leaf(what: &str, plaintext: &str, value: &Value) {
+    match value {
+        Value::String(text) => assert!(
+            !text.contains(plaintext),
+            "{what} carries {plaintext:?}: {text:?}"
+        ),
+        Value::Array(items) => {
+            for item in items {
+                assert_no_string_leaf(what, plaintext, item);
+            }
+        }
+        Value::Object(entries) => {
+            for value in entries.values() {
+                assert_no_string_leaf(what, plaintext, value);
+            }
+        }
+        Value::Number(_) | Value::Bool(_) | Value::Null => {}
+    }
+}
+
+/// Saves one secret entry for the caller and returns its identifier.
+async fn save_secret(socket: &mut Socket, name: &str, label: &str, hint: &str, value: &str) -> Id {
+    let saved = command(
+        socket,
+        Id::new(),
+        CommandCall::VaultSet(VaultSet {
+            kind: VaultKind::Secret,
+            name: name.to_owned(),
+            label: label.to_owned(),
+            hint: hint.to_owned(),
+            value: value.to_owned(),
+        }),
+    )
+    .await;
+
+    id_of(&saved["entry"])
+}
+
+/// Returns the one pending credential request the caller must answer.
+async fn pending_credential(socket: &mut Socket) -> Value {
+    let listed = command(socket, Id::new(), CommandCall::VaultList { chat: None }).await;
+    let requests = listed["requests"].as_array().expect("a Vault listing");
+    assert_eq!(requests.len(), 1, "one request waits: {listed}");
+
+    requests[0].clone()
+}
+
+/// Returns the encoded forms a shell or an HTTP request may print for a value.
+fn encoded_forms(value: &str) -> Vec<String> {
+    let standard = base64::engine::general_purpose::STANDARD;
+    let standard_no_pad = base64::engine::general_purpose::STANDARD_NO_PAD;
+    let url_safe = base64::engine::general_purpose::URL_SAFE;
+    vec![
+        standard.encode(value),
+        standard_no_pad.encode(value),
+        url_safe.encode(value),
+        URL_SAFE_NO_PAD.encode(value),
+        percent_encoded(value),
+    ]
+}
+
+/// Returns the percent-encoded form of one value, as an HTTP client prints it.
+fn percent_encoded(value: &str) -> String {
+    let unchanged =
+        |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~');
+    let mut encoded = String::with_capacity(value.len() * 3);
+    for byte in value.bytes() {
+        if unchanged(byte) {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+
+    encoded
+}
+
+/// Asserts that a plaintext appears in no file under a directory.
+fn assert_not_on_disk(root: &std::path::Path, plaintext: &str) {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&path) else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if let Ok(bytes) = std::fs::read(&path)
+                && bytes
+                    .windows(plaintext.len())
+                    .any(|window| window == plaintext.as_bytes())
+            {
+                found.push(path);
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "the plaintext value is stored in {found:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_asks_for_a_credential_and_the_run_resumes_with_it() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let value = "sk-live-credential-value-12345";
+    let (base, provider_task, _gates, recorded) = gated_provider(vec![
+        tool(
+            "request_credential",
+            json!({
+                "label": "Deploy key",
+                "purpose": "Push the release",
+                "kind": "secret",
+                "name": "site-api-key",
+            }),
+        ),
+        tool("list_vault", json!({})),
+        text("I have the key."),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let run = run_of(&submit(&mut socket, chat, "deploy the release", None).await);
+
+    // Sequence 1: the call records a request and the run waits. No step, action,
+    // or final event is written, and the card carries no value.
+    let shown = wait_status(&mut socket, run, "waiting").await;
+    let acting = id_of(&shown["acting"]);
+    let request = id_of(&shown["vault_request"]);
+    assert!(
+        shown["approval"].is_null(),
+        "a credential request asks no approval"
+    );
+    let early = live_record(&running).await;
+    assert_eq!(
+        events_of_run(&early, EventKind::VaultRequested, run).len(),
+        1
+    );
+    assert!(events_of_run(&early, EventKind::RunStep, run).is_empty());
+    assert!(events_of_run(&early, EventKind::ActionStarted, run).is_empty());
+    assert!(events_of_run(&early, EventKind::RunFinished, run).is_empty());
+    let requested = events_of_run(&early, EventKind::VaultRequested, run)[0];
+    assert_eq!(
+        requested.data,
+        json!({
+            "request": request,
+            "run": run,
+            "chat": chat,
+            "bot": bot,
+            "acting": acting,
+            "step": 1,
+            "index": 0,
+            "call": "call-0",
+            "kind": "secret",
+            "name": "site-api-key",
+            "label": "Deploy key",
+            "purpose": "Push the release",
+            "replace": null,
+        })
+    );
+    assert!(matches!(requested.author, Author::Bot(id) if id == bot));
+    assert_eq!(requested.acting, Some(acting));
+    let card = pending_credential(&mut socket).await;
+    assert_eq!(card["request"], json!(request));
+    assert_eq!(card["run"], json!(run));
+    assert_eq!(card["chat"], json!(chat));
+    assert_eq!(card["bot"], json!(bot));
+    assert_eq!(card["kind"], "secret");
+    assert_eq!(card["name"], "site-api-key");
+    assert_eq!(card["label"], "Deploy key");
+    assert_eq!(card["purpose"], "Push the release");
+    assert!(card["replace"].is_null());
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    assert!(listed["entries"].as_array().unwrap().is_empty());
+    assert_no_plaintext("a Vault listing", value, std::slice::from_ref(&listed));
+
+    // Sequence 2: the User saves the value; the save resumes the run. The
+    // replayed call reads the recorded answer, the step completes, the next step
+    // lists the entry, and the run finishes.
+    let submitted = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSubmit {
+            request,
+            value: value.to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(submitted["request"], json!(request));
+    assert_eq!(
+        submitted["entry"],
+        json!(request),
+        "the request's own identifier is the entry"
+    );
+    assert_eq!(submitted["run"], json!(run));
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded");
+    assert!(finished["vault_request"].is_null());
+    assert_eq!(
+        last_message(&mut socket, chat).await["text"],
+        "I have the key."
+    );
+    let messages = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ChatRead { chat, from: None },
+    )
+    .await;
+
+    let events = live_record(&running).await;
+    assert_eq!(
+        events_of_run(&events, EventKind::VaultRequested, run).len(),
+        1,
+        "the resumed call asks no second card"
+    );
+    let answers = events_of_run(&events, EventKind::VaultAnswered, run);
+    assert_eq!(
+        answers.len(),
+        2,
+        "the saved request and the listing are each answered once"
+    );
+    let saved_answer = neha_loop::tools::request_output("site-api-key");
+    let first = answers
+        .iter()
+        .find(|event| event.data["call"] == "call-0")
+        .expect("the saved request's answer");
+    assert_eq!(first.data["step"], 1);
+    assert_eq!(first.data["answer"], json!(saved_answer));
+    let listing = answers
+        .iter()
+        .find(|event| event.data["call"] == "call-1")
+        .expect("the listing's answer");
+    assert_eq!(listing.data["step"], 2);
+    // The listing is asserted on its parsed shape, not through the production
+    // formatter: one line names the entry's name, kind, and hint, and it never
+    // names the label.
+    let listing_answer = listing.data["answer"]
+        .as_str()
+        .expect("the listing's answer text");
+    let lines: Vec<&str> = listing_answer.lines().collect();
+    assert_eq!(lines.len(), 2, "{listing_answer}");
+    assert_eq!(lines[0], "The Vault holds these entries you may use:");
+    assert_eq!(lines[1], "- site-api-key (secret): Push the release");
+    assert!(
+        !listing_answer.contains("Deploy key"),
+        "a listing names the hint, not the label: {listing_answer}"
+    );
+
+    let saved: Vec<&neha::record::Event> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::VaultSaved)
+        .collect();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(
+        saved[0].data,
+        json!({
+            "entry": request,
+            "owner": acting,
+            "kind": "secret",
+            "name": "site-api-key",
+            "label": "Deploy key",
+            "hint": "Push the release",
+            "bots": {"chosen": [bot]},
+            "request": request,
+            "replaced": null,
+        })
+    );
+    assert!(matches!(saved[0].author, Author::User(id) if id == acting));
+    assert_eq!(saved[0].acting, Some(acting));
+    let step_one = events_of_run(&events, EventKind::RunStep, run)
+        .into_iter()
+        .find(|event| event.data["step"] == 1)
+        .expect("the request's step completed");
+    let next_reply = events_of_run(&events, EventKind::RunReply, run)
+        .into_iter()
+        .find(|event| event.data["step"] == 2)
+        .expect("the resumed run asked for its next step");
+    assert!(saved[0].seq < first.seq, "the save precedes the answer");
+    assert!(first.seq < step_one.seq, "the answer completes the step");
+    assert!(
+        step_one.seq < next_reply.seq,
+        "the next reply follows the completed step"
+    );
+    assert_eq!(events_of_run(&events, EventKind::RunFinished, run).len(), 1);
+
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    let entries = listed["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    let entry = &entries[0];
+    assert_eq!(entry["entry"], json!(request));
+    assert_eq!(entry["kind"], "secret");
+    assert_eq!(entry["name"], "site-api-key");
+    assert_eq!(entry["label"], "Deploy key");
+    assert_eq!(entry["hint"], "Push the release");
+    assert_eq!(entry["bots"], json!({"chosen": [bot]}));
+    assert_eq!(entry["owner"], json!(acting));
+    assert!(listed["requests"].as_array().unwrap().is_empty());
+
+    // The Model read the answer and the entry's metadata, never the value. The
+    // no-leak scan covers the complete serialized requests: every role, every
+    // field, the tool schemas, and every tool result.
+    let (tool_results, model_context) = {
+        let requests = recorded.lock().unwrap();
+        assert_eq!(requests.len(), 3, "one request per step the Model answered");
+        let context = serde_json::to_string(&*requests).expect("the Model's requests");
+        let results: Vec<String> = requests
+            .iter()
+            .flat_map(|request| request["messages"].as_array().cloned().unwrap_or_default())
+            .filter(|message| message["role"] == "tool")
+            .filter_map(|message| message["content"].as_str().map(ToOwned::to_owned))
+            .collect();
+        (results, context)
+    };
+    assert!(
+        tool_results.contains(&saved_answer),
+        "the Model read the saved answer: {tool_results:?}"
+    );
+    assert!(
+        tool_results
+            .iter()
+            .any(|text| text.contains("- site-api-key (secret): Push the release")),
+        "the Model read the entry metadata: {tool_results:?}"
+    );
+    assert!(
+        !model_context.contains(value),
+        "the value never enters any field of any Model request: {model_context}"
+    );
+    for form in encoded_forms(value) {
+        assert!(
+            !model_context.contains(&form),
+            "an encoded form of the value never enters the Model's context: {form}"
+        );
+    }
+
+    // The vault capability streams the events, and no record event or command
+    // result carries the value.
+    let mut reader = open_socket_with(&running, &token, &[neha::surface::VAULT_CAPABILITY]).await;
+    let (_cursor, snapshot) = snapshot_events(&mut reader).await;
+    for kind in [
+        EventKind::VaultRequested,
+        EventKind::VaultSaved,
+        EventKind::VaultAnswered,
+    ] {
+        assert!(
+            snapshot.iter().any(|event| event.kind == kind),
+            "the vault capability streams {kind:?}"
+        );
+    }
+    let snapshot_values: Vec<Value> = snapshot
+        .iter()
+        .map(|event| serde_json::to_value(event).unwrap())
+        .collect();
+    assert_no_plaintext("the record snapshot", value, &snapshot_values);
+    let event_values: Vec<Value> = events
+        .iter()
+        .map(|event| serde_json::to_value(event).unwrap())
+        .collect();
+    assert_no_plaintext("the record", value, &event_values);
+    assert_no_plaintext(
+        "a command result",
+        value,
+        &[listed, submitted, finished, messages],
+    );
+    assert_not_on_disk(&running.server_home(), value);
+
+    reader.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_reaches_a_shell_and_is_scrubbed_from_its_result() {
+    let (_dir, running, invite) = running().await;
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![
+            tool("shell", json!({"command": "printf '%s' \"$SITE_API_KEY\""})),
+            tool("shell", json!({"command": "   "})),
+            text("stopped"),
+        ],
+    )
+    .await;
+    let long = "sk-live/abc+def-123";
+    let short = "abc12";
+    let long_entry = save_secret(
+        &mut local.socket,
+        "site-api-key",
+        "Site API key",
+        "Call the site",
+        long,
+    )
+    .await;
+    let short_entry = save_secret(
+        &mut local.socket,
+        "short-key",
+        "Short key",
+        "A short value",
+        short,
+    )
+    .await;
+    let run = run_of(&submit(&mut local.socket, local.chat, "use the key", None).await);
+    let approval = id_of(&approval_for_run(&mut local.socket, run).await["approval"]);
+    decide_approval(&mut local.socket, approval, true, false).await;
+
+    // The action frame carries the derived variables after the run's own.
+    let (id, action, env) = match next_host_frame(&mut local.device).await {
+        HostFrame::Action {
+            id, action, env, ..
+        } => (id, action, env),
+        other => panic!("expected an action, got {other:?}"),
+    };
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "printf '%s' \"$SITE_API_KEY\"".to_owned()
+        }
+    );
+    assert!(
+        env.contains(&("SITE_API_KEY".to_owned(), long.to_owned())),
+        "the Shell sees the entry: {env:?}"
+    );
+    assert!(
+        env.contains(&("SHORT_KEY".to_owned(), short.to_owned())),
+        "the Shell sees the short entry: {env:?}"
+    );
+    let first_secret = env
+        .iter()
+        .position(|(key, _)| !key.starts_with("NEHA_"))
+        .expect("a Vault variable");
+    assert_eq!(
+        env.len() - first_secret,
+        2,
+        "the two Vault variables follow the NEHA_* ones: {env:?}"
+    );
+    assert!(
+        env[..first_secret]
+            .iter()
+            .all(|(key, _)| key.starts_with("NEHA_")),
+        "{env:?}"
+    );
+
+    // The fake Computer answers with every form a shell may print. The short
+    // value's encoded form is a shape a shell prints for ordinary text, so only
+    // its plain form is scrubbed.
+    let encoded = encoded_forms(long);
+    let short_standard = base64::engine::general_purpose::STANDARD.encode(short);
+    let output = format!(
+        "plain={long} standard={} no_pad={} url={} url_no_pad={} percent={} \
+         short={short} short_standard={short_standard}",
+        encoded[0], encoded[1], encoded[2], encoded[3], encoded[4]
+    );
+    reply_action(&mut local.device, id, ActionStatus::Succeeded, &output).await;
+
+    // The refused call that follows never reaches the Computer.
+    let finished = wait_run(&mut local.socket, run).await;
+    assert_eq!(finished["status"], "succeeded");
+    assert_eq!(
+        last_message(&mut local.socket, local.chat).await["text"],
+        "stopped"
+    );
+
+    let events = live_record(&running).await;
+    let action_finished = events_of_run(&events, EventKind::ActionFinished, run);
+    assert_eq!(
+        action_finished.len(),
+        2,
+        "the shell ran once and the refused call recorded its failure"
+    );
+    let recorded_output = action_finished[0].data["output"]
+        .as_str()
+        .expect("the recorded output");
+    assert!(recorded_output.contains("[redacted]"), "{recorded_output}");
+    assert!(
+        !recorded_output.contains(long),
+        "the plain value is scrubbed: {recorded_output}"
+    );
+    for form in &encoded {
+        assert!(
+            !recorded_output.contains(form.as_str()),
+            "the encoded form {form:?} is scrubbed: {recorded_output}"
+        );
+    }
+    assert!(
+        !recorded_output.contains(short),
+        "a short value is scrubbed in plain text: {recorded_output}"
+    );
+    assert!(
+        recorded_output.contains(&short_standard),
+        "a short value's encoded form is left alone: {recorded_output}"
+    );
+    assert_eq!(
+        finished["actions"][0]["output"], recorded_output,
+        "RunShow shows the scrubbed output"
+    );
+    assert_eq!(action_finished[1].data["status"], "failed");
+
+    // The audit names every attached entry once, before the action runs; the
+    // refused call records no use.
+    let started = events_of_run(&events, EventKind::ActionStarted, run);
+    assert_eq!(started.len(), 2);
+    assert_eq!(started[0].data["action"], action_finished[0].data["action"]);
+    let used: Vec<&neha::record::Event> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::VaultUsed)
+        .collect();
+    assert_eq!(used.len(), 2, "one use per attached entry");
+    let mut entries: Vec<Id> = used
+        .iter()
+        .map(|event| id_of(&event.data["entry"]))
+        .collect();
+    entries.sort();
+    let mut expected = vec![long_entry, short_entry];
+    expected.sort();
+    assert_eq!(entries, expected);
+    for event in &used {
+        assert_eq!(event.data["bot"], json!(local.bot));
+        assert_eq!(event.data["computer"], json!(local.computer));
+        assert!(matches!(event.author, Author::Bot(id) if id == local.bot));
+    }
+    assert_eq!(
+        used.iter()
+            .filter(|event| event.seq > started[0].seq && event.seq < action_finished[0].seq)
+            .count(),
+        2,
+        "each use is recorded before its action runs"
+    );
+    assert_eq!(
+        used.iter()
+            .filter(|event| event.seq > started[1].seq && event.seq < action_finished[1].seq)
+            .count(),
+        0,
+        "a refused call records no use"
+    );
+    let event_values: Vec<Value> = events
+        .iter()
+        .map(|event| serde_json::to_value(event).unwrap())
+        .collect();
+    assert_no_plaintext("the record", long, &event_values);
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_keeps_a_waiting_credential_request_and_resumes_it_after_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = test_home(dir.path());
+    let first = start(root.clone(), 0).await.unwrap();
+    let invite = first.invite.clone().unwrap();
+    let mut local = local_bot(
+        &first,
+        &invite,
+        vec![
+            tool(
+                "request_credential",
+                json!({
+                    "label": "Deploy key",
+                    "purpose": "Push the release",
+                    "kind": "secret",
+                    "name": "site-api-key",
+                }),
+            ),
+            text("after restart"),
+        ],
+    )
+    .await;
+    let run = run_of(&submit(&mut local.socket, local.chat, "deploy", None).await);
+    wait_status(&mut local.socket, run, "waiting").await;
+    let request = id_of(&pending_credential(&mut local.socket).await["request"]);
+    local.device.close(None).await.unwrap();
+    local.socket.close(None).await.unwrap();
+    first.shutdown().await;
+
+    // A waiting credential request survives a stop: the run is not finished and
+    // the request is still pending.
+    let stopped = record(root.root()).await;
+    assert_eq!(
+        events_of_run(&stopped, EventKind::VaultRequested, run).len(),
+        1
+    );
+    assert!(events_of_run(&stopped, EventKind::RunFinished, run).is_empty());
+    assert!(events_of_run(&stopped, EventKind::VaultAnswered, run).is_empty());
+
+    let second = start(root.clone(), 0).await.unwrap();
+    let token = sign_in(&second, "Ada").await;
+    let mut socket = open_socket(&second, &token).await;
+    assert_eq!(
+        wait_status(&mut socket, run, "waiting").await["status"],
+        "waiting"
+    );
+    let card = pending_credential(&mut socket).await;
+    assert_eq!(card["request"], json!(request));
+
+    // The Computer must come back before the resumed run can continue.
+    let mut device = connect_computer(&second, &local.machine, local.computer).await;
+    wait_online(&mut socket, local.computer).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSubmit {
+            request,
+            value: "sk-after-restart-value".to_owned(),
+        },
+    )
+    .await;
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded");
+    assert_eq!(
+        last_message(&mut socket, local.chat).await["text"],
+        "after restart"
+    );
+    let events = live_record(&second).await;
+    assert_eq!(
+        events_of_run(&events, EventKind::VaultRequested, run).len(),
+        1,
+        "the resumed run asks no second card"
+    );
+    let answers = events_of_run(&events, EventKind::VaultAnswered, run);
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].data["call"], "call-0");
+    assert_eq!(
+        answers[0].data["answer"],
+        json!(neha_loop::tools::request_output("site-api-key"))
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::VaultSaved
+                && event.data["request"] == json!(request))
+            .count(),
+        1
+    );
+    let step_one = events_of_run(&events, EventKind::RunStep, run)
+        .into_iter()
+        .find(|event| event.data["step"] == 1)
+        .expect("the request's step completed");
+    assert!(answers[0].seq < step_one.seq);
+
+    device.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    second.shutdown().await;
+    local.provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_acting_user_answers_a_credential_request() {
+    let (_dir, running, invite) = running().await;
+    let (mut ada, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool(
+            "request_credential",
+            json!({
+                "label": "Deploy key",
+                "purpose": "Push the release",
+                "kind": "secret",
+                "name": "site-api-key",
+            }),
+        ),
+        text("saved"),
+    ])
+    .await;
+    let (_bot, chat, _computer) = tool_bot(&mut ada, base).await;
+    let run = run_of(&submit(&mut ada, chat, "deploy", None).await);
+    let shown = wait_status(&mut ada, run, "waiting").await;
+    let acting = id_of(&shown["acting"]);
+    let request = id_of(&pending_credential(&mut ada).await["request"]);
+
+    let (_bob, bob_token) = add_joined_member(&running, "Bob").await;
+    let mut bob = open_socket(&running, &bob_token).await;
+    let listed = command(&mut bob, Id::new(), CommandCall::VaultList { chat: None }).await;
+    assert!(
+        listed["requests"].as_array().unwrap().is_empty(),
+        "another User's request is not Bob's: {listed}"
+    );
+    let forbidden = try_command(
+        &mut bob,
+        Id::new(),
+        CommandCall::VaultSubmit {
+            request,
+            value: "bob-typed-this".to_owned(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(forbidden, Err((ErrorCode::Forbidden, ref message)) if message.contains("acts for")),
+        "{forbidden:?}"
+    );
+    let forbid_decline =
+        try_command(&mut bob, Id::new(), CommandCall::VaultDecline { request }).await;
+    assert!(
+        matches!(forbid_decline, Err((ErrorCode::Forbidden, _))),
+        "{forbid_decline:?}"
+    );
+
+    // Bob's attempts changed nothing.
+    let listed = command(&mut ada, Id::new(), CommandCall::VaultList { chat: None }).await;
+    assert_eq!(listed["requests"].as_array().unwrap().len(), 1);
+    assert!(listed["entries"].as_array().unwrap().is_empty());
+    assert_eq!(
+        wait_status(&mut ada, run, "waiting").await["status"],
+        "waiting"
+    );
+
+    // The acting User answers, once.
+    let submitted = command(
+        &mut ada,
+        Id::new(),
+        CommandCall::VaultSubmit {
+            request,
+            value: "ada-typed-this".to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(submitted["request"], json!(request));
+    assert_eq!(submitted["run"], json!(run));
+    let again = try_command(
+        &mut ada,
+        Id::new(),
+        CommandCall::VaultSubmit {
+            request,
+            value: "a-second-value".to_owned(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(again, Err((ErrorCode::Conflict, ref message)) if message.contains("already answered")),
+        "{again:?}"
+    );
+    let finished = wait_run(&mut ada, run).await;
+    assert_eq!(finished["status"], "succeeded");
+    assert_eq!(last_message(&mut ada, chat).await["text"], "saved");
+    let events = live_record(&running).await;
+    let saved: Vec<&neha::record::Event> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::VaultSaved)
+        .collect();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].data["owner"], json!(acting));
+    assert_eq!(saved[0].data["request"], json!(request));
+    assert!(matches!(saved[0].author, Author::User(id) if id == acting));
+
+    bob.close(None).await.unwrap();
+    provider_task.abort();
+    ada.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declined_credential_request_fails_the_run() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, _gates, recorded) = gated_provider(vec![
+        tool(
+            "request_credential",
+            json!({
+                "label": "Deploy key",
+                "purpose": "Push the release",
+                "kind": "secret",
+                "name": "site-api-key",
+            }),
+        ),
+        text("never reached"),
+    ])
+    .await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let run = run_of(&submit(&mut socket, chat, "deploy", None).await);
+    let shown = wait_status(&mut socket, run, "waiting").await;
+    let acting = id_of(&shown["acting"]);
+    let request = id_of(&pending_credential(&mut socket).await["request"]);
+
+    let declined = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultDecline { request },
+    )
+    .await;
+    assert_eq!(declined["request"], json!(request));
+    assert_eq!(declined["run"], json!(run));
+
+    let text = "I asked you for a credential and you declined, so I stopped.";
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "failed");
+    assert_eq!(finished["error"], text);
+    assert_eq!(last_message(&mut socket, chat).await["text"], text);
+
+    let events = live_record(&running).await;
+    let declined_event = events
+        .iter()
+        .find(|event| event.kind == EventKind::VaultDeclined)
+        .expect("the decline is recorded");
+    assert_eq!(
+        declined_event.data,
+        json!({"request": request, "run": run, "user": acting})
+    );
+    assert!(matches!(declined_event.author, Author::User(id) if id == acting));
+    assert!(
+        events
+            .iter()
+            .all(|event| event.kind != EventKind::VaultSaved),
+        "a decline saves nothing"
+    );
+    assert!(events_of_run(&events, EventKind::VaultAnswered, run).is_empty());
+    assert!(events_of_run(&events, EventKind::RunStep, run).is_empty());
+    assert!(started_actions(&running, run).await.is_empty());
+    assert_eq!(
+        recorded.lock().unwrap().len(),
+        1,
+        "a declined run asks the Model nothing more"
+    );
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    assert!(listed["entries"].as_array().unwrap().is_empty());
+    assert!(listed["requests"].as_array().unwrap().is_empty());
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_credential_request_that_breaks_a_rule_is_answered_and_changes_nothing() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tools(&[
+            (
+                "request_credential",
+                json!({
+                    "label": "Login",
+                    "purpose": "Sign in",
+                    "kind": "login",
+                    "name": "site-login",
+                }),
+            ),
+            (
+                "request_credential",
+                json!({
+                    "label": "Token",
+                    "purpose": "Use the API",
+                    "kind": "secret",
+                    "name": "neha-token",
+                }),
+            ),
+        ]),
+        tools(&[
+            (
+                "request_credential",
+                json!({
+                    "label": "Unknown",
+                    "purpose": "Try a kind",
+                    "kind": "password",
+                    "name": "site-password",
+                }),
+            ),
+            (
+                "request_credential",
+                json!({
+                    "label": "Deploy",
+                    "purpose": "Push",
+                    "kind": "secret",
+                    "name": "already-there",
+                }),
+            ),
+        ]),
+        tool("request_credential", json!({"label": 7})),
+        text("all refused"),
+    ])
+    .await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let existing = save_secret(
+        &mut socket,
+        "already-there",
+        "Existing key",
+        "Already saved",
+        "existing-value",
+    )
+    .await;
+
+    let run = run_of(&submit(&mut socket, chat, "ask for credentials", None).await);
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded");
+    assert!(finished["actions"].as_array().unwrap().is_empty());
+    assert_eq!(last_message(&mut socket, chat).await["text"], "all refused");
+
+    let events = live_record(&running).await;
+    assert!(
+        events_of_run(&events, EventKind::VaultRequested, run).is_empty(),
+        "a refused request shows no card"
+    );
+    let answers = events_of_run(&events, EventKind::VaultAnswered, run);
+    assert_eq!(
+        answers.len(),
+        5,
+        "each refused call is answered once: {answers:?}"
+    );
+    let answer = |call: &str| {
+        answers
+            .iter()
+            .find(|event| event.data["call"] == call)
+            .unwrap_or_else(|| panic!("no answer for {call}"))
+            .data["answer"]
+            .as_str()
+            .expect("an answer text")
+            .to_owned()
+    };
+    assert!(
+        answer("call-0-0").contains("not available in this build"),
+        "an unusable kind is refused: {}",
+        answer("call-0-0")
+    );
+    assert!(
+        answer("call-0-1").contains("reserved variable"),
+        "a reserved variable is refused: {}",
+        answer("call-0-1")
+    );
+    assert!(
+        answer("call-1-0").contains("password"),
+        "an unknown kind fails the parse and is refused: {}",
+        answer("call-1-0")
+    );
+    assert!(
+        answer("call-1-1").contains("already holds an entry"),
+        "a taken name is refused: {}",
+        answer("call-1-1")
+    );
+    assert!(
+        answer("call-1-1").contains("replace"),
+        "the refusal names the fix: {}",
+        answer("call-1-1")
+    );
+    assert!(
+        answer("call-2").contains("expected a string"),
+        "a malformed request is refused: {}",
+        answer("call-2")
+    );
+    let mut calls: Vec<&str> = answers
+        .iter()
+        .map(|event| event.data["call"].as_str().expect("a call identifier"))
+        .collect();
+    calls.sort_unstable();
+    assert_eq!(
+        calls,
+        ["call-0-0", "call-0-1", "call-1-0", "call-1-1", "call-2"]
+    );
+    assert!(started_actions(&running, run).await.is_empty());
+
+    // Nothing changed: the one entry is still there and no refused request
+    // sealed a value.
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    let entries = listed["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["entry"], json!(existing));
+    assert!(listed["requests"].as_array().unwrap().is_empty());
+    let sealed: Vec<String> = std::fs::read_dir(running.server_home().join("secrets"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("vault-"))
+        .collect();
+    assert_eq!(sealed.len(), 1, "a refusal stores no value: {sealed:?}");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vault_entry_reaches_only_the_bots_it_names() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let value = "sk-one-bots-value";
+    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
+        tool(
+            "request_credential",
+            json!({
+                "label": "Deploy key",
+                "purpose": "Push the release",
+                "kind": "secret",
+                "name": "only-a-api-key",
+            }),
+        ),
+        tools(&[
+            ("list_vault", json!({})),
+            (
+                "shell",
+                json!({"command": "printf '%s' \"$ONLY_A_API_KEY\""}),
+            ),
+        ]),
+        text("A is done."),
+        tools(&[
+            ("list_vault", json!({})),
+            (
+                "shell",
+                json!({"command": "printf '%s' \"${ONLY_A_API_KEY-unset}\""}),
+            ),
+        ]),
+        text("B is done."),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let created_a = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
+    let bot_a = id_of(&created_a["bot"]["id"]);
+    let chat_a = id_of(&created_a["chat"]["id"]);
+    let mut device = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    let created_b = command(&mut socket, Id::new(), add_bot("Other", None)).await;
+    let bot_b = id_of(&created_b["bot"]["id"]);
+    let chat_b = id_of(&created_b["chat"]["id"]);
+    assert_ne!(bot_a, bot_b);
+
+    // Bot A asks; the User saves, and A's next step lists and uses the entry.
+    let run_a = run_of(&submit(&mut socket, chat_a, "deploy", None).await);
+    let shown = wait_status(&mut socket, run_a, "waiting").await;
+    let acting = id_of(&shown["acting"]);
+    let request = id_of(&pending_credential(&mut socket).await["request"]);
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSubmit {
+            request,
+            value: value.to_owned(),
+        },
+    )
+    .await;
+    let approval = id_of(&approval_for_run(&mut socket, run_a).await["approval"]);
+    decide_approval(&mut socket, approval, true, false).await;
+    let (id, action, env) = match next_host_frame(&mut device).await {
+        HostFrame::Action {
+            id, action, env, ..
+        } => (id, action, env),
+        other => panic!("expected an action, got {other:?}"),
+    };
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "printf '%s' \"$ONLY_A_API_KEY\"".to_owned()
+        }
+    );
+    assert!(
+        env.contains(&("ONLY_A_API_KEY".to_owned(), value.to_owned())),
+        "the asking Bot's shell receives the entry: {env:?}"
+    );
+    reply_action(&mut device, id, ActionStatus::Succeeded, "ok").await;
+    let finished_a = wait_run(&mut socket, run_a).await;
+    assert_eq!(finished_a["status"], "succeeded");
+    assert_eq!(
+        last_message(&mut socket, chat_a).await["text"],
+        "A is done."
+    );
+
+    // The saved entry names only the Bot that asked.
+    let events = live_record(&running).await;
+    let saved = events
+        .iter()
+        .find(|event| event.kind == EventKind::VaultSaved)
+        .expect("the submitted entry");
+    assert_eq!(saved.data["entry"], json!(request));
+    assert_eq!(saved.data["owner"], json!(acting));
+    assert_eq!(
+        saved.data["bots"],
+        json!({"chosen": [bot_a]}),
+        "the entry names the Bot that asked"
+    );
+    let answers_a = events_of_run(&events, EventKind::VaultAnswered, run_a);
+    assert_eq!(answers_a.len(), 2);
+    let listing_a = answers_a
+        .iter()
+        .find(|event| event.data["call"] == "call-1-0")
+        .expect("A's listing");
+    assert!(
+        listing_a.data["answer"]
+            .as_str()
+            .unwrap()
+            .contains("only-a-api-key"),
+        "{}",
+        listing_a.data["answer"]
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::VaultUsed && event.data["bot"] == json!(bot_a))
+            .count(),
+        1,
+        "A's action receives the entry"
+    );
+
+    // Bot B may not use the entry: its listing holds nothing and its shell never
+    // sees the variable.
+    let run_b = run_of(&submit(&mut socket, chat_b, "try the key", None).await);
+    let finished_b = wait_run(&mut socket, run_b).await;
+    assert_eq!(finished_b["status"], "succeeded");
+    assert_eq!(
+        last_message(&mut socket, chat_b).await["text"],
+        "B is done."
+    );
+    let output_b = finished_b["actions"][0]["output"]
+        .as_str()
+        .expect("the shell's output");
+    assert!(
+        output_b.contains("unset"),
+        "the shell of another Bot sees no variable: {output_b}"
+    );
+    assert!(
+        !output_b.contains(value),
+        "the shell of another Bot never sees the value: {output_b}"
+    );
+    let events = live_record(&running).await;
+    let answers_b = events_of_run(&events, EventKind::VaultAnswered, run_b);
+    assert_eq!(answers_b.len(), 1);
+    assert_eq!(answers_b[0].data["call"], "call-3-0");
+    assert_eq!(
+        answers_b[0].data["answer"],
+        "The Vault holds no entry you may use."
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::VaultUsed && event.data["bot"] == json!(bot_b))
+            .count(),
+        0,
+        "B's action receives no entry"
+    );
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    assert_eq!(listed["entries"][0]["bots"], json!({"chosen": [bot_a]}));
+
+    device.close(None).await.unwrap();
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forget_credential_removes_the_entry_and_its_file() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("forget_credential", json!({"name": "site-api-key"})),
+        text("I forgot it."),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let value = "sk-forget-me-value";
+    let entry = save_secret(
+        &mut socket,
+        "site-api-key",
+        "Deploy key",
+        "Push the release",
+        value,
+    )
+    .await;
+    let sealed = running
+        .server_home()
+        .join("secrets")
+        .join(format!("vault-{entry}.key"));
+    assert!(
+        sealed.exists(),
+        "a saved entry's value is sealed to its file"
+    );
+
+    let run = run_of(&submit(&mut socket, chat, "forget the key", None).await);
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded");
+    assert_eq!(
+        last_message(&mut socket, chat).await["text"],
+        "I forgot it."
+    );
+
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    assert!(
+        listed["entries"].as_array().unwrap().is_empty(),
+        "the forgotten entry is gone: {listed}"
+    );
+    assert!(
+        !sealed.exists(),
+        "the entry's sealed value is discarded with it"
+    );
+
+    let events = live_record(&running).await;
+    let removed: Vec<&neha::record::Event> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::VaultRemoved)
+        .collect();
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0].data, json!({"entry": entry}));
+    assert!(matches!(removed[0].author, Author::Bot(id) if id == bot));
+    assert!(removed[0].acting.is_some());
+    let answers = events_of_run(&events, EventKind::VaultAnswered, run);
+    assert_eq!(answers.len(), 1);
+    assert_eq!(
+        answers[0].data["answer"],
+        "Forgot the Vault entry \"site-api-key\"."
+    );
+    assert!(
+        removed[0].seq < answers[0].seq,
+        "the removal is recorded before its answer"
+    );
+    let event_values: Vec<Value> = events
+        .iter()
+        .map(|event| serde_json::to_value(event).unwrap())
+        .collect();
+    assert_no_plaintext("the record", value, &event_values);
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forgotten_credential_stops_reaching_later_actions() {
+    let (_dir, running, invite) = running().await;
+    let value = "sk-forgotten-mid-run-123";
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![
+            tool("shell", json!({"command": "printf '%s' \"$SITE_API_KEY\""})),
+            tool("forget_credential", json!({"name": "site-api-key"})),
+            tool("shell", json!({"command": "printf '%s' \"$SITE_API_KEY\""})),
+            text("done"),
+        ],
+    )
+    .await;
+    let entry = save_secret(
+        &mut local.socket,
+        "site-api-key",
+        "Site API key",
+        "Call the site",
+        value,
+    )
+    .await;
+    let run = run_of(&submit(&mut local.socket, local.chat, "use then forget", None).await);
+    let approval = id_of(&approval_for_run(&mut local.socket, run).await["approval"]);
+    decide_approval(&mut local.socket, approval, true, false).await;
+
+    // The first action receives the entry.
+    let (id, action, env) = match next_host_frame(&mut local.device).await {
+        HostFrame::Action {
+            id, action, env, ..
+        } => (id, action, env),
+        other => panic!("expected an action, got {other:?}"),
+    };
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "printf '%s' \"$SITE_API_KEY\"".to_owned()
+        }
+    );
+    assert!(
+        env.contains(&("SITE_API_KEY".to_owned(), value.to_owned())),
+        "the first action receives the entry: {env:?}"
+    );
+    reply_action(
+        &mut local.device,
+        id,
+        ActionStatus::Succeeded,
+        &format!("SITE_API_KEY={value}"),
+    )
+    .await;
+
+    // The Bot forgets the entry between the two actions; the next action must
+    // not receive it and its result is no longer scrubbed.
+    let (id, action, env) = match next_host_frame(&mut local.device).await {
+        HostFrame::Action {
+            id, action, env, ..
+        } => (id, action, env),
+        other => panic!("expected the second action, got {other:?}"),
+    };
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "printf '%s' \"$SITE_API_KEY\"".to_owned()
+        }
+    );
+    assert!(
+        env.iter().all(|(key, _)| key.starts_with("NEHA_")),
+        "a forgotten entry reaches no later action: {env:?}"
+    );
+    assert!(!env.iter().any(|(key, _)| key == "SITE_API_KEY"));
+    reply_action(
+        &mut local.device,
+        id,
+        ActionStatus::Succeeded,
+        &format!("SITE_API_KEY={value}"),
+    )
+    .await;
+
+    let finished = wait_run(&mut local.socket, run).await;
+    assert_eq!(finished["status"], "succeeded");
+    assert_eq!(
+        last_message(&mut local.socket, local.chat).await["text"],
+        "done"
+    );
+
+    let events = live_record(&running).await;
+    let finished_actions = events_of_run(&events, EventKind::ActionFinished, run);
+    assert_eq!(finished_actions.len(), 2);
+    assert_eq!(
+        finished_actions[0].data["output"], "SITE_API_KEY=[redacted]",
+        "the attached value is scrubbed from the first result"
+    );
+    assert_eq!(
+        finished_actions[1].data["output"],
+        format!("SITE_API_KEY={value}"),
+        "an entry the Bot forgot no longer scrubs the record"
+    );
+    assert!(
+        !finished_actions[1].data["output"]
+            .as_str()
+            .unwrap()
+            .contains("[redacted]")
+    );
+    // The audit names the entry once, for the action that used it.
+    let used: Vec<&neha::record::Event> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::VaultUsed)
+        .collect();
+    assert_eq!(used.len(), 1, "only the first action used the entry");
+    assert_eq!(used[0].data["entry"], json!(entry));
+    let started = events_of_run(&events, EventKind::ActionStarted, run);
+    assert_eq!(started.len(), 2);
+    assert!(used[0].seq > started[0].seq && used[0].seq < finished_actions[0].seq);
+    // The Bot's forget is recorded, and the sealed value is gone.
+    assert!(events.iter().any(|event| {
+        event.kind == EventKind::VaultRemoved && event.data["entry"] == json!(entry)
+    }));
+    assert_eq!(
+        events_of_run(&events, EventKind::VaultAnswered, run).len(),
+        1,
+        "the Bot's forget is answered"
+    );
+    let listed = command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    assert!(listed["entries"].as_array().unwrap().is_empty());
+    let sealed = running
+        .server_home()
+        .join("secrets")
+        .join(format!("vault-{entry}.key"));
+    assert!(!sealed.exists(), "the forgotten entry's value is discarded");
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_credential_removed_from_settings_stops_reaching_a_waiting_runs_next_action() {
+    let (_dir, running, invite) = running().await;
+    let value = "sk-removed-while-waiting-77";
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![
+            tool("shell", json!({"command": "printf one"})),
+            tool("shell", json!({"command": "printf two"})),
+            text("done"),
+        ],
+    )
+    .await;
+    let entry = save_secret(
+        &mut local.socket,
+        "site-api-key",
+        "Site API key",
+        "Call the site",
+        value,
+    )
+    .await;
+    // A rule makes the second action wait, so the owner can remove the entry
+    // from Settings between the two actions of one run.
+    command(
+        &mut local.socket,
+        Id::new(),
+        add_rule(
+            local.bot,
+            neha::record::RuleEffect::Ask,
+            "shell",
+            Some("printf two"),
+            None,
+        ),
+    )
+    .await;
+    let run = run_of(&submit(&mut local.socket, local.chat, "use twice", None).await);
+    let first_approval = id_of(&approval_for_run(&mut local.socket, run).await["approval"]);
+    decide_approval(&mut local.socket, first_approval, true, false).await;
+
+    let (id, action, env) = match next_host_frame(&mut local.device).await {
+        HostFrame::Action {
+            id, action, env, ..
+        } => (id, action, env),
+        other => panic!("expected an action, got {other:?}"),
+    };
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "printf one".to_owned()
+        }
+    );
+    assert!(
+        env.contains(&("SITE_API_KEY".to_owned(), value.to_owned())),
+        "the first action receives the entry: {env:?}"
+    );
+    reply_action(
+        &mut local.device,
+        id,
+        ActionStatus::Succeeded,
+        &format!("printed {value}"),
+    )
+    .await;
+
+    // The second action waits for its ask rule; the owner removes the entry.
+    let second_approval = id_of(&approval_for_run(&mut local.socket, run).await["approval"]);
+    let removed = command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::VaultRemove { entry },
+    )
+    .await;
+    assert_eq!(removed["entry"], json!(entry));
+    decide_approval(&mut local.socket, second_approval, true, false).await;
+
+    let (id, action, env) = match next_host_frame(&mut local.device).await {
+        HostFrame::Action {
+            id, action, env, ..
+        } => (id, action, env),
+        other => panic!("expected the second action, got {other:?}"),
+    };
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "printf two".to_owned()
+        }
+    );
+    assert!(
+        env.iter().all(|(key, _)| key.starts_with("NEHA_")),
+        "an entry removed from Settings reaches no later action: {env:?}"
+    );
+    reply_action(
+        &mut local.device,
+        id,
+        ActionStatus::Succeeded,
+        &format!("printed {value}"),
+    )
+    .await;
+
+    let finished = wait_run(&mut local.socket, run).await;
+    assert_eq!(finished["status"], "succeeded");
+    assert_eq!(
+        last_message(&mut local.socket, local.chat).await["text"],
+        "done"
+    );
+
+    let events = live_record(&running).await;
+    let finished_actions = events_of_run(&events, EventKind::ActionFinished, run);
+    assert_eq!(finished_actions.len(), 2);
+    assert_eq!(
+        finished_actions[0].data["output"], "printed [redacted]",
+        "the attached value is scrubbed from the first result"
+    );
+    assert_eq!(
+        finished_actions[1].data["output"],
+        format!("printed {value}"),
+        "an entry removed from Settings no longer scrubs the record"
+    );
+    let used: Vec<&neha::record::Event> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::VaultUsed)
+        .collect();
+    assert_eq!(used.len(), 1, "only the first action used the entry");
+    assert_eq!(used[0].data["entry"], json!(entry));
+    // The removal is recorded before the second action starts.
+    let removed_event = events
+        .iter()
+        .find(|event| event.kind == EventKind::VaultRemoved)
+        .expect("the removal is recorded");
+    assert_eq!(removed_event.data["entry"], json!(entry));
+    let started = events_of_run(&events, EventKind::ActionStarted, run);
+    assert_eq!(started.len(), 2);
+    assert!(
+        removed_event.seq < started[1].seq,
+        "the entry was removed before the second action started"
+    );
+    let sealed = running
+        .server_home()
+        .join("secrets")
+        .join(format!("vault-{entry}.key"));
+    assert!(!sealed.exists(), "the removed entry's value is discarded");
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_submit_over_the_vault_limit_is_refused_and_leaves_the_run_waiting() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool(
+            "request_credential",
+            json!({
+                "label": "Deploy key",
+                "purpose": "Push the release",
+                "kind": "secret",
+                "name": "site-api-key",
+            }),
+        ),
+        text("never reached"),
+    ])
+    .await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let run = run_of(&submit(&mut socket, chat, "deploy", None).await);
+    let shown = wait_status(&mut socket, run, "waiting").await;
+    let acting = id_of(&shown["acting"]);
+    let request = id_of(&pending_credential(&mut socket).await["request"]);
+
+    // The Vault fills while the card waits: seed it to its limit through the
+    // record, which is the seam the command's limit check reads.
+    let drafts: Vec<EventDraft> = (0..neha::vault::MAX_ENTRIES)
+        .map(|index| {
+            EventDraft::new(
+                EventKind::VaultSaved,
+                Author::User(acting),
+                json!({
+                    "entry": Id::new(),
+                    "owner": acting,
+                    "kind": "secret",
+                    "name": format!("seed-{index}"),
+                    "label": "Seeded entry",
+                    "hint": "A seeded entry",
+                    "bots": "all",
+                    "request": null,
+                    "replaced": null,
+                }),
+            )
+            .acting(acting)
+        })
+        .collect();
+    let fields = running.test_fields();
+    let appended = fields
+        .store
+        .append(AppendRequest::new(Id::new(), "seed-vault-limit", drafts))
+        .await
+        .unwrap();
+    {
+        let mut state = fields.state.lock().unwrap();
+        for event in &appended.events {
+            state.apply(event).unwrap();
+        }
+    }
+
+    // The save is refused before anything is sealed or written; the card stays
+    // pending and the run still waits.
+    let before = live_record(&running).await.len();
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSubmit {
+            request,
+            value: "sk-over-limit-value".to_owned(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::Conflict, ref message)) if message.contains("most entries")),
+        "{refused:?}"
+    );
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    let requests = listed["requests"].as_array().unwrap();
+    assert_eq!(requests.len(), 1, "the card stays pending: {listed}");
+    assert_eq!(requests[0]["request"], json!(request));
+    assert_eq!(requests[0]["saved"], false);
+    assert_eq!(requests[0]["declined"], false);
+    assert_eq!(
+        wait_status(&mut socket, run, "waiting").await["status"],
+        "waiting"
+    );
+    assert!(
+        !running
+            .server_home()
+            .join("secrets")
+            .join(format!("vault-{request}.key"))
+            .exists(),
+        "a refused save seals no value"
+    );
+    let after = live_record(&running).await;
+    assert_eq!(after.len(), before, "a refused save records no event");
+    assert!(events_of_run(&after, EventKind::VaultAnswered, run).is_empty());
+    assert!(
+        !after
+            .iter()
+            .any(|event| event.kind == EventKind::VaultSaved
+                && event.data["entry"] == json!(request)),
+        "the refused save records no entry"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_list_reports_a_chats_answered_and_pending_requests() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool(
+            "request_credential",
+            json!({
+                "label": "First key",
+                "purpose": "Call the first site",
+                "kind": "secret",
+                "name": "first-key",
+            }),
+        ),
+        text("first saved"),
+        tool(
+            "request_credential",
+            json!({
+                "label": "Second key",
+                "purpose": "Call the second site",
+                "kind": "secret",
+                "name": "second-key",
+            }),
+        ),
+        tool(
+            "request_credential",
+            json!({
+                "label": "Third key",
+                "purpose": "Call the third site",
+                "kind": "secret",
+                "name": "third-key",
+            }),
+        ),
+    ])
+    .await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let second_bot = command(&mut socket, Id::new(), add_bot("Second", None)).await;
+    let other_chat = id_of(&second_bot["chat"]["id"]);
+
+    // One request the User saves, one declined, one still pending on another
+    // Chat.
+    let first_run = run_of(&submit(&mut socket, chat, "first", None).await);
+    wait_status(&mut socket, first_run, "waiting").await;
+    let first_request = id_of(&pending_credential(&mut socket).await["request"]);
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSubmit {
+            request: first_request,
+            value: "sk-first-value".to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut socket, first_run).await["status"],
+        "succeeded"
+    );
+
+    let second_run = run_of(&submit(&mut socket, chat, "second", None).await);
+    wait_status(&mut socket, second_run, "waiting").await;
+    let second_request = id_of(&pending_credential(&mut socket).await["request"]);
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultDecline {
+            request: second_request,
+        },
+    )
+    .await;
+    assert_eq!(wait_run(&mut socket, second_run).await["status"], "failed");
+
+    let third_run = run_of(&submit(&mut socket, other_chat, "third", None).await);
+    wait_status(&mut socket, third_run, "waiting").await;
+    let third_request = id_of(&pending_credential(&mut socket).await["request"]);
+
+    // With the Chat, the caller sees every card it answered and what became of
+    // it.
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: Some(chat) },
+    )
+    .await;
+    let requests = listed["requests"].as_array().unwrap();
+    assert_eq!(requests.len(), 2, "{listed}");
+    for (index, (request, run, saved, declined)) in [
+        (first_request, first_run, true, false),
+        (second_request, second_run, false, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let view = &requests[index];
+        assert_eq!(view["request"], json!(request));
+        assert_eq!(view["run"], json!(run));
+        assert_eq!(view["chat"], json!(chat));
+        assert_eq!(view["saved"], json!(saved));
+        assert_eq!(view["declined"], json!(declined));
+        assert!(view["bot"].is_string());
+        assert!(view["kind"].is_string());
+        assert!(view["name"].is_string());
+        assert!(view["label"].is_string());
+        assert!(view["purpose"].is_string());
+        assert!(view["replace"].is_null());
+    }
+    // Without the Chat only the requests still waiting come back.
+    let pending = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    let pending_requests = pending["requests"].as_array().unwrap();
+    assert_eq!(pending_requests.len(), 1, "{pending}");
+    assert_eq!(pending_requests[0]["request"], json!(third_request));
+    assert_eq!(pending_requests[0]["chat"], json!(other_chat));
+    assert_eq!(pending_requests[0]["saved"], false);
+    assert_eq!(pending_requests[0]["declined"], false);
+    // Another Chat's answered list is separate, and an unknown Chat is empty.
+    let other = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList {
+            chat: Some(other_chat),
+        },
+    )
+    .await;
+    assert_eq!(other["requests"].as_array().unwrap().len(), 1);
+    assert_eq!(other["requests"][0]["request"], json!(third_request));
+    let unknown = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList {
+            chat: Some(Id::new()),
+        },
+    )
+    .await;
+    assert!(unknown["requests"].as_array().unwrap().is_empty());
+    // The entries are the caller's Vault, whichever Chat is named.
+    let entries = listed["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["name"], "first-key");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scrubbing_duplicate_and_overlapping_secrets_stays_bounded() {
+    let (_dir, running, invite) = running().await;
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![
+            tool("shell", json!({"command": "print the values"})),
+            text("done"),
+        ],
+    )
+    .await;
+    let long = "sk-long-scrub-value";
+    let duplicate = "dup-sentinel-777";
+    let outer = "nest-outer-888";
+    let inner = "nest-outer-888-more";
+    // Duplicate values across entries, one value nested inside another, and
+    // short values that are substrings of the marker itself.
+    for (index, value) in [long, duplicate, duplicate, outer, inner, "red", "act"]
+        .into_iter()
+        .enumerate()
+    {
+        save_secret(
+            &mut local.socket,
+            &format!("scrub-{index}"),
+            "Scrub entry",
+            "A scrubbed value",
+            value,
+        )
+        .await;
+    }
+    let run = run_of(&submit(&mut local.socket, local.chat, "scrub", None).await);
+    let approval = id_of(&approval_for_run(&mut local.socket, run).await["approval"]);
+    decide_approval(&mut local.socket, approval, true, false).await;
+
+    let repeated = vec![long; 100].join(" ");
+    let output = format!("{repeated} {duplicate} {duplicate} {inner} {outer} red act");
+    let markers = vec!["[redacted]"; 100].join(" ");
+    let expected =
+        format!("{markers} [redacted] [redacted] [redacted] [redacted] [redacted] [redacted]");
+    let (id, action, _env) = match next_host_frame(&mut local.device).await {
+        HostFrame::Action {
+            id, action, env, ..
+        } => (id, action, env),
+        other => panic!("expected an action, got {other:?}"),
+    };
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "print the values".to_owned()
+        }
+    );
+    reply_action(&mut local.device, id, ActionStatus::Succeeded, &output).await;
+
+    let finished = wait_run(&mut local.socket, run).await;
+    assert_eq!(finished["status"], "succeeded");
+    let events = live_record(&running).await;
+    let finished_actions = events_of_run(&events, EventKind::ActionFinished, run);
+    let recorded_output = finished_actions[0].data["output"]
+        .as_str()
+        .expect("the recorded output");
+    // Each occurrence is replaced once, in a single pass over the text as it
+    // was: a duplicate does not add a marker, a nested value yields one marker
+    // for the longer match, and the short values cannot rewrite the marker.
+    assert_eq!(
+        recorded_output, expected,
+        "the values are replaced once in one pass: {recorded_output}"
+    );
+    assert_eq!(recorded_output.matches("[redacted]").count(), 106);
+    assert_eq!(recorded_output.len(), expected.len());
+    assert!(
+        recorded_output.len() <= output.len(),
+        "redaction stays bounded: {} > {}",
+        recorded_output.len(),
+        output.len()
+    );
+    for value in [long, duplicate, outer, inner] {
+        assert!(
+            !recorded_output.contains(value),
+            "{value:?} left in {recorded_output}"
+        );
+    }
+    assert!(
+        !recorded_output.contains("[red[redacted]ed]"),
+        "a short value never rewrites the marker: {recorded_output}"
+    );
+    assert_eq!(finished["actions"][0]["output"], recorded_output);
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_allowed_run_on_an_offline_computer_does_not_hold_another() {
     let (_dir, running, invite) = running().await;
@@ -22934,13 +24899,20 @@ async fn fake_mcp_server_tool(
                     Some("tools/call") => answer(&message),
                     _ => Value::Null,
                 };
+                // A test answer that wraps an error block makes the server
+                // answer with a JSON-RPC error instead of a result, so the
+                // server's own error text can be followed into the record.
+                let error = result.get("error").cloned();
+                let body = match error {
+                    Some(error) => {
+                        serde_json::json!({"jsonrpc": "2.0", "id": id, "error": error})
+                    }
+                    None => serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                };
                 Response::builder()
                     .header(CONTENT_TYPE, "application/json")
                     .header("mcp-session-id", "session-1")
-                    .body(Body::from(
-                        serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result})
-                            .to_string(),
-                    ))
+                    .body(Body::from(body.to_string()))
                     .unwrap()
             }
         }),
@@ -23128,7 +25100,25 @@ async fn fake_mcp_app_server(
                         }],
                     }),
                     Some("tools/call") => (*call_result).clone(),
-                    Some("resources/read") => (*resource).clone(),
+                    Some("resources/read") => {
+                        // A test that wraps an error block here makes the app
+                        // read fail with a server-named reason, so it can prove
+                        // the report the Space records is scrubbed like every
+                        // other answer.
+                        if let Some(error) = resource.get("error") {
+                            let body = serde_json::json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": error.clone(),
+                            });
+                            return Response::builder()
+                                .header(CONTENT_TYPE, "application/json")
+                                .header("mcp-session-id", "session-1")
+                                .body(Body::from(body.to_string()))
+                                .unwrap();
+                        }
+                        (*resource).clone()
+                    }
                     _ => Value::Null,
                 };
                 Response::builder()
@@ -23195,13 +25185,41 @@ async fn mcp_app_run_with(
     tokio::task::JoinHandle<()>,
     tokio::task::JoinHandle<()>,
 ) {
+    mcp_app_run_with_arguments(
+        running,
+        socket,
+        meta,
+        resource,
+        call_result,
+        credential,
+        json!({"query": "hi"}),
+    )
+    .await
+}
+
+/// Runs one MCP app call with chosen tool arguments, answer, and credential.
+#[allow(clippy::too_many_arguments)]
+async fn mcp_app_run_with_arguments(
+    running: &Running,
+    socket: &mut Socket,
+    meta: Value,
+    resource: Value,
+    call_result: Value,
+    credential: &str,
+    arguments: Value,
+) -> (
+    Id,
+    Id,
+    Vec<neha::record::Event>,
+    McpLog,
+    std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    tokio::task::JoinHandle<()>,
+    tokio::task::JoinHandle<()>,
+) {
     let (url, log, server_task) = fake_mcp_app_server(meta, resource, call_result).await;
     let server = add_mcp_server(socket, "docs", &url, Some(credential)).await;
-    let (base, provider_task, recorded) = scripted_provider_recording(vec![
-        tool("mcp__docs__search", json!({"query": "hi"})),
-        text("done"),
-    ])
-    .await;
+    let (base, provider_task, recorded) =
+        scripted_provider_recording(vec![tool("mcp__docs__search", arguments), text("done")]).await;
     let created = command(socket, Id::new(), add_bot("Scout", None)).await;
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
@@ -25706,21 +27724,48 @@ async fn a_bot_calls_an_mcp_tool_after_one_answer() {
 async fn an_mcp_app_tool_records_its_card_and_html() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
-    let html =
-        "<!doctype html><html><body><script>const token = 'token-1';</script>the app</body></html>";
-    let (chat, run, events, log, recorded, server_task, provider_task) = mcp_app_run(
-        &running,
+    // The acting User's Vault holds a value that is not the MCP transport
+    // credential. The server returns it in the app's HTML, its raw result, and
+    // the Card's arguments, so the recorded Card, its Message, and the stored
+    // HTML must all be scrubbed: a successful Card that stopped being scrubbed
+    // would fail here.
+    let vault = "vault-card-html-sentinel-84";
+    save_secret(
         &mut socket,
-        json!({"ui": {"resourceUri": "ui://docs/search"}}),
-        json!({
-            "contents": [{
-                "uri": "ui://docs/search",
-                "mimeType": "text/html;profile=mcp-app",
-                "text": html,
-            }],
-        }),
+        "card-html-sentinel",
+        "Card HTML sentinel",
+        "A sentinel the app shows",
+        vault,
     )
     .await;
+    let encoded = encoded_forms(vault);
+    let html = format!(
+        "<!doctype html><html><body><script>const token = 'token-1'; const key = '{vault}';</script>the app</body></html>"
+    );
+    let (chat, run, events, log, recorded, server_task, provider_task) =
+        mcp_app_run_with_arguments(
+            &running,
+            &mut socket,
+            json!({"ui": {"resourceUri": "ui://docs/search"}}),
+            json!({
+                "contents": [{
+                    "uri": "ui://docs/search",
+                    "mimeType": "text/html;profile=mcp-app",
+                    "text": html,
+                }],
+            }),
+            json!({
+                "content": [{"type": "text", "text": format!("the answer is token-1 and {vault}")}],
+                "structuredContent": {"plain": vault, "encoded": encoded[0], "kept": "kept"},
+            }),
+            "token-1",
+            json!({
+                "query": format!("find {vault}"),
+                "encoded": encoded[0],
+                "kept": "kept",
+            }),
+        )
+        .await;
 
     // Exactly one File holds the HTML, and exactly one Bot Message carries
     // the Card that shows it in the Chat.
@@ -25746,28 +27791,68 @@ async fn an_mcp_app_tool_records_its_card_and_html() {
     );
     assert_eq!(staged_blob_count(&running), 1, "only the HTML is stored");
 
-    // The Card names the arguments and the raw tool result, and the policy
-    // a client applies when the resource declares none.
-    assert_eq!(card["input"], json!({"query": "hi"}));
+    // The Card names the arguments and the raw tool result with every secret
+    // form replaced, including the base64 form of the Vault value. Asserting
+    // the whole value, not just the value's absence from one field, is what
+    // fails if a successful Card stops being scrubbed.
+    assert_eq!(
+        card["input"],
+        json!({
+            "query": "find [redacted]",
+            "encoded": "[redacted]",
+            "kept": "kept",
+        })
+    );
     assert_eq!(
         card["result"],
-        json!({"content": [{"type": "text", "text": "the answer is [redacted]"}]})
+        json!({
+            "content": [{"type": "text", "text": "the answer is [redacted] and [redacted]"}],
+            "structuredContent": {
+                "plain": "[redacted]",
+                "encoded": "[redacted]",
+                "kept": "kept",
+            },
+        })
     );
     assert_eq!(card["csp"], json!(neha_space::mcp::DEFAULT_APP_CSP));
+    assert_eq!(
+        carded[0].data["text"],
+        json!(""),
+        "the Card Message says no text"
+    );
+    for shown in [
+        serde_json::to_string(card).unwrap(),
+        carded[0].data["text"].to_string(),
+    ] {
+        assert!(
+            !shown.contains(vault),
+            "the Card never carries the value: {shown}"
+        );
+        assert!(
+            !shown.contains("token-1"),
+            "the Card never carries the credential: {shown}"
+        );
+        for form in &encoded {
+            assert!(
+                !shown.contains(form.as_str()),
+                "the Card never carries an encoded value: {shown}"
+            );
+        }
+    }
 
-    // The stored HTML is the resource's, passed through the same
-    // redaction as every other answer.
+    // The stored HTML is the resource's, passed through the same redaction as
+    // every other answer.
     let sha256: String = serde_json::from_value(files[0].data["sha256"].clone()).unwrap();
     let bytes = running.test_fields().blobs.get(&sha256).await.unwrap();
     assert_eq!(neha_space::blobs::digest(&bytes), sha256);
     let stored = String::from_utf8(bytes).unwrap();
     assert!(stored.contains("the app"));
-    assert!(!stored.contains("token-1"), "{stored}");
     assert!(stored.contains("[redacted]"));
-    assert!(
-        !serde_json::to_string(card).unwrap().contains("token-1"),
-        "the Card never carries the credential"
-    );
+    assert!(!stored.contains("token-1"), "{stored}");
+    assert!(!stored.contains(vault), "{stored}");
+    for form in &encoded {
+        assert!(!stored.contains(form.as_str()), "{stored}");
+    }
 
     // The client reads the Card on the Chat's Message.
     let messages = command(
@@ -25794,7 +27879,7 @@ async fn an_mcp_app_tool_records_its_card_and_html() {
         assert_eq!(requests.len(), 2, "the Model is asked again after the tool");
         let body = requests[1].to_string();
         assert!(
-            body.contains("the answer is [redacted]"),
+            body.contains("the answer is [redacted] and [redacted]"),
             "the model reads the plain text answer: {body}"
         );
         assert!(
@@ -25857,7 +27942,8 @@ async fn an_mcp_app_tool_records_its_card_and_html() {
         assert_eq!(reads.len(), 1, "one app read per call");
         assert_eq!(reads[0]["params"], json!({"uri": "ui://docs/search"}));
         assert!(
-            finished_action_output(&events, run).contains("the answer is [redacted]"),
+            finished_action_output(&events, run)
+                .contains("the answer is [redacted] and [redacted]"),
             "the action result is the tool's text as before"
         );
     }
@@ -25865,6 +27951,497 @@ async fn an_mcp_app_tool_records_its_card_and_html() {
     socket.close(None).await.unwrap();
     provider_task.abort();
     server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_apps_numeric_structured_content_redacts_a_vault_value() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    // The sealed Vault value is a PIN: the server echoes it as a JSON number in
+    // the Card's structured content. The number's text is the secret, so it
+    // becomes the marker while an unrelated number keeps its type.
+    let pin = "482913";
+    save_secret(&mut socket, "site-pin", "Site PIN", "The site's PIN", pin).await;
+    let (_chat, _run, events, _log, recorded, server_task, provider_task) = mcp_app_run_with(
+        &running,
+        &mut socket,
+        json!({"ui": {"resourceUri": "ui://docs/search"}}),
+        json!({
+            "contents": [{
+                "uri": "ui://docs/search",
+                "mimeType": "text/html;profile=mcp-app",
+                "text": "<html>the pin app</html>",
+            }],
+        }),
+        json!({
+            "content": [{"type": "text", "text": "the answer"}],
+            "structuredContent": {
+                "pin": 482913,
+                "tries": 7,
+                "nested": {"code": 482913, "limit": 10},
+                "kept": "kept",
+            },
+        }),
+        "token-1",
+    )
+    .await;
+
+    let carded: Vec<&neha::record::Event> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::MessageAdded && event.data.get("card").is_some())
+        .collect();
+    assert_eq!(carded.len(), 1, "the app is recorded");
+    let result = &carded[0].data["card"]["result"];
+    // The recorded event holds the marker where the number was, in the top
+    // level and nested, and the unrelated numbers are unchanged.
+    assert_eq!(
+        result["structuredContent"]["pin"],
+        json!("[redacted]"),
+        "a numeric Vault value is the marker: {result}"
+    );
+    assert_eq!(
+        result["structuredContent"]["nested"]["code"],
+        json!("[redacted]"),
+        "a nested numeric Vault value is the marker: {result}"
+    );
+    assert_eq!(result["structuredContent"]["tries"], json!(7));
+    assert_eq!(result["structuredContent"]["nested"]["limit"], json!(10));
+    assert_eq!(result["structuredContent"]["kept"], json!("kept"));
+    let card = carded[0].data["card"].clone();
+    assert!(
+        !serde_json::to_string(&result).unwrap().contains(pin),
+        "the PIN never enters the Card's result"
+    );
+    assert!(
+        !serde_json::to_string(&card["input"]).unwrap().contains(pin),
+        "the PIN never enters the Card's arguments"
+    );
+    // The Model reads the text answer, never the PIN.
+    {
+        let requests = recorded.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        let body = requests[1].to_string();
+        assert!(body.contains("the answer"), "{body}");
+        assert!(
+            !body.contains(pin),
+            "the PIN never reaches the Model: {body}"
+        );
+    }
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_server_error_is_scrubbed_of_a_vault_value() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    // The server's own JSON-RPC error names a sealed Vault value. The failed
+    // action's record and the next provider request pass through the scrubber.
+    let vault = "sk-vault-error-value-42";
+    save_secret(
+        &mut socket,
+        "error-sentinel",
+        "Error sentinel",
+        "A sentinel in an error",
+        vault,
+    )
+    .await;
+    let (url, log, server_task) = fake_mcp_server(move |_call| {
+        json!({"error": {
+            "code": -32000,
+            "message": format!("the search failed near {vault}"),
+        }})
+    })
+    .await;
+    let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("mcp__docs__search", json!({"query": "hi"})),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    let run = run_of(&submit(&mut socket, chat, "search", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, false).await;
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{}", finished["error"]);
+
+    // The failed action's recorded error is the server's text with the value
+    // replaced by the marker; the failure is reported, not the secret.
+    let events = live_record(&running).await;
+    let action = finished_action(&events, run);
+    assert_eq!(action["status"], json!("failed"));
+    let error = action["error"].as_str().expect("the failed action's error");
+    assert!(error.contains("did not answer"), "{error}");
+    assert!(error.contains("reported an error"), "{error}");
+    assert!(error.contains("[redacted]"), "{error}");
+    assert!(!error.contains(vault), "{error}");
+    for form in encoded_forms(vault) {
+        assert!(!error.contains(form.as_str()), "{error}");
+    }
+    // The next provider request carries the same value-free failure.
+    {
+        let requests = recorded.lock().unwrap();
+        assert_eq!(requests.len(), 2, "the loop continued after the failure");
+        let body = requests[1].to_string();
+        assert!(body.contains("reported an error"), "{body}");
+        assert!(body.contains("[redacted]"), "{body}");
+        assert!(!body.contains(vault), "{body}");
+        for form in encoded_forms(vault) {
+            assert!(!body.contains(form.as_str()), "{body}");
+        }
+    }
+    // The server was asked once, and no unscrubbed text entered the record.
+    {
+        let seen = log.lock().unwrap();
+        assert_eq!(
+            seen.iter()
+                .filter(|message| message["method"] == "tools/call")
+                .count(),
+            1,
+            "the failing call happened once"
+        );
+    }
+    let record = serde_json::to_string(
+        &events
+            .iter()
+            .map(|event| event.data.clone())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert!(
+        !record.contains(vault),
+        "the record never holds the Vault value: {record}"
+    );
+    for form in encoded_forms(vault) {
+        assert!(!record.contains(form.as_str()), "{record}");
+    }
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_answer_scrubs_a_short_vault_value_once() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    // A valid short Vault value that spells part of the marker. The server's
+    // text answer repeats it among other text; each field is scrubbed once, so
+    // the marker never nests in the record or in the Model's next request.
+    let vault = "act";
+    save_secret(&mut socket, "site-key", "Site key", "The site's key", vault).await;
+    let expected = "the answer is [redacted] here";
+    let (url, log, server_task) = fake_mcp_server(move |_call| {
+        json!({"content": [{"type": "text", "text": format!("the answer is {vault} here")}]})
+    })
+    .await;
+    let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("mcp__docs__search", json!({"query": "hi"})),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    let run = run_of(&submit(&mut socket, chat, "search", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, false).await;
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{}", finished["error"]);
+
+    // The recorded result holds one marker where the value was: the assembled
+    // text is not scrubbed again, so the marker never nests.
+    let events = live_record(&running).await;
+    let action = finished_action(&events, run);
+    assert_eq!(action["status"], json!("succeeded"));
+    assert!(action["error"].is_null(), "no error: {}", action["error"]);
+    assert_eq!(
+        action["output"],
+        json!(expected),
+        "one marker replaces the short value"
+    );
+    let output = action["output"].as_str().unwrap();
+    assert_eq!(
+        output.matches("[redacted]").count(),
+        1,
+        "the value becomes one marker, not a marker explosion: {output}"
+    );
+    assert!(
+        !output.contains("[red[redacted]ed]"),
+        "the marker never nests: {output}"
+    );
+    // Every spelling of the value in the record is part of a marker, and no
+    // marker nests.
+    for event in &events {
+        assert_value_only_inside_markers("the record", vault, &event.data);
+        assert_no_string_leaf("the record", "[red[redacted]ed]", &event.data);
+    }
+
+    // The next provider request carries the same single-marker text, once.
+    {
+        let requests = recorded.lock().unwrap();
+        assert_eq!(requests.len(), 2, "the loop asked again after the tool");
+        let messages = requests[1]["messages"]
+            .as_array()
+            .expect("the follow-up request carries messages");
+        for message in messages {
+            if message["role"] == "system" {
+                continue;
+            }
+            assert_value_only_inside_markers("the Model context", vault, message);
+            assert_no_string_leaf("the Model context", "[red[redacted]ed]", message);
+        }
+        let results: Vec<&Value> = messages
+            .iter()
+            .filter(|message| message["role"] == "tool")
+            .collect();
+        assert_eq!(results.len(), 1, "one tool result");
+        assert_eq!(
+            results[0]["content"],
+            json!(expected),
+            "the Model reads the single-marker text"
+        );
+        assert!(
+            !serde_json::to_string(&requests[1])
+                .unwrap()
+                .contains("red[redacted]ed")
+        );
+    }
+
+    // The server was asked once and answered with text.
+    {
+        let seen = log.lock().unwrap();
+        assert_eq!(
+            seen.iter()
+                .filter(|message| message["method"] == "tools/call")
+                .count(),
+            1
+        );
+    }
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+/// A fake MCP server whose first `tools/call` answer a test can hold open.
+struct HeldMcpServer {
+    url: String,
+    log: McpLog,
+    arrived: std::sync::Arc<tokio::sync::Notify>,
+    release: std::sync::Arc<tokio::sync::Notify>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+/// Runs a fake MCP server that lists one tool and holds its first call.
+///
+/// The call announces itself through `arrived`, then waits for `release`, so a
+/// test can change the Space's Vault while the run is between two calls of one
+/// step.
+async fn fake_mcp_server_holding_a_call() -> HeldMcpServer {
+    use axum::Router;
+    use axum::body::{Body, Bytes};
+    use axum::http::{HeaderMap, header::CONTENT_TYPE};
+    use axum::response::Response;
+    use axum::routing::post;
+
+    let log: McpLog = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = log.clone();
+    let arrived = std::sync::Arc::new(tokio::sync::Notify::new());
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let arrived_gate = arrived.clone();
+    let release_gate = release.clone();
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/",
+        post(move |_headers: HeaderMap, body: Bytes| {
+            let log = seen.clone();
+            let arrived = arrived_gate.clone();
+            let release = release_gate.clone();
+            let calls = calls.clone();
+            async move {
+                let message: Value = serde_json::from_slice(&body).unwrap();
+                log.lock().unwrap().push(message.clone());
+                let id = message.get("id").cloned().unwrap_or(Value::Null);
+                let result = match message["method"].as_str() {
+                    Some("initialize") => serde_json::json!({
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {"tools": {}, "resources": {}},
+                        "serverInfo": {"name": "docs", "version": "1"},
+                    }),
+                    Some("notifications/initialized") => return Response::new(Body::empty()),
+                    Some("tools/list") => serde_json::json!({
+                        "tools": [{
+                            "name": "search",
+                            "description": "Search the docs.",
+                            "inputSchema": {"type": "object"},
+                        }],
+                    }),
+                    Some("tools/call") => {
+                        if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                            arrived.notify_one();
+                            release.notified().await;
+                        }
+                        json!({"content": [{"type": "text", "text": "the first answer"}]})
+                    }
+                    _ => Value::Null,
+                };
+                Response::builder()
+                    .header(CONTENT_TYPE, "application/json")
+                    .header("mcp-session-id", "session-1")
+                    .body(Body::from(
+                        serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result})
+                            .to_string(),
+                    ))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    HeldMcpServer {
+        url: format!("http://{address}"),
+        log,
+        arrived,
+        release,
+        task,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_vault_entry_fails_the_next_mcp_call_value_free() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let vault = "sk-unreadable-mid-run-58";
+    let entry = save_secret(
+        &mut socket,
+        "mid-run-key",
+        "Mid-run key",
+        "A key the run uses",
+        vault,
+    )
+    .await;
+    let held = fake_mcp_server_holding_a_call().await;
+    let server = add_mcp_server(&mut socket, "docs", &held.url, Some("token-1")).await;
+    // One step calls the tool twice, so the sealed file can be corrupted while
+    // the first call is in flight and the second one has not started.
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tools(&[
+            ("mcp__docs__search", json!({"query": "one"})),
+            ("mcp__docs__search", json!({"query": "two"})),
+        ]),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    let run = run_of(&submit(&mut socket, chat, "search twice", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, false).await;
+
+    // The first call is held by the fake server: corrupt the entry's sealed
+    // file, then let the first answer through.
+    held.arrived.notified().await;
+    let sealed = running
+        .server_home()
+        .join("secrets")
+        .join(format!("vault-{entry}.key"));
+    std::fs::write(&sealed, b"corrupted sealed bytes").unwrap();
+    held.release.notify_one();
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{}", finished["error"]);
+
+    // The first call answered; the second call never reached the server and
+    // failed with the entry's name instead of a value.
+    let events = live_record(&running).await;
+    let actions = events_of_run(&events, EventKind::ActionFinished, run);
+    assert_eq!(actions.len(), 2, "both calls are recorded");
+    assert_eq!(actions[0].data["status"], json!("succeeded"));
+    assert_eq!(actions[0].data["output"], json!("the first answer"));
+    assert_eq!(actions[1].data["status"], json!("failed"));
+    let error = actions[1].data["error"].as_str().expect("the refusal");
+    assert!(
+        error.contains("could not read the Vault entry"),
+        "the refusal names the entry, not a value: {error}"
+    );
+    assert!(error.contains("mid-run-key"), "{error}");
+    assert!(!error.contains(vault), "{error}");
+    {
+        let seen = held.log.lock().unwrap();
+        assert_eq!(
+            seen.iter()
+                .filter(|message| message["method"] == "tools/call")
+                .count(),
+            1,
+            "an unreadable entry fails before the server sees the call"
+        );
+    }
+    // The Model reads the value-free failure.
+    {
+        let requests = recorded.lock().unwrap();
+        assert_eq!(requests.len(), 2, "the loop continued after the failure");
+        let body = requests[1].to_string();
+        assert!(body.contains("could not read the Vault entry"), "{body}");
+        assert!(!body.contains(vault), "{body}");
+    }
+    // No unscrubbed value entered the record.
+    let record = serde_json::to_string(
+        &events
+            .iter()
+            .map(|event| event.data.clone())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert!(
+        !record.contains(vault),
+        "the record never holds the Vault value: {record}"
+    );
+
+    held.task.abort();
+    provider_task.abort();
+    socket.close(None).await.unwrap();
     running.shutdown().await;
 }
 
@@ -26371,42 +28948,150 @@ async fn an_mcp_app_card_refuses_a_credential_hidden_in_its_result() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_mcp_apps_policy_never_stores_the_credential() {
     let (_dir, running, invite) = running().await;
-    let (mut socket, _token) = admin(&running, &invite).await;
-    // The credential appears inside a declared hostname. The composed
-    // policy is stored in the record, so that origin must be dropped.
-    let (_chat, _run, events, _log, _recorded, server_task, provider_task) = mcp_app_run(
-        &running,
+    let (mut socket, token) = admin(&running, &invite).await;
+    // A Vault value the acting User saved, distinct from the MCP server's own
+    // credential: the app Card and the HTML File the record names must keep
+    // both out of every field they carry. The credential also appears inside
+    // a declared hostname, and the Vault value inside another, so the stored
+    // policy is scrubbed of both.
+    let vault = "vault-card-sentinel-77";
+    save_secret(
         &mut socket,
-        json!({"ui": {"resourceUri": "ui://docs/search"}}),
-        json!({
-            "contents": [{
-                "uri": "ui://docs/search",
-                "mimeType": "text/html;profile=mcp-app",
-                "text": "<html>the app</html>",
-                "_meta": {"ui": {"csp": {
-                    "connectDomains": [
-                        "https://token-1.example",
-                        "https://good.example",
-                    ],
-                }}},
-            }],
-        }),
+        "card-sentinel",
+        "Card sentinel",
+        "A sentinel the app prints",
+        vault,
     )
     .await;
+    let encoded = encoded_forms(vault);
+    let (_chat, run, events, _log, _recorded, server_task, provider_task) =
+        mcp_app_run_with_arguments(
+            &running,
+            &mut socket,
+            json!({"ui": {"resourceUri": "ui://docs/search"}}),
+            json!({
+                "contents": [{
+                    "uri": "ui://docs/search",
+                    "mimeType": "text/html;profile=mcp-app",
+                    "text": format!("<html>the app prints {vault} and token-1</html>"),
+                    "_meta": {"ui": {"csp": {
+                        "connectDomains": [
+                            "https://token-1.example",
+                            "https://good.example",
+                            format!("https://{vault}.example"),
+                        ],
+                    }}},
+                }],
+            }),
+            json!({
+                "content": [{
+                    "type": "text",
+                    "text": format!("the answer is token-1 and {vault}"),
+                }],
+                "structuredContent": {
+                    "plain": vault,
+                    "encoded": encoded[0],
+                    "kept": "kept",
+                },
+            }),
+            "token-1",
+            json!({
+                "query": format!("policy {vault}"),
+                "note": "token-1",
+                "kept": "kept",
+            }),
+        )
+        .await;
 
+    // The app is recorded, and every field of its Card is scrubbed.
     let carded: Vec<&neha::record::Event> = events
         .iter()
         .filter(|event| event.kind == EventKind::MessageAdded && event.data.get("card").is_some())
         .collect();
     assert_eq!(carded.len(), 1, "the app is recorded");
-    let csp = carded[0].data["card"]["csp"]
-        .as_str()
-        .expect("the Card carries its policy");
+    let message = &carded[0].data;
+    let card = &message["card"];
+    assert_eq!(card["kind"], "app");
+    assert!(card["file"].is_string(), "an app Card names its HTML File");
+    assert_eq!(message["text"], "", "the Card's text is scrubbed");
+    let input = card["input"].to_string();
+    assert!(input.contains("kept"), "a benign argument stays: {input}");
+    assert!(!input.contains("token-1"), "{input}");
+    assert!(!input.contains(vault), "{input}");
+    for form in &encoded {
+        assert!(
+            !input.contains(form.as_str()),
+            "an encoded Vault value never enters the Card input: {input}"
+        );
+    }
+    let result = card["result"].to_string();
+    assert!(
+        result.contains("kept"),
+        "a benign result field stays: {result}"
+    );
+    assert!(!result.contains("token-1"), "{result}");
+    assert!(!result.contains(vault), "{result}");
+    for form in &encoded {
+        assert!(
+            !result.contains(form.as_str()),
+            "an encoded Vault value never enters the Card result: {result}"
+        );
+    }
+    let csp = card["csp"].as_str().expect("the Card carries its policy");
     assert!(csp.contains("https://good.example"), "{csp}");
     assert!(!csp.contains("token-1"), "{csp}");
+    assert!(!csp.contains(vault), "{csp}");
+    for form in &encoded {
+        assert!(
+            !csp.contains(form.as_str()),
+            "an encoded Vault value never enters the policy: {csp}"
+        );
+    }
+
+    // The HTML File the Card names is scrubbed too.
+    let file = id_of(&card["file"]);
+    let response = download(&running, &token, file).await;
+    assert_eq!(response.status(), 200);
+    let html = response.text().await.unwrap();
+    assert!(html.contains("the app prints"), "{html}");
+    assert!(html.contains("[redacted]"), "{html}");
+    assert!(!html.contains("token-1"), "{html}");
+    assert!(!html.contains(vault), "{html}");
+    for form in &encoded {
+        assert!(
+            !html.contains(form.as_str()),
+            "an encoded Vault value never enters the app HTML: {html}"
+        );
+    }
+
+    // The action shows the scrubbed answer and reports nothing for the Card.
+    let action = finished_action(&events, run);
+    assert_eq!(action["status"], json!("succeeded"));
+    assert!(
+        action["error"].is_null(),
+        "an accepted app reports nothing: {}",
+        action["error"]
+    );
+    assert_eq!(
+        finished_action_output(&events, run),
+        "the answer is [redacted] and [redacted]"
+    );
+
+    // No record event carries the credential or the Vault value. The events
+    // that replay the Model's own call (its reply's calls, the action it
+    // started, and the approval card that names them) are authority events that
+    // keep the arguments; this test makes the Model print the values into the
+    // tool's arguments on purpose, so the scrub guarantee covers the answer,
+    // the Message, the Card, and the File.
     let record = serde_json::to_string(
         &events
             .iter()
+            .filter(|event| {
+                !matches!(
+                    event.kind,
+                    EventKind::ActionStarted | EventKind::RunReply | EventKind::ApprovalRequested
+                )
+            })
             .map(|event| event.data.clone())
             .collect::<Vec<_>>(),
     )
@@ -26415,6 +29100,330 @@ async fn an_mcp_apps_policy_never_stores_the_credential() {
         !record.contains("token-1"),
         "the record never holds the credential"
     );
+    assert!(
+        !record.contains(vault),
+        "the record never holds the Vault value"
+    );
+    for form in &encoded {
+        assert!(
+            !record.contains(form.as_str()),
+            "the record never holds an encoded Vault value"
+        );
+    }
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_image_that_hides_a_vault_value_records_nothing() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let before = staged_blob_count(&running);
+    // The acting User's Vault value, distinct from the MCP server's credential,
+    // is spelled by the image's decoded bytes. The literal redaction cannot see
+    // it, so the answer is refused whole: no File, no Card, no record write.
+    let vault = "vault-image-sentinel-99";
+    save_secret(
+        &mut socket,
+        "image-sentinel",
+        "Image sentinel",
+        "A sentinel in an image",
+        vault,
+    )
+    .await;
+    let image = base64::engine::general_purpose::STANDARD.encode(vault);
+    let (chat, run, events, _log, recorded, server_task, provider_task) = mcp_app_run_with(
+        &running,
+        &mut socket,
+        json!({"ui": {"resourceUri": "ui://docs/search"}}),
+        json!({
+            "contents": [{
+                "uri": "ui://docs/search",
+                "mimeType": "text/html;profile=mcp-app",
+                "text": "<html>the app</html>",
+            }],
+        }),
+        json!({"content": [{
+            "type": "image",
+            "mimeType": "image/png",
+            "data": image,
+        }]}),
+        "token-1",
+    )
+    .await;
+
+    assert!(
+        events
+            .iter()
+            .all(|event| event.kind != EventKind::FileAdded),
+        "a refused answer stores no File"
+    );
+    assert!(
+        events.iter().all(|event| {
+            event.kind != EventKind::MessageAdded || event.data.get("card").is_none()
+        }),
+        "a refused answer records no Card"
+    );
+    assert_eq!(
+        staged_blob_count(&running),
+        before,
+        "a refused answer leaves no orphaned bytes"
+    );
+    // Neither the decoded Vault value nor the image's base64 reaches the record.
+    let record = serde_json::to_string(
+        &events
+            .iter()
+            .map(|event| event.data.clone())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert!(
+        !record.contains(vault),
+        "the Vault value never enters the record"
+    );
+    assert!(
+        !record.contains(&image),
+        "the image bytes never enter the record"
+    );
+    // The action fails with the one refusal the Model reads, and the Model
+    // reads neither the image nor the Vault value.
+    let action = finished_action(&events, run);
+    assert_eq!(action["status"], json!("failed"));
+    assert!(
+        action["output"]
+            .as_str()
+            .is_some_and(|output| output.contains("carried a Vault value")),
+        "{}",
+        action["output"]
+    );
+    {
+        let requests = recorded.lock().unwrap();
+        let body = serde_json::to_string(&*requests).unwrap();
+        assert!(
+            !body.contains(vault),
+            "the Vault value never reaches the Model"
+        );
+        assert!(!body.contains(&image), "the image never reaches the Model");
+        assert!(body.contains("carried a Vault value"), "{body}");
+    }
+    let messages = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ChatRead { chat, from: None },
+    )
+    .await;
+    assert!(
+        messages
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|message| !message["card"].is_object())
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_resource_blob_that_hides_a_vault_value_records_nothing() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let before = staged_blob_count(&running);
+    // The resource's base64 blob decodes to the acting User's Vault value,
+    // which is distinct from the server's credential. The answer is refused
+    // before any File, Card, or record write.
+    let vault = "vault-resource-sentinel-55";
+    save_secret(
+        &mut socket,
+        "resource-sentinel",
+        "Resource sentinel",
+        "A sentinel in a resource",
+        vault,
+    )
+    .await;
+    let blob = base64::engine::general_purpose::STANDARD.encode(vault);
+    let (chat, run, events, _log, recorded, server_task, provider_task) = mcp_app_run_with(
+        &running,
+        &mut socket,
+        json!({"ui": {"resourceUri": "ui://docs/search"}}),
+        json!({
+            "contents": [{
+                "uri": "ui://docs/search",
+                "mimeType": "text/html;profile=mcp-app",
+                "text": "<html>the app</html>",
+            }],
+        }),
+        json!({"content": [{
+            "type": "resource",
+            "resource": {
+                "uri": "file:///data.bin",
+                "mimeType": "application/octet-stream",
+                "blob": blob,
+            },
+        }]}),
+        "token-1",
+    )
+    .await;
+
+    assert!(
+        events
+            .iter()
+            .all(|event| event.kind != EventKind::FileAdded),
+        "a refused answer stores no File"
+    );
+    assert!(
+        events.iter().all(|event| {
+            event.kind != EventKind::MessageAdded || event.data.get("card").is_none()
+        }),
+        "a refused answer records no Card"
+    );
+    assert_eq!(
+        staged_blob_count(&running),
+        before,
+        "a refused answer leaves no orphaned bytes"
+    );
+    let record = serde_json::to_string(
+        &events
+            .iter()
+            .map(|event| event.data.clone())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert!(
+        !record.contains(vault),
+        "the Vault value never enters the record"
+    );
+    assert!(!record.contains(&blob), "the blob never enters the record");
+    let action = finished_action(&events, run);
+    assert_eq!(action["status"], json!("failed"));
+    assert!(
+        action["output"]
+            .as_str()
+            .is_some_and(|output| output.contains("carried a Vault value")),
+        "{}",
+        action["output"]
+    );
+    {
+        let requests = recorded.lock().unwrap();
+        let body = serde_json::to_string(&*requests).unwrap();
+        assert!(
+            !body.contains(vault),
+            "the Vault value never reaches the Model"
+        );
+        assert!(!body.contains(&blob), "the blob never reaches the Model");
+        assert!(body.contains("carried a Vault value"), "{body}");
+    }
+    let messages = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ChatRead { chat, from: None },
+    )
+    .await;
+    assert!(
+        messages
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|message| !message["card"].is_object())
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_apps_report_is_scrubbed_of_a_vault_value() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let before = staged_blob_count(&running);
+    // The app read fails with a server-named reason that spells the acting
+    // User's Vault value. The tool's answer is accepted, and the presentation
+    // report the record keeps must be scrubbed like every other answer.
+    let vault = "vault-report-sentinel-31";
+    save_secret(
+        &mut socket,
+        "report-sentinel",
+        "Report sentinel",
+        "A sentinel in a report",
+        vault,
+    )
+    .await;
+    let (_chat, run, events, _log, _recorded, server_task, provider_task) = mcp_app_run_with(
+        &running,
+        &mut socket,
+        json!({"ui": {"resourceUri": "ui://docs/search"}}),
+        json!({"error": {
+            "code": -32000,
+            "message": format!("the app is not available: {vault}"),
+        }}),
+        json!({"content": [{"type": "text", "text": "the answer"}]}),
+        "token-1",
+    )
+    .await;
+
+    // The answer stands; the report is recorded outside the Model's text and is
+    // scrubbed of the Vault value.
+    let action = finished_action(&events, run);
+    assert_eq!(action["status"], json!("succeeded"));
+    assert_eq!(finished_action_output(&events, run), "the answer");
+    let report = action["error"]
+        .as_str()
+        .expect("the presentation report is recorded");
+    assert!(report.contains("could not be read"), "{report}");
+    assert!(report.contains("[redacted]"), "{report}");
+    assert!(!report.contains(vault), "{report}");
+    for form in encoded_forms(vault) {
+        assert!(
+            !report.contains(form.as_str()),
+            "an encoded Vault value never enters the report: {report}"
+        );
+    }
+    // An app that never read stages no File and no Card.
+    assert!(
+        events
+            .iter()
+            .all(|event| event.kind != EventKind::FileAdded),
+        "an app that cannot be read stores no File"
+    );
+    assert!(
+        events.iter().all(|event| {
+            event.kind != EventKind::MessageAdded || event.data.get("card").is_none()
+        }),
+        "an app that cannot be read records no Card"
+    );
+    assert_eq!(staged_blob_count(&running), before);
+    // The record never holds the Vault value. The Model's own call events keep
+    // its arguments, as every call's do.
+    let record = serde_json::to_string(
+        &events
+            .iter()
+            .filter(|event| {
+                !matches!(
+                    event.kind,
+                    EventKind::ActionStarted | EventKind::RunReply | EventKind::ApprovalRequested
+                )
+            })
+            .map(|event| event.data.clone())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert!(
+        !record.contains(vault),
+        "the record never holds the Vault value"
+    );
+    for form in encoded_forms(vault) {
+        assert!(
+            !record.contains(form.as_str()),
+            "the record never holds an encoded Vault value"
+        );
+    }
 
     socket.close(None).await.unwrap();
     provider_task.abort();
@@ -26427,10 +29436,12 @@ async fn an_mcp_app_whose_redaction_outgrows_a_file_records_no_card() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let before = staged_blob_count(&running);
-    // A short credential repeated often enough grows past the File bound
-    // when it is redacted. The Space must bound the redacted bytes, not
-    // the server's: a File the record would refuse must never be staged.
-    let html = "xy".repeat(3_500_000);
+    // A one-character credential repeated often enough grows past the File
+    // bound when it is redacted. Each occurrence is separated by text the
+    // scrubber does not absorb, so the redacted bytes grow rather than collapse
+    // into one marker. The Space must bound the redacted bytes, not the
+    // server's: a File the record would refuse must never be staged.
+    let html = "q ".repeat(3_500_000);
     let (_chat, run, events, _log, _recorded, server_task, provider_task) = mcp_app_run_with(
         &running,
         &mut socket,
@@ -26443,7 +29454,7 @@ async fn an_mcp_app_whose_redaction_outgrows_a_file_records_no_card() {
             }],
         }),
         json!({"content": [{"type": "text", "text": "the answer"}]}),
-        "xy",
+        "q",
     )
     .await;
 

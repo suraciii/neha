@@ -11,6 +11,8 @@ use axum::response::Response;
 use axum::routing::{get, post};
 
 const PASSWORD: &str = "correct horse battery";
+/// The value the Vault tests put in `NEHA_VAULT_VALUE`.
+const VAULT_VALUE: &str = "deploy-key-4f2c-9a11";
 const BIN: &str = env!("CARGO_BIN_EXE_neha");
 
 /// A running `neha serve`, kept alive until it drops.
@@ -419,20 +421,50 @@ fn cli(home: &Path, credential: &Path, arguments: &[&str]) -> Output {
     cli_in(None, home, credential, arguments)
 }
 
-/// Runs the CLI, optionally from another directory than this test's.
-fn cli_in(directory: Option<&Path>, home: &Path, credential: &Path, arguments: &[&str]) -> Output {
+/// The environment every CLI command in these tests runs with.
+fn cli_command(home: &Path, credential: &Path) -> Command {
     let mut command = Command::new(BIN);
     command
-        .args(arguments)
         .env("NEHA_HOME", home)
         .env("NEHA_CREDENTIAL", credential)
         .env("NEHA_PROVIDER_KEY", "sk-test")
         .env("NEHA_PASSWORD", PASSWORD);
+
+    command
+}
+
+/// Runs the CLI, optionally from another directory than this test's.
+fn cli_in(directory: Option<&Path>, home: &Path, credential: &Path, arguments: &[&str]) -> Output {
+    let mut command = cli_command(home, credential);
+    command.args(arguments);
     if let Some(directory) = directory {
         command.current_dir(directory);
     }
 
     command.output().expect("neha runs")
+}
+
+/// Runs the CLI with a Vault value in its environment, as a script supplies
+/// one.
+fn cli_with_vault_value(home: &Path, credential: &Path, value: &str, arguments: &[&str]) -> Output {
+    let mut command = cli_command(home, credential);
+    command.args(arguments).env("NEHA_VAULT_VALUE", value);
+
+    command.output().expect("neha runs")
+}
+
+/// Runs a Vault command with a value in the environment and returns its stdout.
+fn run_with_vault_value(home: &Path, credential: &Path, value: &str, arguments: &[&str]) -> String {
+    let output = cli_with_vault_value(home, credential, value, arguments);
+    assert!(
+        output.status.success(),
+        "`neha {}` failed:\nstdout: {}\nstderr: {}",
+        arguments.join(" "),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
 fn run(home: &Path, credential: &Path, arguments: &[&str]) -> String {
@@ -470,12 +502,8 @@ fn spawn_cli(
     credential: &Path,
     arguments: &[&str],
 ) -> (Child, mpsc::Receiver<String>, mpsc::Receiver<String>) {
-    let mut child = Command::new(BIN)
+    let mut child = cli_command(home, credential)
         .args(arguments)
-        .env("NEHA_HOME", home)
-        .env("NEHA_CREDENTIAL", credential)
-        .env("NEHA_PROVIDER_KEY", "sk-test")
-        .env("NEHA_PASSWORD", PASSWORD)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -1324,6 +1352,32 @@ fn waiting_run(sent: &str) -> (String, String) {
         .to_owned();
 
     (run_id, approval)
+}
+
+/// Returns the run and credential request ids a non-TTY `chat send` left
+/// waiting.
+fn waiting_credential(sent: &str) -> (String, String) {
+    let advice = sent
+        .lines()
+        .find(|line| line.starts_with("run ") && line.contains("is waiting for credential request"))
+        .unwrap_or_else(|| {
+            panic!("`chat send` must report the waiting credential request:\n{sent}")
+        });
+    let run_id = advice
+        .split_whitespace()
+        .nth(1)
+        .expect("the waiting line names the run")
+        .to_owned();
+    let request = advice
+        .split_once("is waiting for credential request ")
+        .expect("the waiting line names the credential request")
+        .1
+        .split(|character: char| character == ';' || character.is_whitespace())
+        .next()
+        .expect("the waiting line names the credential request")
+        .to_owned();
+
+    (run_id, request)
 }
 
 /// Answers the first-use approval a Bot on a Local Computer asks for.
@@ -7124,6 +7178,139 @@ fn the_cli_signs_out_and_out_everywhere() {
 }
 
 #[test]
+fn the_cli_saves_lists_and_removes_a_vault_entry() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let (server, _url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+    assert!(
+        run(&home, &credential, &["vault", "list"])
+            .trim()
+            .is_empty(),
+        "a fresh Vault lists no entry"
+    );
+
+    // Without a terminal, the value must come from the environment; a prompt
+    // would read nothing.
+    let refused = cli(
+        &home,
+        &credential,
+        &[
+            "vault",
+            "set",
+            "secret",
+            "site-api-key",
+            "--label",
+            "Deploy key",
+            "--hint",
+            "Use it for deploys",
+        ],
+    );
+    assert!(!refused.status.success(), "a Vault value needs a source");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("NEHA_VAULT_VALUE"), "{stderr}");
+
+    // Only a secret can be saved in this build.
+    let refused = cli_with_vault_value(
+        &home,
+        &credential,
+        VAULT_VALUE,
+        &[
+            "vault",
+            "set",
+            "login",
+            "site-login",
+            "--label",
+            "Login",
+            "--hint",
+            "Use it",
+        ],
+    );
+    assert!(!refused.status.success(), "a login entry is not available");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("secret"), "{stderr}");
+
+    let saved = run_with_vault_value(
+        &home,
+        &credential,
+        VAULT_VALUE,
+        &[
+            "vault",
+            "set",
+            "secret",
+            "site-api-key",
+            "--label",
+            "Deploy key",
+            "--hint",
+            "Use it for deploys",
+        ],
+    );
+    let entry = first_word(&field(&saved, "Saved Vault entry "));
+    assert!(!entry.is_empty(), "{saved}");
+    assert!(
+        !saved.contains(VAULT_VALUE),
+        "the saved output never carries the value: {saved}"
+    );
+
+    // The listing shows the metadata and the Bots that may use the entry, and
+    // no value.
+    let listed = run(&home, &credential, &["vault", "list"]);
+    let row = listed
+        .lines()
+        .find(|line| line.starts_with(&format!("{entry}  ")))
+        .unwrap_or_else(|| panic!("the saved entry is listed:\n{listed}"));
+    for shown in ["Deploy key", "secret", "Use it for deploys", "bots all"] {
+        assert!(row.contains(shown), "the row names {shown}: {row}");
+    }
+    assert!(!listed.contains(VAULT_VALUE), "{listed}");
+    assert!(
+        run(&home, &credential, &["vault", "requests"])
+            .trim()
+            .is_empty(),
+        "a saved entry is no pending request"
+    );
+
+    let removed = run(&home, &credential, &["vault", "remove", &entry]);
+    assert_eq!(
+        removed.trim(),
+        format!("Removed Vault entry {entry}."),
+        "{removed}"
+    );
+    assert!(
+        run(&home, &credential, &["vault", "list"])
+            .trim()
+            .is_empty(),
+        "the removed entry is gone"
+    );
+
+    // A removed entry cannot be removed again, and an id that names no request
+    // cannot be answered.
+    let refused = cli(&home, &credential, &["vault", "remove", &entry]);
+    assert!(
+        !refused.status.success(),
+        "a removed entry is not removed again"
+    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("no such Vault entry"), "{stderr}");
+    let refused = cli_with_vault_value(
+        &home,
+        &credential,
+        VAULT_VALUE,
+        &["vault", "submit", &entry],
+    );
+    assert!(
+        !refused.status.success(),
+        "a request that ended is no request"
+    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("not waiting"), "{stderr}");
+
+    drop(server);
+}
+
+#[test]
 fn the_cli_changes_a_password_and_keeps_this_session() {
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path().join("home");
@@ -7186,4 +7373,198 @@ fn the_cli_changes_a_password_and_keeps_this_session() {
     );
 
     drop(server);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_credential_request_resumes_after_a_vault_submit() {
+    let (base, script, provider_task) = scripted_provider().await;
+    script.call(
+        "request_credential",
+        serde_json::json!({
+            "label": "Deploy key",
+            "purpose": "Deploy the site",
+            "kind": "secret",
+            "name": "site-api-key",
+        }),
+    );
+    script.say("The deploy key is saved.");
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let (server, _url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            &base,
+            "--model",
+            "test-model",
+        ],
+    );
+    let created = run(&home, &credential, &["bot", "create", "Scout"]);
+    let bot = first_word(&field(&created, "Created Bot "));
+    let chat = field(&created, "Chat:");
+
+    // Without a terminal, the send shows the card and exits with the ids to
+    // answer the request from a script.
+    let sent = run(
+        &home,
+        &credential,
+        &["chat", "send", "--chat", &chat, "deploy the site"],
+    );
+    assert!(sent.contains("Deploy key"), "{sent}");
+    assert!(sent.contains("Deploy the site"), "{sent}");
+    let (run_id, request) = waiting_credential(&sent);
+    assert!(!sent.contains(VAULT_VALUE), "{sent}");
+
+    // The pending request lists the Bot, the Chat, the label, and the purpose.
+    let requests = run(&home, &credential, &["vault", "requests"]);
+    let row = requests
+        .lines()
+        .find(|line| line.starts_with(&format!("{request}  ")))
+        .unwrap_or_else(|| panic!("the pending request is listed:\n{requests}"));
+    for shown in [
+        format!("bot {bot}"),
+        format!("chat {chat}"),
+        "Deploy key".to_owned(),
+        "Deploy the site".to_owned(),
+    ] {
+        assert!(row.contains(&shown), "the request row shows {shown}: {row}");
+    }
+    assert!(
+        run(&home, &credential, &["vault", "list"])
+            .trim()
+            .is_empty(),
+        "asking for a credential saves no entry"
+    );
+
+    // Answering the request saves the entry the Bot may use and resumes the
+    // run, which finishes with the Bot's next Message.
+    let submitted = run_with_vault_value(
+        &home,
+        &credential,
+        VAULT_VALUE,
+        &["vault", "submit", &request],
+    );
+    let entry = first_word(&field(&submitted, "Saved Vault entry "));
+    assert!(!entry.is_empty(), "{submitted}");
+    assert!(
+        submitted.contains(&format!("for request {request}")),
+        "{submitted}"
+    );
+    assert!(
+        submitted.contains(&format!("run {run_id} continues")),
+        "{submitted}"
+    );
+    assert!(!submitted.contains(VAULT_VALUE), "{submitted}");
+    wait_for_run_status(&home, &credential, &run_id, "succeeded");
+    let read = run(&home, &credential, &["chat", "read", &chat]);
+    assert!(read.contains("The deploy key is saved."), "{read}");
+    assert!(!read.contains(VAULT_VALUE), "{read}");
+    assert!(
+        run(&home, &credential, &["vault", "requests"])
+            .trim()
+            .is_empty(),
+        "an answered request is gone"
+    );
+
+    // The entry is the Bot's alone, and its purpose became the hint.
+    let listed = run(&home, &credential, &["vault", "list"]);
+    let row = listed
+        .lines()
+        .find(|line| line.starts_with(&format!("{entry}  ")))
+        .unwrap_or_else(|| panic!("the submitted entry is listed:\n{listed}"));
+    for shown in [
+        "Deploy key".to_owned(),
+        "secret".to_owned(),
+        "Deploy the site".to_owned(),
+        format!("bots {bot}"),
+    ] {
+        assert!(row.contains(&shown), "the entry row shows {shown}: {row}");
+    }
+    assert!(!listed.contains(VAULT_VALUE), "{listed}");
+
+    drop(server);
+    provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_chat_send_asks_for_a_credential_value() {
+    if !tty_available() {
+        eprintln!("skipping the TTY credential test: script(1) is not available");
+        return;
+    }
+    let (base, script, provider_task) = scripted_provider().await;
+    script.call(
+        "request_credential",
+        serde_json::json!({
+            "label": "Deploy key",
+            "purpose": "Deploy the site",
+            "kind": "secret",
+            "name": "site-api-key",
+        }),
+    );
+    script.say("The deploy key is saved.");
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let (server, _url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            &base,
+            "--model",
+            "test-model",
+        ],
+    );
+    let created = run(&home, &credential, &["bot", "create", "Scout"]);
+    let bot = first_word(&field(&created, "Created Bot "));
+    let chat = field(&created, "Chat:");
+
+    let mut tty = TtyCli::spawn(
+        &home,
+        &credential,
+        &["chat", "send", "--chat", &chat, "deploy the site"],
+    );
+    // The card names the request's label and purpose before the hidden prompt
+    // asks for the value.
+    let card = tty.expect_containing("Credential request ");
+    assert!(card.contains("Deploy key"), "{card}");
+    let purpose = tty.expect_containing("purpose: ");
+    assert!(purpose.contains("Deploy the site"), "{purpose}");
+    tty.answer(VAULT_VALUE);
+    let (ok, output) = tty.finish();
+    assert!(ok, "the interactive send must finish:\n{output}");
+    assert!(
+        output.contains("Value for Deploy key: "),
+        "the prompt hides the value:\n{output}"
+    );
+    assert!(
+        output.contains("The deploy key is saved."),
+        "the run resumes after the prompt:\n{output}"
+    );
+
+    // The saved entry is the Bot's, and no Chat Message carries the value.
+    let listed = run(&home, &credential, &["vault", "list"]);
+    assert!(listed.contains(&format!("bots {bot}")), "{listed}");
+    assert!(!listed.contains(VAULT_VALUE), "{listed}");
+    let read = run(&home, &credential, &["chat", "read", &chat]);
+    assert!(read.contains("The deploy key is saved."), "{read}");
+    assert!(!read.contains(VAULT_VALUE), "{read}");
+
+    drop(server);
+    provider_task.abort();
 }

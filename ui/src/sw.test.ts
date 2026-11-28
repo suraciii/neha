@@ -4,7 +4,7 @@ import { runInNewContext } from "node:vm";
 
 import { describe, expect, it, vi } from "vitest";
 
-const SHELL = "neha-shell-v4";
+const SHELL = "neha-shell-v5";
 const SHELL_HTML = '<!doctype html><div id="root"></div><script src="/assets/app.js"></script>';
 const LAST_GOOD = "<!doctype html><p>last good shell</p>";
 
@@ -442,6 +442,36 @@ describe("the installed shell worker", () => {
     expect(worker.focus).toHaveBeenCalled();
     expect(worker.navigate).toHaveBeenCalledWith("https://space.example.com/?chat=h1&approval=a1");
     expect(worker.openWindow).not.toHaveBeenCalled();
+  });
+
+  it("shows a credential request in the device's language", async () => {
+    const english = fakeWorker(async () => new Response("ok"));
+    await pushed(english.handlers, {
+      kind: "credential",
+      title: "Scout",
+      url: "/?chat=h1&credential=v1",
+      tag: "chat-h1",
+    });
+    expect(english.showNotification).toHaveBeenCalledWith(
+      "Scout",
+      expect.objectContaining({
+        body: "Waits for a credential.",
+        data: { url: "/?chat=h1&credential=v1" },
+        tag: "chat-h1",
+      }),
+    );
+
+    const chinese = fakeWorker(async () => new Response("ok"), "zh-CN");
+    await pushed(chinese.handlers, {
+      kind: "credential",
+      title: "Scout",
+      url: "/?chat=h1&credential=v1",
+      tag: "chat-h1",
+    });
+    expect(chinese.showNotification).toHaveBeenCalledWith(
+      "Scout",
+      expect.objectContaining({ body: "等待你提供凭据。" }),
+    );
   });
 
   it("opens a window when the click cannot focus the app", async () => {

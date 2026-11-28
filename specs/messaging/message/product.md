@@ -20,7 +20,7 @@ A Message carries text, and it can carry a File or a Card.
 | Text with a File | The text and the file | The text and the File's id, name, type, and size |
 | Card | A rendered card | The Card's data, valid against its schema |
 
-A Card has a kind. Neha provides five kinds, and a Plugin can add more.
+A Card has a kind. Neha provides six kinds, and a Plugin can add more.
 
 | Kind | What it holds | What the user does with it |
 | --- | --- | --- |
@@ -29,6 +29,7 @@ A Card has a kind. Neha provides five kinds, and a Plugin can add more.
 | Page | A document or report | Opens it |
 | Dashboard | Live figures | Reads them |
 | App | An interactive tool from an MCP server | Uses it |
+| Credential request | A Vault entry a Bot asks for | Saves a value or declines |
 
 An Approval card names one action of one run. It shows the action's tool and its server when it calls one, a summary, why the Bot asks, and whether the action can be undone: `shell` or `write_file` is not undoable, and every other action is unknown.
 

@@ -80,9 +80,9 @@ An installed client respects the device's safe areas and keeps the composer abov
 
 An installed client keeps its shell when the Space cannot be reached and offers to retry. The shell holds no copy of the record.
 
-An installed browser client can receive a system notification when a Bot finishes a run or waits for the User's Approval. Notifications are off until the User enables them on that device. On iPhone and iPad, Web Push requires the installed Home Screen app; the client shows that prerequisite instead of a permission prompt.
+An installed browser client can receive a system notification when a Bot finishes a run or waits for the User's Approval or Credential request. Notifications are off until the User enables them on that device. On iPhone and iPad, Web Push requires the installed Home Screen app; the client shows that prerequisite instead of a permission prompt.
 
-A notification names the Bot, not the content of the work, and opens the Chat at the Bot's reply or the Approval Card. The User can mute the whole Space for one hour, or turn notifications off for that device. A mute silences every subscribed device.
+A notification names the Bot, not the content of the work, and opens the Chat at the Bot's reply or the Approval or Credential request Card. The User can mute the whole Space for one hour, or turn notifications off for that device. A mute silences every subscribed device.
 
 A new build of the client takes effect the next time the client opens.
 
@@ -119,9 +119,13 @@ A Message that carries a File shows a file card with the File's name and size. C
 
 The Chat header names the Bot, the Computer kind (Local Computer or Hosted Computer), and whether the Computer is online.
 
-The header shows the Chat's [state](../space/design.md#chat-state): working, waiting for an Approval, or failed. The Approval Card remains in the stream while the Run waits. An Approval for a server's tool names the server and the tool.
+The header shows the Chat's [state](../space/design.md#chat-state): working, waiting for an Approval or a Credential request, or failed. The Approval Card and the Credential request Card remain in the stream while the Run waits. An Approval for a server's tool names the server and the tool.
 
 A Message MAY carry an interactive Card from a tool; [Plugin](../plugin/product.md#cards) states what the Card can do.
+
+A Credential request Card names the entry's label, the Bot's purpose, and the entry's name. It warns that the value goes to the Vault and is available to the Bot's shell.
+
+The User types the value into a field that hides it, then saves or declines; after an answer, the Card says whether the entry is saved or the request is declined.
 
 A Chat with no Messages shows the Bot's name and starting prompts.
 
@@ -149,7 +153,7 @@ An action appears when it starts and updates with its result when it completes. 
 
 ## Needs attention
 
-The Needs attention entry opens the [Needs attention view](../messaging/notification/product.md#needs-attention). Each item names its Bot, and selecting one opens the Chat where the item waits.
+The Needs attention entry opens the [Needs attention view](../messaging/notification/product.md#needs-attention). An item is a waiting Approval or a waiting Credential request; each names its Bot, and selecting one opens the Chat where the item waits.
 
 ## Bots
 
@@ -236,6 +240,11 @@ Settings opens Account, where the signed-in User reads who they are, the role th
 The User signs one session out there, or signs out everywhere after a second press names what it ends. A client whose session is removed stops at once and shows the sign-in screen, including a session removed from another client.
 
 The User changes their password there with the current password and a new one they type twice. The Space ends the account's other sessions, and the panel says so while the current client stays signed in.
+### Vault
+
+The Vault section lists the signed-in User's Vault entries: each row shows the entry's label, kind, hint, and the Bots that MAY use it. A value is never shown.
+
+The User removes an entry there after a confirmation. With no entry, the section says that a Bot asks for a credential in a Chat and the entry appears here. [Bot](../bot/product.md#credentials) covers the request.
 
 ### People
 
