@@ -52,6 +52,12 @@ interface ChatViewProps {
   // The approval whose answer is on its way to the Space.
   deciding: string | null;
   error: string | null;
+  // The draft the composer holds for this Chat. The page keeps one per Chat, so
+  // a Chat the User returns to shows the text they left in it.
+  draft: string;
+  // Writes that draft: what the User types, what a suggestion fills in, and the
+  // empty text a send leaves.
+  onDraft: (text: string) => void;
   // Resolves false when nothing left the composer, which keeps its Message.
   onSend: (text: string, file: File | null) => Promise<boolean>;
   onDecide: (approval: Approval, allow: boolean, lasting: boolean) => void;
@@ -132,7 +138,6 @@ function orderRows(previous: ChatRow[], snapshot: ChatRowSource[]): ChatRow[] {
 }
 
 export default function ChatView(props: ChatViewProps) {
-  const [draft, setDraft] = createSignal("");
   const [attachment, setAttachment] = createSignal<File | null>(null);
   let stream: HTMLDivElement | undefined;
   let composer: HTMLTextAreaElement | undefined;
@@ -239,7 +244,7 @@ export default function ChatView(props: ChatViewProps) {
     !props.submitting &&
     !props.busy &&
     !!props.bot &&
-    (draft().trim() !== "" || attachment() !== null);
+    (props.draft.trim() !== "" || attachment() !== null);
 
   // How many requests a waiting Run has ahead. A running Run shows the Bot
   // working instead, so the two never show together.
@@ -254,13 +259,13 @@ export default function ChatView(props: ChatViewProps) {
 
   async function send(event?: SubmitEvent) {
     event?.preventDefault();
-    const text = draft().trim();
+    const text = props.draft.trim();
     const file = attachment();
     if (!canSend()) return;
-    setDraft("");
+    props.onDraft("");
     setAttachment(null);
     if (!(await props.onSend(text, file))) {
-      setDraft(text);
+      props.onDraft(text);
       setAttachment(file);
     }
     if (composer) composer.focus();
@@ -389,7 +394,7 @@ export default function ChatView(props: ChatViewProps) {
                       <button
                         class="chip chip--button"
                         type="button"
-                        onClick={() => setDraft(text())}
+                        onClick={() => props.onDraft(text())}
                       >
                         {text()}
                       </button>
@@ -533,9 +538,9 @@ export default function ChatView(props: ChatViewProps) {
               ? t("chat.placeholder", { name: props.bot.name })
               : t("chat.placeholder.empty")
           }
-          value={draft()}
+          value={props.draft}
           disabled={!props.bot || props.busy}
-          onInput={(event) => setDraft(event.currentTarget.value)}
+          onInput={(event) => props.onDraft(event.currentTarget.value)}
           onKeyDown={onKeyDown}
         />
         <div class="composer__foot">

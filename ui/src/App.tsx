@@ -214,6 +214,10 @@ interface State {
   runs: Record<string, ChatRuns>;
   // The Chats that received a Bot Message while another Chat was on screen.
   unread: Record<string, boolean>;
+  // The composer's draft for each Chat, by Chat. A draft is the client's own
+  // state: the Space record holds no draft, and a File picked in the composer
+  // belongs to none.
+  drafts: Record<string, string>;
   // The approvals that still wait for the User, by approval. Each one is its
   // own entry, so a Chat with two of them needs two answers.
   pending: Record<string, Approval>;
@@ -261,6 +265,7 @@ function emptyState(): State {
     queue: null,
     runs: {},
     unread: {},
+    drafts: {},
     pending: {},
     deciding: null,
     busy: false,
@@ -391,6 +396,13 @@ export default function App() {
     setState((draft) => {
       if (typeof patch === "function") patch(draft);
       else Object.assign(draft, patch);
+    });
+  }
+  // Writes the composer's draft for one Chat. The page keeps one per Chat, so a
+  // Chat the User leaves and returns to shows the text they left in it.
+  function setDraft(chatId: string, text: string) {
+    setState((draft) => {
+      draft.drafts[chatId] = text;
     });
   }
   function setPreview(chatId: string, next: Preview) {
@@ -3837,6 +3849,8 @@ export default function App() {
                             }}
                             deciding={deciding()}
                             error={error()}
+                            draft={state.drafts[pane.id] ?? ""}
+                            onDraft={(text) => setDraft(pane.id, text)}
                             onSend={(text, file) =>
                               retiring() ? Promise.resolve(false) : sendMessage(text, file)
                             }
