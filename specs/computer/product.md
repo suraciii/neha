@@ -86,7 +86,7 @@ A Bot can ask the User to take control, for example to sign in.
 
 ## Permissions
 
-A Local Computer that operates the screen reports the operating-system permissions its screen actions need. A Computer that operates no screen reports none, and a Hosted Computer reports no operating-system permission.
+A Local Computer that operates the screen reports the operating-system permissions its screen actions need. A Computer whose screen actions require no operating-system permission reports an empty list, and a Hosted Computer reports no operating-system permission.
 
 [Design](design.md#permissions) owns each permission's kind and how its state reads.
 

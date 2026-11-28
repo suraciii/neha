@@ -41,7 +41,7 @@ The greeting a Computer sends when its channel opens states whether its machine 
 
 The Space keeps the statement after the Computer's channel drops, and its view carries it. Before a Computer's first greeting in this Space's process the Space knows nothing about its access, and shows and allows none of it. A client offers only the access the statement names, and a command that widens access past it is refused.
 
-The greeting states whether the Computer operates the screen. For a Computer that operates it, the greeting carries `permissions`: the operating-system permissions the Computer reports, each with a `kind` and a `state`.
+The greeting states whether the Computer reports operating-system permissions. For a Computer that does, the greeting carries `permissions`: each permission's `kind` and a `state`.
 
 A `DeviceFrame::Permissions` frame replaces that list, and the daemon MAY send one at any time. The Space keeps the last list after the channel drops, as it keeps the access statement.
 
@@ -172,7 +172,7 @@ On a Local Computer, input from its own keyboard or mouse that Neha did not inje
 | macOS | `accessibility`, `screen_recording` |
 | Linux | `atspi`, `portal_screencast` |
 
-A Computer on a platform the table does not name reports no operating-system permission. An `unknown` state means the Computer could not observe the permission, or has not answered yet, and it is never a report of denial.
+A Computer whose screen actions require no operating-system permission reports an empty list. An `unknown` state means the Computer could not observe the permission, or has not answered yet, and it is never a report of denial.
 
 Before the first report the Space knows no permission, and its view carries none.
 
