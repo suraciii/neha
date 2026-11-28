@@ -793,9 +793,17 @@ export const space = {
   // the boundary mark a read answers with, and the summary stays the Model's,
   // never the stream's. The record keeps every Message.
   compact(upToSeq: string, summary = "Earlier Messages were summarized.") {
-    space.messages = space.messages.map((message) =>
-      message.seq === upToSeq ? { ...message, compacted: true } : { ...message },
-    );
+    // One Chat has at most one boundary: the mark and its summary move to the
+    // new Message, and every earlier Message stops carrying both.
+    space.messages = space.messages.map((message) => {
+      const next: Message = { ...message, compacted: false };
+      delete next.compacted_summary;
+      if (message.seq === upToSeq) {
+        next.compacted = true;
+        next.compacted_summary = summary;
+      }
+      return next;
+    });
     emit("neha.chat.compacted", {
       chat: space.chat.id,
       bot: bot.id,

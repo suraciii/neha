@@ -28254,6 +28254,13 @@ fn compacted_flags(messages: &[serde_json::Value]) -> Vec<bool> {
         .collect()
 }
 
+fn compacted_summaries(messages: &[serde_json::Value]) -> Vec<Option<&serde_json::Value>> {
+    messages
+        .iter()
+        .map(|message| message.get("compacted_summary"))
+        .collect()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_long_chat_compacts_before_the_run() {
     let (dir, running, invite) = running().await;
@@ -28355,7 +28362,43 @@ async fn a_long_chat_compacts_before_the_run() {
         compacted_flags(&chat_messages),
         [false, false, false, true, false, false]
     );
+    assert_eq!(
+        compacted_summaries(&chat_messages),
+        [
+            None,
+            None,
+            None,
+            Some(&serde_json::json!(summary)),
+            None,
+            None
+        ],
+        "only the boundary Message carries the summary the Model reads"
+    );
     let boundary_seq = chat_messages[3]["seq"].clone();
+    // A page that starts after the boundary carries no mark and no summary.
+    let after: Seq = serde_json::from_value(boundary_seq.clone()).unwrap();
+    let after_boundary = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ChatRead {
+            chat,
+            from: Some(after),
+        },
+    )
+    .await;
+    let after_boundary = after_boundary.as_array().unwrap();
+    assert_eq!(
+        after_boundary.len(),
+        2,
+        "the page starts after the boundary"
+    );
+    for message in after_boundary {
+        assert_eq!(message["compacted"], serde_json::json!(false), "{message}");
+        assert!(
+            message.get("compacted_summary").is_none(),
+            "a page without the boundary Message carries no summary: {message}"
+        );
+    }
     let listed = command(&mut socket, Id::new(), CommandCall::MemoryList { bot }).await;
     assert!(
         listed["entries"].as_array().unwrap().iter().any(|entry| {
@@ -28402,6 +28445,18 @@ async fn a_long_chat_compacts_before_the_run() {
     assert_eq!(
         compacted_flags(&replayed),
         [false, false, false, true, false, false]
+    );
+    assert_eq!(
+        compacted_summaries(&replayed),
+        [
+            None,
+            None,
+            None,
+            Some(&serde_json::json!(summary)),
+            None,
+            None
+        ],
+        "a replay reads back the same summary on the same boundary"
     );
     socket.close(None).await.unwrap();
     provider_task.abort();

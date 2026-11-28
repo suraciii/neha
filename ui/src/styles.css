@@ -1323,21 +1323,65 @@ code,
 }
 
 /* The boundary a Chat's compaction left: every Message above it still shows,
-   and the summary the Model reads in their place stays out of the stream. */
+   and choosing the mark opens the summary the Model reads in their place. */
+.chat__compaction {
+  margin: 18px auto;
+}
+
 .chat__compacted {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin: 18px auto;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
   color: var(--ink-4);
+  font: inherit;
   font-size: var(--text-2xs);
+  cursor: pointer;
 }
+
+.chat__compacted:hover {
+  color: var(--ink-2);
+}
+
+.chat__compacted--static {
+  cursor: default;
+}
+
+.chat__compacted--static:hover {
+  color: var(--ink-4);
+}
+
 .chat__compacted::before,
 .chat__compacted::after {
   content: "";
   height: 1px;
   flex: 1;
   background: var(--line-soft);
+}
+
+.chat__compacted-chev {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  transition: transform 160ms var(--ease-soft);
+}
+
+.chat__compacted[aria-expanded="false"] .chat__compacted-chev {
+  transform: rotate(-90deg);
+}
+
+.chat__compacted-summary {
+  margin: 10px auto 0;
+  max-width: 720px;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .msg {

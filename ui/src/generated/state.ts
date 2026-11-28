@@ -467,7 +467,15 @@ run: string | null,
  * generated client type so an older client's fixture reads it as absent,
  * which means false.
  */
-compacted?: boolean, };
+compacted?: boolean, 
+/**
+ * The summary that stands in for the compacted span this Message ends.
+ *
+ * Only the boundary Message carries it. A reader that knows the field
+ * can show the summary; one that does not ignores it and still reads
+ * every original Message.
+ */
+compacted_summary?: string, };
 
 /**
  * A Model the Space offers.

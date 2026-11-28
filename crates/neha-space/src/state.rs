@@ -510,6 +510,14 @@ pub struct MessageView {
     #[serde(default)]
     #[ts(optional)]
     pub compacted: Option<bool>,
+    /// The summary that stands in for the compacted span this Message ends.
+    ///
+    /// Only the boundary Message carries it. A reader that knows the field
+    /// can show the summary; one that does not ignores it and still reads
+    /// every original Message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub compacted_summary: Option<String>,
 }
 
 /// The current compaction boundary of one Chat.
@@ -1269,17 +1277,24 @@ impl State {
     /// Returns a Chat's Messages after a cursor.
     ///
     /// Every Message stays in the array; the one a compaction ends at carries
-    /// `compacted: true` so a reader sees where the summary starts.
+    /// `compacted: true` so a reader sees where the summary starts, and
+    /// carries that summary as `compacted_summary`.
     #[must_use]
     pub fn messages_of(&self, chat: Id, from: Option<Seq>) -> Vec<MessageView> {
         let after = from.unwrap_or(Seq::ZERO);
-        let boundary = self.compaction(chat).map(|view| view.up_to_seq);
+        let boundary = self.compaction(chat);
         self.messages
             .iter()
             .filter(|message| message.chat == chat && message.seq > after)
-            .map(|message| MessageView {
-                compacted: Some(boundary == Some(message.seq)),
-                ..message.clone()
+            .map(|message| {
+                let at_boundary = boundary.is_some_and(|view| view.up_to_seq == message.seq);
+                MessageView {
+                    compacted: Some(at_boundary),
+                    compacted_summary: boundary
+                        .filter(|_| at_boundary)
+                        .map(|view| view.summary.clone()),
+                    ..message.clone()
+                }
             })
             .collect()
     }
@@ -1828,6 +1843,7 @@ impl Projection for State {
                     seq: event.seq,
                     run: data.run,
                     compacted: Some(false),
+                    compacted_summary: None,
                 });
             }
             EventData::RunQueued(data) => {
@@ -3653,6 +3669,14 @@ mod tests {
             "the boundary Message is the one the summary ends at"
         );
         assert_eq!(
+            messages
+                .iter()
+                .map(|message| message.compacted_summary.as_deref())
+                .collect::<Vec<_>>(),
+            [None, Some("the first two"), None],
+            "only the boundary Message carries the summary"
+        );
+        assert_eq!(
             state.compaction(chat).unwrap().up_to_seq,
             Seq::from_i64(5).unwrap()
         );
@@ -3679,6 +3703,15 @@ mod tests {
                 .map(|message| message.compacted)
                 .collect::<Vec<_>>(),
             [Some(false), Some(false), Some(true)]
+        );
+        assert_eq!(
+            state
+                .messages_of(chat, None)
+                .iter()
+                .map(|message| message.compacted_summary.as_deref())
+                .collect::<Vec<_>>(),
+            [None, None, Some("the first three")],
+            "a later boundary moves the summary with it"
         );
 
         // A replay of the same events projects the same state.
