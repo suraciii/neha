@@ -1494,7 +1494,7 @@ describe("App management", () => {
     // The same page opens Settings > Models and the Model offers its editor.
     await waitFor(() => expect(element(view, ".rail__item:nth-of-type(4)")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(4)")));
-    await waitFor(() => expect(view.container.querySelectorAll(".conv")).toHaveLength(6));
+    await waitFor(() => expect(view.container.querySelectorAll(".conv")).toHaveLength(7));
     flush(() => fireEvent.click(button(view, "Models")));
     await waitFor(() => expect(element(view, ".page__body")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Thinking levels")));
