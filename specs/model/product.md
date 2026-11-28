@@ -43,7 +43,11 @@ Each Model has a name, its Provider, and these capabilities: context window, lar
 
 The catalog's image capability comes from its input modalities: a Model reads images only when `image` is among them. File attachment support alone does not make a Model an image reader.
 
-A Model's thinking levels come from the catalog's reasoning options. A Model that cannot think has no level; a Model that can think accepts the levels named for it, or every level when none are named.
+A thinking Model states its thinking levels. Each level names the value its Provider API receives: an effort value, a token budget, or none. A level with no value, and `off`, send no reasoning control.
+
+A catalog vendor's Models derive their values from the catalog's reasoning options and from the protocol the connection speaks. An Admin edits a manual Model's values in [Settings](../client/product.md#settings); a catalog Model's values are not editable.
+
+A Model that cannot think has no level; a Model that can think accepts exactly the levels it states.
 
 An Admin can correct a Model's capabilities from a self-hosted server. Manual values win over the catalog.
 
@@ -71,11 +75,12 @@ A Bot's chosen Model MUST be connected and able to call tools. Its thinking leve
 
 | Thinking level | What it means |
 | --- | --- |
+| Off | No reasoning control; the Provider decides |
 | Minimal | Fastest and cheapest |
 | Low, Medium, High | More thought, more time, more cost |
 | Max | The most thought the Model offers |
 
-A Bot's level applies to every step of its runs. A Model marked as not thinking refuses a Bot that asks for a level. A Bot without its own level uses the Space's default, or the closest level its Model accepts.
+A Bot's level applies to every step of its runs. A Model marked as not thinking refuses a Bot that asks for a level. A Bot without its own level uses the Space's default, or the closest level its Model accepts, and two equally close levels resolve to the cheaper one.
 
 ## Failure
 

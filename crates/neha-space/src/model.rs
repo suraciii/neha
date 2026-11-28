@@ -808,7 +808,9 @@ fn responses_body<'a>(request: &'a ChatRequest<'_>, reasoning: &Reasoning) -> Re
         tools,
         stream: true,
         max_output_tokens: request.max_output,
-        reasoning: reasoning.effort().map(|effort| ResponsesReasoning { effort }),
+        reasoning: reasoning
+            .effort()
+            .map(|effort| ResponsesReasoning { effort }),
     }
 }
 
@@ -2142,8 +2144,10 @@ mod tests {
 
     use super::{
         ChatMessage, ChatRequest, ChatRole, ChatTool, ChatToolCall, ModelClient, ModelError,
-        ProviderProtocol, ThinkingLevel, Usage, map_status, says_input_too_long,
+        ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel, Usage, map_status,
+        says_input_too_long,
     };
+    use neha::surface::ThinkingOption;
 
     async fn provider(app: Router) -> (String, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2174,6 +2178,20 @@ mod tests {
             thinking_map: None,
             continuation: None,
         }
+    }
+
+    /// A mapping a test binds to a request, kept for the request's lifetime.
+    fn mapping(levels: &[(ThinkingLevel, Option<ThinkingApi>)]) -> &'static Thinking {
+        let thinking = Thinking {
+            levels: levels
+                .iter()
+                .map(|(level, api)| ThinkingOption {
+                    level: *level,
+                    api: api.clone(),
+                })
+                .collect(),
+        };
+        Box::leak(Box::new(thinking))
     }
 
     type Recorded = Arc<std::sync::Mutex<Vec<serde_json::Value>>>;
@@ -4034,6 +4052,335 @@ mod tests {
             ModelError::Provider(message) => assert_eq!(message, "the request is malformed"),
             other => panic!("expected the Provider's own error, got {other:?}"),
         }
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_models_mapping_decides_what_chat_completions_receives() {
+        use axum::body::Bytes;
+
+        let recorded = recorder();
+        let seen = Arc::clone(&recorded);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |body: Bytes| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    record(&seen, &body);
+                    event_stream(concat!(
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n",
+                        "data: [DONE]\n\n",
+                    ))
+                }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+        let map = mapping(&[
+            (ThinkingLevel::Off, None),
+            (
+                ThinkingLevel::High,
+                Some(ThinkingApi::Text("xhigh".to_owned())),
+            ),
+            (ThinkingLevel::Medium, None),
+        ]);
+
+        let mut high = request(&base, "sk-test");
+        high.thinking = Some(ThinkingLevel::High);
+        high.thinking_map = Some(map);
+        client.chat(high).await.unwrap();
+
+        let mut medium = request(&base, "sk-test");
+        medium.thinking = Some(ThinkingLevel::Medium);
+        medium.thinking_map = Some(map);
+        client.chat(medium).await.unwrap();
+
+        let mut off = request(&base, "sk-test");
+        off.thinking = Some(ThinkingLevel::Off);
+        off.thinking_map = Some(map);
+        client.chat(off).await.unwrap();
+
+        let bodies = bodies(&recorded);
+        assert_eq!(
+            bodies[0]["reasoning_effort"], "xhigh",
+            "the mapping's value, not the level's name, is what the Provider receives"
+        );
+        assert!(
+            bodies[1].get("reasoning_effort").is_none(),
+            "an accepted level whose value is null sends no control"
+        );
+        assert!(
+            bodies[2].get("reasoning_effort").is_none(),
+            "off sends no reasoning control"
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_level_or_value_the_model_cannot_serve_fails_before_the_call() {
+        let client = ModelClient::fast_retry().unwrap();
+
+        // The mapping does not offer the level.
+        let mut missing = request("http://127.0.0.1:1/v1", "sk-test");
+        missing.thinking = Some(ThinkingLevel::High);
+        missing.thinking_map = Some(mapping(&[(
+            ThinkingLevel::Low,
+            Some(ThinkingApi::Text("low".to_owned())),
+        )]));
+        assert!(matches!(
+            client.chat(missing).await.unwrap_err(),
+            ModelError::Request(_)
+        ));
+
+        // The value is a budget, which Chat Completions cannot send.
+        let mut tokens = request("http://127.0.0.1:1/v1", "sk-test");
+        tokens.thinking = Some(ThinkingLevel::High);
+        tokens.thinking_map = Some(mapping(&[(
+            ThinkingLevel::High,
+            Some(ThinkingApi::Tokens(2048)),
+        )]));
+        assert!(matches!(
+            client.chat(tokens).await.unwrap_err(),
+            ModelError::Request(_)
+        ));
+
+        // The value is text, which Anthropic Messages cannot send.
+        let mut text = request("http://127.0.0.1:1/v1", "sk-test");
+        text.protocol = ProviderProtocol::AnthropicMessages;
+        text.thinking = Some(ThinkingLevel::High);
+        text.thinking_map = Some(mapping(&[(
+            ThinkingLevel::High,
+            Some(ThinkingApi::Text("high".to_owned())),
+        )]));
+        assert!(matches!(
+            client.chat(text).await.unwrap_err(),
+            ModelError::Request(_)
+        ));
+    }
+
+    /// An Anthropic Messages stream with a signed thinking block and one tool
+    /// call, which is what a tool round needs from its native turn.
+    fn native_anthropic_tool_reply() -> String {
+        named_sse(&[
+            (
+                "message_start",
+                json!({"type": "message_start", "message": {
+                    "id": "msg_1",
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [],
+                    "usage": {"input_tokens": 10},
+                }}),
+            ),
+            (
+                "content_block_start",
+                json!({
+                    "type": "content_block_start",
+                    "index": 0,
+                    "content_block": {"type": "thinking", "thinking": ""},
+                }),
+            ),
+            (
+                "content_block_delta",
+                json!({
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": {"type": "thinking_delta", "thinking": "Let me think."},
+                }),
+            ),
+            (
+                "content_block_delta",
+                json!({
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": {"type": "signature_delta", "signature": "sig-abc"},
+                }),
+            ),
+            (
+                "content_block_stop",
+                json!({"type": "content_block_stop", "index": 0}),
+            ),
+            (
+                "content_block_start",
+                json!({
+                    "type": "content_block_start",
+                    "index": 1,
+                    "content_block": {
+                        "type": "tool_use",
+                        "id": "toolu_1",
+                        "name": "read_file",
+                        "input": {},
+                    },
+                }),
+            ),
+            (
+                "content_block_stop",
+                json!({"type": "content_block_stop", "index": 1}),
+            ),
+            (
+                "message_delta",
+                json!({
+                    "type": "message_delta",
+                    "delta": {"stop_reason": "tool_use"},
+                    "usage": {"output_tokens": 15},
+                }),
+            ),
+            ("message_stop", json!({"type": "message_stop"})),
+        ])
+    }
+
+    #[tokio::test]
+    async fn anthropic_sends_the_mapped_budget_and_keeps_it_for_the_tool_round() {
+        use axum::body::Bytes;
+
+        let recorded = recorder();
+        let seen = Arc::clone(&recorded);
+        let app = Router::new().route(
+            "/v1/messages",
+            post(move |body: Bytes| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    record(&seen, &body);
+                    event_stream(native_anthropic_tool_reply())
+                }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+
+        let first_map = mapping(&[
+            (ThinkingLevel::Off, None),
+            (ThinkingLevel::High, Some(ThinkingApi::Tokens(8192))),
+        ]);
+        let mut first = anthropic_request(&base);
+        first.max_output = 4000;
+        first.thinking = Some(ThinkingLevel::High);
+        first.thinking_map = Some(first_map);
+        let reply = client.chat(first).await.unwrap();
+        let continuation = reply
+            .continuation
+            .expect("a tool call keeps the native state");
+        let bodies_before = bodies(&recorded);
+        assert_eq!(
+            bodies_before[0]["thinking"]["budget_tokens"].as_u64(),
+            Some(3999),
+            "the mapped budget is clamped below the reply limit"
+        );
+        assert_eq!(
+            continuation.state["thinking_budget"].as_u64(),
+            Some(3999),
+            "the continuation records the budget the native turn used"
+        );
+
+        // The Admin edits the mapping between steps: the tool round keeps the
+        // budget its native turn started with.
+        let edited_map = mapping(&[
+            (ThinkingLevel::Off, None),
+            (ThinkingLevel::High, Some(ThinkingApi::Tokens(2048))),
+        ]);
+        let mut second = anthropic_request(&base);
+        second.max_output = 4000;
+        second.thinking = Some(ThinkingLevel::High);
+        second.thinking_map = Some(edited_map);
+        second.messages = vec![
+            ChatMessage::new(ChatRole::System, "be brief"),
+            ChatMessage::new(ChatRole::User, "hello"),
+            ChatMessage::assistant_calls(
+                Some("Thinking about it.".to_owned()),
+                vec![ChatToolCall {
+                    id: "toolu_1".to_owned(),
+                    name: "read_file".to_owned(),
+                    arguments: "{\"path\":\"a.txt\"}".to_owned(),
+                }],
+            ),
+            ChatMessage::tool_result("toolu_1", "file contents"),
+        ];
+        second.continuation = Some(continuation);
+        client.chat(second).await.unwrap();
+
+        let bodies = bodies(&recorded);
+        assert_eq!(
+            bodies[1]["thinking"]["budget_tokens"].as_u64(),
+            Some(3999),
+            "the tool round keeps the stored budget rather than the edited one"
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn anthropic_omits_thinking_when_the_reply_limit_cannot_leave_room() {
+        use axum::body::Bytes;
+
+        let recorded = recorder();
+        let seen = Arc::clone(&recorded);
+        let app = Router::new().route(
+            "/v1/messages",
+            post(move |body: Bytes| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    record(&seen, &body);
+                    event_stream(named_sse(&[
+                        (
+                            "message_start",
+                            json!({"type": "message_start", "message": {
+                                "id": "msg_1",
+                                "type": "message",
+                                "role": "assistant",
+                                "content": [],
+                                "usage": {"input_tokens": 1},
+                            }}),
+                        ),
+                        (
+                            "content_block_start",
+                            json!({
+                                "type": "content_block_start",
+                                "index": 0,
+                                "content_block": {"type": "text", "text": ""},
+                            }),
+                        ),
+                        (
+                            "content_block_delta",
+                            json!({
+                                "type": "content_block_delta",
+                                "index": 0,
+                                "delta": {"type": "text_delta", "text": "ok"},
+                            }),
+                        ),
+                        (
+                            "content_block_stop",
+                            json!({"type": "content_block_stop", "index": 0}),
+                        ),
+                        (
+                            "message_delta",
+                            json!({
+                                "type": "message_delta",
+                                "delta": {"stop_reason": "end_turn"},
+                                "usage": {"output_tokens": 1},
+                            }),
+                        ),
+                        ("message_stop", json!({"type": "message_stop"})),
+                    ]))
+                }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+        let map = mapping(&[
+            (ThinkingLevel::Off, None),
+            (ThinkingLevel::Minimal, Some(ThinkingApi::Tokens(1024))),
+        ]);
+        let mut request = anthropic_request(&base);
+        request.max_output = 1024;
+        request.thinking = Some(ThinkingLevel::Minimal);
+        request.thinking_map = Some(map);
+        client.chat(request).await.unwrap();
+
+        let bodies = bodies(&recorded);
+        assert!(
+            bodies[0].get("thinking").is_none(),
+            "a reply limit with no room for thought sends no thinking control: {:?}",
+            bodies[0]
+        );
         task.abort();
     }
 }

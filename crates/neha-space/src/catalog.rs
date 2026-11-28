@@ -951,7 +951,7 @@ struct WireLimit {
 
 /// One reasoning option on the wire.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WireReasoningOption {
+pub(crate) struct WireReasoningOption {
     #[serde(default, rename = "type")]
     kind: String,
     #[serde(default)]
@@ -1221,9 +1221,7 @@ mod tests {
         let openai = catalog.provider("openai").unwrap();
 
         let pro = &openai.models["gpt-5.2-pro"];
-        let pro_thinking = pro
-            .thinking_for(ProviderProtocol::OpenAiResponses)
-            .unwrap();
+        let pro_thinking = pro.thinking_for(ProviderProtocol::OpenAiResponses).unwrap();
         assert_eq!(
             pro_thinking.levels(),
             [
@@ -1391,7 +1389,10 @@ mod tests {
         };
         let effort = ProviderProtocol::ChatCompletions;
 
-        assert_eq!(thinking_mapping(false, &[option("effort", &["high"])], effort), None);
+        assert_eq!(
+            thinking_mapping(false, &[option("effort", &["high"])], effort),
+            None
+        );
         assert_eq!(
             levels(thinking_mapping(true, &[], effort)),
             vec![
@@ -1444,7 +1445,11 @@ mod tests {
             "xhigh is the top level when the catalog names no max"
         );
         assert_eq!(
-            levels(thinking_mapping(true, &[option("effort", &["none"])], effort)),
+            levels(thinking_mapping(
+                true,
+                &[option("effort", &["none"])],
+                effort
+            )),
             Vec::new(),
             "an explicit list with no recognized value accepts no level"
         );
@@ -1463,7 +1468,11 @@ mod tests {
             "a toggle has no exact effort level"
         );
         assert_eq!(
-            thinking_mapping(true, &[option("toggle", &[])], ProviderProtocol::AnthropicMessages),
+            thinking_mapping(
+                true,
+                &[option("toggle", &[])],
+                ProviderProtocol::AnthropicMessages
+            ),
             Some(Thinking::defaults(ProviderProtocol::AnthropicMessages)),
             "Anthropic Messages takes the protocol's budget table"
         );

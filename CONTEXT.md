@@ -133,7 +133,7 @@ A source of Models a Space connects to: a known vendor reached with an API key, 
 _Avoid_: vendor, backend, adapter, service
 
 **Model**:
-What a Bot thinks with, offered by a Provider. A Model states whether it reads images, whether it thinks, and its context limit.
+What a Bot thinks with, offered by a Provider. A Model states whether it reads images, its thinking levels and the value each sends, and its context limit.
 _Avoid_: LLM, engine, model name
 
 **MCP server**:

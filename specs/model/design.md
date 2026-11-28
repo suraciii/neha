@@ -20,13 +20,21 @@ These Laws bind the built-in loop. A Bot whose loop is an outside harness waits 
 
 An adapter exists for OpenAI Chat Completions, for OpenAI Responses, and for Anthropic Messages. An OpenAI-compatible Provider is given the protocol it speaks, Chat Completions unless an Admin names another, and an adapter applies its vendor's dialect.
 
-A thinking level maps to the protocol's own reasoning control. The adapter sends one only when the Model is marked as thinking; a Model that cannot think refuses a Bot that asks for a level.
+An adapter sends the value the Model's record names for the Bot's thinking level. An effort value becomes the protocol's reasoning-effort field, a token budget becomes Anthropic Messages' thinking budget, and no value sends no reasoning control.
+
+Each protocol has one default table of values. A built-in adapter reads it when the Model's record holds none, and a record written before values existed replays from it.
+
+A level the Model does not accept, or a value its protocol cannot send, refuses the step before the Provider is called. Anthropic Messages keeps a tool round on the budget its native thinking turn used, even after the Model's values change.
 
 The provider-native output a later tool step needs, such as a reasoning item or a signed thinking block, is kept per run and step beside the reply. Recovery uses it when it is still available and otherwise continues without it.
 
 ## Models
 
 A Model's capabilities and limits come from the catalog unless the Provider's configuration states them. The Provider record stores the resolved values, so a run reads one source: its Model's record. Manual values win over the catalog.
+
+A Model's thinking levels and the value each sends are part of its record. A replay materializes values for a record written before they existed: the protocol's defaults restricted to the levels it names.
+
+A catalog connection derives its Models' values from the connection's protocol, never the vendor's own, so an Advanced override decides what a level sends. Only a manual Provider's Model is editable; an edit re-states the Provider's Models on `neha.provider.models_updated` and keeps every sibling's identity and values.
 
 The catalog's `attachment` flag says a file can be attached, not that the Model reads images. Image input comes only from an `image` entry in the catalog's input modalities; a Model with no modalities reads no images.
 

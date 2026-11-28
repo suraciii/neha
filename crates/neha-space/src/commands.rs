@@ -7127,7 +7127,10 @@ fn checked_thinking(levels: Vec<ThinkingOption>) -> Result<Thinking, ApiError> {
             ));
         }
     }
-    if !levels.iter().any(|option| option.level != ThinkingLevel::Off) {
+    if !levels
+        .iter()
+        .any(|option| option.level != ThinkingLevel::Off)
+    {
         return Err(ApiError::invalid_argument(
             "a thinking mapping needs a level other than off; reset the Model to make it a nonthinking Model",
         ));
@@ -7422,9 +7425,13 @@ async fn record_provider(
     api_key: String,
     thinking: Option<ThinkingLevel>,
 ) -> Result<Outcome, ApiError> {
+    // A catalog Model whose options name no value records an empty mapping,
+    // which is its conservative "accepts no level"; a client's own mapping is
+    // checked, because only it may name a level with no accepted entry.
     plan.models
         .iter()
         .try_for_each(|model| match declared_thinking(model, plan.protocol) {
+            Some(thinking) if thinking.levels.is_empty() => Ok(()),
             Some(thinking) => checked_thinking(thinking.levels.clone()).map(|_| ()),
             None => Ok(()),
         })?;
@@ -7568,7 +7575,8 @@ async fn provider_refresh(
     let (specs, default_name) = if let Some(vendor) = view.vendor.as_deref() {
         // The refresh derives the same values the connection recorded, so an
         // Admin's protocol override survives it.
-        let plan = catalog_plan(context, vendor, Some(view.base_url.clone()), Some(protocol)).await?;
+        let plan =
+            catalog_plan(context, vendor, Some(view.base_url.clone()), Some(protocol)).await?;
         (plan.models, plan.default_model)
     } else {
         let specs = discover_models(&view.base_url, &api_key)
@@ -7967,8 +7975,8 @@ async fn model_thinking_set(
             .collect();
         // The default belongs to one Provider; a write by another Provider
         // names none, so a replay cannot erase it.
-        let default_model = default_id
-            .filter(|default| provider_models.iter().any(|view| view.id == *default));
+        let default_model =
+            default_id.filter(|default| provider_models.iter().any(|view| view.id == *default));
         (provider, models, default_model)
     };
     let data = json!({

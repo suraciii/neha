@@ -1038,7 +1038,7 @@ use neha::record::{Author, ComputerSharing, EventDraft, EventKind};
 use neha::seq::Seq;
 use neha::surface::{
     BotComputer, BotCreate, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate, MessageSend,
-    ModelSpec, ProviderAdd, ProviderConnect, ProviderProtocol, ThinkingLevel,
+    ModelSpec, ProviderAdd, ProviderConnect, ProviderProtocol, ThinkingLevel, ThinkingLevelInput,
 };
 use serde_json::Value;
 use tokio::net::TcpStream;
@@ -5695,9 +5695,18 @@ async fn the_catalog_refreshes_and_uses_its_cache() {
     assert_eq!(thinking["thinks"], true);
     assert_eq!(thinking["tools"], true);
     assert_eq!(
-        thinking["thinking_levels"],
-        json!(["low", "high"]),
+        thinking["thinking"],
+        json!({"levels": [
+            {"level": "off", "api": null},
+            {"level": "low", "api": "low"},
+            {"level": "high", "api": "high"},
+        ]}),
         "the catalog caps the accepted levels"
+    );
+    assert_eq!(
+        thinking["thinking_levels"],
+        json!([]),
+        "a new record states the mapping, not the legacy level list"
     );
     let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
     let default = models
@@ -6370,6 +6379,547 @@ async fn a_provider_discovers_and_refreshes_its_models() {
         .find(|model| model["is_default"] == true)
         .unwrap();
     assert_eq!(default["name"], "other");
+
+    socket.close(None).await.unwrap();
+    models_task.abort();
+    running.shutdown().await;
+}
+
+/// The levels a Model list shows for one Model, as `(level, value)` pairs.
+fn thinking_levels_of(model: &Value) -> Vec<(String, Option<String>)> {
+    model["thinking"]["levels"]
+        .as_array()
+        .map(|levels| {
+            levels
+                .iter()
+                .map(|option| {
+                    let level = option["level"].as_str().unwrap_or_default().to_owned();
+                    let api = match option.get("api") {
+                        Some(Value::String(value)) => Some(value.clone()),
+                        Some(Value::Number(value)) => Some(value.to_string()),
+                        _ => None,
+                    };
+                    (level, api)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admin_sets_a_manual_models_thinking_values() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let (base, provider_task, recorded) = protocol_provider(
+        ProviderProtocol::ChatCompletions,
+        vec![chat_text_reply("done")],
+    )
+    .await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        provider_add_models(
+            base,
+            vec![
+                model_spec("fast", false, true, Vec::new()),
+                model_spec(
+                    "thinker",
+                    true,
+                    true,
+                    vec![ThinkingLevel::Low, ThinkingLevel::High],
+                ),
+            ],
+        ),
+    )
+    .await;
+    let thinker: Id = serde_json::from_value(
+        added["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|model| model["name"] == "thinker")
+            .unwrap()["id"]
+            .clone(),
+    )
+    .unwrap();
+
+    // A record written with legacy levels materializes its mapping from the
+    // protocol's default values, restricted to exactly those levels.
+    let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    let view = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["id"] == json!(thinker))
+        .unwrap();
+    assert_eq!(
+        thinking_levels_of(view),
+        vec![
+            ("low".to_owned(), Some("low".to_owned())),
+            ("high".to_owned(), Some("high".to_owned()))
+        ]
+    );
+
+    let updated = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ModelThinkingSet {
+            model: thinker,
+            levels: Some(vec![
+                ThinkingLevelInput {
+                    level: ThinkingLevel::Off,
+                    api: Some(String::new()),
+                },
+                ThinkingLevelInput {
+                    level: ThinkingLevel::High,
+                    api: Some("xhigh".to_owned()),
+                },
+                ThinkingLevelInput {
+                    level: ThinkingLevel::Medium,
+                    api: None,
+                },
+            ]),
+        },
+    )
+    .await;
+    let view = updated["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["id"] == json!(thinker))
+        .unwrap();
+    assert_eq!(
+        thinking_levels_of(view),
+        vec![
+            ("off".to_owned(), None),
+            ("medium".to_owned(), None),
+            ("high".to_owned(), Some("xhigh".to_owned()))
+        ],
+        "the answer carries the Provider's updated Models"
+    );
+
+    // The Bot's level is one the edited mapping accepts, and the Provider
+    // receives the mapped value rather than the level's name.
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: Some(ThinkingLevel::Low),
+            model: Some(thinker),
+        }),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("does not support that thinking level")),
+        "{refused:?}"
+    );
+    let bot = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: Some(ThinkingLevel::High),
+            model: Some(thinker),
+        }),
+    )
+    .await;
+    let chat: Id = serde_json::from_value(bot["chat"]["id"].clone()).unwrap();
+    send(&mut socket, chat, "hello").await;
+    for _ in 0..500 {
+        if !recorded.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let body = recorded.lock().unwrap().pop().unwrap();
+    assert_eq!(body["model"], "thinker");
+    assert_eq!(
+        body["reasoning_effort"], "xhigh",
+        "the mapped value is what the Provider API receives"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thinking_edit_refuses_bad_levels_and_stranded_bots() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        provider_add_models(
+            "http://127.0.0.1:1/v1".to_owned(),
+            vec![
+                model_spec("fast", false, true, Vec::new()),
+                model_spec(
+                    "thinker",
+                    true,
+                    true,
+                    vec![ThinkingLevel::Low, ThinkingLevel::High],
+                ),
+            ],
+        ),
+    )
+    .await;
+    let model_of = |name: &str| -> Id {
+        serde_json::from_value(
+            added["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|model| model["name"] == name)
+                .unwrap()["id"]
+                .clone(),
+        )
+        .unwrap()
+    };
+    let (thinker, fast) = (model_of("thinker"), model_of("fast"));
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: Some(ThinkingLevel::High),
+            model: Some(thinker),
+        }),
+    )
+    .await;
+    let before = running.test_fields().store.last_seq().await.unwrap();
+    let edit = |model: Id, levels: Vec<ThinkingLevelInput>| CommandCall::ModelThinkingSet {
+        model,
+        levels: Some(levels),
+    };
+    for (levels, expected) in [
+        (
+            vec![
+                ThinkingLevelInput {
+                    level: ThinkingLevel::High,
+                    api: Some("a".to_owned()),
+                },
+                ThinkingLevelInput {
+                    level: ThinkingLevel::High,
+                    api: Some("b".to_owned()),
+                },
+            ],
+            "twice",
+        ),
+        (
+            vec![ThinkingLevelInput {
+                level: ThinkingLevel::Off,
+                api: Some("none".to_owned()),
+            }],
+            "carries no API value",
+        ),
+        (
+            vec![ThinkingLevelInput {
+                level: ThinkingLevel::Off,
+                api: None,
+            }],
+            "level other than off",
+        ),
+        (
+            vec![
+                ThinkingLevelInput {
+                    level: ThinkingLevel::Off,
+                    api: None,
+                },
+                ThinkingLevelInput {
+                    level: ThinkingLevel::Low,
+                    api: Some("low".to_owned()),
+                },
+            ],
+            "does not accept",
+        ),
+    ] {
+        let refused = try_command(&mut socket, Id::new(), edit(thinker, levels)).await;
+        assert!(
+            matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
+                    if message.contains(expected)),
+            "{refused:?}"
+        );
+        assert_eq!(
+            running.test_fields().store.last_seq().await.unwrap(),
+            before,
+            "a refused edit records nothing"
+        );
+    }
+    assert!(
+        matches!(
+            try_command(&mut socket, Id::new(), edit(thinker, Vec::new())).await,
+            Err((ErrorCode::InvalidArgument, _))
+        ),
+        "a mapping with no level is refused"
+    );
+
+    // A refused edit is answered to by another account's Bot never being
+    // named; the count is all the message says.
+    let bots = command(&mut socket, Id::new(), CommandCall::BotList).await;
+    let scout: Id = serde_json::from_value(bots[0]["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotUpdate(BotUpdate {
+            bot: scout,
+            name: None,
+            reset_model: false,
+            reset_thinking: true,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            grant_remove: None,
+            model: None,
+            thinking: None,
+        }),
+    )
+    .await;
+    // The Bot gives up its level, so the same edit now succeeds and a reset
+    // restores the protocol's default mapping.
+    let updated = command(
+        &mut socket,
+        Id::new(),
+        edit(
+            thinker,
+            vec![
+                ThinkingLevelInput {
+                    level: ThinkingLevel::Off,
+                    api: None,
+                },
+                ThinkingLevelInput {
+                    level: ThinkingLevel::Low,
+                    api: Some("low".to_owned()),
+                },
+            ],
+        ),
+    )
+    .await;
+    let view = updated["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["id"] == json!(thinker))
+        .unwrap();
+    assert_eq!(
+        thinking_levels_of(view),
+        vec![
+            ("off".to_owned(), None),
+            ("low".to_owned(), Some("low".to_owned()))
+        ]
+    );
+    let reset = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ModelThinkingSet {
+            model: thinker,
+            levels: None,
+        },
+    )
+    .await;
+    let view = reset["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["id"] == json!(thinker))
+        .unwrap();
+    assert_eq!(
+        view["thinking"],
+        json!({"levels": [
+            {"level": "off", "api": null},
+            {"level": "minimal", "api": "minimal"},
+            {"level": "low", "api": "low"},
+            {"level": "medium", "api": "medium"},
+            {"level": "high", "api": "high"},
+            {"level": "max", "api": "max"},
+        ]}),
+        "a reset restores the protocol's default values"
+    );
+    // A Model that never had a mapping stays a nonthinking Model.
+    let reset = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ModelThinkingSet {
+            model: fast,
+            levels: None,
+        },
+    )
+    .await;
+    let view = reset["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["id"] == json!(fast))
+        .unwrap();
+    assert_eq!(view["thinking"], json!(null));
+    assert_eq!(view["thinks"], json!(false));
+
+    // Only an Admin changes a Model's values.
+    running
+        .test_fields()
+        .identity
+        .test_add_account_for_test("Grace", "correct horse battery")
+        .await
+        .unwrap();
+    let grace = sign_in(&running, "Grace").await;
+    let mut grace_socket = open_socket(&running, &grace).await;
+    let refused = try_command(
+        &mut grace_socket,
+        Id::new(),
+        edit(
+            thinker,
+            vec![ThinkingLevelInput {
+                level: ThinkingLevel::Off,
+                api: None,
+            }],
+        ),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::Forbidden, _))),
+        "{refused:?}"
+    );
+    grace_socket.close(None).await.unwrap();
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_catalog_vendors_thinking_values_are_not_editable() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderAdd(ProviderAdd {
+            protocol: ProviderProtocol::OpenAiResponses,
+            base_url: "https://api.openai.com/v1".to_owned(),
+            api_key: "sk-test".to_owned(),
+            models: Vec::new(),
+            default_model: None,
+            thinking: None,
+            vendor: Some("openai".to_owned()),
+            discover: false,
+        }),
+    )
+    .await;
+    let model: Id = serde_json::from_value(added["models"][0]["id"].clone()).unwrap();
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ModelThinkingSet {
+            model,
+            levels: Some(vec![
+                ThinkingLevelInput {
+                    level: ThinkingLevel::Off,
+                    api: None,
+                },
+                ThinkingLevelInput {
+                    level: ThinkingLevel::High,
+                    api: Some("high".to_owned()),
+                },
+            ]),
+        },
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("catalog vendor")),
+        "{refused:?}"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_manual_refresh_keeps_an_admins_thinking_values() {
+    use axum::Router;
+    use axum::routing::get;
+
+    let app = Router::new().route(
+        "/v1/models",
+        get(|| async { axum::Json(json!({"data": [{"id": "m1"}, {"id": "m2"}]})) }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let models_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderAdd(ProviderAdd {
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: format!("http://{addr}/v1"),
+            api_key: "sk-test".to_owned(),
+            models: Vec::new(),
+            default_model: None,
+            thinking: None,
+            vendor: None,
+            discover: true,
+        }),
+    )
+    .await;
+    let provider: Id = serde_json::from_value(added["provider"].clone()).unwrap();
+    let m1: Id = serde_json::from_value(added["models"][0]["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ModelThinkingSet {
+            model: m1,
+            levels: Some(vec![
+                ThinkingLevelInput {
+                    level: ThinkingLevel::Off,
+                    api: None,
+                },
+                ThinkingLevelInput {
+                    level: ThinkingLevel::High,
+                    api: Some("xhigh".to_owned()),
+                },
+            ]),
+        },
+    )
+    .await;
+
+    let refreshed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderRefresh { provider },
+    )
+    .await;
+    let view = refreshed["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["name"] == "m1")
+        .unwrap();
+    assert_eq!(view["id"], json!(m1), "a kept Model keeps its identifier");
+    assert_eq!(
+        thinking_levels_of(view),
+        vec![
+            ("off".to_owned(), None),
+            ("high".to_owned(), Some("xhigh".to_owned()))
+        ],
+        "a manual Provider's refresh keeps the Admin's mapping"
+    );
+    let m2 = refreshed["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["name"] == "m2")
+        .unwrap();
+    assert_eq!(m2["thinking"], json!(null), "a new Model starts plain");
 
     socket.close(None).await.unwrap();
     models_task.abort();
