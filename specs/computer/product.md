@@ -86,11 +86,13 @@ A Bot can ask the User to take control, for example to sign in.
 
 ## Permissions
 
-A Local Computer that operates the screen reports the operating-system permissions its screen actions need. [Design](design.md#permissions) owns each permission's kind and how its state reads.
+A Local Computer that operates the screen reports the operating-system permissions its screen actions need. A Computer that operates no screen reports none, and a Hosted Computer reports no operating-system permission.
 
-The machine's owner grants a permission in the machine's own system settings; Neha never grants one. A User on another machine reads that the authorization happens on the Computer's machine.
+[Design](design.md#permissions) owns each permission's kind and how its state reads.
 
-A User can check the permissions again, and the Computer reports its current state. A Hosted Computer reports no operating-system permission.
+The machine's owner grants a permission in the machine's own system settings; Neha never grants one. A User on another machine reads that the authorization happens on the Computer's machine and cannot open those settings from there.
+
+A User can check the permissions again, and the Computer reports its current state.
 
 ## What a Bot can do
 
