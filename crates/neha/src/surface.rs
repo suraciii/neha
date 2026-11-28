@@ -733,7 +733,8 @@ impl Thinking {
     /// not offer is one the Model does not accept.
     #[must_use]
     pub fn levels(&self) -> Vec<ThinkingLevel> {
-        let mut levels: Vec<ThinkingLevel> = self.levels.iter().map(|option| option.level).collect();
+        let mut levels: Vec<ThinkingLevel> =
+            self.levels.iter().map(|option| option.level).collect();
         levels.sort_unstable();
         levels.dedup();
         levels
@@ -1359,7 +1360,6 @@ mod tests {
         assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
     }
 
-
     #[test]
     fn a_model_thinking_mapping_round_trips() {
         let mapping = Thinking {
@@ -1376,14 +1376,10 @@ mod tests {
         };
         let text = serde_json::to_string(&mapping).unwrap();
         assert_eq!(
-            text,
-            r#"{"levels":[{"level":"off","api":null},{"level":"high","api":"xhigh"}]}"#,
+            text, r#"{"levels":[{"level":"off","api":null},{"level":"high","api":"xhigh"}]}"#,
             "an accepted level keeps its null value"
         );
-        assert_eq!(
-            serde_json::from_str::<Thinking>(&text).unwrap(),
-            mapping
-        );
+        assert_eq!(serde_json::from_str::<Thinking>(&text).unwrap(), mapping);
 
         let tokens = Thinking {
             levels: vec![ThinkingOption {
@@ -1393,8 +1389,7 @@ mod tests {
         };
         let text = serde_json::to_string(&tokens).unwrap();
         assert_eq!(
-            text,
-            r#"{"levels":[{"level":"low","api":2048}]}"#,
+            text, r#"{"levels":[{"level":"low","api":2048}]}"#,
             "a token budget is a number, not a string"
         );
         assert_eq!(serde_json::from_str::<Thinking>(&text).unwrap(), tokens);
@@ -1408,7 +1403,10 @@ mod tests {
             Some(Some(&ThinkingApi::Text("high".to_owned())))
         );
         assert_eq!(openai.api_for(ThinkingLevel::Off), Some(None));
-        assert_eq!(openai.api_for(ThinkingLevel::Max), Some(Some(&ThinkingApi::Text("max".to_owned()))));
+        assert_eq!(
+            openai.api_for(ThinkingLevel::Max),
+            Some(Some(&ThinkingApi::Text("max".to_owned())))
+        );
         assert_eq!(openai.levels(), ThinkingLevel::ALL.to_vec());
         assert!(openai.is_thinking());
 
@@ -1469,9 +1467,22 @@ mod tests {
             "{{\"name\":\"model_thinking_set\",\"args\":{{\"model\":\"{model}\"}}}}"
         ))
         .unwrap();
-        assert_eq!(reset, CommandCall::ModelThinkingSet { model, levels: None });
-        let text = serde_json::to_string(&CommandCall::ModelThinkingSet { model, levels: None }).unwrap();
-        assert!(!text.contains("levels"), "a reset omits the level list: {text}");
+        assert_eq!(
+            reset,
+            CommandCall::ModelThinkingSet {
+                model,
+                levels: None
+            }
+        );
+        let text = serde_json::to_string(&CommandCall::ModelThinkingSet {
+            model,
+            levels: None,
+        })
+        .unwrap();
+        assert!(
+            !text.contains("levels"),
+            "a reset omits the level list: {text}"
+        );
     }
 
     #[test]
