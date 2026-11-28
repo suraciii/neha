@@ -1170,7 +1170,7 @@ mod tests {
                     "summary": "shell: true",
                     "reason": "first_use_local",
                     "lasting_scope": null,
-                    "undoable": "no",
+                    "cautions": ["not_undoable"],
                 }),
             )
             .acting(user),

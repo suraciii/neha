@@ -16,7 +16,7 @@ Only the User the Bot acts for can answer. An Allow runs the action once; an Alw
 
 ## Answer in the Chat
 
-Run `neha chat send` as usual. When the run waits, a terminal shows the approval card: the action's tool, a summary, why the Bot asks, whether the action can be undone, and, for a rule that offers it, what Always allow covers. A `shell` or `write_file` action says that it cannot be undone; a `read_file`, `list_files`, or other action says that the undoability is unknown. An ambiguous form gives the reason `a form no rule can judge`, not a rule you set. The summary escapes control characters, and one longer than 4096 bytes says how many bytes it left out. Answer with:
+Run `neha chat send` as usual. When the run waits, a terminal shows the approval card: the action's tool, a summary, why the Bot asks, the cautions the Space records, and, for a rule that offers it, what Always allow covers. A `shell`, `write_file`, or `run_skill_script` action says that it cannot be undone. An action the Space cannot judge shows no caution at all. An ambiguous form gives the reason `a form no rule can judge`, not a rule you set. The summary escapes control characters, and one longer than 4096 bytes says how many bytes it left out. Answer with:
 
 ```text
 [a]llow / [A]lways allow / [d]eny / [q]uit

@@ -1,0 +1,162 @@
+/* The Approval card: the question it asks, the action it shows, the cautions
+   it carries, and the answer it takes. The component owns these styles; the
+   tokens they use live in styles.css. */
+
+.approval {
+  align-self: flex-start;
+  max-width: min(100%, 560px);
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--raised);
+}
+
+/* The Bot's picture stands beside the question it asks. */
+.approval__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.approval__head .bav {
+  flex: none;
+}
+
+.approval__head-text {
+  min-width: 0;
+}
+
+.approval__head h3 {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: 600;
+  letter-spacing: -0.008em;
+  line-height: 1.4;
+  /* A server names its own tool, and the name can be long: the heading wraps
+     it inside the card instead of widening the page. */
+  overflow-wrap: anywhere;
+}
+
+/* The MCP server an action belongs to. The summary beside it names the server
+   in the Space's own words; this line says the tool is not a built-in one. */
+.approval__source {
+  margin: 4px 0 0;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}
+
+/* The action's identity: its tool, the summary, and where it runs. */
+.approval__action {
+  margin-top: 12px;
+  min-width: 0;
+}
+
+.approval__tool {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.approval__summary {
+  margin: 5px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--sunken);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* A long summary starts folded; the button below opens it. */
+.approval__summary--folded {
+  max-height: 9.5em;
+  overflow: hidden;
+}
+
+.approval__expand {
+  margin-top: 4px;
+  font-size: var(--text-sm);
+}
+
+/* The directory the action lands in, spelled as the Space recorded it. */
+.approval__cwd {
+  margin: 6px 0 0;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+/* The cautions the action carries, one chip each. */
+.approval__cautions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 11px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.approval__caution {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--attention-soft);
+  color: var(--attention);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+/* What an Always allow covers. The scope can be a long directory, so it wraps
+   inside the card and grows downward with it. */
+.approval__scope {
+  margin: 9px 0 0;
+  padding: 4px 9px;
+  border-radius: var(--r-md);
+  background: var(--sunken);
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.approval__reason {
+  margin: 10px 0 0;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.approval__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 13px;
+  padding-top: 13px;
+  border-top: 1px solid var(--line);
+}
+
+/* The answer the User gave, in place of the actions. */
+.approval__outcome {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 13px 0 0;
+  padding-top: 13px;
+  border-top: 1px solid var(--line);
+  color: var(--accent-2);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.approval__outcome--denied {
+  color: var(--danger);
+}

@@ -24,6 +24,7 @@ import Sidebar, { type SettingsSection } from "./components/Sidebar";
 import SkillsView from "./components/SkillsView";
 import { type MessageKey, t } from "./i18n";
 import { ApiError, api } from "./lib/api";
+import { knownCautions, legacyCautions } from "./lib/approvals";
 import { attentionId } from "./lib/attention";
 import { readCard } from "./lib/cards";
 import { indexFiles, MAX_FILE_BYTES, MAX_FILE_LABEL, mediaTypeFor } from "./lib/files";
@@ -32,6 +33,7 @@ import { Commands, ProtocolError } from "./lib/ws";
 import type {
   Account,
   Approval,
+  ApprovalScope,
   AttentionEntry,
   Bot,
   BotCreateResult,
@@ -4983,12 +4985,23 @@ function approvalRequested(event: RecordEvent): Approval | null {
   if (arguments_ !== null && typeof arguments_ === "object" && !Array.isArray(arguments_)) {
     card.arguments = arguments_ as Record<string, unknown>;
   }
-  const undoable = data.undoable;
-  if (undoable === "no" || undoable === "unknown") card.undoable = undoable;
+  // The cautions the Space named. A record written before the cautions list
+  // carried `undoable` instead, and a catch-up replay can still send one: the
+  // old `no` is the not-undoable caution and `unknown` names none. A caution
+  // this client does not know is dropped.
+  const cautions = knownCautions(data.cautions);
+  card.cautions = cautions.length > 0 ? cautions : legacyCautions(data.undoable);
+  card.cwd = text("cwd");
+  // The Space names the server by identifier; a card treats a tool as the
+  // server's when the record says so, whatever the tool is called.
+  card.server = text("server");
   // A null here is the Space saying that no lasting rule can come from the
   // action. It must not read as silence, or the page would offer what the
-  // Space refuses.
-  if ("lasting_scope" in data) card.lasting_scope = text("lasting_scope");
+  // Space refuses. The named range is data, so the card words it.
+  if (data.lasting_scope === null) card.lasting_scope = null;
+  else if (typeof data.lasting_scope === "string") card.lasting_scope = data.lasting_scope;
+  else if (typeof data.lasting_scope === "object")
+    card.lasting_scope = data.lasting_scope as ApprovalScope;
   card.computer = text("computer");
   card.acting = text("acting");
   card.call = text("call");

@@ -1790,7 +1790,7 @@ mod tests {
             "reason": "first_use_local",
             "ambiguous": false,
             "lasting_scope": null,
-            "undoable": "no",
+            "cautions": ["not_undoable"],
         });
 
         let EventData::ApprovalRequested(requested) =
@@ -1803,7 +1803,7 @@ mod tests {
         assert_eq!(requested.action, ids[5]);
         assert_eq!(requested.index, 0);
         assert_eq!(requested.step, 1);
-        assert_eq!(requested.undoable, super::Undoability::No);
+        assert_eq!(requested.cautions, vec![super::Caution::NotUndoable]);
         assert_eq!(requested.lasting_scope, None);
         assert_eq!(requested.call, "call-1-0");
         assert_eq!(requested.tool, "shell");
@@ -1815,6 +1815,248 @@ mod tests {
         let mut unknown = value;
         unknown["group"] = serde_json::json!(Id::new());
         assert!(EventKind::ApprovalRequested.decode(&unknown).is_err());
+    }
+
+    #[test]
+    fn an_old_no_becomes_the_not_undoable_caution() {
+        let ids: Vec<Id> = (0..7).map(|_| Id::new()).collect();
+        let value = serde_json::json!({
+            "approval": ids[0],
+            "run": ids[1],
+            "bot": ids[2],
+            "computer": ids[6],
+            "chat": ids[3],
+            "acting": ids[4],
+            "action": ids[5],
+            "index": 0,
+            "step": 1,
+            "call": "call-1-0",
+            "tool": "shell",
+            "arguments": {"command": "pwd"},
+            "summary": "Run pwd",
+            "reason": "first_use_local",
+            "ambiguous": false,
+            "lasting_scope": null,
+            "undoable": "no",
+        });
+
+        let EventData::ApprovalRequested(requested) =
+            EventKind::ApprovalRequested.decode(&value).unwrap()
+        else {
+            panic!("an approval request decodes to its data");
+        };
+        assert_eq!(requested.cautions, vec![super::Caution::NotUndoable]);
+    }
+
+    #[test]
+    fn an_old_unknown_carries_no_caution() {
+        let ids: Vec<Id> = (0..7).map(|_| Id::new()).collect();
+        let mut value = serde_json::json!({
+            "approval": ids[0],
+            "run": ids[1],
+            "bot": ids[2],
+            "computer": ids[6],
+            "chat": ids[3],
+            "acting": ids[4],
+            "action": ids[5],
+            "index": 0,
+            "step": 1,
+            "call": "call-1-0",
+            "tool": "read_file",
+            "arguments": {"path": "notes.txt"},
+            "summary": "Read notes.txt",
+            "reason": "rule",
+            "ambiguous": false,
+            "lasting_scope": null,
+            "undoable": "unknown",
+        });
+
+        let EventData::ApprovalRequested(requested) =
+            EventKind::ApprovalRequested.decode(&value).unwrap()
+        else {
+            panic!("an approval request decodes to its data");
+        };
+        assert_eq!(requested.cautions, Vec::new());
+
+        // A record from before either vocabulary carries none.
+        value.as_object_mut().unwrap().remove("undoable");
+        let EventData::ApprovalRequested(requested) =
+            EventKind::ApprovalRequested.decode(&value).unwrap()
+        else {
+            panic!("an approval request decodes to its data");
+        };
+        assert_eq!(requested.cautions, Vec::new());
+    }
+
+    #[test]
+    fn an_approval_that_crosses_the_caution_vocabularies_is_refused() {
+        let ids: Vec<Id> = (0..7).map(|_| Id::new()).collect();
+        let value = serde_json::json!({
+            "approval": ids[0],
+            "run": ids[1],
+            "bot": ids[2],
+            "computer": ids[6],
+            "chat": ids[3],
+            "acting": ids[4],
+            "action": ids[5],
+            "index": 0,
+            "step": 1,
+            "call": "call-1-0",
+            "tool": "shell",
+            "arguments": {"command": "pwd"},
+            "summary": "Run pwd",
+            "reason": "first_use_local",
+            "ambiguous": false,
+            "lasting_scope": null,
+            "cautions": ["not_undoable"],
+        });
+
+        // The version-12 key carries a list; a string under it is not a
+        // record this build wrote.
+        let mut string_cautions = value.clone();
+        string_cautions["cautions"] = serde_json::json!("unknown");
+        assert!(
+            EventKind::ApprovalRequested
+                .decode(&string_cautions)
+                .is_err()
+        );
+
+        // The version-11 key carries a string; a list under it is not one
+        // either, even when every value is a caution.
+        let mut list_undoable = value.clone();
+        list_undoable.as_object_mut().unwrap().remove("cautions");
+        list_undoable["undoable"] = serde_json::json!(["shares_data"]);
+        assert!(EventKind::ApprovalRequested.decode(&list_undoable).is_err());
+
+        // A record states one vocabulary, not both.
+        let mut both = value.clone();
+        both["undoable"] = serde_json::json!("no");
+        assert!(EventKind::ApprovalRequested.decode(&both).is_err());
+
+        // A caution this build does not know is refused, not silently dropped.
+        let mut unknown = value.clone();
+        unknown["cautions"] = serde_json::json!(["someday"]);
+        assert!(EventKind::ApprovalRequested.decode(&unknown).is_err());
+
+        // A lone null names no caution, which is the answer the old reader
+        // gave a record that states none.
+        let mut null_cautions = value.clone();
+        null_cautions["cautions"] = serde_json::Value::Null;
+        let EventData::ApprovalRequested(requested) =
+            EventKind::ApprovalRequested.decode(&null_cautions).unwrap()
+        else {
+            panic!("an approval request decodes to its data");
+        };
+        assert_eq!(requested.cautions, Vec::new());
+
+        // Naming both keys is refused even when one of them is null, because
+        // the record still names a vocabulary it does not use.
+        let mut both_with_null = value.clone();
+        both_with_null["undoable"] = serde_json::Value::Null;
+        assert!(
+            EventKind::ApprovalRequested
+                .decode(&both_with_null)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_version_eleven_scope_sentence_reads_back_into_its_range() {
+        let ids: Vec<Id> = (0..7).map(|_| Id::new()).collect();
+        let record = |scope: serde_json::Value| {
+            serde_json::json!({
+                "approval": ids[0],
+                "run": ids[1],
+                "bot": ids[2],
+                "computer": ids[6],
+                "chat": ids[3],
+                "acting": ids[4],
+                "action": ids[5],
+                "index": 0,
+                "step": 1,
+                "call": "call-1-0",
+                "tool": "shell",
+                "arguments": {"command": "git status"},
+                "summary": "shell: git status",
+                "reason": "rule",
+                "lasting_scope": scope,
+                "undoable": "no",
+            })
+        };
+        let scope = |said: serde_json::Value| {
+            let EventData::ApprovalRequested(requested) =
+                EventKind::ApprovalRequested.decode(&record(said)).unwrap()
+            else {
+                panic!("an approval request decodes to its data");
+            };
+            requested.lasting_scope
+        };
+
+        // The Space wrote these sentences from the range itself; a reading
+        // build reads them back into the same range.
+        assert_eq!(
+            scope(serde_json::json!("shell commands starting with \"git\"")),
+            Some(super::ApprovalScope::Shell {
+                prefix: "git".to_owned()
+            })
+        );
+        assert_eq!(
+            scope(serde_json::json!("files under \"logs \"")),
+            Some(super::ApprovalScope::Files {
+                path: "logs ".to_owned()
+            })
+        );
+        assert_eq!(
+            scope(serde_json::json!("files in the Workspace root")),
+            Some(super::ApprovalScope::Root {})
+        );
+        assert_eq!(
+            scope(serde_json::json!("all shell actions")),
+            Some(super::ApprovalScope::Tool {
+                tool: "shell".to_owned()
+            })
+        );
+        assert_eq!(
+            scope(serde_json::json!("the script run.sh of skill notes")),
+            Some(super::ApprovalScope::Script {
+                skill: "notes".to_owned(),
+                script: "run.sh".to_owned(),
+            })
+        );
+        assert_eq!(
+            scope(serde_json::json!("this tool of docs")),
+            Some(super::ApprovalScope::Server {
+                server: "docs".to_owned()
+            })
+        );
+        assert_eq!(
+            scope(serde_json::json!("writes under /tmp")),
+            Some(super::ApprovalScope::Grant {
+                folder: "/tmp".to_owned()
+            })
+        );
+
+        // A nonempty range keeps its exact text, a trailing space included.
+        assert_eq!(
+            scope(serde_json::json!("writes under /tmp ")),
+            Some(super::ApprovalScope::Grant {
+                folder: "/tmp ".to_owned()
+            })
+        );
+
+        // A sentence this build did not write is kept as the Space wrote it,
+        // so an old record never loses the reach it authorized.
+        assert_eq!(
+            scope(serde_json::json!("reads go under /work")),
+            Some(super::ApprovalScope::Legacy(
+                "reads go under /work".to_owned()
+            ))
+        );
+
+        // A version-11 record spelled "no lasting rule" as an empty string; it
+        // names no range, so it offers no lasting answer.
+        assert_eq!(scope(serde_json::json!("")), None);
+        assert_eq!(scope(serde_json::json!({"legacy": ""})), None);
     }
 
     #[test]
@@ -2677,7 +2919,7 @@ pub enum EventData {
     /// The Model's reply for one step.
     RunReply(RunReply),
     /// A run waits for an approval.
-    ApprovalRequested(ApprovalRequested),
+    ApprovalRequested(Box<ApprovalRequested>),
     /// The acting User answered an approval.
     ApprovalDecided(ApprovalDecided),
     /// A lasting rule was added.
@@ -2800,7 +3042,9 @@ impl EventKind {
             Self::ActionStarted => EventData::ActionStarted(decode(data)?),
             Self::ActionFinished => EventData::ActionFinished(decode(data)?),
             Self::RunReply => EventData::RunReply(decode(data)?),
-            Self::ApprovalRequested => EventData::ApprovalRequested(decode(data)?),
+            Self::ApprovalRequested => {
+                EventData::ApprovalRequested(Box::new(decode_approval_requested(data)?))
+            }
             Self::ApprovalDecided => EventData::ApprovalDecided(decode(data)?),
             Self::RuleAdded => EventData::RuleAdded(decode(data)?),
             Self::RuleRemoved => EventData::RuleRemoved(decode(data)?),
@@ -2988,6 +3232,31 @@ impl EventKind {
 
 fn decode<T: serde::de::DeserializeOwned>(data: &serde_json::Value) -> Result<T, EventDataError> {
     serde_json::from_value(data.clone()).map_err(|error| EventDataError::Data(error.to_string()))
+}
+
+/// Decodes `neha.approval.requested`.
+///
+/// The cautions list replaced `undoable` in schema version 12, and
+/// `ApprovalRequestedWire` reads both keys. A wire shape cannot tell a null key
+/// from an absent one, so the vocabulary is checked on the raw object first:
+/// a record that names both keys is not a record either vocabulary wrote. A
+/// lone null names no caution, which is the answer the old reader gave.
+fn decode_approval_requested(
+    data: &serde_json::Value,
+) -> Result<ApprovalRequested, EventDataError> {
+    if let Some(object) = data.as_object() {
+        let named: Vec<&str> = ["cautions", "undoable"]
+            .into_iter()
+            .filter(|key| object.contains_key(*key))
+            .collect();
+        if named.len() > 1 {
+            return Err(EventDataError::Data(
+                "an approval record names both cautions and undoable, not one vocabulary"
+                    .to_owned(),
+            ));
+        }
+    }
+    decode(data)
 }
 
 impl EventDraft {
@@ -3929,15 +4198,17 @@ pub enum ApprovalReason {
     FirstMcpCall,
 }
 
-/// Whether the User can undo an action after allowing it.
+/// A caution the User reads before allowing an action.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(rename_all = "snake_case")]
-pub enum Undoability {
+pub enum Caution {
     /// The action cannot be undone.
-    No,
-    /// The action may or may not be undoable; this build cannot tell.
-    Unknown,
+    NotUndoable,
+    /// The action changes sign-in or security settings.
+    ChangesSecurity,
+    /// The action shares data outside this Chat.
+    SharesData,
 }
 
 /// What a lasting rule does.
@@ -3951,10 +4222,143 @@ pub enum RuleEffect {
     Allow,
 }
 
+/// What an "Always allow" would cover.
+///
+/// The Space names the range from the rule it would write; the reader words it
+/// in its own language, so the range is data rather than a sentence.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalScope {
+    /// Shell commands that start with one word.
+    Shell {
+        /// The first word of the command.
+        prefix: String,
+    },
+    /// Files under one directory.
+    Files {
+        /// The directory, as the Space recorded it.
+        path: String,
+    },
+    /// Files in the Workspace root.
+    Root {},
+    /// Every action of one built-in tool.
+    Tool {
+        /// The tool's name.
+        tool: String,
+    },
+    /// One script of one skill.
+    Script {
+        /// The skill's name.
+        skill: String,
+        /// The script's file name.
+        script: String,
+    },
+    /// One tool of one MCP server.
+    Server {
+        /// The server's name.
+        server: String,
+    },
+    /// The folder a grant answer writes in.
+    Grant {
+        /// The folder, as the Space recorded it.
+        folder: String,
+    },
+    /// A range a record written before schema version 12 stated as a sentence
+    /// this build does not recognize. It is shown verbatim, never guessed at.
+    Legacy(String),
+}
+
+/// Reads a recorded lasting scope in either vocabulary.
+///
+/// Schema version 12 writes the range as an object. A version-11 record writes
+/// it as one English sentence, which the Space itself built from the range; the
+/// sentence forms this build wrote are read back into the range, and a sentence
+/// it does not recognize is kept verbatim rather than dropped, so an old
+/// record's authorized reach is never guessed at or lost.
+fn read_scope<'de, D>(deserializer: D) -> Result<Option<ApprovalScope>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error as _;
+
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::String(said) => Ok(nonempty_scope(old_scope(&said))),
+        value => {
+            let scope = serde_json::from_value::<ApprovalScope>(value).map_err(D::Error::custom)?;
+            Ok(nonempty_scope(scope))
+        }
+    }
+}
+
+/// Drops a range that states nothing.
+///
+/// A version-11 record spelled "no lasting rule" as an empty string, and a
+/// reader that kept it would name an empty reach and offer a lasting answer
+/// that covers nothing. Any nonempty text is kept exactly, trailing space and
+/// all, because it names the reach the answer would authorize.
+fn nonempty_scope(scope: ApprovalScope) -> Option<ApprovalScope> {
+    match &scope {
+        ApprovalScope::Legacy(text) if text.is_empty() => None,
+        _ => Some(scope),
+    }
+}
+
+/// Reads a version-11 scope sentence into the range it named.
+fn old_scope(said: &str) -> ApprovalScope {
+    if said == "files in the Workspace root" {
+        return ApprovalScope::Root {};
+    }
+    if let Some(inner) = said
+        .strip_prefix("shell commands starting with \"")
+        .and_then(|rest| rest.strip_suffix('"'))
+    {
+        return ApprovalScope::Shell {
+            prefix: inner.to_owned(),
+        };
+    }
+    if let Some(inner) = said
+        .strip_prefix("files under \"")
+        .and_then(|rest| rest.strip_suffix('"'))
+    {
+        return ApprovalScope::Files {
+            path: inner.to_owned(),
+        };
+    }
+    if let Some(inner) = said
+        .strip_prefix("all ")
+        .and_then(|rest| rest.strip_suffix(" actions"))
+    {
+        return ApprovalScope::Tool {
+            tool: inner.to_owned(),
+        };
+    }
+    if let Some(inner) = said.strip_prefix("the script ")
+        && let Some((script, skill)) = inner.split_once(" of skill ")
+    {
+        return ApprovalScope::Script {
+            skill: skill.to_owned(),
+            script: script.to_owned(),
+        };
+    }
+    if let Some(inner) = said.strip_prefix("this tool of ") {
+        return ApprovalScope::Server {
+            server: inner.to_owned(),
+        };
+    }
+    if let Some(inner) = said.strip_prefix("writes under ") {
+        return ApprovalScope::Grant {
+            folder: inner.to_owned(),
+        };
+    }
+    ApprovalScope::Legacy(said.to_owned())
+}
+
 /// The data of `neha.approval.requested`.
 #[derive(Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "ApprovalRequestedWire")]
 pub struct ApprovalRequested {
     /// The approval.
     pub approval: Id,
@@ -3992,9 +4396,12 @@ pub struct ApprovalRequested {
     /// The rule that asked, when a rule did.
     #[serde(default)]
     pub rule: Option<Id>,
-    /// What an "Always allow" would allow, in words the User reads.
+    /// What an "Always allow" would allow.
+    #[serde(default, deserialize_with = "read_scope")]
+    pub lasting_scope: Option<ApprovalScope>,
+    /// The directory the run works in, when it named one.
     #[serde(default)]
-    pub lasting_scope: Option<String>,
+    pub cwd: Option<String>,
     /// The MCP server the action calls, when its tool belongs to one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<Id>,
@@ -4010,8 +4417,139 @@ pub struct ApprovalRequested {
     /// The folder a grant answer covers, when the reason is a grant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant_folder: Option<String>,
-    /// Whether the action can still be undone after it runs.
-    pub undoable: Undoability,
+    /// The cautions the User reads before allowing the action.
+    ///
+    /// A record written before the cautions list carries the caution its
+    /// `undoable` value meant, or none; `ApprovalRequestedWire` reads both
+    /// vocabularies and names the two keys apart.
+    pub cautions: Vec<Caution>,
+}
+
+/// The wire shape of `neha.approval.requested`.
+///
+/// Schema version 12 writes `cautions` as a list. A record written before it
+/// carries `undoable` as the string `no` or `unknown` instead. The two keys
+/// are named separately here so `TryFrom` can refuse a record that crosses
+/// their shapes: a `cautions` string or an `undoable` list is a record this
+/// build never wrote, not a shape to read something out of.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ApprovalRequestedWire {
+    /// The approval.
+    pub approval: Id,
+    /// The run that waits.
+    pub run: Id,
+    /// The Bot.
+    pub bot: Id,
+    /// The Computer the run works on.
+    pub computer: Id,
+    /// The Chat.
+    pub chat: Id,
+    /// The User the Bot acts for.
+    pub acting: Id,
+    /// The action that waits.
+    pub action: Id,
+    /// The call's position among the step's calls, from zero.
+    pub index: u32,
+    /// The step.
+    pub step: u32,
+    /// The tool-call identifier.
+    pub call: String,
+    /// The tool's name.
+    pub tool: String,
+    /// The arguments the action will run with.
+    pub arguments: serde_json::Value,
+    /// A short text a User reads.
+    pub summary: String,
+    /// Why this run asks.
+    pub reason: ApprovalReason,
+    /// Whether a command form defeated the rules and forced the ask.
+    #[serde(default)]
+    pub ambiguous: bool,
+    /// The rule that asked, when a rule did.
+    #[serde(default)]
+    pub rule: Option<Id>,
+    /// What an "Always allow" would allow.
+    #[serde(default, deserialize_with = "read_scope")]
+    pub lasting_scope: Option<ApprovalScope>,
+    /// The directory the run works in, when it named one.
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// The MCP server the action calls, when its tool belongs to one.
+    #[serde(default)]
+    pub server: Option<Id>,
+    /// The skill the action runs when its tool is `run_skill_script`.
+    #[serde(default)]
+    pub skill: Option<Id>,
+    /// The script's file name within that skill.
+    #[serde(default)]
+    pub script: Option<String>,
+    /// The digest of the skill's script the card was made for.
+    #[serde(default)]
+    pub script_sha256: Option<String>,
+    /// The folder a grant answer covers, when the reason is a grant.
+    #[serde(default)]
+    pub grant_folder: Option<String>,
+    /// The cautions this record wrote, in the version-12 vocabulary.
+    #[serde(default)]
+    pub cautions: Option<Vec<Caution>>,
+    /// The undoability a record written before version 12 stated.
+    #[serde(default)]
+    pub undoable: Option<LegacyUndoability>,
+}
+
+/// The `undoable` values a record written before schema version 12 carries.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LegacyUndoability {
+    /// The action cannot be undone.
+    No,
+    /// The build declined to judge the action.
+    Unknown,
+}
+
+impl TryFrom<ApprovalRequestedWire> for ApprovalRequested {
+    type Error = String;
+
+    fn try_from(wire: ApprovalRequestedWire) -> Result<Self, Self::Error> {
+        let cautions = match (wire.cautions, wire.undoable) {
+            (Some(_), Some(_)) => {
+                return Err(
+                    "an approval record names both cautions and undoable, not one vocabulary"
+                        .into(),
+                );
+            }
+            (Some(cautions), None) => cautions,
+            (None, Some(LegacyUndoability::No)) => vec![Caution::NotUndoable],
+            (None, Some(LegacyUndoability::Unknown)) | (None, None) => Vec::new(),
+        };
+        Ok(Self {
+            approval: wire.approval,
+            run: wire.run,
+            bot: wire.bot,
+            computer: wire.computer,
+            chat: wire.chat,
+            acting: wire.acting,
+            action: wire.action,
+            index: wire.index,
+            step: wire.step,
+            call: wire.call,
+            tool: wire.tool,
+            arguments: wire.arguments,
+            summary: wire.summary,
+            reason: wire.reason,
+            ambiguous: wire.ambiguous,
+            rule: wire.rule,
+            lasting_scope: wire.lasting_scope,
+            cwd: wire.cwd,
+            server: wire.server,
+            skill: wire.skill,
+            script: wire.script,
+            script_sha256: wire.script_sha256,
+            grant_folder: wire.grant_folder,
+            cautions,
+        })
+    }
 }
 
 /// The data of `neha.approval.decided`.

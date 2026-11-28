@@ -497,7 +497,7 @@ describe("App with a Chat the Space already knows", () => {
     // The User turns r2 down. Its Run failed, but r1 still works: the failure
     // must not open the composer, and the Chat does not read as failed.
     press(view, "Deny");
-    await waitFor(() => expect(element(view, ".approval").textContent).toContain("Denied"));
+    await waitFor(() => expect(element(view, ".approval").textContent).toContain("Action denied"));
     record("neha.run.finished", {
       run: "r2",
       status: "failed",

@@ -111,7 +111,7 @@ The record holds these kinds for approvals and rules:
 | Kind | What it records |
 | --- | --- |
 | `neha.run.reply` | A step's reply: its content, calls, and usage |
-| `neha.approval.requested` | The Computer when the action runs on one and otherwise the MCP server, the call's index, the action, its arguments, the summary, the reason, the rule that asked when one did, whether an ambiguous form raised it, the lasting scope, and whether the action can be undone |
+| `neha.approval.requested` | The Computer when the action runs on one and otherwise the MCP server, the call's index, the action, its arguments, the summary, the reason, the rule that asked when one did, whether an ambiguous form raised it, the lasting scope, and the cautions the Space names |
 | `neha.approval.decided` | The answer, and the rule a lasting answer added |
 | `neha.rule.added` | A lasting Ask or Allow rule |
 | `neha.rule.removed` | A lasting rule removed |
