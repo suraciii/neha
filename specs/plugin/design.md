@@ -17,7 +17,7 @@ Owned by plugin. Every topic depends on this one for what a Plugin can replace.
 7. A Space installs a Plugin only from a source its Admin allows.
 8. An installed Plugin writes to the record only through the command surface and only with the kinds the Kernel defines.
 9. A Plugin keeps its state outside the record.
-10. An MCP server's credential lives in the Vault and never reaches a Bot, the record, or a Computer.
+10. An MCP server's credential lives in the Vault and never reaches a Bot, the record, or a Computer. A Vault entry of kind secret is not an MCP server's credential and follows the Bot design instead.
 11. A tool a Plugin brings meets the same [Approval](../bot/design.md#approvals) as a built-in tool.
 
 ## Seams

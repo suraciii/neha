@@ -21,6 +21,7 @@ use neha::record::{
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
+use neha::vault::{VaultBots, VaultKind};
 use neha_loop::tools;
 use serde::{Deserialize, Serialize};
 
@@ -757,6 +758,9 @@ pub struct RunView {
     pub error: Option<String>,
     /// The approval the run waits on, while it is undecided.
     pub approval: Option<Id>,
+    /// The credential request the run waits to resume from, while its entry is
+    /// saved and its tool call not yet answered.
+    pub vault_request: Option<Id>,
     /// The directory the run works in, when it named one.
     pub cwd: Option<String>,
     /// Whether the User named that directory for this run, which makes it a
@@ -929,6 +933,85 @@ impl MemoryView {
     }
 }
 
+/// One Vault entry of one User.
+///
+/// The record keeps the entry's metadata; its value sits in the Space's sealed
+/// store under the same entry identifier. A view never carries the value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VaultView {
+    /// The entry.
+    pub entry: Id,
+    /// The User whose Vault holds it.
+    pub owner: Id,
+    /// Its kind.
+    pub kind: VaultKind,
+    /// The name a tool names.
+    pub name: String,
+    /// The text the User reads for it.
+    pub label: String,
+    /// When a Bot should use it.
+    pub hint: String,
+    /// The Bots that may use it.
+    pub bots: VaultBots,
+    /// The cursor of `neha.vault.saved`.
+    pub seq: Seq,
+}
+
+/// One credential request a Bot made of the acting User.
+///
+/// The request is the card the User answers: saving the entry marks it `saved`
+/// and resumes the run, declining marks it `declined` and fails the run, and
+/// the Bot's tool call is answered when the record holds its
+/// `neha.vault.answered`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VaultRequestView {
+    /// The request.
+    pub request: Id,
+    /// The run that waits for the answer.
+    pub run: Id,
+    /// The Chat the card appears in.
+    pub chat: Id,
+    /// The Bot that asks.
+    pub bot: Id,
+    /// The User the Bot acts for; they answer.
+    pub acting: Id,
+    /// The step the request belongs to.
+    pub step: u32,
+    /// The call's position among the step's calls, from zero.
+    pub index: u32,
+    /// The tool-call identifier.
+    pub call: String,
+    /// The kind of entry the Bot asks for.
+    pub kind: VaultKind,
+    /// The name the entry takes.
+    pub name: String,
+    /// The text the card's title reads.
+    pub label: String,
+    /// Why the Bot asks, in words the User reads.
+    pub purpose: String,
+    /// The entry this request replaces, when the name is taken.
+    pub replace: Option<Id>,
+    /// Whether the User saved the entry the request asked for.
+    pub saved: bool,
+    /// Whether the User declined the request.
+    pub declined: bool,
+    /// Whether the Bot's tool call is answered.
+    pub answered: bool,
+    /// The cursor of `neha.vault.requested`.
+    pub seq: Seq,
+}
+
+impl VaultRequestView {
+    /// Returns whether the User still has to answer the card.
+    ///
+    /// A request that was saved or declined is decided, and a decided request
+    /// is never pending even when its run still waits for the Bot's answer.
+    #[must_use]
+    pub fn pending(&self) -> bool {
+        !self.saved && !self.declined
+    }
+}
+
 /// What a Bot's shell may do with its short-lived token.
 #[derive(Clone, Debug)]
 pub struct BotToken {
@@ -1015,6 +1098,15 @@ pub struct State {
     /// The memory entries in the order the record added them; a removed entry
     /// is gone and a replaced one keeps its record but no longer applies.
     pub memories: Vec<MemoryView>,
+    /// The Vault entries in the order the record saved them; a replaced or
+    /// removed entry is gone.
+    pub vault: Vec<VaultView>,
+    /// The credential requests, by identifier. A decided request stays so its
+    /// run's answer can refer to it; a removed entry's request keeps no entry.
+    pub vault_requests: HashMap<Id, VaultRequestView>,
+    /// The answers Vault tool calls gave, by run, step, and call. A replay
+    /// returns the answer instead of asking for the credential again.
+    pub vault_answers: HashMap<(Id, u32, String), String>,
     /// Each Chat's current compaction boundary. A later compaction replaces
     /// the entry; the events it replaced stay in the record.
     pub compactions: HashMap<Id, CompactionView>,
@@ -1241,6 +1333,114 @@ impl State {
             .map(String::as_str)
     }
 
+    /// Returns the Vault entries one User holds, in record order.
+    #[must_use]
+    pub fn vault_entries_of(&self, owner: Id) -> Vec<&VaultView> {
+        self.vault
+            .iter()
+            .filter(|entry| entry.owner == owner)
+            .collect()
+    }
+
+    /// Returns one User's Vault entry under a name.
+    #[must_use]
+    pub fn vault_entry_named(&self, owner: Id, name: &str) -> Option<&VaultView> {
+        self.vault
+            .iter()
+            .find(|entry| entry.owner == owner && entry.name == name)
+    }
+
+    /// Returns a Vault entry by identifier.
+    #[must_use]
+    pub fn vault_entry(&self, entry: Id) -> Option<&VaultView> {
+        self.vault.iter().find(|view| view.entry == entry)
+    }
+
+    /// Returns the credential requests the acting User still has to answer,
+    /// oldest first.
+    #[must_use]
+    pub fn vault_requests_for(&self, acting: Id) -> Vec<&VaultRequestView> {
+        let mut requests: Vec<&VaultRequestView> = self
+            .vault_requests
+            .values()
+            .filter(|view| view.acting == acting && view.pending())
+            .collect();
+        requests.sort_by_key(|view| view.seq);
+
+        requests
+    }
+
+    /// Returns every credential request one Chat holds for one User, oldest
+    /// first.
+    ///
+    /// It includes the answered ones: a Chat keeps the Cards it showed, so a
+    /// client reads what became of each request after the answer.
+    #[must_use]
+    pub fn vault_requests_in(&self, acting: Id, chat: Id) -> Vec<&VaultRequestView> {
+        let mut requests: Vec<&VaultRequestView> = self
+            .vault_requests
+            .values()
+            .filter(|view| view.acting == acting && view.chat == chat)
+            .collect();
+        requests.sort_by_key(|view| view.seq);
+
+        requests
+    }
+
+    /// Returns the credential request one run waits to resume from.
+    ///
+    /// The request is saved and its tool call not yet answered: the run is
+    /// running again, and a restart or the pump continues it from the record.
+    #[must_use]
+    pub fn vault_request_for(&self, run: Id) -> Option<&VaultRequestView> {
+        self.vault_requests
+            .values()
+            .filter(|view| view.run == run && view.saved && !view.answered && !view.declined)
+            .min_by_key(|view| view.seq)
+    }
+
+    /// Returns the saved, unanswered credential request one run waits on.
+    ///
+    /// The same request [`State::vault_request_for`] names; the resume path
+    /// reads it by this name because it continues the run, not a card.
+    #[must_use]
+    pub fn saved_vault_request(&self, run: Id) -> Option<&VaultRequestView> {
+        self.vault_request_for(run)
+    }
+
+    /// Returns the answer one Vault tool call recorded, when it has one.
+    ///
+    /// The answer is keyed by the run, the step, and the call's identifier, so
+    /// a replay finds the exact text the Model read and does not ask for the
+    /// credential again.
+    #[must_use]
+    pub fn vault_answer(&self, run: Id, step: u32, call: &str) -> Option<&str> {
+        self.vault_answers
+            .get(&(run, step, call.to_owned()))
+            .map(String::as_str)
+    }
+
+    /// Returns the Vault entries one Bot may use for one User.
+    ///
+    /// The entry is the User's own and its `bots` admits this Bot; the record
+    /// order is the order the record saved them.
+    #[must_use]
+    pub fn usable_vault_entries(&self, owner: Id, bot: Id) -> Vec<&VaultView> {
+        self.vault
+            .iter()
+            .filter(|entry| entry.owner == owner && entry.bots.allows(bot))
+            .collect()
+    }
+
+    /// Returns how many Vault entries one User holds.
+    #[must_use]
+    pub fn vault_count(&self, owner: Id) -> usize {
+        self.vault
+            .iter()
+            .filter(|entry| entry.owner == owner)
+            .count()
+    }
+
     /// Returns the plan one plan call recorded, when the record kept it.
     ///
     /// The list is keyed by the run, the step, and the call's identifier, so a
@@ -1333,17 +1533,19 @@ impl State {
     }
 
     /// Returns whether a run may resume: its approval was allowed and the
-    /// approved action has not started.
+    /// approved action has not started, or its credential request was saved
+    /// and the record does not hold the answer yet.
     #[must_use]
     pub fn is_resumable(&self, run: &RunView) -> bool {
         run.status == RunStatus::Running
-            && self.latest_approval(run.id).is_some_and(|approval| {
-                approval.decided == Some(true)
-                    && !run
-                        .actions
-                        .iter()
-                        .any(|action| action.id == approval.action)
-            })
+            && (self.saved_vault_request(run.id).is_some()
+                || self.latest_approval(run.id).is_some_and(|approval| {
+                    approval.decided == Some(true)
+                        && !run
+                            .actions
+                            .iter()
+                            .any(|action| action.id == approval.action)
+                }))
     }
 
     /// Returns a run of one Bot whose approved action has not started yet.
@@ -2013,6 +2215,7 @@ impl Projection for State {
                         usage: None,
                         error: None,
                         approval: None,
+                        vault_request: None,
                         cwd: None,
                         cwd_writable: false,
                         once_grant: None,
@@ -2051,6 +2254,7 @@ impl Projection for State {
                             usage: None,
                             error: None,
                             approval: None,
+                            vault_request: None,
                             cwd: None,
                             cwd_writable: false,
                             once_grant: None,
@@ -2850,6 +3054,262 @@ impl Projection for State {
                 let chat = run.chat;
                 self.project_chat_view(chat);
             }
+            // A request is the run's card: the run stops working until the
+            // acting User saves the entry or declines it.
+            EventData::VaultRequested(data) => {
+                let run = self
+                    .runs
+                    .get(&data.run)
+                    .ok_or("a Vault request must belong to an existing run")?;
+                if !matches!(run.status, RunStatus::Queued | RunStatus::Running) {
+                    return Err("a Vault request belongs to a working run".to_owned());
+                }
+                if data.bot != run.bot || data.chat != run.chat || data.acting != run.acting {
+                    return Err(
+                        "a Vault request must name its run's Bot, Chat, and User".to_owned()
+                    );
+                }
+                if !matches!(event.author, Author::Bot(author) if author == run.bot) {
+                    return Err("a Vault request is written by the run's Bot".to_owned());
+                }
+                if event.acting != Some(run.acting) {
+                    return Err("a Vault request names the User the Bot acts for".to_owned());
+                }
+                if self.vault_requests.contains_key(&data.request) {
+                    return Err("a Vault request is recorded once".to_owned());
+                }
+                // The name identifies an entry to its owner: a request either
+                // adds a new name or names the entry it replaces.
+                match self.vault_entry_named(data.acting, &data.name) {
+                    Some(existing) if data.replace != Some(existing.entry) => {
+                        return Err(
+                            "a Vault request may replace only the entry it names".to_owned()
+                        );
+                    }
+                    None if data.replace.is_some() => {
+                        return Err("a Vault request replaces an entry its owner holds".to_owned());
+                    }
+                    _ => {}
+                }
+                let Some(run) = self.runs.get_mut(&data.run) else {
+                    return Err("a Vault request must belong to an existing run".to_owned());
+                };
+                run.status = RunStatus::Waiting;
+                run.vault_request = Some(data.request);
+                self.vault_requests.insert(
+                    data.request,
+                    VaultRequestView {
+                        request: data.request,
+                        run: data.run,
+                        chat: data.chat,
+                        bot: data.bot,
+                        acting: data.acting,
+                        step: data.step,
+                        index: data.index,
+                        call: data.call,
+                        kind: data.kind,
+                        name: data.name,
+                        label: data.label,
+                        purpose: data.purpose,
+                        replace: data.replace,
+                        saved: false,
+                        declined: false,
+                        answered: false,
+                        seq: event.seq,
+                    },
+                );
+                self.follow_run(data.run);
+            }
+            // A save adds the entry to its owner's Vault and, when a card asked
+            // for it, lets the run continue. The value is sealed in the Space's
+            // store; no projection ever sees it.
+            EventData::VaultSaved(data) => {
+                if !self.users.contains_key(&data.owner) {
+                    return Err("a Vault entry must belong to an existing User".to_owned());
+                }
+                if self.vault_entry(data.entry).is_some() {
+                    return Err("a Vault entry is recorded once".to_owned());
+                }
+                let request = match data.request {
+                    Some(request) => {
+                        let view = self
+                            .vault_requests
+                            .get(&request)
+                            .ok_or("a Vault save must answer a recorded request")?;
+                        if view.saved || view.declined {
+                            return Err("a Vault request is answered once".to_owned());
+                        }
+                        if view.acting != data.owner {
+                            return Err("a Vault save answers its own User's request".to_owned());
+                        }
+                        if view.kind != data.kind || view.name != data.name {
+                            return Err(
+                                "a Vault save keeps the entry its request asked for".to_owned()
+                            );
+                        }
+                        let run = self
+                            .runs
+                            .get(&view.run)
+                            .ok_or("a Vault request must belong to an existing run")?;
+                        if run.acting != data.owner {
+                            return Err("a Vault save names the request's User".to_owned());
+                        }
+                        Some(view.clone())
+                    }
+                    None => None,
+                };
+                match data.replaced {
+                    Some(replaced) => {
+                        let Some(request) = &request else {
+                            return Err(
+                                "a Vault replacement names the request it answers".to_owned()
+                            );
+                        };
+                        if request.replace != Some(replaced) {
+                            return Err(
+                                "a Vault save replaces the entry its request named".to_owned()
+                            );
+                        }
+                        let replaced = self
+                            .vault_entry(replaced)
+                            .ok_or("a replaced Vault entry must exist")?;
+                        if replaced.owner != data.owner {
+                            return Err(
+                                "a replaced Vault entry belongs to the same User".to_owned()
+                            );
+                        }
+                    }
+                    None => {
+                        if self.vault_entry_named(data.owner, &data.name).is_some() {
+                            return Err(
+                                "one User records one Vault entry under each name".to_owned()
+                            );
+                        }
+                    }
+                }
+                // Every check ran before anything changed.
+                if let Some(replaced) = data.replaced {
+                    self.vault.retain(|entry| entry.entry != replaced);
+                }
+                self.vault.push(VaultView {
+                    entry: data.entry,
+                    owner: data.owner,
+                    kind: data.kind,
+                    name: data.name,
+                    label: data.label,
+                    hint: data.hint,
+                    bots: data.bots,
+                    seq: event.seq,
+                });
+                if let Some(request) = request {
+                    if let Some(view) = self.vault_requests.get_mut(&request.request) {
+                        view.saved = true;
+                    }
+                    if let Some(run) = self.runs.get_mut(&request.run) {
+                        run.status = RunStatus::Running;
+                    }
+                    self.follow_run(request.run);
+                }
+            }
+            // The Bot reads the answer of its Vault tool call and continues.
+            EventData::VaultAnswered(data) => {
+                let (bot, acting) = self
+                    .runs
+                    .get(&data.run)
+                    .map(|run| (run.bot, run.acting))
+                    .ok_or("a Vault answer must belong to an existing run")?;
+                if !matches!(event.author, Author::Bot(author) if author == bot) {
+                    return Err("a Vault answer is written by the run's Bot".to_owned());
+                }
+                if event.acting != Some(acting) {
+                    return Err("a Vault answer names the User the run acts for".to_owned());
+                }
+                // A call the record asked a card for is answered only after the
+                // User saved the entry; every other Vault call answers at once.
+                let waited = self.vault_requests.values().find(|view| {
+                    view.run == data.run && view.step == data.step && view.call == data.call
+                });
+                if let Some(view) = waited {
+                    if view.declined {
+                        return Err("a declined Vault request takes no answer".to_owned());
+                    }
+                    if !view.saved {
+                        return Err("a Vault answer belongs to a saved request".to_owned());
+                    }
+                }
+                let request = waited.map(|view| view.request);
+                if self
+                    .vault_answers
+                    .insert((data.run, data.step, data.call), data.answer)
+                    .is_some()
+                {
+                    return Err("a Vault answer is recorded once".to_owned());
+                }
+                if let Some(request) = request {
+                    if let Some(view) = self.vault_requests.get_mut(&request) {
+                        view.answered = true;
+                    }
+                    if let Some(run) = self.runs.get_mut(&data.run)
+                        && run.vault_request == Some(request)
+                    {
+                        run.vault_request = None;
+                    }
+                }
+            }
+            // The acting User's refusal ends the request; the Bot's own
+            // `RunFinished` event decides what the run became.
+            EventData::VaultDeclined(data) => {
+                let view = self
+                    .vault_requests
+                    .get(&data.request)
+                    .ok_or("a declined Vault request must exist")?;
+                if view.saved || view.declined {
+                    return Err("a Vault request is answered once".to_owned());
+                }
+                if view.run != data.run {
+                    return Err("a declined Vault request names its run".to_owned());
+                }
+                if view.acting != data.user
+                    || event.acting != Some(data.user)
+                    || !matches!(event.author, Author::User(author) if author == data.user)
+                {
+                    return Err("a Vault request is answered by its acting User".to_owned());
+                }
+                if let Some(view) = self.vault_requests.get_mut(&data.request) {
+                    view.declined = true;
+                }
+                if let Some(run) = self.runs.get_mut(&data.run)
+                    && run.vault_request == Some(data.request)
+                {
+                    run.vault_request = None;
+                }
+            }
+            // Only the entry's owner removes it, or the Bot acting for them.
+            EventData::VaultRemoved(data) => {
+                let owner = self
+                    .vault_entry(data.entry)
+                    .map(|entry| entry.owner)
+                    .ok_or("a removed Vault entry must exist")?;
+                let remover = match event.author {
+                    Author::User(user) => event.acting.unwrap_or(user),
+                    Author::Bot(_) => event
+                        .acting
+                        .ok_or("a Bot's Vault removal names the User it acts for")?,
+                };
+                if remover != owner {
+                    return Err("only a Vault entry's owner removes it".to_owned());
+                }
+                self.vault.retain(|entry| entry.entry != data.entry);
+            }
+            // A use is audit for the record; it changes no projected state.
+            EventData::VaultUsed(data) => {
+                if !self.bots.contains_key(&data.bot) {
+                    return Err("a Vault use must name an existing Bot".to_owned());
+                }
+                if !self.computers.contains_key(&data.computer) {
+                    return Err("a Vault use must name an existing Computer".to_owned());
+                }
+            }
         }
 
         Ok(())
@@ -2866,6 +3326,7 @@ mod tests {
     };
     use neha::seq::Seq;
     use neha::time::Timestamp;
+    use neha::vault::{VaultBots, VaultKind};
 
     use super::{
         AccessView, ChatStatus, ChatView, FULL_ACCESS_CONSENT_VERSION, PlanProgress, RunStatus,
@@ -6780,6 +7241,371 @@ mod tests {
         );
     }
 
+    /// A Space with an owner, a Bot, its Computer, and the owner's Chat.
+    ///
+    /// The owner is a joined User as well, so an event that names the owner of
+    /// a Vault entry can project.
+    fn vault_state() -> (State, Id, Id, Id) {
+        let (mut state, owner, bot, chat) = bot_state(1);
+        state
+            .apply(&event(
+                EventKind::UserJoined,
+                Author::User(owner),
+                serde_json::json!({"display_name": "Ada", "is_admin": true}),
+                0,
+            ))
+            .unwrap();
+
+        (state, owner, bot, chat)
+    }
+
+    /// Queues one run of a known Bot and Chat.
+    fn queue_run(state: &mut State, owner: Id, bot: Id, chat: Id, run: Id, seq: i64) {
+        state
+            .apply(&acted_event(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": Id::new(),
+                }),
+                seq,
+            ))
+            .unwrap();
+    }
+
+    /// One credential request as the record keeps it.
+    #[allow(clippy::too_many_arguments)]
+    fn vault_requested(
+        request: Id,
+        run: Id,
+        chat: Id,
+        bot: Id,
+        acting: Id,
+        name: &str,
+        replace: Option<Id>,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "request": request,
+            "run": run,
+            "chat": chat,
+            "bot": bot,
+            "acting": acting,
+            "step": 1,
+            "index": 0,
+            "call": "call-1",
+            "kind": "secret",
+            "name": name,
+            "label": "Site API key",
+            "purpose": "Use it to call the site.",
+            "replace": replace,
+        })
+    }
+
+    /// One saved entry as the record keeps it.
+    fn vault_saved(
+        entry: Id,
+        owner: Id,
+        name: &str,
+        bots: VaultBots,
+        request: Option<Id>,
+        replaced: Option<Id>,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "entry": entry,
+            "owner": owner,
+            "kind": "secret",
+            "name": name,
+            "label": "Site API key",
+            "hint": "Use it to call the site.",
+            "bots": bots,
+            "request": request,
+            "replaced": replaced,
+        })
+    }
+
+    #[test]
+    fn a_vault_request_waits_and_its_save_resumes_the_run() {
+        let (mut state, owner, bot, chat) = vault_state();
+        let run = Id::new();
+        let request = Id::new();
+        queue_run(&mut state, owner, bot, chat, run, 4);
+        state
+            .apply(&acted_event(
+                EventKind::VaultRequested,
+                Author::Bot(bot),
+                owner,
+                vault_requested(request, run, chat, bot, owner, "site-api-key", None),
+                5,
+            ))
+            .unwrap();
+
+        let view = state
+            .vault_requests
+            .get(&request)
+            .expect("a recorded request");
+        assert_eq!(view.run, run);
+        assert_eq!(view.kind, VaultKind::Secret);
+        assert!(view.pending());
+        assert_eq!(state.vault_requests_for(owner), vec![view]);
+        assert_eq!(state.vault_requests_for(Id::new()).len(), 0);
+        assert_eq!(state.runs[&run].status, RunStatus::Waiting);
+        assert_eq!(state.runs[&run].vault_request, Some(request));
+        assert_eq!(
+            state.chats[&chat].status,
+            ChatStatus::Waiting,
+            "the Chat waits on the card"
+        );
+        assert!(!state.is_resumable(&state.runs[&run]));
+
+        // The User saves the entry: the run continues, and the request waits
+        // for the Bot's answer while it does not wait for the User.
+        state
+            .apply(&acted_event(
+                EventKind::VaultSaved,
+                Author::User(owner),
+                owner,
+                vault_saved(
+                    request,
+                    owner,
+                    "site-api-key",
+                    VaultBots::Chosen(vec![bot]),
+                    Some(request),
+                    None,
+                ),
+                6,
+            ))
+            .unwrap();
+        let entry = state.vault_entry(request).expect("the saved entry");
+        assert_eq!(entry.owner, owner);
+        assert_eq!(entry.bots, VaultBots::Chosen(vec![bot]));
+        assert!(state.vault_requests[&request].saved);
+        assert_eq!(state.runs[&run].status, RunStatus::Running);
+        assert_eq!(state.runs[&run].vault_request, Some(request));
+        assert_eq!(
+            state.saved_vault_request(run),
+            state.vault_requests.get(&request)
+        );
+        assert_eq!(
+            state.vault_request_for(run),
+            state.vault_requests.get(&request)
+        );
+        assert_eq!(
+            state.vault_requests_for(owner).len(),
+            0,
+            "a saved request is not pending"
+        );
+        assert!(
+            state.is_resumable(&state.runs[&run]),
+            "a saved request is what a run resumes from"
+        );
+
+        // The Bot records its answer and no longer waits.
+        state
+            .apply(&acted_event(
+                EventKind::VaultAnswered,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "call": "call-1",
+                    "answer": "Saved the Vault entry \"site-api-key\".",
+                }),
+                7,
+            ))
+            .unwrap();
+        assert_eq!(
+            state.vault_answer(run, 1, "call-1"),
+            Some("Saved the Vault entry \"site-api-key\".")
+        );
+        assert_eq!(state.vault_answer(run, 2, "call-1"), None);
+        assert!(state.vault_requests[&request].answered);
+        assert_eq!(state.runs[&run].vault_request, None);
+        assert_eq!(state.saved_vault_request(run), None);
+        assert!(!state.is_resumable(&state.runs[&run]));
+        assert_eq!(state.chats[&chat].status, ChatStatus::Working);
+    }
+
+    #[test]
+    fn a_vault_request_names_its_run_and_what_it_replaces() {
+        let (mut state, owner, bot, chat) = vault_state();
+        let run = Id::new();
+        let other_run = Id::new();
+        let request = Id::new();
+        let existing = Id::new();
+        queue_run(&mut state, owner, bot, chat, run, 4);
+        queue_run(&mut state, owner, bot, chat, other_run, 5);
+        // The owner already holds the entry the request names.
+        state
+            .apply(&acted_event(
+                EventKind::VaultSaved,
+                Author::User(owner),
+                owner,
+                vault_saved(existing, owner, "site-api-key", VaultBots::All, None, None),
+                6,
+            ))
+            .unwrap();
+        let requested = |run: Id, request: Id, replace: Option<Id>| {
+            vault_requested(request, run, chat, bot, owner, "site-api-key", replace)
+        };
+        // A request that names a taken name without replacing it, or replaces
+        // an entry its owner does not hold, is refused.
+        assert!(
+            state
+                .apply(&acted_event(
+                    EventKind::VaultRequested,
+                    Author::Bot(bot),
+                    owner,
+                    requested(run, request, None),
+                    7,
+                ))
+                .is_err(),
+            "the name is taken"
+        );
+        assert!(
+            state
+                .apply(&acted_event(
+                    EventKind::VaultRequested,
+                    Author::Bot(bot),
+                    owner,
+                    requested(run, request, Some(Id::new())),
+                    8,
+                ))
+                .is_err(),
+            "the replacement names another entry"
+        );
+        // The same request twice, a request from another Bot, and a request
+        // that names a run another Bot works are refused too.
+        assert!(
+            state
+                .apply(&acted_event(
+                    EventKind::VaultRequested,
+                    Author::Bot(bot),
+                    owner,
+                    requested(run, request, Some(existing)),
+                    9,
+                ))
+                .is_ok()
+        );
+        assert!(
+            state
+                .apply(&acted_event(
+                    EventKind::VaultRequested,
+                    Author::Bot(bot),
+                    owner,
+                    requested(run, request, Some(existing)),
+                    10,
+                ))
+                .is_err(),
+            "a request is recorded once"
+        );
+        assert!(
+            state
+                .apply(&acted_event(
+                    EventKind::VaultRequested,
+                    Author::Bot(Id::new()),
+                    owner,
+                    requested(other_run, Id::new(), Some(existing)),
+                    11,
+                ))
+                .is_err(),
+            "another Bot writes no request of this run"
+        );
+        assert!(
+            state
+                .apply(&acted_event(
+                    EventKind::VaultRequested,
+                    Author::Bot(bot),
+                    Id::new(),
+                    vault_requested(Id::new(), other_run, chat, bot, owner, "other-key", None,),
+                    12,
+                ))
+                .is_err(),
+            "the request names the User the run acts for"
+        );
+        assert_eq!(state.vault_requests.len(), 1);
+        assert_eq!(state.runs[&other_run].status, RunStatus::Queued);
+
+        // Saving over the taken name without the replacement is refused, and
+        // so is a save that does not keep what its request asked for.
+        let new = Id::new();
+        assert!(
+            state
+                .apply(&acted_event(
+                    EventKind::VaultSaved,
+                    Author::User(owner),
+                    owner,
+                    vault_saved(
+                        new,
+                        owner,
+                        "site-api-key",
+                        VaultBots::All,
+                        Some(request),
+                        None
+                    ),
+                    13,
+                ))
+                .is_err()
+        );
+        let mut wrong_kind = vault_saved(
+            new,
+            owner,
+            "site-api-key",
+            VaultBots::All,
+            Some(request),
+            Some(existing),
+        );
+        wrong_kind["kind"] = serde_json::json!("key");
+        assert!(
+            state
+                .apply(&acted_event(
+                    EventKind::VaultSaved,
+                    Author::User(owner),
+                    owner,
+                    wrong_kind,
+                    14,
+                ))
+                .is_err(),
+            "a save keeps the kind its request asked for"
+        );
+        // The replacement the request named is the one the save removes.
+        state
+            .apply(&acted_event(
+                EventKind::VaultSaved,
+                Author::User(owner),
+                owner,
+                vault_saved(
+                    new,
+                    owner,
+                    "site-api-key",
+                    VaultBots::All,
+                    Some(request),
+                    Some(existing),
+                ),
+                15,
+            ))
+            .unwrap();
+        assert!(
+            state.vault_entry(existing).is_none(),
+            "the old entry is gone"
+        );
+        assert!(state.vault_entry(new).is_some());
+        assert_eq!(state.vault_entries_of(owner).len(), 1);
+        assert_eq!(state.vault_count(owner), 1);
+        assert_eq!(
+            state
+                .vault_entry_named(owner, "site-api-key")
+                .unwrap()
+                .entry,
+            new
+        );
+    }
+
     #[test]
     fn a_replayed_models_updated_event_keeps_its_legacy_thinking_levels() {
         use neha::surface::ThinkingLevel;
@@ -6840,5 +7666,240 @@ mod tests {
                 .api_for(ThinkingLevel::Low),
             Some(Some(&neha::surface::ThinkingApi::Tokens(2048)))
         );
+    }
+
+    #[test]
+    fn a_vault_use_is_only_recorded_for_a_known_bot_and_computer() {
+        let (mut state, owner, bot, _chat) = vault_state();
+        let computer = state.bots[&bot].computer;
+        let entry = Id::new();
+        state
+            .apply(&event(
+                EventKind::VaultSaved,
+                Author::User(owner),
+                vault_saved(entry, owner, "site-api-key", VaultBots::All, None, None),
+                4,
+            ))
+            .unwrap();
+        let used = |bot: Id, computer: Id| {
+            acted_event(
+                EventKind::VaultUsed,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"entry": entry, "bot": bot, "computer": computer}),
+                5,
+            )
+        };
+
+        assert!(state.apply(&used(bot, computer)).is_ok());
+        assert!(state.vault_entry(entry).is_some(), "a use changes no entry");
+        assert!(state.apply(&used(Id::new(), computer)).is_err());
+        assert!(state.apply(&used(bot, Id::new())).is_err());
+    }
+
+    #[test]
+    fn a_vault_entry_is_removed_by_its_owner_alone() {
+        let (mut state, owner, bot, _chat) = vault_state();
+        let entry = Id::new();
+        state
+            .apply(&event(
+                EventKind::VaultSaved,
+                Author::User(owner),
+                vault_saved(entry, owner, "site-api-key", VaultBots::All, None, None),
+                4,
+            ))
+            .unwrap();
+        let stranger = Id::new();
+        assert!(
+            state
+                .apply(&acted_event(
+                    EventKind::VaultRemoved,
+                    Author::User(stranger),
+                    stranger,
+                    serde_json::json!({"entry": entry}),
+                    5,
+                ))
+                .is_err(),
+            "a stranger removes nothing"
+        );
+        // The Bot removes an entry for the User it acts for.
+        state
+            .apply(&acted_event(
+                EventKind::VaultRemoved,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"entry": entry}),
+                6,
+            ))
+            .unwrap();
+        assert!(state.vault_entry(entry).is_none());
+        assert!(state.vault_entries_of(owner).is_empty());
+        assert!(
+            state
+                .apply(&acted_event(
+                    EventKind::VaultRemoved,
+                    Author::User(owner),
+                    owner,
+                    serde_json::json!({"entry": entry}),
+                    7,
+                ))
+                .is_err(),
+            "a removed entry cannot be removed again"
+        );
+    }
+
+    #[test]
+    fn a_declined_vault_request_clears_the_wait_and_answers_nothing() {
+        let (mut state, owner, bot, chat) = vault_state();
+        let run = Id::new();
+        let request = Id::new();
+        queue_run(&mut state, owner, bot, chat, run, 4);
+        state
+            .apply(&acted_event(
+                EventKind::VaultRequested,
+                Author::Bot(bot),
+                owner,
+                vault_requested(request, run, chat, bot, owner, "site-api-key", None),
+                5,
+            ))
+            .unwrap();
+        let declined = |user: Id, seq: i64| {
+            acted_event(
+                EventKind::VaultDeclined,
+                Author::User(user),
+                user,
+                serde_json::json!({"request": request, "run": run, "user": user}),
+                seq,
+            )
+        };
+
+        // Only the acting User declines, and only once.
+        let stranger = Id::new();
+        assert!(state.apply(&declined(stranger, 6)).is_err());
+        state.apply(&declined(owner, 7)).unwrap();
+        assert!(state.vault_requests[&request].declined);
+        assert!(!state.vault_requests[&request].pending());
+        assert_eq!(state.vault_requests_for(owner).len(), 0);
+        assert_eq!(state.runs[&run].vault_request, None);
+        assert!(state.apply(&declined(owner, 8)).is_err());
+        // A declined request takes no answer.
+        assert!(
+            state
+                .apply(&acted_event(
+                    EventKind::VaultAnswered,
+                    Author::Bot(bot),
+                    owner,
+                    serde_json::json!({
+                        "run": run,
+                        "step": 1,
+                        "call": "call-1",
+                        "answer": "no",
+                    }),
+                    9,
+                ))
+                .is_err()
+        );
+        // The Bot's own failed end decides what the run became.
+        state
+            .apply(&acted_event(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"run": run, "status": "failed", "error": "declined"}),
+                10,
+            ))
+            .unwrap();
+        assert_eq!(state.runs[&run].status, RunStatus::Failed);
+        assert!(state.vault.is_empty(), "a decline saves no entry");
+    }
+
+    #[test]
+    fn a_vault_answer_needs_the_runs_bot_and_a_saved_request() {
+        let (mut state, owner, bot, chat) = vault_state();
+        let run = Id::new();
+        let request = Id::new();
+        queue_run(&mut state, owner, bot, chat, run, 4);
+        state
+            .apply(&acted_event(
+                EventKind::VaultRequested,
+                Author::Bot(bot),
+                owner,
+                vault_requested(request, run, chat, bot, owner, "site-api-key", None),
+                5,
+            ))
+            .unwrap();
+        let answer = |author: Author, acting: Id, seq: i64| {
+            acted_event(
+                EventKind::VaultAnswered,
+                author,
+                acting,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "call": "call-1",
+                    "answer": "waiting",
+                }),
+                seq,
+            )
+        };
+        // The request is not saved yet, and only the run's Bot answers.
+        assert!(state.apply(&answer(Author::Bot(bot), owner, 6)).is_err());
+        assert!(state.apply(&answer(Author::User(owner), owner, 7)).is_err());
+        assert!(
+            state
+                .apply(&answer(Author::Bot(Id::new()), owner, 8))
+                .is_err()
+        );
+        assert_eq!(state.vault_answer(run, 1, "call-1"), None);
+
+        // Once the User saved the entry, the Bot's answer lands.
+        state
+            .apply(&acted_event(
+                EventKind::VaultSaved,
+                Author::User(owner),
+                owner,
+                vault_saved(
+                    request,
+                    owner,
+                    "site-api-key",
+                    VaultBots::Chosen(vec![bot]),
+                    Some(request),
+                    None,
+                ),
+                9,
+            ))
+            .unwrap();
+        state.apply(&answer(Author::Bot(bot), owner, 10)).unwrap();
+        assert_eq!(state.vault_answer(run, 1, "call-1"), Some("waiting"));
+        assert!(state.vault_requests[&request].answered);
+        assert_eq!(state.runs[&run].vault_request, None);
+    }
+
+    #[test]
+    fn a_vault_call_without_a_card_still_records_its_answer() {
+        let (mut state, owner, bot, chat) = vault_state();
+        let run = Id::new();
+        queue_run(&mut state, owner, bot, chat, run, 4);
+        // `list_vault` and `forget_credential` answer without asking a card,
+        // and so does a refused request.
+        state
+            .apply(&acted_event(
+                EventKind::VaultAnswered,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "call": "call-2",
+                    "answer": "The Vault holds no entry I may use.",
+                }),
+                5,
+            ))
+            .unwrap();
+        assert_eq!(
+            state.vault_answer(run, 1, "call-2"),
+            Some("The Vault holds no entry I may use.")
+        );
+        assert_eq!(state.runs[&run].vault_request, None);
     }
 }

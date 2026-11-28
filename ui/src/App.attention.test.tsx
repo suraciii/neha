@@ -69,6 +69,28 @@ function asksApproval(
   });
 }
 
+// A credential request the Space holds for a Chat. Opening its Chat shows the
+// Card that asks; only an answer clears it.
+function waitingCredentialIn(chatId: string, run: string, label = "Site API key") {
+  space.statuses[chatId] = "waiting";
+  space.activeRuns[chatId] = run;
+  // The Space holds the Run waiting, with no approval behind the wait.
+  space.runs[run] = { status: "waiting" };
+  space.vaultRequests.push({
+    request: `v-${run}`,
+    run,
+    chat: chatId,
+    bot: botOf(chatId),
+    kind: "secret",
+    name: "site-api-key",
+    label,
+    purpose: "Sign in to the site.",
+    replace: null,
+    saved: false,
+    declined: false,
+  });
+}
+
 // What each row of the attention list says.
 function attentionRows(view: View): string[] {
   return Array.from(view.container.querySelectorAll(".attention__row")).map(
@@ -122,6 +144,55 @@ describe("App attention", () => {
     });
     await waitFor(() => expect(view.container.querySelectorAll(".attention__row")).toHaveLength(0));
     expect(view.container.querySelector(".attention")).toBeNull();
+  });
+
+  it("names a waiting credential request and opens its Chat", async () => {
+    waitingCredentialIn("h2", "r2");
+    space.chats = [space.chat, space.otherChat];
+    const view = await openChat();
+
+    // The list names the request, and a count that holds one reads as a count
+    // of requests rather than of approvals.
+    expect(element(view, ".attention__title").textContent).toBe("Needs attention");
+    expect(element(view, ".attention__count").textContent).toBe("1");
+    expect(element(view, ".attention__count").getAttribute("title")).toBe("1 request waiting");
+    expect(attentionRows(view)).toHaveLength(1);
+    const row = attentionRows(view)[0] ?? "";
+    expect(row).toContain("Quill");
+    expect(row).toContain("Site API key");
+
+    // Picking it opens that Chat, where the Credential request Card waits and
+    // comes into view.
+    const scrolled: string[] = [];
+    const hadScroll = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function scrollIntoView() {
+      scrolled.push(this.getAttribute("data-request") ?? this.getAttribute("data-approval") ?? "");
+    };
+    try {
+      fireEvent.click(element(view, ".attention__row"));
+      await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Quill"));
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-request="v-r2"]')).toBeTruthy(),
+      );
+      await waitFor(() => expect(scrolled).toEqual(["v-r2"]));
+    } finally {
+      Element.prototype.scrollIntoView = hadScroll;
+    }
+    // Opening the Chat does not answer the request, so it stays listed, and the
+    // composer says what the Chat waits for.
+    expect(view.container.querySelectorAll(".attention__row")).toHaveLength(1);
+    expect(element(view, ".composer__closed").textContent).toBe("Quill waits for your answer.");
+  });
+
+  it("counts approvals and credential requests together", async () => {
+    waitingIn("h2", "r2", "shell", "printf hi > a.txt");
+    waitingCredentialIn("h3", "r3");
+    space.chats = [space.chat, space.otherChat, space.thirdChat];
+    const view = await openChat();
+
+    expect(element(view, ".attention__count").textContent).toBe("2");
+    expect(element(view, ".attention__count").getAttribute("title")).toBe("2 requests waiting");
+    expect(attentionRows(view)).toHaveLength(2);
   });
 
   it("opens a waiting approval's row with the keyboard", async () => {

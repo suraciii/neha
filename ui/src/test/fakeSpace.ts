@@ -37,6 +37,8 @@ import type {
   Skill,
   ThinkingLevel,
   User,
+  VaultEntry,
+  VaultRequest,
 } from "../types";
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
@@ -525,6 +527,14 @@ let createGate: Promise<void> | null = null;
 let openCreate: (() => void) | null = null;
 let decideGate: Promise<void> | null = null;
 let openDecide: (() => void) | null = null;
+// A Vault answer can be held open, so a test can act while the Space has not
+// answered the submit yet.
+let vaultGate: Promise<void> | null = null;
+let openVault: (() => void) | null = null;
+// The Vault read that names a Chat can be held open, so a test can see the Chat
+// before its Cards answer.
+let vaultListGate: Promise<void> | null = null;
+let openVaultList: (() => void) | null = null;
 let approvalGate: Promise<void> | null = null;
 let openApproval: (() => void) | null = null;
 // A rule read for one Bot can be held open, so a test can move to another page
@@ -743,6 +753,17 @@ export const space = {
   sends: 0,
   // The approvals the Space lists for the Chat: the ones still waiting.
   approvals: [] as Approval[],
+  // The Vault entries the caller holds, like vault_list answers, and the
+  // credential requests that still wait for them.
+  vaultEntries: [] as VaultEntry[],
+  vaultRequests: [] as VaultRequest[],
+  // The identifiers the fake Space gives the entries it saves.
+  vaultSeq: 0,
+  // The answers the client sent, in order. The value is here because the test
+  // reads the boundary: a real Space keeps it sealed and records none of it.
+  vaultSubmits: [] as { request: string; value: string }[],
+  vaultDeclines: [] as string[],
+  vaultRemoves: [] as string[],
   // The decisions the client sent, in order.
   decisions: [] as { approval: string; allow: boolean; lasting: boolean }[],
   // Decisions that settled in the fake Space.
@@ -826,6 +847,8 @@ export const space = {
     space.releaseSends();
     space.releaseCreates();
     space.releaseDecide();
+    space.releaseVault();
+    space.releaseVaultList();
     space.releaseApprovals();
     space.releaseLists();
     space.releaseDetails();
@@ -901,6 +924,12 @@ export const space = {
     space.sendsDone = 0;
     space.sends = 0;
     space.approvals = [];
+    space.vaultEntries = [];
+    space.vaultRequests = [];
+    space.vaultSeq = 0;
+    space.vaultSubmits = [];
+    space.vaultDeclines = [];
+    space.vaultRemoves = [];
     space.decisions = [];
     space.decidesDone = 0;
     space.providers = [
@@ -1025,6 +1054,29 @@ export const space = {
     openDecide?.();
     openDecide = null;
     decideGate = null;
+  },
+  // Holds one Chat's Vault read open, so a test can see the Chat before its
+  // Cards answer.
+  holdVaultList() {
+    vaultListGate = new Promise<void>((resolve) => {
+      openVaultList = resolve;
+    });
+  },
+  releaseVaultList() {
+    openVaultList?.();
+    openVaultList = null;
+    vaultListGate = null;
+  },
+  // Holds a Vault answer open, so a test can see the card wait for the Space.
+  holdVault() {
+    vaultGate = new Promise<void>((resolve) => {
+      openVault = resolve;
+    });
+  },
+  releaseVault() {
+    openVault?.();
+    openVault = null;
+    vaultGate = null;
   },
   // A library read can be held open, so a test can see the view while its
   // first list is still in flight.
@@ -1556,6 +1608,87 @@ export class FakeCommands {
         // its own answer the way it hears about another client's.
         emit("neha.memory.removed", { memory: asked.memory });
         return { memory: asked.memory, user: "u1" } as T;
+      }
+      case "vault_list": {
+        const asked = args as { chat?: string };
+        // A Chat's Cards can be held open, so a test can see the Chat before
+        // its Cards answer.
+        if (asked.chat !== undefined && vaultListGate) await vaultListGate;
+        // A read that names a Chat answers with that Chat's requests, answered
+        // ones included; one that names none answers with what still waits. No
+        // answer carries a value.
+        const requests =
+          asked.chat === undefined
+            ? space.vaultRequests.filter((request) => !request.saved && !request.declined)
+            : space.vaultRequests.filter((request) => request.chat === asked.chat);
+        return {
+          entries: space.vaultEntries.map((entry) => ({ ...entry })),
+          requests: requests.map((request) => ({ ...request })),
+        } as T;
+      }
+      case "vault_remove": {
+        const asked = args as { entry: string };
+        space.vaultRemoves.push(asked.entry);
+        space.vaultEntries = space.vaultEntries.filter((entry) => entry.entry !== asked.entry);
+        // The Space writes the removal to the record, so the page hears about
+        // its own answer the way it hears about another client's.
+        emit("neha.vault.removed", { entry: asked.entry });
+        return { entry: asked.entry } as T;
+      }
+      case "vault_submit": {
+        const asked = args as { request: string; value: string };
+        space.vaultSubmits.push(asked);
+        if (vaultGate) await vaultGate;
+        const waiting = space.vaultRequests.find((request) => request.request === asked.request);
+        if (!waiting) throw refuseCommand("not_found", "no such credential request");
+        // The request stays in the Chat's record with its answer, so opening the
+        // Chat again still shows the saved Card.
+        waiting.saved = true;
+        // A save under a taken name replaces the entry the request names.
+        if (waiting.replace) {
+          space.vaultEntries = space.vaultEntries.filter(
+            (entry) => entry.entry !== waiting.replace,
+          );
+        }
+        space.vaultSeq += 1;
+        const saved: VaultEntry = {
+          entry: `e${space.vaultSeq}`,
+          kind: waiting.kind,
+          name: waiting.name,
+          label: waiting.label,
+          hint: waiting.purpose,
+          bots: { chosen: [waiting.bot] },
+          owner: account.id,
+        };
+        space.vaultEntries = [...space.vaultEntries, saved];
+        // The Space writes the save to the record; the value travels nowhere it
+        // records.
+        emit("neha.vault.saved", {
+          entry: saved.entry,
+          owner: saved.owner,
+          kind: saved.kind,
+          name: saved.name,
+          label: saved.label,
+          hint: saved.hint,
+          bots: saved.bots,
+          request: waiting.request,
+          replaced: waiting.replace ?? null,
+        });
+        return { request: waiting.request, entry: saved.entry, run: waiting.run } as T;
+      }
+      case "vault_decline": {
+        const asked = args as { request: string };
+        space.vaultDeclines.push(asked.request);
+        if (vaultGate) await vaultGate;
+        const waiting = space.vaultRequests.find((request) => request.request === asked.request);
+        if (!waiting) throw refuseCommand("not_found", "no such credential request");
+        waiting.declined = true;
+        emit("neha.vault.declined", {
+          request: waiting.request,
+          run: waiting.run,
+          user: account.id,
+        });
+        return { request: waiting.request, run: waiting.run } as T;
       }
       case "catalog_list":
         return space.vendors.map((known) => ({ ...known })) as T;

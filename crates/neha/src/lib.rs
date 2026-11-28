@@ -19,5 +19,6 @@ pub mod seq;
 pub mod surface;
 pub mod time;
 pub mod usage;
+pub mod vault;
 
 mod ts;

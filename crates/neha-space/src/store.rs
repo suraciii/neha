@@ -1347,6 +1347,67 @@ mod tests {
                 }),
             )
             .acting(user),
+            EventKind::VaultRequested => EventDraft::new(
+                kind,
+                Author::Bot(Id::new()),
+                serde_json::json!({
+                    "request": Id::new(),
+                    "run": Id::new(),
+                    "chat": Id::new(),
+                    "bot": Id::new(),
+                    "acting": user,
+                    "step": 1,
+                    "index": 0,
+                    "call": "call-1",
+                    "kind": "secret",
+                    "name": "site-api-key",
+                    "label": "Site API key",
+                    "purpose": "Use it to call the site.",
+                }),
+            )
+            .acting(user),
+            EventKind::VaultSaved => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({
+                    "entry": Id::new(),
+                    "owner": user,
+                    "kind": "secret",
+                    "name": "site-api-key",
+                    "label": "Site API key",
+                    "hint": "Use it to call the site.",
+                    "bots": "all",
+                }),
+            )
+            .acting(user),
+            EventKind::VaultAnswered => EventDraft::new(
+                kind,
+                Author::Bot(Id::new()),
+                serde_json::json!({
+                    "run": Id::new(),
+                    "step": 1,
+                    "call": "call-1",
+                    "answer": "Saved the Vault entry",
+                }),
+            )
+            .acting(user),
+            EventKind::VaultDeclined => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"request": Id::new(), "run": Id::new(), "user": user}),
+            )
+            .acting(user),
+            EventKind::VaultRemoved => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"entry": Id::new()}),
+            ),
+            EventKind::VaultUsed => EventDraft::new(
+                kind,
+                Author::Bot(Id::new()),
+                serde_json::json!({"entry": Id::new(), "bot": Id::new(), "computer": Id::new()}),
+            )
+            .acting(user),
         }
     }
 

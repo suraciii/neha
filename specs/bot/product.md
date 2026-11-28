@@ -161,7 +161,19 @@ These actions always need the acting User's Allow, and a lasting rule never cove
 - The first use of a Local Computer.
 - The first use of an app on a Computer.
 - Paying or spending.
-- Filling a saved credential or card.
+- Typing a saved login or card into a page.
+
+## Credentials
+
+A Bot can ask the acting User for a credential, such as an API key. The Card appears in the Chat and in Needs attention, and it names what the Bot needs the credential for.
+
+The User types the value into a field that hides it, then saves or declines. A save lets the Bot continue, and a decline ends the run.
+
+The value goes to the Vault and never appears in the Chat, the record, or what the Bot reads. The Bot's shell can use it while it works, and the Space scrubs it from what the Bot reads back.
+
+The User sees and removes the entries in [Settings](../client/product.md#vault) and with [the CLI](../cli/product.md#vault); a value is never shown.
+
+An entry created by a request can be used only by the Bot that asked. An entry the User creates from the CLI can be used by every Bot that acts for them.
 
 ## Deleting a Bot
 
@@ -205,3 +217,8 @@ The owner shares a Bot as a template: a link that admits any User of the Space t
 - A template shared across Spaces is not yet specified.
 - Changing a Bot's picture is not yet available; a Bot's picture is the initials of its name, and a User cannot upload or replace one.
 - Changing who else can use a Bot is not yet available; it arrives when a Bot is shared among several Users.
+- Vault entries of kinds other than `secret`, and the browser fill or HTTP injection they enable, are not available.
+- A saved entry is used without asking each time; an entry that asks before each use is not available.
+- An entry's label, hint, and the Bots that MAY use it cannot be changed after it is saved; remove it and ask the Bot again.
+- A value cannot be replaced from Settings; a Bot replaces it by asking for the same name again.
+- A Bot cannot generate a password, import one from a password manager, or keep an entry for one run only.

@@ -125,8 +125,16 @@ Data a Bot wrote for itself in its memory.
 _Avoid_: memory, fact, snippet
 
 **Vault**:
-The Space's store of passwords and keys that a Bot uses without seeing.
+The Space's store of passwords and keys. A value in it never enters a Bot's context: it is written once, read back only as metadata, and scrubbed from every result the Bot reads.
 _Avoid_: wallet, safe, secret store
+
+**Vault entry**:
+One item in the Vault: its kind, the User it belongs to, its name, a label, a hint on when to use it, and which Bots may use it.
+_Avoid_: secret, credential item, key (as the entry)
+
+**Credential request**:
+A Card with which a Bot asks the acting User for a Vault entry. The value goes to the Vault and never enters the Bot's context.
+_Avoid_: secret prompt, credential card
 
 **Provider**:
 A source of Models a Space connects to: a known vendor reached with an API key, or an OpenAI-compatible server reached with its address.
@@ -161,7 +169,7 @@ An image, document, or other artifact the Space holds for a Chat or Group. A Fil
 _Avoid_: attachment, artifact, upload, block
 
 **Card**:
-Structured content in a Message that is more than text: an approval request, a question, a page, a dashboard.
+Structured content in a Message that is more than text: an approval request, a question, a page, a dashboard, a credential request.
 _Avoid_: block, widget, embed, canvas
 
 **Task**:

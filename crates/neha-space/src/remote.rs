@@ -36,8 +36,11 @@ pub struct RemoteRuntime {
     access: neha_computer::channel::AccessFrame,
     /// A folder allowed for the next action only.
     once_grant: std::sync::Mutex<Option<String>>,
-    /// Environment entries every action of this run adds to its shell.
-    env: Vec<(String, String)>,
+    /// Environment entries the next action adds to its shell.
+    ///
+    /// The run replaces them before each action, so a Vault entry the User
+    /// removes while the Bot works stops arriving at the next action.
+    env: Arc<std::sync::Mutex<Vec<(String, String)>>>,
 }
 
 impl RemoteRuntime {
@@ -52,7 +55,7 @@ impl RemoteRuntime {
             working_dir: None,
             access: neha_computer::channel::AccessFrame::default(),
             once_grant: std::sync::Mutex::new(None),
-            env: Vec::new(),
+            env: Arc::new(std::sync::Mutex::new(Vec::new())),
         }
     }
 
@@ -73,8 +76,15 @@ impl RemoteRuntime {
     /// Sets the environment every shell action of this run sees.
     #[must_use]
     pub fn with_env(mut self, env: Vec<(String, String)>) -> Self {
-        self.env = env;
+        self.env = Arc::new(std::sync::Mutex::new(env));
         self
+    }
+
+    /// Replaces the environment for the next action on this runtime.
+    pub fn set_env(&self, env: Vec<(String, String)>) {
+        if let Ok(mut slot) = self.env.lock() {
+            *slot = env;
+        }
     }
 
     /// Allows one extra folder for the next action only.
@@ -105,6 +115,7 @@ impl ComputerRuntime for RemoteRuntime {
                 access.write_roots.push(folder);
             }
 
+            let env = self.env.lock().map(|env| env.clone()).unwrap_or_default();
             let answer = tokio::time::timeout(
                 self.timeout,
                 self.link.act(
@@ -113,7 +124,7 @@ impl ComputerRuntime for RemoteRuntime {
                     action,
                     self.working_dir.as_deref(),
                     &access,
-                    &self.env,
+                    &env,
                 ),
             )
             .await;
@@ -254,6 +265,58 @@ mod tests {
         );
 
         (runtime, link, bot, outgoing)
+    }
+
+    #[tokio::test]
+    async fn a_run_replaces_the_environment_before_each_action() {
+        let (runtime, link, _bot, mut outgoing) = remote();
+        let runtime = Arc::new(runtime.with_env(vec![("OLD".to_owned(), "1".to_owned())]));
+        let first = tokio::spawn({
+            let runtime = Arc::clone(&runtime);
+            async move {
+                runtime
+                    .execute(Action::Shell {
+                        command: "first".to_owned(),
+                    })
+                    .await
+            }
+        });
+        let HostFrame::Action { id, env, .. } = outgoing.recv().await.unwrap() else {
+            panic!("expected an action frame");
+        };
+        assert_eq!(env, vec![("OLD".to_owned(), "1".to_owned())]);
+        link.deliver(
+            id,
+            Answer::ActionResult(neha_computer::ActionResult::succeeded(ToolOutput::full(
+                "first",
+            ))),
+        );
+        assert_eq!(first.await.unwrap().status, ActionStatus::Succeeded);
+
+        // The run replaces the entries for the next action: this is how a
+        // Vault entry the User removed stops arriving mid-run.
+        runtime.set_env(vec![("NEW".to_owned(), "2".to_owned())]);
+        let second = tokio::spawn({
+            let runtime = Arc::clone(&runtime);
+            async move {
+                runtime
+                    .execute(Action::Shell {
+                        command: "second".to_owned(),
+                    })
+                    .await
+            }
+        });
+        let HostFrame::Action { id, env, .. } = outgoing.recv().await.unwrap() else {
+            panic!("expected an action frame");
+        };
+        assert_eq!(env, vec![("NEW".to_owned(), "2".to_owned())]);
+        link.deliver(
+            id,
+            Answer::ActionResult(neha_computer::ActionResult::succeeded(ToolOutput::full(
+                "second",
+            ))),
+        );
+        assert_eq!(second.await.unwrap().status, ActionStatus::Succeeded);
     }
 
     #[tokio::test]

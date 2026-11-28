@@ -71,6 +71,8 @@ A loop stops a run when the Bot's Computer goes offline and resumes it when the 
 
 A run stops between two actions when it waits for an Approval or an answer, when its Computer goes offline, or when a User takes control of its screen. It resumes after the last recorded action, and a recorded action never runs again.
 
+A run resumes after the User submits a Credential request, replaying recorded answers and never running an action twice.
+
 Resetting a Hosted Computer runs only when its Bot has no queued, running, or waiting run.
 
 A run records the access it starts with, so a resumed run keeps the access it began with even after the owner changes the Bot's access.
@@ -224,6 +226,48 @@ A run compacts its starting history before that request when the estimate reache
 The summary is one separate request to the same Model, with a handoff prompt that adds no instruction to the summary and an output cap of 8192 tokens.
 
 The summary becomes the record event `neha.chat.compacted`, whose data [Space](../space/design.md#chat-events) owns. It is no Message in the conversation, and the Model sees it and the original text after the cut.
+
+## Credentials
+
+A Bot asks the acting User for a credential, reads the metadata of the Vault entries it MAY use, and removes one. The three tools are record operations and not Actions: a credential call reaches no Computer, asks no approval, and no Ask or Allow rule covers it.
+
+| Tool | Arguments | What it does |
+| --- | --- | --- |
+| `request_credential` | `label`, `purpose`, `kind`, `name`, `replace` | Asks the User for an entry; the run waits for the answer |
+| `list_vault` | None | Answers with the acting User's entries the Bot MAY use: name, kind, and hint |
+| `forget_credential` | `name` | Removes one such entry |
+
+Only `request_credential` makes the run wait; `list_vault` and `forget_credential` answer at once.
+
+Only the `secret` kind can be created. A `secret` entry's name derives the variable that carries its value in a shell: upper-case the name and map `-` to `_`. A name is reserved when it is one of the exact names or starts with one of the prefixes.
+
+| Exact names | Prefixes |
+| --- | --- |
+| `PATH`, `HOME`, `TMPDIR`, `USER`, `SHELL` | `LD_`, `DYLD_`, `GIT_CONFIG_`, `NPM_CONFIG_`, `NEHA_`, `PLUGIN_` |
+
+A reserved name is refused. None of the three tools returns a value, and a refusal is the tool result the Model reads.
+
+A `request_credential` call stops the run in Waiting. The Chat shows a Credential request Card with the entry's label, the Bot's purpose, and the name; the User types the value into a masked field and saves it or declines.
+
+On a save, the Space records the entry and the run resumes from the record. The call's answer says that the entry is saved and that its value never enters the conversation. On a decline, the run fails and the Bot says that the User declined.
+
+The loop writes `neha.vault.requested` to ask and `neha.vault.answered` with a tool's answer. A save writes `neha.vault.saved`, a decline writes `neha.vault.declined`, a removal writes `neha.vault.removed`, and an action records one `neha.vault.used` for each secret it carries.
+
+An action that never runs records no use. [Space](../space/design.md#vault-events) owns the six kinds.
+
+A `secret` entry reaches a Bot's actions when the acting User owns the entry and the entry's `bots` field admits the Bot. That field is `all` or `chosen` with the Bots that MAY use it.
+
+The Space puts the value in each action's environment under the derived variable. This covers shell, file, and skill-script actions on a Local Computer and a Hosted Computer.
+
+The Space scrubs every result it records. It replaces each form with `[redacted]`: the plain value always, and the base64 and percent-encoded forms when the value is at least 6 bytes. The run token is redacted first, and the Vault values after it.
+
+A `secret` value is at least 1 byte and at most 16 KiB, on one line, with no control character. A User holds at most 1000 Vault entries.
+
+A Vault entry's name is unique among the entries of its User. A second request for an existing name is refused unless it asks to replace the entry, and a replacement saves a new value and removes the replaced entry.
+
+A call with an unavailable kind, an invalid name, label, or purpose, a full Vault, or a pending request for the same name is refused and changes nothing.
+
+A secret is a convenience for a Bot, not a boundary against it: the Bot's shell can use the value, and redaction keeps it out of the Bot's context only. Save only values the owner would let that Bot use unattended.
 
 ## Authority for an action
 

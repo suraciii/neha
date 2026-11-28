@@ -48,7 +48,7 @@ Delivery reads the account's live sessions, so a device whose session was ended 
 
 A subscription the push service reports as gone is removed. The Space sends a push only for a finished or failed Run and a waiting Approval, and only while the Space is not muted; it never sends one for progress.
 
-The service worker shows the notification, localizing only the body. The payload carries the Bot's name and a same-origin URL with the Chat and the reply Message or Approval, never a token or the content of the work. A notification click focuses an existing client and navigates it to that URL; with no client it opens one.
+The service worker shows the notification, localizing only the body. The payload carries the Bot's name and a same-origin URL with the Chat and the reply Message, Approval, or Credential request, never a token or the content of the work. A notification click focuses an existing client and navigates it to that URL; with no client it opens one.
 
 The Space's mute applies to the whole Space and every device, for the time the client asks for. Turning notifications off removes this device's subscription.
 

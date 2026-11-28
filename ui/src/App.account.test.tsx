@@ -67,7 +67,7 @@ async function openAccount(): Promise<View> {
   await waitFor(() => expect(element(view, ".rail__item:nth-of-type(4)")).toBeTruthy());
   flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(4)")));
   // The sidebar lists every section the Settings surface opens.
-  await waitFor(() => expect(view.container.querySelectorAll(".conv")).toHaveLength(7));
+  await waitFor(() => expect(view.container.querySelectorAll(".conv")).toHaveLength(8));
   flush(() => fireEvent.click(button(view, "Account")));
   await waitFor(() => expect(element(view, ".page__body")).toBeTruthy());
   // The Settings surface reads its lists first, and a write waits for it.
@@ -209,7 +209,7 @@ describe("Settings Account", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".rail__item:nth-of-type(4)")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(4)")));
-    await waitFor(() => expect(view.container.querySelectorAll(".conv")).toHaveLength(7));
+    await waitFor(() => expect(view.container.querySelectorAll(".conv")).toHaveLength(8));
 
     flush(() => fireEvent.click(button(view, "Account")));
     // The refused read takes the page to sign-in instead of leaving a Settings

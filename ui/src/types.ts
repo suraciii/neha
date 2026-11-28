@@ -24,6 +24,8 @@ import type {
   PlanState,
   RunStatus,
   Undoability,
+  VaultBots,
+  VaultKind,
   ApprovalReason as WireApprovalReason,
   Event as WireEvent,
   EventKind as WireEventKind,
@@ -94,6 +96,8 @@ export type {
   Undoability as Undoable,
   Usage,
   UserView as User,
+  VaultBots,
+  VaultKind,
 };
 
 // What the Space's record now says beyond the generated shapes above. The
@@ -249,15 +253,85 @@ export interface Approval {
   seq?: string;
 }
 
-// One approval the User has not answered yet, as the attention list names it.
-// Each pending approval is its own entry: a Chat with two of them lists two.
-export interface AttentionEntry {
-  approval: Approval;
-  chat: ChatView;
-  botName: string;
-  // What the approval asks for, in the record's words.
-  detail: string;
+// One Vault entry as `vault_list` names it: the metadata the record keeps, never
+// the sealed value. A value is written once and never read back.
+export interface VaultEntry {
+  entry: string;
+  kind: VaultKind;
+  name: string;
+  label: string;
+  hint: string;
+  // Which Bots may use it: all of them, or the ones the User chose.
+  bots: VaultBots;
+  // The User whose Vault holds it.
+  owner: string;
 }
+
+// One credential request a Bot waits on, as `vault_list` and the record name it:
+// the Chat its Card appears in, the words the Card reads, and what became of it.
+// A read that names a Chat answers with that Chat's requests, answered ones
+// included, so a Card keeps its verdict when the Chat opens again.
+export interface VaultRequest {
+  request: string;
+  run: string;
+  chat: string;
+  bot: string;
+  kind: VaultKind;
+  name: string;
+  label: string;
+  // Why the Bot asks, in the User's words.
+  purpose: string;
+  // The entry the saved value replaces, when the name is taken.
+  replace?: string | null;
+  // Whether the User saved the entry the request asked for, and whether they
+  // declined it. A request that still waits says false to both; a Chat's read
+  // carries the answers, so the Card shows a verdict instead of the form.
+  saved: boolean;
+  declined: boolean;
+}
+
+// The answer of `vault_list`: the caller's entries and credential requests. A
+// read that names a Chat answers with that Chat's requests, answered ones
+// included; a read that names none answers with the requests that still wait.
+// The command builds the answer as JSON, so the shape is stated here.
+export interface VaultList {
+  entries: VaultEntry[];
+  requests: VaultRequest[];
+}
+
+// The answer of `vault_submit`: the request it answers, the entry it saved, and
+// the Run it lets work again.
+export interface VaultSubmitResult {
+  request: string;
+  entry: string;
+  run: string;
+}
+// The answer of `vault_decline`: the request it answers, and the Run it ends.
+export interface VaultDeclineResult {
+  request: string;
+  run: string;
+}
+
+// One item that waits for the User in the attention list: a pending Approval or
+// a pending credential request. Each is its own entry, so a Chat with two of
+// them needs two answers.
+export type AttentionEntry =
+  | {
+      kind: "approval";
+      approval: Approval;
+      chat: ChatView;
+      botName: string;
+      // What the approval asks for, in the record's words.
+      detail: string;
+    }
+  | {
+      kind: "credential";
+      request: VaultRequest;
+      chat: ChatView;
+      botName: string;
+      // What the request asks for, in the User's words.
+      detail: string;
+    };
 
 export interface BotResult {
   bot: BotView;

@@ -126,11 +126,11 @@ A Bot delivers a file of its Workspace as a File on a Message it sends, and the 
 
 On a Local Computer, a Bot uses the machine's own logins: its browser sessions, its keys, and its configuration, as the user set them up.
 
-On a Hosted Computer, a Bot gets credentials in one of two ways.
+A Bot also gets a credential in one of these ways.
 
 | Way | What happens |
 | --- | --- |
-| Vault | The User stores a password or key in the Space's Vault, and the Bot uses it without seeing it |
+| A `secret` Vault entry | The Space puts the value in each action's environment for a Bot that MAY use the entry, and the Bot's results are scrubbed of it |
 | Take control | The User signs in by taking control of the Computer, and the session stays on that Computer |
 
 A credential never appears in a Chat or a Group.
@@ -147,6 +147,6 @@ The Computer record stays. It is shown offline, its Bots stay assigned and wait,
 - Deleting a Hosted Computer is not yet specified.
 - Removing the last Bot from a Hosted Computer does not remove its worker or Workspace root.
 - Saving a Workspace and restoring one are not yet specified.
-- A Hosted Computer has no screen, browser, Vault credential, or Take control yet.
+- A Hosted Computer has no screen, browser, or Take control yet.
 - A Local Computer's screen control and its permission report are not yet available.
 - Revoking a Hosted Computer's credential is not yet specified.

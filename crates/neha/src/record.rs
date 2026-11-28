@@ -16,6 +16,7 @@ use crate::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use crate::seq::Seq;
 use crate::time::Timestamp;
 use crate::usage::Usage;
+use crate::vault::{self, VaultBots, VaultKind};
 
 /// Who wrote an event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
@@ -174,6 +175,24 @@ pub enum EventKind {
     /// A Bot replaced the plan of one run.
     #[serde(rename = "neha.run.planned")]
     RunPlanned,
+    /// A Bot asked the acting User for a Vault entry.
+    #[serde(rename = "neha.vault.requested")]
+    VaultRequested,
+    /// The acting User saved a Vault entry.
+    #[serde(rename = "neha.vault.saved")]
+    VaultSaved,
+    /// A Vault tool call answered its Bot.
+    #[serde(rename = "neha.vault.answered")]
+    VaultAnswered,
+    /// The acting User declined a Vault request.
+    #[serde(rename = "neha.vault.declined")]
+    VaultDeclined,
+    /// A Vault entry was removed.
+    #[serde(rename = "neha.vault.removed")]
+    VaultRemoved,
+    /// A Bot used a Vault entry in a Computer action.
+    #[serde(rename = "neha.vault.used")]
+    VaultUsed,
 }
 
 impl EventKind {
@@ -228,6 +247,12 @@ impl EventKind {
             Self::MemoryAnswered => "neha.memory.answered",
             Self::ChatCompacted => "neha.chat.compacted",
             Self::RunPlanned => "neha.run.planned",
+            Self::VaultRequested => "neha.vault.requested",
+            Self::VaultSaved => "neha.vault.saved",
+            Self::VaultAnswered => "neha.vault.answered",
+            Self::VaultDeclined => "neha.vault.declined",
+            Self::VaultRemoved => "neha.vault.removed",
+            Self::VaultUsed => "neha.vault.used",
         }
     }
 
@@ -257,6 +282,14 @@ impl EventKind {
             // reader that does not know it skips the report and keeps the
             // installation it already read.
             Self::RunPlanned | Self::PluginReported => EventClass::Presentation,
+            // A Vault event decides nothing about access or work on its own:
+            // a reader that does not know it shows no card and reads on.
+            Self::VaultRequested
+            | Self::VaultSaved
+            | Self::VaultAnswered
+            | Self::VaultDeclined
+            | Self::VaultRemoved
+            | Self::VaultUsed => EventClass::Presentation,
             // Steps and actions decide which work may run again and what a
             // budget counted: a reader that does not know them must stop.
             Self::RunContext
@@ -349,6 +382,12 @@ impl FromStr for EventKind {
             "neha.memory.answered" => Ok(Self::MemoryAnswered),
             "neha.chat.compacted" => Ok(Self::ChatCompacted),
             "neha.run.planned" => Ok(Self::RunPlanned),
+            "neha.vault.requested" => Ok(Self::VaultRequested),
+            "neha.vault.saved" => Ok(Self::VaultSaved),
+            "neha.vault.answered" => Ok(Self::VaultAnswered),
+            "neha.vault.declined" => Ok(Self::VaultDeclined),
+            "neha.vault.removed" => Ok(Self::VaultRemoved),
+            "neha.vault.used" => Ok(Self::VaultUsed),
             _ => Err(UnknownEventKind(text.to_owned())),
         }
     }
@@ -431,11 +470,14 @@ mod tests {
         MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES, McpScope, McpServerAdded,
         McpTransport, MemoryAdded, MemoryAnswered, MemoryRemoved, PlanEntry, PlanState,
         PluginReported, RunAccess, RunPlanned, RunQueued, SkillAdded, SkillLibrary, SkillScript,
+        VaultAnswered, VaultDeclined, VaultKind, VaultRemoved, VaultRequested, VaultSaved,
+        VaultUsed,
     };
     use crate::event::EventClass;
     use crate::file::MAX_FILE_BYTES;
     use crate::id::Id;
     use crate::memory::{MemoryKind, MemoryScope, MemorySourceKind};
+    use crate::vault::VaultBots;
 
     #[test]
     fn a_package_report_is_bounded() {
@@ -886,6 +928,12 @@ mod tests {
             EventKind::MemoryRemoved,
             EventKind::MemoryAnswered,
             EventKind::ChatCompacted,
+            EventKind::VaultRequested,
+            EventKind::VaultSaved,
+            EventKind::VaultAnswered,
+            EventKind::VaultDeclined,
+            EventKind::VaultRemoved,
+            EventKind::VaultUsed,
         ];
 
         for kind in kinds {
@@ -931,6 +979,16 @@ mod tests {
         // The install's report only states what the page shows, so a reader
         // that does not know it skips it and keeps the installation it read.
         assert_eq!(EventKind::PluginReported.class(), EventClass::Presentation);
+        for kind in [
+            EventKind::VaultRequested,
+            EventKind::VaultSaved,
+            EventKind::VaultAnswered,
+            EventKind::VaultDeclined,
+            EventKind::VaultRemoved,
+            EventKind::VaultUsed,
+        ] {
+            assert_eq!(kind.class(), EventClass::Presentation);
+        }
     }
     #[test]
     fn a_skill_round_trips_and_rejects_what_it_cannot_hold() {
@@ -2299,6 +2357,255 @@ mod tests {
             vec![ThinkingLevel::Low, ThinkingLevel::High]
         );
     }
+    fn vault_requested() -> VaultRequested {
+        VaultRequested {
+            request: Id::new(),
+            run: Id::new(),
+            chat: Id::new(),
+            bot: Id::new(),
+            acting: Id::new(),
+            step: 1,
+            index: 0,
+            call: "call-1-0".to_owned(),
+            kind: VaultKind::Secret,
+            name: "site-api-key".to_owned(),
+            label: "Site API key".to_owned(),
+            purpose: "Call the site's API".to_owned(),
+            replace: None,
+        }
+    }
+
+    fn vault_saved() -> VaultSaved {
+        VaultSaved {
+            entry: Id::new(),
+            owner: Id::new(),
+            kind: VaultKind::Secret,
+            name: "site-api-key".to_owned(),
+            label: "Site API key".to_owned(),
+            hint: "For the site's API".to_owned(),
+            bots: VaultBots::All,
+            request: None,
+            replaced: None,
+        }
+    }
+
+    #[test]
+    fn vault_events_round_trip() {
+        let mut requested = vault_requested();
+        requested.replace = Some(Id::new());
+        assert_eq!(
+            EventKind::VaultRequested
+                .decode(&serde_json::to_value(&requested).unwrap())
+                .unwrap(),
+            EventData::VaultRequested(requested.clone())
+        );
+
+        let bot = Id::new();
+        let mut saved = vault_saved();
+        saved.bots = VaultBots::Chosen(vec![bot]);
+        saved.request = Some(Id::new());
+        saved.replaced = Some(Id::new());
+        assert_eq!(
+            EventKind::VaultSaved
+                .decode(&serde_json::to_value(&saved).unwrap())
+                .unwrap(),
+            EventData::VaultSaved(saved.clone())
+        );
+        // A Bot list is `all` or a list of ids, which the client reads the same
+        // way the record spells it.
+        assert_eq!(
+            serde_json::to_value(VaultBots::All).unwrap(),
+            serde_json::json!("all")
+        );
+        assert_eq!(
+            serde_json::to_value(&saved.bots).unwrap(),
+            serde_json::json!({"chosen": [bot]})
+        );
+
+        let answered = VaultAnswered {
+            run: Id::new(),
+            step: 2,
+            call: "call-2-0".to_owned(),
+            answer: "Saved the Vault entry \"site-api-key\".".to_owned(),
+        };
+        assert_eq!(
+            EventKind::VaultAnswered
+                .decode(&serde_json::to_value(&answered).unwrap())
+                .unwrap(),
+            EventData::VaultAnswered(answered.clone())
+        );
+
+        let declined = VaultDeclined {
+            request: Id::new(),
+            run: Id::new(),
+            user: Id::new(),
+        };
+        assert_eq!(
+            EventKind::VaultDeclined
+                .decode(&serde_json::to_value(&declined).unwrap())
+                .unwrap(),
+            EventData::VaultDeclined(declined.clone())
+        );
+
+        let removed = VaultRemoved { entry: Id::new() };
+        assert_eq!(
+            EventKind::VaultRemoved
+                .decode(&serde_json::to_value(&removed).unwrap())
+                .unwrap(),
+            EventData::VaultRemoved(removed.clone())
+        );
+
+        let used = VaultUsed {
+            entry: Id::new(),
+            bot: Id::new(),
+            computer: Id::new(),
+        };
+        assert_eq!(
+            EventKind::VaultUsed
+                .decode(&serde_json::to_value(&used).unwrap())
+                .unwrap(),
+            EventData::VaultUsed(used.clone())
+        );
+    }
+
+    #[test]
+    fn a_vault_event_carries_exactly_its_fields() {
+        let events = [
+            (
+                EventKind::VaultRequested,
+                serde_json::to_value(vault_requested()).unwrap(),
+            ),
+            (
+                EventKind::VaultSaved,
+                serde_json::to_value(vault_saved()).unwrap(),
+            ),
+            (
+                EventKind::VaultAnswered,
+                serde_json::json!({
+                    "run": Id::new(),
+                    "step": 1,
+                    "call": "call-1-0",
+                    "answer": "{}",
+                }),
+            ),
+            (
+                EventKind::VaultDeclined,
+                serde_json::json!({"request": Id::new(), "run": Id::new(), "user": Id::new()}),
+            ),
+            (
+                EventKind::VaultRemoved,
+                serde_json::json!({"entry": Id::new()}),
+            ),
+            (
+                EventKind::VaultUsed,
+                serde_json::json!({
+                    "entry": Id::new(),
+                    "bot": Id::new(),
+                    "computer": Id::new(),
+                }),
+            ),
+        ];
+        for (kind, mut value) in events {
+            // The value is sealed in the Space's store: no Vault event may
+            // carry it, and a field the record does not know is refused.
+            value["value"] = serde_json::json!("sk-live-never-in-the-record");
+            assert!(kind.decode(&value).is_err(), "{kind:?} carries its fields");
+        }
+    }
+
+    #[test]
+    fn a_vault_event_is_validated_where_it_decodes() {
+        let requested = serde_json::to_value(vault_requested()).unwrap();
+        for (field, refused) in [
+            ("kind", serde_json::json!("login")),
+            ("name", serde_json::json!("Site API key")),
+            ("label", serde_json::json!("")),
+            ("purpose", serde_json::json!("\n")),
+            ("step", serde_json::json!(0)),
+            ("call", serde_json::json!("   ")),
+        ] {
+            let mut value = requested.clone();
+            value[field] = refused;
+            assert!(
+                EventKind::VaultRequested.decode(&value).is_err(),
+                "{field} is checked"
+            );
+        }
+
+        let saved = serde_json::to_value(vault_saved()).unwrap();
+        for (field, refused) in [
+            ("kind", serde_json::json!("card")),
+            ("name", serde_json::json!("api_key")),
+            ("label", serde_json::json!(" ")),
+            ("hint", serde_json::json!("")),
+            ("bots", serde_json::json!({"chosen": []})),
+        ] {
+            let mut value = saved.clone();
+            value[field] = refused;
+            assert!(
+                EventKind::VaultSaved.decode(&value).is_err(),
+                "{field} is checked"
+            );
+        }
+
+        let answered = serde_json::json!({
+            "run": Id::new(),
+            "step": 1,
+            "call": "   ",
+            "answer": "{}",
+        });
+        assert!(EventKind::VaultAnswered.decode(&answered).is_err());
+    }
+
+    #[test]
+    fn vault_events_take_their_authors() {
+        let bot = Author::Bot(Id::new());
+        let user = Author::User(Id::new());
+        let acting = Id::new();
+
+        // A request, an answer, and a use are the Bot's record operations,
+        // acting for a User.
+        for kind in [
+            EventKind::VaultRequested,
+            EventKind::VaultAnswered,
+            EventKind::VaultUsed,
+        ] {
+            assert!(kind.validate_author(bot, Some(acting)).is_ok(), "{kind:?}");
+            assert!(kind.validate_author(bot, None).is_err(), "{kind:?}");
+            assert!(
+                kind.validate_author(user, Some(acting)).is_err(),
+                "{kind:?}"
+            );
+        }
+        // Saving and declining are the acting User's answers.
+        for kind in [EventKind::VaultSaved, EventKind::VaultDeclined] {
+            assert!(kind.validate_author(user, Some(acting)).is_ok(), "{kind:?}");
+            assert!(kind.validate_author(user, None).is_err(), "{kind:?}");
+            assert!(kind.validate_author(bot, Some(acting)).is_err(), "{kind:?}");
+        }
+
+        // A removal is the removing User's, or the Bot's when it removes one
+        // for that User.
+        assert!(EventKind::VaultRemoved.validate_author(user, None).is_ok());
+        let removing = Author::User(acting);
+        assert!(
+            EventKind::VaultRemoved
+                .validate_author(removing, Some(acting))
+                .is_ok()
+        );
+        assert!(
+            EventKind::VaultRemoved
+                .validate_author(user, Some(acting))
+                .is_err(),
+            "a User removal's acting User is the User"
+        );
+        assert!(
+            EventKind::VaultRemoved
+                .validate_author(bot, Some(acting))
+                .is_ok()
+        );
+        assert!(EventKind::VaultRemoved.validate_author(bot, None).is_err());
+    }
 }
 
 /// Where a run is: waiting, working, or how it ended.
@@ -2411,6 +2718,18 @@ pub enum EventData {
     ChatCompacted(Compacted),
     /// A Bot replaced the plan of one run.
     RunPlanned(RunPlanned),
+    /// A Bot asked the acting User for a Vault entry.
+    VaultRequested(VaultRequested),
+    /// The acting User saved a Vault entry.
+    VaultSaved(VaultSaved),
+    /// A Vault tool call answered its Bot.
+    VaultAnswered(VaultAnswered),
+    /// The acting User declined a Vault request.
+    VaultDeclined(VaultDeclined),
+    /// A Vault entry was removed.
+    VaultRemoved(VaultRemoved),
+    /// A Bot used a Vault entry in a Computer action.
+    VaultUsed(VaultUsed),
 }
 
 /// The first version of every event kind.
@@ -2535,6 +2854,27 @@ impl EventKind {
 
                 EventData::RunPlanned(data)
             }
+            Self::VaultRequested => {
+                let data: VaultRequested = decode(data)?;
+                data.validate()?;
+
+                EventData::VaultRequested(data)
+            }
+            Self::VaultSaved => {
+                let data: VaultSaved = decode(data)?;
+                data.validate()?;
+
+                EventData::VaultSaved(data)
+            }
+            Self::VaultAnswered => {
+                let data: VaultAnswered = decode(data)?;
+                data.validate()?;
+
+                EventData::VaultAnswered(data)
+            }
+            Self::VaultDeclined => EventData::VaultDeclined(decode(data)?),
+            Self::VaultRemoved => EventData::VaultRemoved(decode(data)?),
+            Self::VaultUsed => EventData::VaultUsed(decode(data)?),
         };
 
         Ok(decoded)
@@ -2619,6 +2959,27 @@ impl EventKind {
                     return Err(EventDataError::Author);
                 }
             }
+            // A Vault request, answer, and use are the Bot's record
+            // operations, acting for the User whose card asks.
+            Self::VaultRequested | Self::VaultAnswered | Self::VaultUsed => {
+                if !matches!(author, Author::Bot(_)) || acting.is_none() {
+                    return Err(EventDataError::Author);
+                }
+            }
+            // Saving and declining are the acting User's answers.
+            Self::VaultSaved | Self::VaultDeclined => {
+                if !matches!(author, Author::User(_)) || acting.is_none() {
+                    return Err(EventDataError::Author);
+                }
+            }
+            // A removal is authored by the User who removes the entry; the
+            // Bot authors it, acting for that User, when it removes one.
+            Self::VaultRemoved => match (author, acting) {
+                (Author::User(_), None) => {}
+                (Author::User(user), Some(acting)) if user == acting => {}
+                (Author::Bot(_), Some(_)) => {}
+                _ => return Err(EventDataError::Author),
+            },
         }
 
         Ok(())
@@ -4790,5 +5151,195 @@ impl MemoryAnswered {
         }
 
         Ok(())
+    }
+}
+
+/// The data of `neha.vault.requested`.
+///
+/// One credential request: a Bot asks the acting User for a Vault entry of a
+/// kind, under a name, with a label and a purpose the card reads. The request
+/// waits until the User saves the entry (a `neha.vault.saved` names the request)
+/// or declines it. `replace` names the entry the request replaces when the
+/// owner already holds one under the name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct VaultRequested {
+    /// The request.
+    pub request: Id,
+    /// The run that waits for the answer.
+    pub run: Id,
+    /// The Chat the card appears in.
+    pub chat: Id,
+    /// The Bot that asks.
+    pub bot: Id,
+    /// The User the Bot acts for; they answer.
+    pub acting: Id,
+    /// The step the request belongs to.
+    pub step: u32,
+    /// The call's position among the step's calls, from zero.
+    pub index: u32,
+    /// The tool-call identifier.
+    pub call: String,
+    /// The kind of entry the Bot asks for.
+    pub kind: VaultKind,
+    /// The name the entry takes.
+    pub name: String,
+    /// The text the card's title reads.
+    pub label: String,
+    /// Why the Bot asks, in words the User reads.
+    pub purpose: String,
+    /// The entry this request replaces, when the name is taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace: Option<Id>,
+}
+
+impl VaultRequested {
+    /// Checks the parts of one request that its fields alone decide.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        vault::check_kind_usable(self.kind)?;
+        vault::check_name(&self.name)?;
+        vault::check_label(&self.label)?;
+        vault::check_hint(&self.purpose)?;
+        if self.step == 0 {
+            return Err(EventDataError::Data(
+                "a Vault request starts at step 1 or later".to_owned(),
+            ));
+        }
+        if self.call.trim().is_empty() {
+            return Err(EventDataError::Data(
+                "a Vault request names its call".to_owned(),
+            ));
+        }
+
+        Ok(())
+    }
+}
+
+/// The data of `neha.vault.saved`.
+///
+/// One entry the acting User saved: its metadata, the request it answers when a
+/// card asked for it, and the entry it replaces. The value is not here: the
+/// Space seals it in its own store under `entry`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct VaultSaved {
+    /// The entry.
+    pub entry: Id,
+    /// The User whose Vault holds it.
+    pub owner: Id,
+    /// Its kind.
+    pub kind: VaultKind,
+    /// The name a tool names.
+    pub name: String,
+    /// The text the User read for it.
+    pub label: String,
+    /// When a Bot should use it.
+    pub hint: String,
+    /// The Bots that may use it.
+    pub bots: VaultBots,
+    /// The request it answers, when a card asked for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<Id>,
+    /// The entry it replaces, when it replaced one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<Id>,
+}
+
+impl VaultSaved {
+    /// Checks the parts of one entry that its fields alone decide.
+    ///
+    /// The projection checks the rest: that the owner exists, that a request it
+    /// answers waits, and that no entry repeats.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        vault::check_kind_usable(self.kind)?;
+        vault::check_name(&self.name)?;
+        vault::check_label(&self.label)?;
+        vault::check_hint(&self.hint)?;
+        vault::check_bots(&self.bots)?;
+
+        Ok(())
+    }
+}
+
+/// The data of `neha.vault.answered`.
+///
+/// The exact answer one Vault tool call gave its Bot: its run, step, and call,
+/// and the text the Model read. The answer covers a saved entry, a removed one,
+/// an empty Vault, and a refusal alike, so a replay returns it instead of
+/// running the call again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct VaultAnswered {
+    /// The run.
+    pub run: Id,
+    /// The step the call belongs to.
+    pub step: u32,
+    /// The call's identifier, the one its tool result answers under.
+    pub call: String,
+    /// The exact text the Model read.
+    pub answer: String,
+}
+
+impl VaultAnswered {
+    /// Checks the parts of one answer that its fields alone decide.
+    ///
+    /// A call identifier is never blank: the loop gives a blank provider
+    /// identifier its own stable one before the record holds the call, and the
+    /// projection answers under that same identifier.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        if self.call.trim().is_empty() {
+            return Err(EventDataError::Data(
+                "a Vault answer names its call".to_owned(),
+            ));
+        }
+
+        Ok(())
+    }
+}
+
+/// The data of `neha.vault.declined`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct VaultDeclined {
+    /// The request the User declined.
+    pub request: Id,
+    /// The run that waited for it.
+    pub run: Id,
+    /// The User who declined.
+    pub user: Id,
+}
+
+/// The data of `neha.vault.removed`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct VaultRemoved {
+    /// The entry.
+    pub entry: Id,
+}
+
+/// The data of `neha.vault.used`.
+///
+/// One Vault entry delivered in one Computer action. The record keeps one event
+/// per entry per action, and never the value.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct VaultUsed {
+    /// The entry.
+    pub entry: Id,
+    /// The Bot whose action used it.
+    pub bot: Id,
+    /// The Computer the action ran on.
+    pub computer: Id,
+}
+
+impl From<vault::VaultError> for EventDataError {
+    fn from(error: vault::VaultError) -> Self {
+        Self::Data(error.to_string())
     }
 }

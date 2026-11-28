@@ -2,15 +2,18 @@
 //!
 //! A Bot's tools are its Computer tools — `shell`, `read_file`, `write_file`,
 //! and `list_files` — the tools the Space serves itself — `skill` and
-//! `run_skill_script` — and its record tools — `remember`, `forget`,
-//! `list_memories`, and `plan`. A Computer tool becomes an Action the loop
-//! asks the Space about; a Space tool is a call the Space answers under the
-//! approvals the action names; a record tool is an operation the loop runs
-//! directly against the record.
+//! `run_skill_script` — its record tools — `remember`, `forget`,
+//! `list_memories`, and `plan` — and its Vault tools — `request_credential`,
+//! `list_vault`, and `forget_credential`. A Computer tool becomes an Action
+//! the loop asks the Space about; a Space tool is a call the Space answers
+//! under the approvals the action names; a record tool is an operation the
+//! loop runs directly against the record; a Vault tool is a call the Space
+//! answers from its Vault, waiting for the User when a credential is new.
 
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope};
 use neha::record::{MAX_PLAN_ENTRIES, PlanEntry, PlanState};
+use neha::vault::VaultKind;
 use neha_computer::Action;
 use neha_computer::local::{MAX_COMMAND_BYTES, MAX_WRITE_BYTES};
 use serde::Deserialize;
@@ -41,9 +44,15 @@ pub const FORGET: &str = "forget";
 pub const LIST_MEMORIES: &str = "list_memories";
 /// The plan tool that replaces the run's plan.
 pub const PLAN: &str = "plan";
+/// The Vault tool that asks the acting User for a credential.
+pub const REQUEST_CREDENTIAL: &str = "request_credential";
+/// The Vault tool that lists the entries the Bot may use.
+pub const LIST_VAULT: &str = "list_vault";
+/// The Vault tool that forgets one entry the Bot may use.
+pub const FORGET_CREDENTIAL: &str = "forget_credential";
 
 /// Every built-in tool, by its wire name.
-pub const NAMES: [&str; 10] = [
+pub const NAMES: [&str; 13] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -54,10 +63,16 @@ pub const NAMES: [&str; 10] = [
     FORGET,
     LIST_MEMORIES,
     PLAN,
+    REQUEST_CREDENTIAL,
+    LIST_VAULT,
+    FORGET_CREDENTIAL,
 ];
 
 /// The memory tools, which run as record operations.
 pub const MEMORY_NAMES: [&str; 3] = [REMEMBER, FORGET, LIST_MEMORIES];
+
+/// The Vault tools, which the Space answers from its Vault.
+pub const VAULT_NAMES: [&str; 3] = [REQUEST_CREDENTIAL, LIST_VAULT, FORGET_CREDENTIAL];
 
 /// Returns whether a tool name is one the loop declares itself.
 ///
@@ -77,6 +92,12 @@ pub fn is_memory(name: &str) -> bool {
 #[must_use]
 pub fn is_plan(name: &str) -> bool {
     name == PLAN
+}
+
+/// Returns whether a tool is a Vault tool, which runs no Computer action.
+#[must_use]
+pub fn is_vault(name: &str) -> bool {
+    VAULT_NAMES.contains(&name)
 }
 
 /// Returns whether a tool is a Computer tool, which a lasting rule can name.
@@ -277,6 +298,66 @@ pub fn specs() -> Vec<ToolSpec> {
                 "additionalProperties": false
             }),
         },
+        ToolSpec {
+            name: REQUEST_CREDENTIAL.to_owned(),
+            description: "Ask the acting User for a credential. They see a card and save it to \
+                          the Vault; the value never enters this conversation. A secret's name \
+                          is the shell variable its value arrives in."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "label": {
+                        "type": "string",
+                        "description": "The card's title, which the User reads."
+                    },
+                    "purpose": {
+                        "type": "string",
+                        "description": "Why you need it and what you will use it for."
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["key", "login", "card", "contact", "secret"],
+                        "description": "The entry's kind; only a secret is available in this build."
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "The entry's name, and a secret's shell variable: lower-case letters, digits, and dashes."
+                    },
+                    "replace": {
+                        "type": "boolean",
+                        "description": "Replace an entry of this name instead of refusing the request."
+                    }
+                },
+                "required": ["label", "purpose", "kind", "name"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: LIST_VAULT.to_owned(),
+            description: "List the Vault entries you may use, with their names, kinds, and \
+                          hints. Their values are never shown."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: FORGET_CREDENTIAL.to_owned(),
+            description: "Forget a Vault entry you may use, by name. Its saved value is removed \
+                          and stops arriving in your actions."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "The entry's name."}
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }),
+        },
     ]
 }
 
@@ -291,6 +372,59 @@ pub enum Call {
     Memory(MemoryCall),
     /// A record operation on the run's plan.
     Plan(PlanCall),
+    /// An operation on the Vault the Space keeps.
+    Vault(VaultCall),
+}
+
+/// What one Vault tool call asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VaultCall {
+    /// Ask the acting User for one entry.
+    Request {
+        /// The card's title.
+        label: String,
+        /// Why the Bot asks.
+        purpose: String,
+        /// The kind of entry.
+        kind: VaultKind,
+        /// The name the entry takes.
+        name: String,
+        /// Whether the request may replace an entry of this name.
+        replace: bool,
+    },
+    /// List the entries the Bot may use.
+    List,
+    /// Forget one entry the Bot may use.
+    Forget {
+        /// The entry's name.
+        name: String,
+    },
+}
+
+/// The text the Model reads after the User saved a credential request.
+///
+/// The saved request's answer is derived from its name the same way every
+/// time, so a replay returns the result the Model read first.
+#[must_use]
+pub fn request_output(name: &str) -> String {
+    format!("Saved the Vault entry \"{name}\". Its value never enters this conversation.")
+}
+
+/// The text the Model reads for one Vault listing.
+///
+/// A listing with no entry says so directly instead of returning an empty
+/// header; the Bot reads the difference without parsing.
+#[must_use]
+pub fn list_output(entries: &[(String, VaultKind, String)]) -> String {
+    if entries.is_empty() {
+        return "The Vault holds no entry you may use.".to_owned();
+    }
+    let mut text = String::from("The Vault holds these entries you may use:");
+    for (name, kind, hint) in entries {
+        text.push_str(&format!("\n- {name} ({kind}): {hint}"));
+    }
+
+    text
 }
 
 /// What one memory tool call asks for.
@@ -424,7 +558,42 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         FORGET => Ok(Call::Memory(forget(arguments)?)),
         LIST_MEMORIES => Ok(Call::Memory(list(arguments)?)),
         PLAN => Ok(Call::Plan(plan(arguments)?)),
+        REQUEST_CREDENTIAL | LIST_VAULT | FORGET_CREDENTIAL => {
+            vault(name, arguments).map(Call::Vault)
+        }
         _ => action(name, arguments).map(Call::Computer),
+    }
+}
+
+/// Turns one raw Vault tool call into what it asks for.
+///
+/// The Space parses a recorded Vault call again with this, so the arguments
+/// the record kept are read by the rules the first run used.
+pub fn vault(name: &str, arguments: &str) -> Result<VaultCall, String> {
+    match name {
+        REQUEST_CREDENTIAL => {
+            let arguments: RequestCredentialArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            Ok(VaultCall::Request {
+                label: arguments.label,
+                purpose: arguments.purpose,
+                kind: arguments.kind,
+                name: arguments.name,
+                replace: arguments.replace,
+            })
+        }
+        LIST_VAULT => {
+            serde_json::from_str::<EmptyArguments>(arguments).map_err(|error| error.to_string())?;
+            Ok(VaultCall::List)
+        }
+        FORGET_CREDENTIAL => {
+            let arguments: ForgetCredentialArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            Ok(VaultCall::Forget {
+                name: arguments.name,
+            })
+        }
+        _ => Err(format!("there is no Vault tool named {name}")),
     }
 }
 
@@ -615,17 +784,36 @@ struct PlanArgumentsEntry {
 #[serde(deny_unknown_fields)]
 struct EmptyArguments {}
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RequestCredentialArguments {
+    label: String,
+    purpose: String,
+    kind: VaultKind,
+    name: String,
+    #[serde(default)]
+    replace: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ForgetCredentialArguments {
+    name: String,
+}
+
 #[cfg(test)]
 mod tests {
     use neha::id::Id;
     use neha::memory::{MemoryKind, MemoryScope};
     use neha::record::MAX_PLAN_TITLE_BYTES;
+    use neha::vault::VaultKind;
     use neha_computer::Action;
 
     use super::{
-        Call, MAX_PLAN_ENTRIES, MemoryCall, NAMES, PlanCall, PlanEntry, PlanState,
-        RUN_SKILL_SCRIPT, SKILL, SpaceCall, action, is_builtin, is_computer, is_memory, is_plan,
-        parse, plan_output, specs,
+        Call, FORGET_CREDENTIAL, LIST_VAULT, MAX_PLAN_ENTRIES, MemoryCall, NAMES, PlanCall,
+        PlanEntry, PlanState, REQUEST_CREDENTIAL, RUN_SKILL_SCRIPT, SKILL, SpaceCall, VAULT_NAMES,
+        VaultCall, action, is_builtin, is_computer, is_memory, is_plan, is_vault, list_output,
+        parse, plan_output, request_output, specs, vault,
     };
 
     #[test]
@@ -651,6 +839,7 @@ mod tests {
                 is_computer(name),
                 is_memory(name),
                 is_plan(name),
+                is_vault(name),
                 matches!(name, SKILL | RUN_SKILL_SCRIPT),
             ];
             assert_eq!(
@@ -671,10 +860,26 @@ mod tests {
     }
 
     #[test]
+    fn the_vault_tools_are_their_own_kind() {
+        for name in VAULT_NAMES {
+            assert!(is_vault(name), "{name} is a Vault tool");
+            assert!(!is_computer(name), "{name} never runs on the Computer");
+            assert!(!is_memory(name), "{name} is not a memory tool");
+        }
+        assert!(is_vault(REQUEST_CREDENTIAL));
+        assert!(is_vault(LIST_VAULT));
+        assert!(is_vault(FORGET_CREDENTIAL));
+        assert!(!is_vault("plan"), "a plan is not a Vault tool");
+        assert!(!is_vault("remember"), "a memory is not a Vault tool");
+        assert!(!is_vault("shell"), "a Computer tool is not a Vault tool");
+        assert!(!is_vault(""), "an empty name is not a Vault tool");
+    }
+
+    #[test]
     fn every_tool_has_a_strict_schema() {
         let specs = specs();
 
-        assert_eq!(specs.len(), 10);
+        assert_eq!(specs.len(), 13);
         for spec in &specs {
             assert_eq!(spec.parameters["additionalProperties"], false);
             assert!(spec.description.len() < 300, "{}", spec.name);
@@ -907,5 +1112,137 @@ mod tests {
         ];
         assert_eq!(plan_output(&entries), "Plan updated: 1 of 3 done.");
         assert_eq!(plan_output(&[]), "Plan cleared.");
+    }
+
+    #[test]
+    fn the_vault_tools_become_vault_calls() {
+        let arguments = serde_json::json!({
+            "label": "Deploy key",
+            "purpose": "Push the release",
+            "kind": "secret",
+            "name": "site-api-key",
+        });
+        let request = VaultCall::Request {
+            label: "Deploy key".to_owned(),
+            purpose: "Push the release".to_owned(),
+            kind: VaultKind::Secret,
+            name: "site-api-key".to_owned(),
+            replace: false,
+        };
+        assert_eq!(
+            parse(REQUEST_CREDENTIAL, &arguments.to_string()).unwrap(),
+            Call::Vault(request.clone())
+        );
+        // The Space parses a recorded call again with the same rules.
+        assert_eq!(
+            vault(REQUEST_CREDENTIAL, &arguments.to_string()).unwrap(),
+            request
+        );
+
+        let replace = serde_json::json!({
+            "label": "Deploy key",
+            "purpose": "Push the release",
+            "kind": "secret",
+            "name": "site-api-key",
+            "replace": true,
+        });
+        assert_eq!(
+            parse(REQUEST_CREDENTIAL, &replace.to_string()).unwrap(),
+            Call::Vault(VaultCall::Request {
+                label: "Deploy key".to_owned(),
+                purpose: "Push the release".to_owned(),
+                kind: VaultKind::Secret,
+                name: "site-api-key".to_owned(),
+                replace: true,
+            })
+        );
+
+        assert_eq!(
+            parse(LIST_VAULT, "{}").unwrap(),
+            Call::Vault(VaultCall::List)
+        );
+        assert_eq!(vault(LIST_VAULT, "{}").unwrap(), VaultCall::List);
+        let forget = r#"{"name":"site-api-key"}"#;
+        assert_eq!(
+            parse(FORGET_CREDENTIAL, forget).unwrap(),
+            Call::Vault(VaultCall::Forget {
+                name: "site-api-key".to_owned(),
+            })
+        );
+        assert_eq!(
+            vault(FORGET_CREDENTIAL, forget).unwrap(),
+            VaultCall::Forget {
+                name: "site-api-key".to_owned(),
+            }
+        );
+        assert!(
+            vault("remember", "{}").is_err(),
+            "a Vault parse names a Vault tool"
+        );
+    }
+
+    #[test]
+    fn a_vault_call_keeps_its_schema() {
+        // Every Vault tool refuses a field it does not declare, and a request
+        // refuses an unknown kind. The Space reads the refusal as the answer.
+        assert!(
+            parse(
+                REQUEST_CREDENTIAL,
+                r#"{"label":"x","purpose":"y","kind":"password","name":"n"}"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse(
+                REQUEST_CREDENTIAL,
+                r#"{"label":"x","purpose":"y","kind":"secret"}"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse(
+                REQUEST_CREDENTIAL,
+                r#"{"label":"x","purpose":"y","kind":"secret","name":"n","surprise":1}"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse(
+                REQUEST_CREDENTIAL,
+                r#"{"label":"x","purpose":"y","kind":"secret","name":"n","replace":"yes"}"#
+            )
+            .is_err()
+        );
+        assert!(parse(LIST_VAULT, r#"{"name":"n"}"#).is_err());
+        assert!(parse(LIST_VAULT, "not json").is_err());
+        assert!(parse(FORGET_CREDENTIAL, "{}").is_err());
+        assert!(parse(FORGET_CREDENTIAL, r#"{"name":1}"#).is_err());
+    }
+
+    #[test]
+    fn a_vault_answer_names_the_entries() {
+        assert_eq!(
+            request_output("site-api-key"),
+            "Saved the Vault entry \"site-api-key\". Its value never enters this conversation."
+        );
+        assert_eq!(list_output(&[]), "The Vault holds no entry you may use.");
+        let entries = vec![
+            (
+                "site-api-key".to_owned(),
+                VaultKind::Secret,
+                "Push the release".to_owned(),
+            ),
+            (
+                "webhook".to_owned(),
+                VaultKind::Secret,
+                "Sign the payload".to_owned(),
+            ),
+        ];
+        assert_eq!(
+            list_output(&entries),
+            "The Vault holds these entries you may use:\n\
+             - site-api-key (secret): Push the release\n\
+             - webhook (secret): Sign the payload"
+        );
     }
 }

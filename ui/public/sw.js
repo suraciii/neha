@@ -6,7 +6,7 @@
  * served from the cache first, and a stable name revalidates.
  */
 
-const SHELL = "neha-shell-v4";
+const SHELL = "neha-shell-v5";
 
 // Web Push payloads carry what happened, not a sentence: the device picks the
 // words for its own language. The page's locale is not available here.
@@ -15,11 +15,13 @@ const COPY = {
     finished: "Finished a run.",
     failed: "A run failed.",
     approval: "Needs your approval.",
+    credential: "Waits for a credential.",
   },
   zh: {
     finished: "完成了一次运行。",
     failed: "运行失败。",
     approval: "等待你的审批。",
+    credential: "等待你提供凭据。",
   },
 };
 

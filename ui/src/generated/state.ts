@@ -674,6 +674,11 @@ error: string | null,
  */
 approval: string | null, 
 /**
+ * The credential request the run waits to resume from, while its entry is
+ * saved and its tool call not yet answered.
+ */
+vault_request: string | null, 
+/**
  * The directory the run works in, when it named one.
  */
 cwd: string | null, 

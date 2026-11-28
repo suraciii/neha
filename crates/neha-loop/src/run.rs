@@ -4,7 +4,9 @@
 //! every tool call the step requested, record each one before and after it
 //! runs, and feed the results back. A tool call runs on the Computer. The
 //! Space approves each action before it starts; a run whose action must wait
-//! ends with [`RunOutcome::Waiting`] and resumes from the record.
+//! ends with [`RunOutcome::Waiting`] and resumes from the record. A Bot asks
+//! the acting User for a credential through a Vault tool; that run waits for
+//! the User's answer and resumes the same way.
 //! The loop stops with a final Message, a failure, or a step limit.
 
 use std::collections::HashSet;
@@ -41,8 +43,8 @@ pub struct RunRequest {
     pub continuation: Option<Continuation>,
     /// How many steps the run may take.
     pub max_steps: usize,
-    /// The step to finish first, when the run resumes after an approval or a
-    /// recovery.
+    /// The step to finish first, when the run resumes after an approval, a
+    /// credential request, or a recovery.
     pub resume: Option<Resume>,
     /// The step a run without a recorded reply starts at, when the Space
     /// recovers it after an interruption.
@@ -121,7 +123,8 @@ impl RunRequest {
     }
 }
 
-/// A step that waited for an approval and now continues.
+/// A step that waited for an approval or a credential request and now
+/// continues.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Resume {
     /// The step to continue.
@@ -189,11 +192,20 @@ pub enum RunOutcome {
         /// Whether the run reached a final answer.
         succeeded: bool,
     },
-    /// An action waits for the User's approval.
+    /// The run waits for the User.
     Waiting {
-        /// The action the run waits for.
-        approval: WaitingApproval,
+        /// What the run waits for.
+        waiting: Waiting,
     },
+}
+
+/// What a waiting run waits for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Waiting {
+    /// A Computer action waits for the User's approval.
+    Approval(WaitingApproval),
+    /// A credential request waits for the User to save or decline it.
+    Credential(WaitingCredential),
 }
 
 /// The action a run waits for.
@@ -211,6 +223,30 @@ pub struct WaitingApproval {
     pub arguments: Value,
     /// The action's identifier, which the action keeps when it runs.
     pub action: Id,
+}
+
+/// The credential request a run waits for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WaitingCredential {
+    /// The step that holds the request.
+    pub step: u32,
+    /// The call's position among the step's calls, from zero.
+    pub index: u32,
+    /// The call's identifier, which its tool result answers under.
+    pub call: String,
+    /// The tool the Model called.
+    pub tool: String,
+    /// The call's arguments as the record keeps them.
+    pub arguments: Value,
+}
+
+/// What one Vault tool call returned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VaultAnswer {
+    /// The Space answered the call; the text is what the Model reads.
+    Answered(String),
+    /// The User must answer a credential request first.
+    Wait,
 }
 
 /// The record seam the loop writes through.
@@ -315,6 +351,18 @@ pub trait Recorder {
         call: &RecordedCall,
         request: &tools::PlanCall,
     ) -> impl Future<Output = Result<ToolOutput, LoopError>> + Send;
+
+    /// Runs one Vault tool call and returns what the Model reads.
+    ///
+    /// A Vault call is a record operation by the Space: it starts no action
+    /// and asks no approval. A credential request the User must answer ends the
+    /// run with [`RunOutcome::Waiting`]; the answer the record keeps is
+    /// returned instead of asking again.
+    fn vault(
+        &mut self,
+        step: u32,
+        call: &RecordedCall,
+    ) -> impl Future<Output = Result<VaultAnswer, LoopError>> + Send;
 
     /// Returns the instruction the next ordinary request reads, rebuilt from
     /// the record, or `None` when the request keeps the one it carries.
@@ -620,6 +668,32 @@ where
                     messages.push(Message::tool_result(call.recorded.call, output.text));
                     continue;
                 }
+                // A Vault call is the Space's own record operation: it asks
+                // no approval, starts no action, and never reaches the
+                // Computer. A credential request the User has to answer ends
+                // the run here; a recorded answer continues the step. The
+                // recorder is asked even for a call whose arguments failed to
+                // parse: the Space answers the refusal.
+                if call.recorded.server.is_none() && tools::is_vault(&call.recorded.tool) {
+                    match recorder.vault(step, &call.recorded).await? {
+                        VaultAnswer::Answered(text) => {
+                            messages.push(Message::tool_result(call.recorded.call, text));
+                            continue;
+                        }
+                        VaultAnswer::Wait => {
+                            let recorded = call.recorded;
+                            return Ok(RunOutcome::Waiting {
+                                waiting: Waiting::Credential(WaitingCredential {
+                                    step,
+                                    index: index as u32,
+                                    call: recorded.call,
+                                    tool: recorded.tool,
+                                    arguments: recorded.arguments,
+                                }),
+                            });
+                        }
+                    }
+                }
                 // The action the User approved runs under its recorded identifier
                 // and is not asked for again, even when a tool it needed is no
                 // longer offered: the card, the action's start, and its result
@@ -666,14 +740,14 @@ where
                         Authorization::Wait(_) => {
                             let recorded = call.recorded;
                             return Ok(RunOutcome::Waiting {
-                                approval: WaitingApproval {
+                                waiting: Waiting::Approval(WaitingApproval {
                                     step,
                                     index: index as u32,
                                     call: recorded.call,
                                     tool: recorded.tool,
                                     arguments: recorded.arguments,
                                     action,
-                                },
+                                }),
                             });
                         }
                         Authorization::Refuse(reason) => refused = Some(reason),
@@ -719,6 +793,9 @@ where
                     }
                     (None, false, Ok(tools::Call::Plan(_))) => {
                         ActionResult::failed("a plan tool is not a Computer action")
+                    }
+                    (None, false, Ok(tools::Call::Vault(_))) => {
+                        ActionResult::failed("a Vault tool is not a Computer action")
                     }
                     (None, false, Err(error)) => ActionResult::failed(error),
                 };
@@ -1057,6 +1134,9 @@ where
         Ok(tools::Call::Plan(_)) => Err(LoopError::Resume(
             "a plan call was given to the memory recorder".to_owned(),
         )),
+        Ok(tools::Call::Vault(_)) => Err(LoopError::Resume(
+            "a Vault call was given to the memory recorder".to_owned(),
+        )),
         // A refusal is a memory tool result: the record keeps it, and a replay
         // returns it instead of refusing again.
         Err(refusal) => {
@@ -1288,8 +1368,9 @@ mod tests {
 
     use super::{
         Anchor, Authorization, Compaction, Dispatched, LoopError, RecordedCall, Recorder, Resume,
-        RunOutcome, RunRequest, Runtime, WaitingApproval, call_id, chars_of, context_threshold,
-        estimate_tokens, fingerprinted, message_chars, project, run,
+        RunOutcome, RunRequest, Runtime, VaultAnswer, Waiting, WaitingApproval, WaitingCredential,
+        call_id, chars_of, context_threshold, estimate_tokens, fingerprinted, message_chars,
+        project, run,
     };
     use crate::model::{
         Continuation, Message, Model, ModelFailure, ModelReply, ModelRequest, Role, ToolCall,
@@ -1429,6 +1510,10 @@ mod tests {
         finished: Vec<(u32, ActionStatus)>,
         memories: Vec<(u32, tools::MemoryCall)>,
         plans: Vec<(u32, tools::PlanCall)>,
+        /// The Vault calls the loop asked about, in order.
+        vaults: Vec<(u32, String, String)>,
+        /// The answers `vault` returns in order; an answer once it runs out.
+        vault_answers: VecDeque<VaultAnswer>,
         refusals: Vec<(u32, String, String)>,
         /// The compactions `compact` returns, in order; `None` once it runs out.
         compactions: VecDeque<Option<Compaction>>,
@@ -1570,6 +1655,21 @@ mod tests {
             Ok(ToolOutput::full(tools::plan_output(&request.entries)))
         }
 
+        async fn vault(
+            &mut self,
+            step: u32,
+            call: &RecordedCall,
+        ) -> Result<VaultAnswer, LoopError> {
+            self.record("vault")?;
+            self.vaults
+                .push((step, call.tool.clone(), call.call.clone()));
+
+            Ok(self
+                .vault_answers
+                .pop_front()
+                .unwrap_or_else(|| VaultAnswer::Answered("the Vault answered".to_owned())))
+        }
+
         async fn compact(
             &mut self,
             step: u32,
@@ -1590,14 +1690,32 @@ mod tests {
                 usage,
                 succeeded,
             } => (text, usage, succeeded),
-            RunOutcome::Waiting { approval } => panic!("the run waited for {approval:?}"),
+            RunOutcome::Waiting { waiting } => panic!("the run waited for {waiting:?}"),
         }
     }
 
     /// The action a run waited for.
     fn waiting(outcome: Result<RunOutcome, LoopError>) -> WaitingApproval {
         match outcome.unwrap() {
-            RunOutcome::Waiting { approval } => approval,
+            RunOutcome::Waiting {
+                waiting: Waiting::Approval(approval),
+            } => approval,
+            RunOutcome::Waiting {
+                waiting: Waiting::Credential(credential),
+            } => panic!("the run waited for a credential: {credential:?}"),
+            RunOutcome::Reply { text, .. } => panic!("the run replied {text:?}"),
+        }
+    }
+
+    /// The credential request a run waited for.
+    fn waiting_credential(outcome: Result<RunOutcome, LoopError>) -> WaitingCredential {
+        match outcome.unwrap() {
+            RunOutcome::Waiting {
+                waiting: Waiting::Credential(credential),
+            } => credential,
+            RunOutcome::Waiting {
+                waiting: Waiting::Approval(approval),
+            } => panic!("the run waited for an approval: {approval:?}"),
             RunOutcome::Reply { text, .. } => panic!("the run replied {text:?}"),
         }
     }
@@ -3093,6 +3211,198 @@ mod tests {
         assert_eq!(
             tool_messages(&requests[1]),
             [("call-1".to_owned(), refusal)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_vault_call_never_asks_and_returns_its_answer_to_the_model() {
+        let model = FakeModel::with(vec![call_reply("list_vault", json!({})), reply("done")]);
+        let runtime = FakeRuntime::default();
+        let mut recorder = TestRecorder::default();
+
+        let (text, _, succeeded) = reply_outcome(
+            run(
+                &runtime,
+                &model,
+                &mut recorder,
+                RunRequest::new("system", Vec::new(), 100),
+            )
+            .await,
+        );
+
+        assert_eq!(text, "done");
+        assert!(succeeded);
+        assert_eq!(
+            recorder.order,
+            ["reply", "vault", "step", "reply", "step"],
+            "a Vault call asks for no approval and starts no action"
+        );
+        assert!(recorder.approvals.is_empty());
+        assert!(recorder.started.is_empty());
+        assert!(recorder.finished.is_empty());
+        assert!(runtime.actions.lock().unwrap().is_empty());
+        assert_eq!(
+            recorder.vaults,
+            [(1, "list_vault".to_owned(), "call-1".to_owned())]
+        );
+        // The Model reads the result under the call's own identifier.
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(
+            tool_messages(&requests[1]),
+            [("call-1".to_owned(), "the Vault answered".to_owned())]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_vault_call_with_bad_arguments_still_reaches_the_recorder() {
+        // The loop refused the call before anything ran, but the Space still
+        // answers it: a Vault refusal is a tool result the record keeps.
+        let model = FakeModel::with(vec![
+            calls_reply(vec![call(
+                "call-1",
+                "request_credential",
+                json!({"label": "Deploy key"}),
+            )]),
+            reply("done"),
+        ]);
+        let runtime = FakeRuntime::default();
+        let mut recorder = TestRecorder::default();
+
+        let (text, _, succeeded) = reply_outcome(
+            run(
+                &runtime,
+                &model,
+                &mut recorder,
+                RunRequest::new("system", Vec::new(), 100),
+            )
+            .await,
+        );
+
+        assert_eq!(text, "done");
+        assert!(succeeded);
+        assert_eq!(
+            recorder.order,
+            ["reply", "vault", "step", "reply", "step"],
+            "the recorder answers a refused Vault call"
+        );
+        assert_eq!(recorder.vaults.len(), 1);
+        assert!(
+            recorder.replies[0].2[0].refused.is_some(),
+            "the loop kept the parse refusal"
+        );
+        assert!(recorder.approvals.is_empty());
+        assert!(recorder.started.is_empty());
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(
+            tool_messages(&requests[1]),
+            [("call-1".to_owned(), "the Vault answered".to_owned())]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_vault_request_that_waits_ends_the_run_with_a_credential() {
+        let arguments = json!({
+            "label": "Deploy key",
+            "purpose": "Push the release",
+            "kind": "secret",
+            "name": "site-api-key",
+        });
+        let model = FakeModel::with(vec![call_reply("request_credential", arguments.clone())]);
+        let runtime = FakeRuntime::default();
+        let mut recorder = TestRecorder::default();
+        recorder.vault_answers.push_back(VaultAnswer::Wait);
+
+        let credential = waiting_credential(
+            run(
+                &runtime,
+                &model,
+                &mut recorder,
+                RunRequest::new("system", Vec::new(), 100),
+            )
+            .await,
+        );
+
+        assert_eq!(
+            credential,
+            WaitingCredential {
+                step: 1,
+                index: 0,
+                call: "call-1".to_owned(),
+                tool: "request_credential".to_owned(),
+                arguments,
+            }
+        );
+        assert_eq!(recorder.order, ["reply", "vault"]);
+        assert!(recorder.approvals.is_empty());
+        assert!(recorder.started.is_empty());
+        assert!(
+            recorder.steps.is_empty(),
+            "the step did not complete before the User answers"
+        );
+        assert_eq!(model.requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_resumed_step_replays_a_vault_answer_before_the_approved_action() {
+        // The step listed the Vault, then ran a shell command, and waited on
+        // the command. The list's answer is in the record, so the resumed step
+        // replays it instead of asking the Space again.
+        let approved_action = Id::new();
+        let calls = vec![
+            recorded("call-1", "list_vault", json!({})),
+            recorded(
+                "call-2",
+                "shell",
+                json!({"command": "printenv SITE_API_KEY"}),
+            ),
+        ];
+        let history = vec![
+            Message::user("go"),
+            Message::tool_result(
+                "call-1".to_owned(),
+                "The Vault holds no entry you may use.".to_owned(),
+            ),
+        ];
+        let model = FakeModel::with(vec![reply("done")]);
+        let runtime = FakeRuntime::default();
+        let mut recorder = TestRecorder::default();
+
+        let (text, _, succeeded) = reply_outcome(
+            run(
+                &runtime,
+                &model,
+                &mut recorder,
+                RunRequest::new("system", history, 100).with_resume(resume(
+                    calls,
+                    1,
+                    approved_action,
+                )),
+            )
+            .await,
+        );
+
+        assert_eq!(text, "done");
+        assert!(succeeded);
+        assert!(
+            recorder.vaults.is_empty(),
+            "a replay reads the recorded answer and never asks the Vault again"
+        );
+        assert_eq!(
+            recorder.started,
+            [(2, "shell".to_owned(), approved_action)],
+            "the approved action keeps its id and is not asked again"
+        );
+        assert!(recorder.approvals.is_empty());
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(
+            tool_messages(&requests[0]),
+            [
+                (
+                    "call-1".to_owned(),
+                    "The Vault holds no entry you may use.".to_owned()
+                ),
+                ("call-2".to_owned(), "42".to_owned()),
+            ]
         );
     }
 

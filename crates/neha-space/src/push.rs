@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
-use neha::record::{ApprovalRequested, Event, EventKind, RunFinished, RunStatus};
+use neha::record::{ApprovalRequested, Event, EventKind, RunFinished, RunStatus, VaultRequested};
 use neha::seq::Seq;
 use p256::PublicKey;
 use sad_web_push::request_builder::try_build_request;
@@ -361,6 +361,7 @@ impl Push {
         match event.kind {
             EventKind::RunFinished => finished(event, state, acting),
             EventKind::ApprovalRequested => approval(event, state, acting),
+            EventKind::VaultRequested => credential(event, state, acting),
             _ => None,
         }
     }
@@ -732,6 +733,32 @@ fn approval(event: &Event, state: &State, acting: Id) -> Option<Notice> {
     })
 }
 
+/// A credential request the Bot waits for: the User answers it in the Chat.
+///
+/// The notice names the Bot and nothing of the work: like an Approval's, the
+/// title is the Bot's name alone. The request's label and purpose are the
+/// Chat's content, and the value does not exist yet; the link opens the Chat
+/// where the User answers.
+fn credential(event: &Event, state: &State, acting: Id) -> Option<Notice> {
+    let data: VaultRequested = serde_json::from_value(event.data.clone()).ok()?;
+    if data.acting != acting || state.chats.get(&data.chat)?.owner != acting {
+        return None;
+    }
+    let title = state
+        .bots
+        .get(&data.bot)
+        .map(|bot| bot.name.clone())
+        .unwrap_or_else(|| "Neha".to_owned());
+
+    Some(Notice {
+        account: acting,
+        title,
+        kind: "credential",
+        url: format!("/?chat={}&credential={}", data.chat, data.request),
+        tag: format!("chat-{}", data.chat),
+    })
+}
+
 fn validate_subscription(endpoint: &str, p256dh: &str, auth: &str) -> Result<(), SubscribeError> {
     if endpoint.len() > MAX_ENDPOINT_BYTES {
         return Err(SubscribeError::Invalid("the endpoint is too long"));
@@ -961,6 +988,7 @@ mod tests {
                 usage: None,
                 error: None,
                 approval: None,
+                vault_request: None,
                 cwd: None,
                 cwd_writable: false,
                 once_grant: None,
@@ -1441,6 +1469,64 @@ mod tests {
             .unwrap();
         assert_eq!(notice.kind, "approval");
         assert_eq!(notice.url, format!("/?chat={chat}&approval={approval}"));
+    }
+
+    #[test]
+    fn a_credential_request_names_its_chat_and_card() {
+        let (state, user, bot, chat, _) = state();
+        let (_directory, push) = push();
+        push.subscribe(
+            user,
+            Id::new(),
+            "https://push.example.com/a".to_owned(),
+            P256DH.to_owned(),
+            AUTH.to_owned(),
+            None,
+        )
+        .unwrap();
+        let request = Id::new();
+        let notice = push
+            .notice(
+                &event(
+                    EventKind::VaultRequested,
+                    user,
+                    serde_json::json!({
+                        "request": request,
+                        "run": Id::new(),
+                        "chat": chat,
+                        "bot": bot,
+                        "acting": user,
+                        "step": 1,
+                        "index": 0,
+                        "call": "call",
+                        "kind": "secret",
+                        "name": "site-api-key",
+                        "label": "Deploy key",
+                        "purpose": "Push the release",
+                        "replace": null,
+                    }),
+                ),
+                &state,
+            )
+            .unwrap();
+        assert_eq!(notice.account, user);
+        assert_eq!(notice.kind, "credential");
+        assert_eq!(
+            notice.title, "Scout",
+            "the payload names the Bot, not the work it does"
+        );
+        assert!(
+            !format!("{}{}", notice.title, notice.url).contains("Deploy key"),
+            "the request's label stays in the Chat: {} {}",
+            notice.title,
+            notice.url
+        );
+        assert_eq!(
+            notice.url,
+            format!("/?chat={chat}&credential={request}"),
+            "the link opens the Chat where the User answers"
+        );
+        assert_eq!(notice.tag, format!("chat-{chat}"));
     }
 
     #[test]

@@ -1,8 +1,9 @@
 //! Provider credentials encrypted at rest.
 //!
-//! A Provider's API key lives in the Space's `secrets` directory, sealed with
-//! AES-256-GCM under a master key. The master key comes from
-//! `NEHA_MASTER_KEY`, or from a 0600 file the Space creates on first use.
+//! A Provider's API key and a Vault entry's value live in the Space's
+//! `secrets` directory, sealed with AES-256-GCM under a master key. The master
+//! key comes from `NEHA_MASTER_KEY`, or from a 0600 file the Space creates on
+//! first use.
 
 use std::fs;
 use std::io::Write;
@@ -68,6 +69,44 @@ impl Secrets {
     /// Removes a Provider key that no command recorded.
     pub fn discard_provider_key(&self, provider: Id) {
         let _ = fs::remove_file(self.directory.join(provider_file(provider)));
+    }
+
+    /// Seals one Vault entry's value to its file.
+    ///
+    /// The record keeps the entry's metadata as `neha.vault.saved`; the value
+    /// is only here, sealed under the same master key as a Provider's key.
+    pub fn store_vault_value(&self, entry: Id, value: &str) -> Result<(), SecretsError> {
+        let sealed = self.seal(value.as_bytes())?;
+        write_private(&self.directory.join(vault_file(entry)), &sealed)
+    }
+
+    /// Opens one Vault entry's value, when one is stored.
+    ///
+    /// A missing file is `Ok(None)`: a record can name an entry whose value
+    /// was discarded, and the caller then simply skips it.
+    pub fn vault_value(&self, entry: Id) -> Result<Option<String>, SecretsError> {
+        let path = self.directory.join(vault_file(entry));
+        let sealed = match fs::read(&path) {
+            Ok(sealed) => sealed,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(SecretsError::Io(error)),
+        };
+        let plain = self.open(&sealed)?;
+        String::from_utf8(plain)
+            .map(Some)
+            .map_err(|_| SecretsError::Corrupt)
+    }
+
+    /// Removes one Vault entry's value.
+    ///
+    /// A value that is already gone is success: the caller removed what it
+    /// could, and a missing file leaves nothing behind.
+    pub fn discard_vault_value(&self, entry: Id) -> Result<(), SecretsError> {
+        match fs::remove_file(self.directory.join(vault_file(entry))) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(SecretsError::Io(error)),
+        }
     }
 
     /// Seals one MCP server's credential for the Space or one User.
@@ -199,6 +238,15 @@ impl Secrets {
 
 fn provider_file(provider: Id) -> String {
     format!("provider-{provider}.key")
+}
+
+/// The file that holds one Vault entry's value.
+///
+/// The file is named by the entry, never by its name: renaming an entry's
+/// label or reusing a name comes from the record, and the sealed value stays
+/// where the entry says it is.
+fn vault_file(entry: Id) -> String {
+    format!("vault-{entry}.key")
 }
 
 /// The directory that holds one MCP server's credentials.
@@ -394,5 +442,63 @@ mod tests {
         .unwrap();
 
         assert!(secrets.discard_mcp_server(server).is_err());
+    }
+
+    #[tokio::test]
+    async fn seals_and_opens_a_vault_value_without_writing_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let secrets = Secrets::load(&home).unwrap();
+        let entry = Id::new();
+        let value = "sk-vault-never-on-disk";
+
+        secrets.store_vault_value(entry, value).unwrap();
+        assert_eq!(secrets.vault_value(entry).unwrap(), Some(value.to_owned()));
+
+        let path = home
+            .root()
+            .join("secrets")
+            .join(format!("vault-{entry}.key"));
+        let raw = fs::read(&path).unwrap();
+        assert!(
+            !raw.windows(value.len())
+                .any(|window| window == value.as_bytes()),
+            "the stored bytes carry no plaintext"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600,
+                "the sealed value is private to the Space"
+            );
+        }
+
+        // A record can name an entry whose value is gone; the caller skips it.
+        secrets.discard_vault_value(entry).unwrap();
+        assert_eq!(secrets.vault_value(entry).unwrap(), None);
+        // Discarding an absent value leaves nothing to clean.
+        secrets.discard_vault_value(entry).unwrap();
+    }
+
+    #[test]
+    fn a_vault_file_that_does_not_open_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let secrets = Secrets::load(&home).unwrap();
+        let entry = Id::new();
+        fs::write(
+            home.root()
+                .join("secrets")
+                .join(format!("vault-{entry}.key")),
+            b"not sealed",
+        )
+        .unwrap();
+
+        assert!(matches!(
+            secrets.vault_value(entry),
+            Err(SecretsError::Corrupt)
+        ));
     }
 }

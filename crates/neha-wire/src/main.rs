@@ -72,12 +72,21 @@ fn main() {
         neha::record::UserJoined,
         neha::record::UserUpdated,
         neha::record::UserTransferred,
+        neha::record::VaultAnswered,
+        neha::record::VaultDeclined,
+        neha::record::VaultRemoved,
+        neha::record::VaultRequested,
+        neha::record::VaultSaved,
+        neha::record::VaultUsed,
         // The identity vocabulary.
         neha::role::Role,
         // The memory vocabulary.
         neha::memory::MemoryKind,
         neha::memory::MemoryScope,
         neha::memory::MemorySourceKind,
+        // The Vault vocabulary.
+        neha::vault::VaultBots,
+        neha::vault::VaultKind,
         // The command surface.
         neha::surface::BotCreate,
         neha::surface::BotUpdate,
@@ -101,6 +110,7 @@ fn main() {
         neha::surface::ThinkingLevel,
         neha::surface::ThinkingLevelInput,
         neha::surface::ThinkingOption,
+        neha::surface::VaultSet,
         // The rest of the shared vocabulary.
         neha::error::ErrorCode,
         neha::usage::Usage,

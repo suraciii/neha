@@ -12,6 +12,7 @@ use crate::id::Id;
 use crate::record::{Author, ComputerSharing, Event, RuleEffect, SkillLibrary};
 use crate::seq::Seq;
 use crate::time::Timestamp;
+use crate::vault::VaultKind;
 
 /// The protocol version this build speaks.
 pub const PROTOCOL_VERSION: u16 = 4;
@@ -38,13 +39,15 @@ pub const PACKAGE_REPORT_CAPABILITY: &str = "package_report";
 /// existed: a Provider event carries no mapping on its Model entries, and a
 /// Bot set to `off` arrives as the level clear an older vocabulary knows.
 pub const THINKING_CAPABILITY: &str = "thinking";
+/// The capability a caller names to receive the Vault event kinds.
+pub const VAULT_CAPABILITY: &str = "vault";
 
 /// Returns the capability a caller must name to read one event kind the
 /// protocol version does not already carry.
 ///
 /// A kind this function does not name is one every caller of the current
-/// protocol version reads; the memory, compaction, plan, and package-report
-/// kinds are the later Presentation kinds a capability admits.
+/// protocol version reads; the memory, compaction, plan, package-report, and
+/// vault kinds are the later Presentation kinds a capability admits.
 #[must_use]
 pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static str> {
     match kind {
@@ -54,6 +57,12 @@ pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static
         crate::record::EventKind::ChatCompacted => Some(COMPACTION_CAPABILITY),
         crate::record::EventKind::RunPlanned => Some(PLAN_CAPABILITY),
         crate::record::EventKind::PluginReported => Some(PACKAGE_REPORT_CAPABILITY),
+        crate::record::EventKind::VaultRequested
+        | crate::record::EventKind::VaultSaved
+        | crate::record::EventKind::VaultAnswered
+        | crate::record::EventKind::VaultDeclined
+        | crate::record::EventKind::VaultRemoved
+        | crate::record::EventKind::VaultUsed => Some(VAULT_CAPABILITY),
         _ => None,
     }
 }
@@ -418,6 +427,32 @@ pub enum CommandCall {
         /// The entry.
         memory: Id,
     },
+    /// Lists the caller's Vault entries and credential requests.
+    VaultList {
+        /// The Chat whose requests to list, answered or not. Without one, only
+        /// the requests still waiting on the caller.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat: Option<Id>,
+    },
+    /// Saves a Vault entry for the caller.
+    VaultSet(VaultSet),
+    /// Removes one of the caller's Vault entries.
+    VaultRemove {
+        /// The entry.
+        entry: Id,
+    },
+    /// Answers a pending credential request with a value for the Vault.
+    VaultSubmit {
+        /// The request.
+        request: Id,
+        /// The value; the Space seals it and never records it.
+        value: String,
+    },
+    /// Declines a pending credential request.
+    VaultDecline {
+        /// The request.
+        request: Id,
+    },
     /// Lists the Space's Users and their roles.
     UserList,
     /// Makes an invitation link that admits one new User as a Member.
@@ -457,6 +492,26 @@ pub enum CommandCall {
         /// The password that replaces it.
         new: String,
     },
+}
+
+/// The parameters of `vault_set`.
+///
+/// The value is sealed in the Space's store and never recorded; the metadata is
+/// what the record keeps and what the client presents.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct VaultSet {
+    /// The kind of entry to save; only `secret` has an exit in this build.
+    pub kind: VaultKind,
+    /// The name a tool names.
+    pub name: String,
+    /// The text the User reads for it.
+    pub label: String,
+    /// When a Bot should use it.
+    pub hint: String,
+    /// The value, which the Space seals and never records.
+    pub value: String,
 }
 
 /// The parameters of `mcp_add`.
@@ -1075,7 +1130,7 @@ mod tests {
         MEMORY_CAPABILITY, McpSignInStart, MessageSend, ModelSpec, PACKAGE_REPORT_CAPABILITY,
         PLAN_CAPABILITY, PROTOCOL_VERSION, ProviderAdd, ProviderConnect, ProviderProtocol,
         ServerFrame, Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption,
-        event_capability,
+        VAULT_CAPABILITY, VaultSet, event_capability,
     };
     use crate::error::ErrorCode;
     use crate::id::Id;
@@ -1910,6 +1965,80 @@ mod tests {
         assert!(text.contains(&format!("\"bot\":\"{bot}\"")), "{text}");
         assert!(text.contains(&format!("\"memory\":\"{memory}\"")), "{text}");
         assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), remove);
+    }
+
+    #[test]
+    fn vault_commands_round_trip() {
+        let list = CommandCall::VaultList { chat: None };
+        let text = serde_json::to_string(&list).unwrap();
+        assert_eq!(text, "{\"name\":\"vault_list\",\"args\":{}}");
+        assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), list);
+
+        // The Chat form reads every request of that Chat, answered or not.
+        let chat = Id::new();
+        let list = CommandCall::VaultList { chat: Some(chat) };
+        let text = serde_json::to_string(&list).unwrap();
+        assert!(text.contains(&format!("\"chat\":\"{chat}\"")), "{text}");
+        assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), list);
+
+        let set = CommandCall::VaultSet(VaultSet {
+            kind: crate::vault::VaultKind::Secret,
+            name: "site-api-key".to_owned(),
+            label: "Site API key".to_owned(),
+            hint: "For the site's API".to_owned(),
+            value: "sk-live-4f2c".to_owned(),
+        });
+        let text = serde_json::to_string(&set).unwrap();
+        assert!(text.contains("\"name\":\"vault_set\""), "{text}");
+        assert!(text.contains("\"kind\":\"secret\""), "{text}");
+        assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), set);
+
+        let entry = Id::new();
+        let remove = CommandCall::VaultRemove { entry };
+        let text = serde_json::to_string(&remove).unwrap();
+        assert!(text.contains("\"name\":\"vault_remove\""), "{text}");
+        assert!(text.contains(&format!("\"entry\":\"{entry}\"")), "{text}");
+        assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), remove);
+
+        let request = Id::new();
+        let submit = CommandCall::VaultSubmit {
+            request,
+            value: "sk-live-4f2c".to_owned(),
+        };
+        let text = serde_json::to_string(&submit).unwrap();
+        assert!(text.contains("\"name\":\"vault_submit\""), "{text}");
+        assert!(
+            text.contains(&format!("\"request\":\"{request}\"")),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), submit);
+
+        let decline = CommandCall::VaultDecline { request };
+        let text = serde_json::to_string(&decline).unwrap();
+        assert!(text.contains("\"name\":\"vault_decline\""), "{text}");
+        assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), decline);
+
+        // The parameters are strict: a field the command does not name is
+        // refused instead of silently ignored.
+        let unknown = serde_json::from_str::<VaultSet>(
+            "{\"kind\":\"secret\",\"name\":\"key\",\"label\":\"Key\",\"hint\":\"Use it\",\
+             \"value\":\"v\",\"bots\":\"all\"}",
+        );
+        assert!(unknown.is_err(), "a Vault set carries exactly its fields");
+    }
+
+    #[test]
+    fn the_vault_capability_admits_the_vault_kinds() {
+        for kind in [
+            crate::record::EventKind::VaultRequested,
+            crate::record::EventKind::VaultSaved,
+            crate::record::EventKind::VaultAnswered,
+            crate::record::EventKind::VaultDeclined,
+            crate::record::EventKind::VaultRemoved,
+            crate::record::EventKind::VaultUsed,
+        ] {
+            assert_eq!(event_capability(kind), Some(VAULT_CAPABILITY));
+        }
     }
 
     #[test]

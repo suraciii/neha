@@ -13,8 +13,9 @@ use neha::seq::Seq;
 use neha::surface::{
     BotComputer, BotCreate, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate, McpAdd,
     McpSignInStart, MessageSend, ModelSpec, ProviderAdd, ProviderConnect, ProviderProtocol,
-    SkillAdd, SkillAddScript, ThinkingLevel, ThinkingLevelInput,
+    SkillAdd, SkillAddScript, ThinkingLevel, ThinkingLevelInput, VaultSet,
 };
+use neha::vault::{VaultBots, VaultKind};
 use neha_space::Home;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -162,6 +163,11 @@ enum Top {
     Mcp {
         #[command(subcommand)]
         command: McpCommand,
+    },
+    /// List your Vault entries and answer credential requests.
+    Vault {
+        #[command(subcommand)]
+        command: VaultCommand,
     },
     /// Install and manage Agent Plugins packages.
     Plugin {
@@ -790,6 +796,47 @@ enum McpCommand {
 }
 
 #[derive(Subcommand)]
+enum VaultCommand {
+    /// List your Vault entries.
+    List,
+    /// List the credential requests waiting for you.
+    Requests,
+    /// Save a secret entry.
+    ///
+    /// The value comes from NEHA_VAULT_VALUE or a prompt that hides it at a
+    /// terminal; it is never an argument. Only a secret is available in this
+    /// build.
+    Set {
+        /// The kind of entry to save; only `secret` is available.
+        #[arg(value_parser = parse_vault_kind)]
+        kind: VaultKind,
+        /// The name a tool names and a secret's shell variable derives from:
+        /// lower-case letters, digits, and dashes.
+        name: String,
+        /// The text you read for the entry.
+        #[arg(long)]
+        label: String,
+        /// When a Bot should use the entry.
+        #[arg(long)]
+        hint: String,
+    },
+    /// Remove one of your Vault entries.
+    Remove {
+        /// The entry identifier.
+        entry: Id,
+    },
+    /// Submit a value for a waiting credential request.
+    ///
+    /// The value comes from NEHA_VAULT_VALUE or a prompt that hides it at a
+    /// terminal; it is never an argument.
+    Submit {
+        /// The request identifier, as `neha vault requests` or a waiting
+        /// `neha chat send` printed it.
+        request: Id,
+    },
+}
+
+#[derive(Subcommand)]
 enum BotSkillCommand {
     /// Give a Bot a skill.
     Enable {
@@ -890,6 +937,7 @@ pub async fn run() -> Result<()> {
         Top::Rule { command } => rule(command).await,
         Top::Skill { command } => skill_command(command).await,
         Top::Mcp { command } => mcp_command(command).await,
+        Top::Vault { command } => vault_command(command).await,
         Top::Plugin { command } => plugin_command(command).await,
     };
     diag::shutdown();
@@ -1982,6 +2030,18 @@ fn thinking_line(thinking: Option<&Value>) -> String {
         Some(text) => format!("thinks ({text})"),
         None => "thinks".to_owned(),
     }
+}
+
+/// Parses the kind `neha vault set` names.
+///
+/// The whole Vault vocabulary is accepted here; the command refuses a kind this
+/// build cannot store, so the refusal can say which one is available.
+fn parse_vault_kind(value: &str) -> Result<VaultKind> {
+    value
+        .parse()
+        .map_err(|error: neha::vault::UnknownVaultKind| {
+            anyhow!("{error}; a Vault entry kind is key, login, card, contact, or secret")
+        })
 }
 
 /// Parses `on|off` for a Bot's full access.
@@ -3704,6 +3764,247 @@ fn mcp_remove_lines(result: &Value) -> Vec<String> {
     lines
 }
 
+/// Lists Vault entries and credential requests, saves and removes entries, and
+/// answers a waiting credential request.
+async fn vault_command(command: VaultCommand) -> Result<()> {
+    let credential = Credential::load()?;
+    match command {
+        VaultCommand::List => {
+            let list = client::command(&credential, CommandCall::VaultList { chat: None }).await?;
+            for row in vault_entry_rows(&list)? {
+                println!("{row}");
+            }
+        }
+        VaultCommand::Requests => {
+            let list = client::command(&credential, CommandCall::VaultList { chat: None }).await?;
+            for row in vault_request_rows(&list)? {
+                println!("{row}");
+            }
+        }
+        VaultCommand::Set {
+            kind,
+            name,
+            label,
+            hint,
+        } => {
+            // Refuse a kind this build cannot store before the value is asked
+            // for: a prompt must not collect a value that cannot be saved.
+            accept_vault_kind(kind)?;
+            let value = vault_value(&format!("Vault value for {name}: "))?;
+            let shown = format!("{name}, {kind}");
+            let result = client::command(
+                &credential,
+                CommandCall::VaultSet(VaultSet {
+                    kind,
+                    name,
+                    label,
+                    hint,
+                    value,
+                }),
+            )
+            .await?;
+            println!("Saved Vault entry {} ({shown}).", id_of(&result, "entry")?);
+        }
+        VaultCommand::Remove { entry } => {
+            let result = client::command(&credential, CommandCall::VaultRemove { entry }).await?;
+            println!("Removed Vault entry {}.", id_of(&result, "entry")?);
+        }
+        VaultCommand::Submit { request } => {
+            // Present the request before asking for the value, so the User
+            // checks what they answer; a request that already ended adds no
+            // value to the Vault.
+            let card = credential_card(&credential, request).await?;
+            println!("{}", card.render());
+            let value = vault_value(&card.prompt())?;
+            let result =
+                client::command(&credential, CommandCall::VaultSubmit { request, value }).await?;
+            println!("{}", submitted_line(&result, request)?);
+        }
+    }
+
+    Ok(())
+}
+
+/// Refuses a Vault kind this build cannot store, naming the kind it can.
+fn accept_vault_kind(kind: VaultKind) -> Result<()> {
+    if kind.is_usable() {
+        return Ok(());
+    }
+    bail!("`neha vault set` saves a secret entry; this build cannot store a {kind} Vault entry")
+}
+
+/// One row per Vault entry: entry, label, kind, hint, and who may use it.
+fn vault_entry_rows(list: &Value) -> Result<Vec<String>> {
+    list["entries"]
+        .as_array()
+        .context("no Vault entries in the answer")?
+        .iter()
+        .map(vault_entry_row)
+        .collect()
+}
+
+/// Formats one Vault entry as a single line.
+fn vault_entry_row(entry: &Value) -> Result<String> {
+    Ok(format!(
+        "{}  {}  {}  {}  {}",
+        id_of(entry, "entry")?,
+        visible_text(text_of(entry, "label")?),
+        text_of(entry, "kind")?,
+        visible_text(text_of(entry, "hint")?),
+        vault_bots_label(&entry["bots"])?,
+    ))
+}
+
+/// The way one Vault entry says which Bots may use it.
+fn vault_bots_label(bots: &Value) -> Result<String> {
+    let bots: VaultBots =
+        serde_json::from_value(bots.clone()).context("the answer's bots are not a Bot list")?;
+    Ok(match bots {
+        VaultBots::All => "bots all".to_owned(),
+        VaultBots::Chosen(bots) => format!(
+            "bots {}",
+            bots.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    })
+}
+
+/// One row per pending credential request: request, Bot, Chat, label, purpose.
+fn vault_request_rows(list: &Value) -> Result<Vec<String>> {
+    list["requests"]
+        .as_array()
+        .context("no credential requests in the answer")?
+        .iter()
+        .map(vault_request_row)
+        .collect()
+}
+
+/// Formats one credential request as a single line.
+fn vault_request_row(request: &Value) -> Result<String> {
+    Ok(format!(
+        "{}  bot {}  chat {}  {}  {}",
+        id_of(request, "request")?,
+        id_of(request, "bot")?,
+        id_of(request, "chat")?,
+        visible_text(text_of(request, "label")?),
+        visible_text(text_of(request, "purpose")?),
+    ))
+}
+
+/// The value a Vault command sends: the environment's, or a hidden prompt's.
+///
+/// A value argument would outlive the command in a shell history and a process
+/// listing, so the environment is its only non-interactive source. The value is
+/// returned as written: a secret is never trimmed or rewritten.
+fn vault_value(prompt: &str) -> Result<String> {
+    if let Some(value) = vault_value_environment()? {
+        return Ok(value);
+    }
+    if !std::io::stdin().is_terminal() {
+        bail!("a Vault value needs NEHA_VAULT_VALUE when stdin is not a terminal");
+    }
+    prompt_vault_value(prompt)?.context("a Vault value is not empty")
+}
+
+/// The value `NEHA_VAULT_VALUE` carries, when the environment carries one.
+fn vault_value_environment() -> Result<Option<String>> {
+    match std::env::var("NEHA_VAULT_VALUE") {
+        Ok(value) if value.is_empty() => bail!("NEHA_VAULT_VALUE is empty"),
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(error) => bail!("NEHA_VAULT_VALUE is not usable: {error}"),
+    }
+}
+
+/// Reads a Vault value from a prompt that hides it; `None` when the User
+/// entered nothing, which leaves a waiting request unanswered.
+fn prompt_vault_value(prompt: &str) -> Result<Option<String>> {
+    let value = rpassword::prompt_password(prompt).context("cannot read the Vault value")?;
+    Ok((!value.is_empty()).then_some(value))
+}
+
+/// One waiting credential request as the CLI presents it, read from
+/// `vault_list`.
+struct CredentialCard {
+    request: Id,
+    run: Id,
+    chat: Id,
+    bot: Id,
+    kind: String,
+    name: String,
+    label: String,
+    purpose: String,
+}
+
+impl CredentialCard {
+    /// Reads the card from the answer's request view.
+    fn from_view(view: &Value) -> Result<Self> {
+        Ok(Self {
+            request: id_of(view, "request")?,
+            run: id_of(view, "run")?,
+            chat: id_of(view, "chat")?,
+            bot: id_of(view, "bot")?,
+            kind: text_of(view, "kind")?.to_owned(),
+            name: visible_text(text_of(view, "name")?),
+            label: visible_text(text_of(view, "label")?),
+            purpose: visible_text(text_of(view, "purpose")?),
+        })
+    }
+
+    /// Renders the card above the prompt, in the approval card's shape.
+    fn render(&self) -> String {
+        format!(
+            "Credential request {} for {}\n  bot {} in chat {}\n  run {}\n  name {} ({})\n  purpose: {}\n  The value goes to the Vault and never enters the Chat.",
+            self.request,
+            self.label,
+            self.bot,
+            self.chat,
+            self.run,
+            self.name,
+            self.kind,
+            self.purpose
+        )
+    }
+
+    /// The prompt that asks for the value.
+    fn prompt(&self) -> String {
+        format!("Value for {}: ", self.label)
+    }
+}
+
+/// Reads one pending credential request from the caller's Vault list.
+async fn credential_card(credential: &Credential, request: Id) -> Result<CredentialCard> {
+    let list = client::command(credential, CommandCall::VaultList { chat: None }).await?;
+    let wanted = request.to_string();
+    let found = list["requests"]
+        .as_array()
+        .context("no credential requests in the answer")?
+        .iter()
+        .find(|view| view["request"].as_str() == Some(wanted.as_str()))
+        .with_context(|| format!("credential request {request} is not waiting for you"))?;
+
+    CredentialCard::from_view(found)
+}
+
+/// The line that tells a script how to answer a waiting credential request.
+fn credential_advice(run: Id, request: Id) -> String {
+    format!(
+        "run {run} is waiting for credential request {request}; answer with `neha vault submit {request}`"
+    )
+}
+
+/// The line that reports one answered credential request.
+fn submitted_line(result: &Value, request: Id) -> Result<String> {
+    let entry = id_of(result, "entry")?;
+    let run = id_of(result, "run")?;
+
+    Ok(format!(
+        "Saved Vault entry {entry} for request {request}; run {run} continues."
+    ))
+}
+
 /// How often `neha mcp add` asks how a browser sign-in is doing.
 const SIGN_IN_POLL: Duration = Duration::from_secs(1);
 /// How long `neha mcp add` waits for a browser sign-in to finish.
@@ -5336,11 +5637,20 @@ fn waiting_advice(run: Id, approval: Id) -> String {
 enum Follow {
     /// The run ended; this is its last view.
     Finished(Value),
-    /// The run still waits for an approval.
+    /// The run still waits for an approval or a credential request.
     Waiting,
 }
 
-/// Follows one run, answering approvals on a terminal and reporting them to a script.
+/// What following a run did with a waiting credential request.
+enum CredentialFollow {
+    /// The value was submitted; the run continues.
+    Submitted,
+    /// The run still waits for the User to answer the request.
+    Waiting,
+}
+
+/// Follows one run, answering approvals and credential requests on a terminal
+/// and reporting them to a script.
 async fn follow_run(
     credential: &Credential,
     chat: Id,
@@ -5351,6 +5661,18 @@ async fn follow_run(
         let view = client::wait_for_run(credential, run, |view| progress.observed(view)).await?;
         if view["status"].as_str() != Some("waiting") {
             return Ok(Follow::Finished(view));
+        }
+        // A waiting run waits on exactly one card: a credential request it
+        // asked for, or an approval. The request is read from the Vault list so
+        // this command shows the same card every client shows.
+        if let Some(request) = view["vault_request"].as_str() {
+            let request = request
+                .parse()
+                .context("the run names no credential request")?;
+            if let CredentialFollow::Waiting = answer_credential(credential, run, request).await? {
+                return Ok(Follow::Waiting);
+            }
+            continue;
         }
         let approval = id_of(&view, "approval")?;
         if !std::io::stdin().is_terminal() {
@@ -5385,6 +5707,34 @@ async fn follow_run(
         )
         .await?;
     }
+}
+
+/// Asks for one waiting credential request's value and submits it, or reports
+/// the request for a later `neha vault submit`.
+///
+/// The follow prompt always asks: a value already in the environment belongs to
+/// a script that runs a Vault command, not to an interactive send.
+async fn answer_credential(
+    credential: &Credential,
+    run: Id,
+    request: Id,
+) -> Result<CredentialFollow> {
+    let card = credential_card(credential, request).await?;
+    println!("{}", card.render());
+    if !std::io::stdin().is_terminal() {
+        println!("{}", credential_advice(run, request));
+        return Ok(CredentialFollow::Waiting);
+    }
+    let Some(value) = prompt_vault_value(&card.prompt())? else {
+        // An empty answer leaves the request waiting, like quitting an
+        // approval card.
+        println!("{}", credential_advice(run, request));
+        return Ok(CredentialFollow::Waiting);
+    };
+    let result = client::command(credential, CommandCall::VaultSubmit { request, value }).await?;
+    println!("{}", submitted_line(&result, request)?);
+
+    Ok(CredentialFollow::Submitted)
 }
 
 /// Reads one waiting approval's card from the Space.
@@ -5623,6 +5973,7 @@ mod tests {
     use neha::surface::{
         ClientFrame, CommandCall, McpAdd, McpSignInStart, PROTOCOL_VERSION, ServerFrame,
     };
+    use neha::vault::VaultKind;
     use serde_json::json;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio_tungstenite::tungstenite::Message;
@@ -5661,6 +6012,10 @@ mod tests {
     use super::{
         BotCommand, MemoryCommand, byte_size, chat_read_rows, confirm_full_access, memory_rows,
         normalized_grant, visible_text, write_access,
+    };
+
+    use super::{
+        VaultCommand, accept_vault_kind, parse_vault_kind, vault_entry_row, vault_request_row,
     };
 
     /// Parses a CLI command line.
@@ -6831,6 +7186,197 @@ mod tests {
         assert!(Cli::try_parse_from(["neha", "bot", "memory", "remove"]).is_err());
         assert!(
             Cli::try_parse_from(["neha", "bot", "memory", "remove", bot_text.as_str()]).is_err()
+        );
+    }
+
+    #[test]
+    fn the_vault_commands_parse_their_contract_shapes() {
+        let entry = Id::new();
+        let request = Id::new();
+
+        assert!(matches!(
+            parse(&["vault", "list"]),
+            Top::Vault {
+                command: VaultCommand::List
+            }
+        ));
+        assert!(matches!(
+            parse(&["vault", "requests"]),
+            Top::Vault {
+                command: VaultCommand::Requests
+            }
+        ));
+
+        // `vault set` names its kind and name as arguments and its text as
+        // options.
+        match parse(&[
+            "vault",
+            "set",
+            "secret",
+            "site-api-key",
+            "--label",
+            "Deploy key",
+            "--hint",
+            "Use it for deploys",
+        ]) {
+            Top::Vault {
+                command:
+                    VaultCommand::Set {
+                        kind,
+                        name,
+                        label,
+                        hint,
+                    },
+            } => {
+                assert_eq!(kind, VaultKind::Secret);
+                assert_eq!(name, "site-api-key");
+                assert_eq!(label, "Deploy key");
+                assert_eq!(hint, "Use it for deploys");
+            }
+            _ => panic!("vault set did not parse its contract shape"),
+        }
+
+        // The value never comes from the command line: no flag accepts it, and
+        // the help says where it comes from instead.
+        let help = Cli::try_parse_from(["neha", "vault", "set", "--help"])
+            .err()
+            .expect("--help is reported as an error")
+            .to_string();
+        assert!(help.contains("NEHA_VAULT_VALUE"), "{help}");
+        assert!(
+            !help.contains("--value"),
+            "the value is no argument: {help}"
+        );
+        assert!(
+            Cli::try_parse_from([
+                "neha",
+                "vault",
+                "set",
+                "secret",
+                "site-api-key",
+                "--label",
+                "Deploy key",
+                "--hint",
+                "Use it",
+                "--value",
+                "not-on-the-command-line",
+            ])
+            .is_err(),
+            "the value is never an argument"
+        );
+        // Every part of the shape is required.
+        for arguments in [
+            vec!["neha", "vault", "set"],
+            vec!["neha", "vault", "set", "secret"],
+            vec!["neha", "vault", "set", "secret", "site-api-key"],
+            vec![
+                "neha",
+                "vault",
+                "set",
+                "secret",
+                "site-api-key",
+                "--label",
+                "Deploy key",
+            ],
+        ] {
+            assert!(
+                Cli::try_parse_from(arguments).is_err(),
+                "a partial shape parses"
+            );
+        }
+
+        // An unknown kind is refused, and the build names the kind it stores.
+        let unknown = Cli::try_parse_from([
+            "neha",
+            "vault",
+            "set",
+            "password",
+            "site-api-key",
+            "--label",
+            "x",
+            "--hint",
+            "y",
+        ])
+        .err()
+        .expect("an unknown kind is refused")
+        .to_string();
+        assert!(unknown.contains("kind"), "{unknown}");
+        assert!(parse_vault_kind("secret").is_ok());
+        let refusal = accept_vault_kind(VaultKind::Login).unwrap_err().to_string();
+        assert!(refusal.contains("secret"), "{refusal}");
+        assert!(accept_vault_kind(VaultKind::Secret).is_ok());
+
+        // The other commands name one id.
+        match parse(&["vault", "remove", &entry.to_string()]) {
+            Top::Vault {
+                command: VaultCommand::Remove { entry: removed },
+            } => assert_eq!(removed, entry),
+            _ => panic!("vault remove did not parse"),
+        }
+        match parse(&["vault", "submit", &request.to_string()]) {
+            Top::Vault {
+                command: VaultCommand::Submit { request: answered },
+            } => assert_eq!(answered, request),
+            _ => panic!("vault submit did not parse"),
+        }
+        assert!(Cli::try_parse_from(["neha", "vault", "remove"]).is_err());
+        assert!(Cli::try_parse_from(["neha", "vault", "submit"]).is_err());
+    }
+
+    #[test]
+    fn vault_rows_print_metadata_only() {
+        let entry = Id::new();
+        let bot = Id::new();
+        let other = Id::new();
+        let shared = vault_entry_row(&json!({
+            "entry": entry,
+            "owner": Id::new(),
+            "kind": "secret",
+            "name": "site-api-key",
+            "label": "Deploy key",
+            "hint": "Use it for deploys",
+            "bots": "all",
+        }))
+        .unwrap();
+        assert_eq!(
+            shared,
+            format!("{entry}  Deploy key  secret  Use it for deploys  bots all")
+        );
+
+        // A chosen list names its Bots, and text that carries a line break
+        // stays one line.
+        let chosen = vault_entry_row(&json!({
+            "entry": entry,
+            "owner": Id::new(),
+            "kind": "secret",
+            "name": "site-api-key",
+            "label": "Deploy\nkey",
+            "hint": "Use it",
+            "bots": {"chosen": [bot, other]},
+        }))
+        .unwrap();
+        assert!(chosen.ends_with(&format!("bots {bot},{other}")), "{chosen}");
+        assert!(chosen.contains("Deploy\\nkey"), "{chosen}");
+
+        // A request row names its Bot and Chat, and no value appears anywhere:
+        // the answers carry metadata only.
+        let request = Id::new();
+        let chat = Id::new();
+        let row = vault_request_row(&json!({
+            "request": request,
+            "run": Id::new(),
+            "chat": chat,
+            "bot": bot,
+            "kind": "secret",
+            "name": "site-api-key",
+            "label": "Deploy key",
+            "purpose": "Deploy the site",
+            "replace": null,
+        }))
+        .unwrap();
+        assert_eq!(
+            row,
+            format!("{request}  bot {bot}  chat {chat}  Deploy key  Deploy the site")
         );
     }
 
