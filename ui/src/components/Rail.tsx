@@ -68,7 +68,7 @@ export default function Rail(props: RailProps) {
       </nav>
       <div class="rail__spacer" />
       <div class="rail__account" title={props.account.display_name}>
-        <Avatar name={props.account.display_name} kind="user" small />
+        <Avatar name={props.account.display_name} small />
         <span class="rail__admin">
           {t(
             props.account.role === "owner"

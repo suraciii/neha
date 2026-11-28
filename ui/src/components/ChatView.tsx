@@ -20,7 +20,7 @@ import type {
 import ActivityCard from "./ActivityCard";
 import AppCard from "./AppCard";
 import ApprovalCard from "./ApprovalCard";
-import Avatar from "./Avatar";
+import BotAvatar from "./BotAvatar";
 import CardPlaceholder from "./CardPlaceholder";
 import CredentialCard from "./CredentialCard";
 import FileCard from "./FileCard";
@@ -372,7 +372,7 @@ export default function ChatView(props: ChatViewProps) {
         <button class="chat__back" type="button" onClick={props.onBack} aria-label={t("chat.back")}>
           <Icon name="chevron-left" size="sm" />
         </button>
-        <Avatar name={title()} />
+        <BotAvatar name={title()} />
         <div class="chat__titles">
           <h1>{title()}</h1>
           <p class="chat__sub">
@@ -446,7 +446,7 @@ export default function ChatView(props: ChatViewProps) {
               <Show when={props.bot}>
                 {(bot) => (
                   <div class="chat__empty-avatar">
-                    <Avatar name={bot().name} />
+                    <BotAvatar name={bot().name} size="lg" />
                   </div>
                 )}
               </Show>
@@ -502,7 +502,7 @@ export default function ChatView(props: ChatViewProps) {
                     data-message={message.id}
                   >
                     <Show when={isBot()}>
-                      <Avatar name={props.bot?.name ?? "Bot"} small />
+                      <BotAvatar name={props.bot?.name ?? "Bot"} size="sm" />
                     </Show>
                     <div class="msg__body">
                       <div class="msg__meta">
