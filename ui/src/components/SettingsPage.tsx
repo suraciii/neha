@@ -33,7 +33,7 @@ const PROTOCOL_LABEL: Record<string, MessageKey> = {
 };
 
 // How much thought a Model can give, cheapest first.
-const LEVELS: ThinkingLevel[] = ["minimal", "low", "medium", "high", "max"];
+const LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "max"];
 
 // What each role is called in the User's words.
 const ROLE_LABEL: Record<Role, MessageKey> = {
@@ -88,6 +88,12 @@ interface SettingsPageProps {
   }) => Promise<boolean>;
   onRefresh: (provider: string) => Promise<boolean>;
   onDefault: (model: string) => Promise<boolean>;
+  // Replaces the values a manual Model sends for its thinking levels, or
+  // resets them to the protocol's defaults when the levels are null.
+  onThinking: (
+    model: string,
+    levels: { level: ThinkingLevel; api: string | null }[] | null,
+  ) => Promise<boolean>;
   onCatalog: () => Promise<boolean>;
   // Makes an invitation and answers it once, so its link and QR code show in
   // the panel that creates them. The Space never reads the link back.
@@ -189,16 +195,53 @@ function sharingOf(computer: Computer): string {
 // One Model, with what it can do and the offer to make it the default. A Model
 // that cannot call tools cannot answer a Chat, so the Space refuses it as the
 // default, and the page says so rather than offering a change that fails.
+//
+// A manual Provider's Model states the value each thinking level sends, and an
+// Admin edits that mapping here. A catalog vendor's Model keeps the values its
+// catalog entry derives, so no editor is offered for it.
 function ModelRow(props: {
   model: Model;
   baseUrl: string;
   admin: boolean;
   busy: boolean;
+  manual: boolean;
   onDefault: (model: string) => void;
+  onThinking: (
+    model: string,
+    levels: { level: ThinkingLevel; api: string | null }[] | null,
+  ) => Promise<boolean>;
 }) {
   const model = () => props.model;
+  const [open, setOpen] = createSignal(false);
+  const [saved, setSaved] = createSignal(false);
+  // The editor starts from what the Model sends now; a row an older Space does
+  // not name starts empty, which sends no reasoning control.
+  const initial = (): Record<string, string> => {
+    const values: Record<string, string> = {};
+    for (const level of LEVELS) values[level] = "";
+    for (const option of model().thinking?.levels ?? []) {
+      values[option.level] = option.api === null ? "" : String(option.api);
+    }
+    return values;
+  };
+  const [draft, setDraft] = createSignal<Record<string, string>>(initial());
+
+  async function saveThinking() {
+    if (props.busy) return;
+    const levels = LEVELS.map((level) => {
+      const value = (draft()[level] ?? "").trim();
+      return { level, api: level === "off" || value === "" ? null : value };
+    });
+    if (await props.onThinking(model().id, levels)) setSaved(true);
+  }
+
+  async function resetThinking() {
+    if (props.busy) return;
+    if (await props.onThinking(model().id, null)) setSaved(true);
+  }
+
   return (
-    <div class="row">
+    <div class="row row--model">
       <span class="row__text">
         <span class="row__name mono">{model().name}</span>
         <span class="row__meta">{props.baseUrl}</span>
@@ -226,6 +269,63 @@ function ModelRow(props: {
         >
           {t("settings.models.setDefault")}
         </button>
+      </Show>
+      <Show when={props.admin && props.manual}>
+        <button
+          class="link-btn"
+          type="button"
+          aria-expanded={open() ? "true" : "false"}
+          onClick={() => setOpen((shown) => !shown)}
+        >
+          <Icon name={open() ? "chevron-up" : "chevron-down"} size="sm" />
+          {t("settings.models.thinking")}
+        </button>
+      </Show>
+      <Show when={open()}>
+        <div class="model-thinking">
+          <span class="field__hint">{t("settings.models.thinking.hint")}</span>
+          <div class="field-row">
+            <For each={LEVELS}>
+              {(level) => (
+                <label class="field">
+                  <span class="field__label">{t(`level.${level}`)}</span>
+                  <input
+                    class="input mono"
+                    name={`thinking_api_${level}`}
+                    value={level === "off" ? t("settings.models.thinking.off") : draft()[level]}
+                    placeholder={t("settings.models.thinking.value")}
+                    disabled={props.busy || level === "off"}
+                    onInput={(event) => {
+                      setDraft({ ...draft(), [level]: event.currentTarget.value });
+                      setSaved(false);
+                    }}
+                  />
+                </label>
+              )}
+            </For>
+          </div>
+          <div class="panel__foot panel__foot--end">
+            <button
+              class="btn btn--quiet"
+              type="button"
+              disabled={props.busy}
+              onClick={() => void resetThinking()}
+            >
+              {t("settings.models.thinking.reset")}
+            </button>
+            <button
+              class="btn btn--primary"
+              type="button"
+              disabled={props.busy}
+              onClick={() => void saveThinking()}
+            >
+              {t("common.save")}
+            </button>
+          </div>
+          <Show when={saved()}>
+            <span class="field__hint">{t("settings.models.thinking.done")}</span>
+          </Show>
+        </div>
       </Show>
     </div>
   );
@@ -310,6 +410,17 @@ export default function SettingsPage(props: SettingsPageProps) {
     if (props.busy) return;
     setNote(null);
     if (await props.onDefault(model)) setNote(t("settings.models.setDefault.done"));
+  }
+
+  async function saveThinking(
+    model: string,
+    levels: { level: ThinkingLevel; api: string | null }[] | null,
+  ): Promise<boolean> {
+    if (props.busy) return false;
+    setNote(null);
+    const done = await props.onThinking(model, levels);
+    if (done) setNote(t("settings.models.thinking.done"));
+    return done;
   }
 
   async function catalog() {
@@ -798,7 +909,12 @@ export default function SettingsPage(props: SettingsPageProps) {
                               baseUrl={baseUrlOf(props.providers, model)}
                               admin={props.account.is_admin}
                               busy={props.busy}
+                              manual={
+                                props.providers.find((known) => known.id === model.provider)
+                                  ?.vendor == null
+                              }
                               onDefault={(id) => void makeDefault(id)}
+                              onThinking={(id, levels) => saveThinking(id, levels)}
                             />
                           )}
                         </For>

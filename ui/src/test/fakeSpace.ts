@@ -1409,6 +1409,46 @@ export class FakeCommands {
           default_model: asked.model,
         } as T;
       }
+      case "model_thinking_set": {
+        const asked = args as {
+          model: string;
+          levels?: { level: ThinkingLevel; api?: string | null }[];
+        };
+        const known = space.models.find((entry) => entry.id === asked.model);
+        if (known) {
+          // A reset restores a mapping only for a Model that had one; a Model
+          // the Space records without one stays a nonthinking Model.
+          known.thinking =
+            asked.levels === undefined
+              ? known.thinking === null
+                ? null
+                : {
+                    levels: (["off", "minimal", "low", "medium", "high", "max"] as const).map(
+                      (level) => ({ level, api: level === "off" ? null : level }),
+                    ),
+                  }
+              : {
+                  levels: asked.levels.map(({ level, api }) => ({
+                    level,
+                    api: api ?? null,
+                  })),
+                };
+          known.thinks = known.thinking?.levels.some((option) => option.level !== "off") ?? false;
+          known.thinking_levels =
+            known.thinking?.levels
+              .map((option) => option.level)
+              .filter((level) => level !== "off") ?? [];
+          space.models = [...space.models];
+          emit("neha.provider.models_updated", { provider: known.provider });
+        }
+        return {
+          provider: known?.provider ?? "",
+          models: space.models
+            .filter((entry) => entry.provider === known?.provider)
+            .map((entry) => ({ ...entry })),
+          default_model: space.models.find((entry) => entry.is_default)?.id ?? null,
+        } as T;
+      }
       case "message_send": {
         if (sendGate) await sendGate;
         try {

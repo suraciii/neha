@@ -17,7 +17,11 @@ import Avatar from "./Avatar";
 import Icon from "./Icon";
 
 // How much thought a Model can give, cheapest first.
-const LEVELS: ThinkingLevel[] = ["minimal", "low", "medium", "high", "max"];
+const LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "max"];
+
+// The levels a Model offered before `off` existed. A Space that sends no
+// mapping keeps reading them, and only such a Space refuses `off`.
+const LEGACY_LEVELS: ThinkingLevel[] = ["minimal", "low", "medium", "high", "max"];
 
 // The tools every Bot has. A rule names one of these, so the page offers the
 // set the execution side runs rather than a name it would refuse.
@@ -60,11 +64,17 @@ function defaultModel(models: Model[]): Model | undefined {
   return models.find((model) => model.is_default);
 }
 
-// The thinking levels a Model accepts: its own, or every level when the catalog
-// names none. A Model that cannot think accepts none.
+// The thinking levels a Model accepts, cheapest first.
+//
+// A Model with a mapping accepts exactly the levels it lists, so `off` is
+// offered only where the mapping includes it. A Space written before mappings
+// sends a level list instead, or an empty one for every level.
 function accepted(model: Model | undefined): ThinkingLevel[] {
   if (!model?.thinks) return [];
-  return model.thinking_levels.length === 0 ? LEVELS : model.thinking_levels;
+  if (model.thinking !== undefined && model.thinking !== null) {
+    return model.thinking.levels.map((option) => option.level);
+  }
+  return model.thinking_levels.length === 0 ? LEGACY_LEVELS : model.thinking_levels;
 }
 
 // The level a Model accepts that sits closest to the one the Bot already holds,

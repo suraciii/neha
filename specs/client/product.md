@@ -165,7 +165,9 @@ The page shows the Bot's name, its picture, its Computer, its Model, and its acc
 
 The owner changes the Bot's name on the page. The page shows the Computer's kind and whether it is online, and the owner moves the Bot to another Computer they own. A Hosted Computer is not special.
 
-The owner chooses the Bot's Model and thinking level on the page, and clears each back to the Space's default. Without one of its own, the Bot uses the Space's default, which an Admin sets in Settings. [Model](../model/product.md#choosing) covers the choice.
+The owner chooses the Bot's Model and thinking level on the page, and clears each back to the Space's default. The page offers the levels the Model accepts, cheapest first, including Off where the Model states it.
+
+Without one of its own, the Bot uses the Space's default, which an Admin sets in Settings. [Model](../model/product.md#choosing) covers the choice.
 
 A Local Bot's page shows the folders it can write and whether it has full access. The owner grants a folder, revokes one, and turns full access on or off there. The page offers only the access the Bot's Computer supports.
 
@@ -216,6 +218,8 @@ The settings list the Space's Providers, each with its protocol and address, and
 The settings show the catalog's state: the snapshot or the cache in use, its age, and whether it is stale. An Admin refreshes the catalog there. [Model](../model/product.md#catalog) covers the catalog.
 
 An Admin sets the Space's default Model in the settings. [Model](../model/product.md#choosing) covers the default and what a Bot inherits.
+
+An Admin edits the value each thinking level of a manual Provider's Model sends. The Model row opens a Thinking levels editor; a value left empty sends no reasoning control. A catalog vendor's Model states its own values and offers no editor.
 
 A Space with no Provider shows that empty state with the action that connects one. Each Provider's Models list shows its own empty state when it offers none.
 

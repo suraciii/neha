@@ -18,7 +18,7 @@ import {
   renderApp,
   useView,
 } from "./test/view";
-import type { MemoryEntry, Model, Rule } from "./types";
+import type { MemoryEntry, Model, Rule, ThinkingLevel } from "./types";
 
 vi.mock("./lib/ws", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./lib/ws")>()),
@@ -26,6 +26,14 @@ vi.mock("./lib/ws", async (importOriginal) => ({
 }));
 
 type View = ReturnType<typeof renderApp>;
+
+// The mapping a Space records for a Model that thinks: every accepted level
+// sends its own name unless a test says otherwise.
+function sends(...levels: ThinkingLevel[]): Model["thinking"] {
+  return {
+    levels: levels.map((level) => ({ level, api: level === "off" ? null : level })),
+  };
+}
 
 // A Model that thinks before it answers, and one that cannot call tools.
 const thinker: Model = {
@@ -38,6 +46,7 @@ const thinker: Model = {
   thinks: true,
   tools: true,
   is_default: true,
+  thinking: sends("minimal", "medium", "high"),
   thinking_levels: ["minimal", "medium", "high"],
 };
 
@@ -52,6 +61,7 @@ const plain: Model = {
   thinks: false,
   tools: true,
   is_default: false,
+  thinking: null,
   thinking_levels: [],
 };
 
@@ -65,6 +75,7 @@ const quiet: Model = {
   thinks: false,
   tools: false,
   is_default: false,
+  thinking: null,
   thinking_levels: [],
 };
 
@@ -286,7 +297,13 @@ describe("App management", () => {
   it("keeps only a level the newly chosen Model accepts", async () => {
     space.models = [
       thinker,
-      { ...quiet, thinks: true, tools: true, thinking_levels: ["minimal", "low", "medium"] },
+      {
+        ...quiet,
+        thinks: true,
+        tools: true,
+        thinking: sends("minimal", "low", "medium"),
+        thinking_levels: ["minimal", "low", "medium"],
+      },
     ];
     const view = await openBots();
     choose(view, "bot_model", "m1");
@@ -832,7 +849,13 @@ describe("App management", () => {
   it("makes one Model the default every Bot starts from", async () => {
     space.models = [
       thinker,
-      { ...quiet, tools: true, is_default: false, thinking_levels: ["low"] },
+      {
+        ...quiet,
+        tools: true,
+        is_default: false,
+        thinking: sends("low"),
+        thinking_levels: ["low"],
+      },
     ];
     const view = await openSettings("Models");
 
@@ -1282,6 +1305,77 @@ describe("App management", () => {
     expect(space.defaults).toEqual([]);
   });
 
+  it("edits a manual Model's thinking values and the Bot page accepts the level", async () => {
+    space.providers = [
+      { id: "v1", protocol: "chat_completions", base_url: "http://manual", vendor: null },
+      {
+        id: "v2",
+        protocol: "openai_responses",
+        base_url: "https://api.openai.com/v1",
+        vendor: "openai",
+      },
+    ];
+    space.models = [
+      {
+        ...thinker,
+        thinking: sends("minimal", "high"),
+        thinking_levels: ["minimal", "high"],
+      },
+      { ...plain, id: "m3", provider: "v2", thinking: null, thinking_levels: [] },
+    ];
+    const view = await openSettings("Models");
+
+    // Only a manual Provider's Model is editable; the catalog's keeps its own
+    // values.
+    const rows = view.container.querySelectorAll(".rows .row");
+    expect(rows[0]?.textContent).toContain("Thinking levels");
+    expect(rows[1]?.querySelector(".link-btn")).toBeNull();
+
+    flush(() => fireEvent.click(button(view, "Thinking levels")));
+    await waitFor(() => expect(field<HTMLInputElement>(view, "thinking_api_high")).toBeTruthy());
+    expect(field<HTMLInputElement>(view, "thinking_api_high").value).toBe("high");
+    // Off sends no reasoning control, so its value is not editable.
+    expect(field<HTMLInputElement>(view, "thinking_api_off").disabled).toBe(true);
+    type(view, "thinking_api_high", "xhigh");
+    press(view, "Save");
+
+    await waitFor(() =>
+      expect(space.frames.some((frame) => frame.name === "model_thinking_set")).toBe(true),
+    );
+    const call = space.frames.find((frame) => frame.name === "model_thinking_set");
+    expect(call).toBeTruthy();
+    if (!call) throw new Error("no model_thinking_set frame");
+    const args = call.args as { model: string; levels: { level: string; api?: string }[] };
+    expect(args).toMatchObject({ model: "m1" });
+    expect(args.levels).toContainEqual({ level: "high", api: "xhigh" });
+    expect(args.levels).toContainEqual({ level: "off" });
+    await waitFor(() =>
+      expect(space.models[0]?.thinking?.levels).toContainEqual({
+        level: "high",
+        api: "xhigh",
+      }),
+    );
+
+    // The Bot page reads the same mapping, so the level the Model gained is
+    // offered and the Bot may choose it.
+    const bots = await openBots();
+    choose(bots, "bot_model", "m1");
+    await waitFor(() =>
+      expect(
+        Array.from(field<HTMLSelectElement>(bots, "bot_thinking").options).map(
+          (option) => option.value,
+        ),
+      ).toContain("high"),
+    );
+    choose(bots, "bot_thinking", "high");
+    press(bots, "Save Model");
+    await waitFor(() =>
+      expect(space.updates).toContainEqual(
+        expect.objectContaining({ bot: "b1", thinking: "high" }),
+      ),
+    );
+  });
+
   it("sends no override when Advanced stays closed", async () => {
     space.providers = [];
     space.vendors = [
@@ -1447,7 +1541,13 @@ describe("App management", () => {
   it("shows the default Model another client chose", async () => {
     space.models = [
       thinker,
-      { ...quiet, tools: true, is_default: false, thinking_levels: ["low"] },
+      {
+        ...quiet,
+        tools: true,
+        is_default: false,
+        thinking: sends("low"),
+        thinking_levels: ["low"],
+      },
     ];
     const view = await openSettings("Models");
 

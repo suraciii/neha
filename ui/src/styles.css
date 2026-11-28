@@ -2187,6 +2187,20 @@ code,
   flex: 1;
 }
 
+/* A Model row opens its thinking-level editor under the row, so the row wraps
+   and the editor takes the whole width. */
+.row--model {
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+.model-thinking {
+  display: grid;
+  gap: 10px;
+  flex-basis: 100%;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+}
+
 .row__name {
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
