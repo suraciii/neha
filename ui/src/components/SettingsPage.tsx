@@ -201,11 +201,17 @@ interface ThinkingRow {
   api: string;
 }
 
+// A draft that offers nothing: what a Model without a mapping starts from.
+function emptyThinkingRows(): Record<string, ThinkingRow> {
+  const rows: Record<string, ThinkingRow> = {};
+  for (const level of LEVELS) rows[level] = { offered: false, api: "" };
+  return rows;
+}
+
 // The draft a mapped Model starts from: every level off, then the levels the
 // Model offers with the values it sends.
 function thinkingRows(thinking: NonNullable<Model["thinking"]>): Record<string, ThinkingRow> {
-  const rows: Record<string, ThinkingRow> = {};
-  for (const level of LEVELS) rows[level] = { offered: false, api: "" };
+  const rows = emptyThinkingRows();
   for (const option of thinking.levels) {
     rows[option.level] = {
       offered: true,
@@ -219,11 +225,13 @@ function thinkingRows(thinking: NonNullable<Model["thinking"]>): Record<string, 
 // that cannot call tools cannot answer a Chat, so the Space refuses it as the
 // default, and the page says so rather than offering a change that fails.
 //
-// A manual Provider's Model that has a thinking mapping states the value each
-// level sends, and an Admin edits that mapping here. A Model without a mapping
-// is nonthinking, and the page offers no editor: it becomes thinking through
-// the command surface, not by saving a blank editor. A catalog vendor's Model
-// keeps the values its catalog entry derives, so no editor is offered for it.
+// A manual Provider's Model may state a thinking mapping, and an Admin edits it
+// here. A current Space answers `thinking: null` for a Model without one (a
+// freshly onboarded Provider names no capabilities): the editor opens empty,
+// and saving a mapping is what makes the Model think. A Space written before
+// the field omits `thinking` entirely; that reader cannot tell a mapping from a
+// guess, so it offers no editor. A catalog vendor's Model keeps the values its
+// catalog entry derives, so no editor is offered for it either.
 function ModelRow(props: {
   model: Model;
   baseUrl: string;
@@ -237,19 +245,27 @@ function ModelRow(props: {
   ) => Promise<boolean>;
 }) {
   const model = () => props.model;
+  // A current Space always sends `thinking` (null for a Model without a
+  // mapping); an older Space omits it, and its omission is the only sign that
+  // this client cannot edit the Model's thinking.
+  const knownThinking = () => model() as Model & { thinking?: Model["thinking"] };
+  const hasThinkingField = () => "thinking" in knownThinking();
+  const mapped = () => hasThinkingField() && knownThinking().thinking != null;
   const [open, setOpen] = createSignal(false);
   const [saved, setSaved] = createSignal(false);
-  // The editor starts from what the Model sends now. The draft is filled from
-  // the Model in an effect, because a signal initializer must not read the
-  // Model's signal.
+  // The editor starts from what the Model sends now, or empty when it sends
+  // null. The draft is derived in the effect's compute function, because a
+  // signal initializer must not read the Model's signal.
   const [rows, setRows] = createSignal<Record<string, ThinkingRow> | null>(null);
   createEffect(
     () => {
-      const thinking = model().thinking;
-      return thinking === null ? null : thinkingRows(thinking);
+      const known = knownThinking();
+      if (!("thinking" in known)) return null;
+      const thinking = known.thinking;
+      return thinking == null ? emptyThinkingRows() : thinkingRows(thinking);
     },
-    (rows) => {
-      setRows(rows);
+    (draft) => {
+      setRows(draft);
     },
   );
   const row = (level: ThinkingLevel): ThinkingRow => rows()?.[level] ?? { offered: false, api: "" };
@@ -305,7 +321,7 @@ function ModelRow(props: {
           {t("settings.models.setDefault")}
         </button>
       </Show>
-      <Show when={props.admin && props.manual && model().thinking !== null}>
+      <Show when={props.admin && props.manual && hasThinkingField()}>
         <button
           class="link-btn"
           type="button"
@@ -353,14 +369,16 @@ function ModelRow(props: {
             </For>
           </div>
           <div class="panel__foot panel__foot--end">
-            <button
-              class="btn btn--quiet"
-              type="button"
-              disabled={props.busy}
-              onClick={() => void resetThinking()}
-            >
-              {t("settings.models.thinking.reset")}
-            </button>
+            <Show when={mapped()}>
+              <button
+                class="btn btn--quiet"
+                type="button"
+                disabled={props.busy}
+                onClick={() => void resetThinking()}
+              >
+                {t("settings.models.thinking.reset")}
+              </button>
+            </Show>
             <button
               class="btn btn--primary"
               type="button"

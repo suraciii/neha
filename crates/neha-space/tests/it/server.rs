@@ -6535,11 +6535,6 @@ async fn a_declared_providers_thinking_mapping_is_checked_and_normalized() {
     for (protocol, api, expected) in [
         (
             ProviderProtocol::ChatCompletions,
-            ThinkingApi::Text(String::new()),
-            "non-empty effort value",
-        ),
-        (
-            ProviderProtocol::ChatCompletions,
             ThinkingApi::Tokens(2048),
             "effort value, not a token budget",
         ),
@@ -6602,6 +6597,99 @@ async fn a_declared_providers_thinking_mapping_is_checked_and_normalized() {
             ("off".to_owned(), None),
             ("high".to_owned(), Some("2048".to_owned())),
         ]
+    );
+
+    // A declared blank value sends nothing, exactly as an empty CLI value
+    // does; whitespace is blank too.
+    let added = command(
+        &mut socket,
+        Id::new(),
+        mapped_provider_add(
+            ProviderProtocol::ChatCompletions,
+            "http://127.0.0.1:5/v1".to_owned(),
+            mapped_model(
+                "blank",
+                vec![
+                    (ThinkingLevel::Off, None),
+                    (
+                        ThinkingLevel::Low,
+                        Some(ThinkingApi::Text("   ".to_owned())),
+                    ),
+                    (ThinkingLevel::High, Some(ThinkingApi::Text(String::new()))),
+                ],
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        thinking_levels_of(&added["models"][0]),
+        vec![
+            ("off".to_owned(), None),
+            ("low".to_owned(), None),
+            ("high".to_owned(), None),
+        ],
+        "a blank value is null rather than an empty effort string"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_legacy_thinking_declaration_is_checked_and_normalized() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+
+    // A declaration that names legacy levels materializes the protocol's
+    // defaults for exactly those levels, sorted cheapest first.
+    let added = command(
+        &mut socket,
+        Id::new(),
+        provider_add_models(
+            "http://127.0.0.1:6/v1".to_owned(),
+            vec![model_spec(
+                "legacy",
+                true,
+                true,
+                vec![ThinkingLevel::High, ThinkingLevel::Low],
+            )],
+        ),
+    )
+    .await;
+    assert_eq!(
+        thinking_levels_of(&added["models"][0]),
+        vec![
+            ("low".to_owned(), Some("low".to_owned())),
+            ("high".to_owned(), Some("high".to_owned())),
+        ],
+        "the legacy list is materialized and sorted"
+    );
+    assert_eq!(
+        added["models"][0]["thinking_levels"],
+        json!(["low", "high"])
+    );
+
+    // A legacy list that names only `off` declares no thinking Model: it is
+    // refused like an all-Off mapping, and nothing is recorded.
+    let before = running.test_fields().store.last_seq().await.unwrap();
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        provider_add_models(
+            "http://127.0.0.1:7/v1".to_owned(),
+            vec![model_spec("offonly", true, true, vec![ThinkingLevel::Off])],
+        ),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("level other than off")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        running.test_fields().store.last_seq().await.unwrap(),
+        before,
+        "a refused declaration records nothing"
     );
 
     socket.close(None).await.unwrap();
@@ -6746,6 +6834,317 @@ async fn a_legacy_provider_record_replays_its_five_levels() {
     .await;
 
     socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// The base vocabulary a client written before a Model carried a thinking
+/// mapping understands.
+///
+/// These decoders are strict on purpose: `deny_unknown_fields` rejects the
+/// newer `thinking` field, and the five-level enum rejects `off`. A frame only
+/// decodes when the Space projected the event onto the base shape, so only the
+/// fields a test reads are marked otherwise.
+#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum LegacyThinkingLevel {
+    Minimal,
+    Low,
+    Medium,
+    High,
+    Max,
+}
+
+fn legacy_tools_default() -> bool {
+    true
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct LegacyModelData {
+    id: String,
+    name: String,
+    context_limit: u32,
+    max_output: u32,
+    reads_images: bool,
+    #[serde(default)]
+    thinks: bool,
+    #[serde(default = "legacy_tools_default")]
+    tools: bool,
+    #[serde(default)]
+    thinking_levels: Vec<LegacyThinkingLevel>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct LegacyProviderAdded {
+    provider: String,
+    #[serde(default)]
+    vendor: Option<String>,
+    protocol: String,
+    base_url: String,
+    models: Vec<LegacyModelData>,
+    #[serde(default)]
+    default_model: Option<String>,
+    #[serde(default)]
+    thinking: Option<LegacyThinkingLevel>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct LegacyProviderModelsUpdated {
+    provider: String,
+    models: Vec<LegacyModelData>,
+    #[serde(default)]
+    default_model: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct LegacyBotCreated {
+    bot: String,
+    owner: String,
+    name: String,
+    computer: String,
+    chat: String,
+    #[serde(default)]
+    thinking: Option<LegacyThinkingLevel>,
+    #[serde(default)]
+    model: Option<String>,
+}
+
+/// Decodes one event's data as the strict base decoder would.
+fn legacy_data<T: serde::de::DeserializeOwned>(event: &neha::record::Event) -> T {
+    serde_json::from_value(event.data.clone()).unwrap_or_else(|error| {
+        panic!(
+            "a base client cannot decode the delivered {:?}: {error}",
+            event.kind
+        )
+    })
+}
+
+/// Reads the live subscription until it delivers the named event.
+async fn next_live_event(
+    socket: &mut Socket,
+    kind: neha::record::EventKind,
+) -> neha::record::Event {
+    loop {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), next_frame(socket))
+            .await
+            .expect("the subscription keeps sending");
+        match frame {
+            ServerFrame::Event { event } if event.kind == kind => return event,
+            ServerFrame::Event { .. } | ServerFrame::Heartbeat { .. } => {}
+            other => panic!("unexpected frame waiting for {kind:?}: {other:?}"),
+        }
+    }
+}
+
+/// Subscribes a socket from the named cursor and returns the snapshot's events.
+async fn subscribe_events(socket: &mut Socket, cursor: Seq) -> Vec<neha::record::Event> {
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                id: Id::new(),
+                cursor: Some(cursor),
+                limit: Some(100),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let mut events = Vec::new();
+    loop {
+        match next_frame(socket).await {
+            ServerFrame::Snapshot { events: page, .. } => {
+                events.extend(page);
+                return events;
+            }
+            ServerFrame::Heartbeat { .. } => {}
+            other => panic!("unexpected frame before the snapshot: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_client_decodes_delivered_provider_and_bot_events() {
+    let (_dir, running, invite) = running().await;
+    let (mut admin_socket, token) = admin(&running, &invite).await;
+    let before = running.test_fields().store.last_seq().await.unwrap();
+
+    // A reader that subscribes before the writes receives the live frames;
+    // a second one catches up from the same cursor afterwards. The current
+    // browser refetches the Providers and Bots a frame names, and the command
+    // surface carries a Model's mapping, so it reads neither the projected
+    // `thinking` keys nor `off` levels.
+    let mut reader = open_socket(&running, &token).await;
+    assert!(subscribe_events(&mut reader, before).await.is_empty());
+
+    let added = command(
+        &mut admin_socket,
+        Id::new(),
+        CommandCall::ProviderAdd(ProviderAdd {
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: "http://127.0.0.1:8/v1".to_owned(),
+            api_key: "sk-test".to_owned(),
+            models: vec![
+                model_spec("thinker", true, true, Vec::new()),
+                mapped_model(
+                    "restricted",
+                    vec![
+                        (ThinkingLevel::Off, None),
+                        (
+                            ThinkingLevel::Low,
+                            Some(ThinkingApi::Text("low".to_owned())),
+                        ),
+                        (
+                            ThinkingLevel::High,
+                            Some(ThinkingApi::Text("high".to_owned())),
+                        ),
+                    ],
+                ),
+            ],
+            default_model: Some("thinker".to_owned()),
+            // The Space default is a level the base vocabulary cannot name.
+            thinking: Some(ThinkingLevel::Off),
+            vendor: None,
+            discover: false,
+        }),
+    )
+    .await;
+    let model_of = |added: &Value, name: &str| -> Id {
+        serde_json::from_value(
+            added["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|model| model["name"] == name)
+                .unwrap()["id"]
+                .clone(),
+        )
+        .unwrap()
+    };
+    let thinker = model_of(&added, "thinker");
+    let restricted = model_of(&added, "restricted");
+
+    // The live Provider event decodes in the base vocabulary: the Space
+    // default `off` is absent, and each Model keeps the older accepted-level
+    // list.
+    let event = next_live_event(&mut reader, neha::record::EventKind::ProviderAdded).await;
+    let delivered: LegacyProviderAdded = legacy_data(&event);
+    assert_eq!(
+        delivered.thinking, None,
+        "an Off Space default is absent for an older reader"
+    );
+    let restricted_data = delivered
+        .models
+        .iter()
+        .find(|model| model.name == "restricted")
+        .unwrap();
+    assert_eq!(
+        restricted_data.thinking_levels,
+        vec![LegacyThinkingLevel::Low, LegacyThinkingLevel::High]
+    );
+
+    // A Bot at Off arrives without the level for the same reason.
+    command(
+        &mut admin_socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: Some(ThinkingLevel::Off),
+            model: Some(thinker),
+        }),
+    )
+    .await;
+    let event = next_live_event(&mut reader, neha::record::EventKind::BotCreated).await;
+    let bot: LegacyBotCreated = legacy_data(&event);
+    assert_eq!(
+        bot.thinking, None,
+        "an Off level is absent for an older reader"
+    );
+
+    // An Admin edit re-states the Provider's Models; the live event still
+    // decodes with the restricted accepted-level list.
+    command(
+        &mut admin_socket,
+        Id::new(),
+        CommandCall::ModelThinkingSet {
+            model: restricted,
+            levels: Some(vec![
+                ThinkingLevelInput {
+                    level: ThinkingLevel::Off,
+                    api: None,
+                },
+                ThinkingLevelInput {
+                    level: ThinkingLevel::High,
+                    api: Some("xhigh".to_owned()),
+                },
+            ]),
+        },
+    )
+    .await;
+    let event = next_live_event(&mut reader, neha::record::EventKind::ProviderModelsUpdated).await;
+    let updated: LegacyProviderModelsUpdated = legacy_data(&event);
+    let restricted_after = updated
+        .models
+        .iter()
+        .find(|model| model.name == "restricted")
+        .unwrap();
+    assert_eq!(
+        restricted_after.thinking_levels,
+        vec![LegacyThinkingLevel::High],
+        "the projected legacy list follows the edit"
+    );
+
+    // A catch-up snapshot from before the writes carries the same projected
+    // events, so a reconnecting base client decodes them too.
+    let mut late = open_socket(&running, &token).await;
+    let snapshot = subscribe_events(&mut late, before).await;
+    let provider_added = snapshot
+        .iter()
+        .find(|event| event.kind == neha::record::EventKind::ProviderAdded)
+        .expect("the snapshot holds the Provider event");
+    let delivered: LegacyProviderAdded = legacy_data(provider_added);
+    assert_eq!(delivered.thinking, None);
+    assert_eq!(
+        delivered
+            .models
+            .iter()
+            .find(|model| model.name == "restricted")
+            .unwrap()
+            .thinking_levels,
+        vec![LegacyThinkingLevel::Low, LegacyThinkingLevel::High]
+    );
+    let bot_created = snapshot
+        .iter()
+        .find(|event| event.kind == neha::record::EventKind::BotCreated)
+        .expect("the snapshot holds the Bot event");
+    let bot: LegacyBotCreated = legacy_data(bot_created);
+    assert_eq!(bot.thinking, None);
+    let models_updated = snapshot
+        .iter()
+        .find(|event| event.kind == neha::record::EventKind::ProviderModelsUpdated)
+        .expect("the snapshot holds the update event");
+    let updated: LegacyProviderModelsUpdated = legacy_data(models_updated);
+    assert_eq!(
+        updated
+            .models
+            .iter()
+            .find(|model| model.name == "restricted")
+            .unwrap()
+            .thinking_levels,
+        vec![LegacyThinkingLevel::High]
+    );
+
+    admin_socket.close(None).await.unwrap();
+    reader.close(None).await.unwrap();
+    late.close(None).await.unwrap();
     running.shutdown().await;
 }
 

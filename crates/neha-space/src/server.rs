@@ -4875,7 +4875,9 @@ fn spawn_forwarder(
                         cursor = seq;
                         continue;
                     }
-                    let frame = ServerFrame::Event { event };
+                    let frame = ServerFrame::Event {
+                        event: project_event(event),
+                    };
                     if !frame_fits(&frame) {
                         let _ = out
                             .send(ServerFrame::ProtocolError {
@@ -4928,6 +4930,43 @@ enum StreamError {
     Store,
     Oversized(neha::seq::Seq),
     Closed,
+}
+
+/// Projects a recorded event onto the shape a client written before the
+/// thinking vocabulary decodes.
+///
+/// Events are notifications: a current client refetches the Providers and Bots
+/// it cares about, and the command surface (`model_list`, `provider_list`,
+/// `bot_show`) carries a Model's thinking mapping, so the projection loses
+/// nothing anyone reads. An older client decodes every frame strictly,
+/// though: its `ModelData` rejects the new `thinking` field, and its level
+/// vocabulary has no `off`. Removing those keys keeps that client receiving
+/// events. Only the wire frame changes; the recorded event stays as written.
+fn project_event(event: neha::record::Event) -> neha::record::Event {
+    let mut event = event;
+    let kind = event.kind;
+    let Some(data) = event.data.as_object_mut() else {
+        return event;
+    };
+    if matches!(
+        kind,
+        EventKind::ProviderAdded | EventKind::ProviderModelsUpdated
+    ) && let Some(models) = data.get_mut("models").and_then(Value::as_array_mut)
+    {
+        for model in models {
+            if let Some(model) = model.as_object_mut() {
+                // The accepted-level list beside it is what the older reader
+                // understands; the mapping is not.
+                model.remove("thinking");
+            }
+        }
+    }
+    // A level the older vocabulary cannot name is absent for it: a Provider
+    // keeps its protocol default, and a Bot inherits its Model's level.
+    if data.get("thinking").is_some_and(|level| level == "off") {
+        data.remove("thinking");
+    }
+    event
 }
 
 fn frame_fits(frame: &ServerFrame) -> bool {
@@ -4991,6 +5030,7 @@ async fn catch_up(
             .filter(|event| {
                 visible_to(account, event, administers) && admits(capabilities, event.kind)
             })
+            .map(project_event)
             .collect();
         if events.is_empty() {
             cursor = page_next;

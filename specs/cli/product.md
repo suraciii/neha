@@ -83,7 +83,7 @@ NEHA_PROVIDER_KEY=... neha provider add --base-url https://api.example.com/v1 \
 
 Only an Admin changes the values, and a catalog vendor's Model keeps the values its catalog entry derives.
 
-A rejection names what to fix: the same level twice, a value on `off`, an empty value, a value Anthropic Messages cannot read as a token budget, or a Bot left with a level the edit drops. A mapping needs a level other than `off`; a reset cannot make a thinking Model nonthinking.
+A rejection names what to fix: the same level twice, a value on `off`, a value Anthropic Messages cannot read as a token budget, or a Bot left with a level the edit drops. A mapping needs a level other than `off`; a reset cannot make a thinking Model nonthinking.
 
 ## Catalog
 

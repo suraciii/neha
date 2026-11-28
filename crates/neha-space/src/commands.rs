@@ -7112,11 +7112,14 @@ fn declared_thinking(
         return Ok(None);
     }
     let defaults = Thinking::defaults(protocol);
-    Ok(Some(if model.thinking_levels.is_empty() {
+    let declared = if model.thinking_levels.is_empty() {
         defaults
     } else {
         defaults.restrict(&model.thinking_levels)
-    }))
+    };
+    // A legacy declaration is checked like a mapping: the list may name only
+    // `off`, which does not make the Model a thinking Model.
+    checked_thinking(declared.levels, protocol).map(Some)
 }
 
 /// Checks and normalizes a mapping against the protocol it will speak.
@@ -7168,18 +7171,15 @@ fn checked_thinking_api(
 ) -> Result<Option<ThinkingApi>, ApiError> {
     match api {
         None => Ok(None),
+        // A blank value sends nothing on the declared path too, exactly as an
+        // empty `--level high=` does.
+        Some(ThinkingApi::Text(value)) if value.trim().is_empty() => Ok(None),
         Some(ThinkingApi::Text(value)) => match protocol {
             ProviderProtocol::AnthropicMessages => Err(ApiError::invalid_argument(
                 "Anthropic Messages takes a token budget, not a text thinking value",
             )),
             ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses => {
-                let value = value.trim();
-                if value.is_empty() {
-                    return Err(ApiError::invalid_argument(
-                        "a thinking level sends a non-empty effort value, or no value at all",
-                    ));
-                }
-                Ok(Some(ThinkingApi::Text(value.to_owned())))
+                Ok(Some(ThinkingApi::Text(value.trim().to_owned())))
             }
         },
         Some(ThinkingApi::Tokens(tokens)) => match protocol {

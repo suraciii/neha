@@ -1469,16 +1469,128 @@ describe("App management", () => {
     );
   });
 
-  it("offers no thinking editor for a Model without a mapping", async () => {
+  it("onboards a manual Provider and sets its thinking values in the browser", async () => {
+    space.providers = [];
+    space.models = [];
+    const view = renderApp();
+
+    // The onboarding page connects a manual Provider; its Model arrives with
+    // no thinking mapping.
+    await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
+    type(view, "base_url", "http://127.0.0.1:8000/v1");
+    type(view, "api_key", "sk-test");
+    type(view, "model", "manual-model");
+    await waitFor(() => expect(button(view, "Connect Provider").disabled).toBe(false));
+    press(view, "Connect Provider");
+    await waitFor(() => expect(space.models).toHaveLength(1));
+    expect(space.models[0]?.thinking).toBeNull();
+    const added = space.frames.find((frame) => frame.name === "provider_add");
+    if (!added) throw new Error("no provider_add frame");
+    expect(added.args).toMatchObject({
+      base_url: "http://127.0.0.1:8000/v1",
+      models: [{ name: "manual-model" }],
+    });
+
+    // The same page opens Settings > Models and the Model offers its editor.
+    await waitFor(() => expect(element(view, ".rail__item:nth-of-type(4)")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(4)")));
+    await waitFor(() => expect(view.container.querySelectorAll(".conv")).toHaveLength(6));
+    flush(() => fireEvent.click(button(view, "Models")));
+    await waitFor(() => expect(element(view, ".page__body")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Thinking levels")));
+    await waitFor(() =>
+      expect(field<HTMLInputElement>(view, "thinking_offered_high")).toBeTruthy(),
+    );
+
+    // The empty draft offers nothing, and Save waits for a level that thinks.
+    expect(field<HTMLInputElement>(view, "thinking_offered_high").checked).toBe(false);
+    expect(button(view, "Save").disabled).toBe(true);
+    flush(() => fireEvent.click(field<HTMLInputElement>(view, "thinking_offered_high")));
+    type(view, "thinking_api_high", "xhigh");
+    await waitFor(() => expect(button(view, "Save").disabled).toBe(false));
+    press(view, "Save");
+
+    await waitFor(() =>
+      expect(space.frames.some((frame) => frame.name === "model_thinking_set")).toBe(true),
+    );
+    const call = space.frames.find((frame) => frame.name === "model_thinking_set");
+    if (!call) throw new Error("no model_thinking_set frame");
+    expect(call.args).toEqual({
+      model: "m1",
+      levels: [{ level: "high", api: "xhigh" }],
+    });
+    await waitFor(() =>
+      expect(space.models[0]?.thinking?.levels).toEqual([{ level: "high", api: "xhigh" }]),
+    );
+  });
+
+  it("opens an empty editor for a Model with an explicit null mapping", async () => {
     space.providers = [
       { id: "v1", protocol: "chat_completions", base_url: "http://manual", vendor: null },
     ];
-    space.models = [{ ...plain, id: "m1", provider: "v1" }];
+    space.models = [{ ...plain, id: "m1", provider: "v1", thinking: null }];
     const view = await openSettings("Models");
 
-    expect(element(view, ".row__name").textContent).toBe("Atlas plain");
+    expect(element(view, ".row--model").textContent).toContain("Atlas plain");
+    flush(() => fireEvent.click(button(view, "Thinking levels")));
+    await waitFor(() =>
+      expect(field<HTMLInputElement>(view, "thinking_offered_high")).toBeTruthy(),
+    );
+    for (const level of ["off", "minimal", "low", "medium", "high", "max"]) {
+      expect(field<HTMLInputElement>(view, `thinking_offered_${level}`).checked).toBe(false);
+    }
+    // Reset needs a mapping to restore, and only a non-Off level enables Save.
+    expect(
+      Array.from(view.container.querySelectorAll("button")).some(
+        (known) => known.textContent?.trim() === "Reset levels",
+      ),
+    ).toBe(false);
+    expect(button(view, "Save").disabled).toBe(true);
+    flush(() => fireEvent.click(field<HTMLInputElement>(view, "thinking_offered_off")));
+    expect(button(view, "Save").disabled).toBe(true);
+    flush(() => fireEvent.click(field<HTMLInputElement>(view, "thinking_offered_high")));
+
+    type(view, "thinking_api_high", "xhigh");
+    await waitFor(() => expect(button(view, "Save").disabled).toBe(false));
+    press(view, "Save");
+    await waitFor(() =>
+      expect(space.frames.some((frame) => frame.name === "model_thinking_set")).toBe(true),
+    );
+    const call = space.frames.find((frame) => frame.name === "model_thinking_set");
+    if (!call) throw new Error("no model_thinking_set frame");
+    expect(call.args).toEqual({
+      model: "m1",
+      levels: [
+        { level: "off", api: null },
+        { level: "high", api: "xhigh" },
+      ],
+    });
+    await waitFor(() =>
+      expect(space.models[0]?.thinking?.levels).toEqual([
+        { level: "off", api: null },
+        { level: "high", api: "xhigh" },
+      ]),
+    );
+  });
+
+  it("offers no thinking editor when an older Space omits the field", async () => {
+    space.providers = [
+      { id: "v1", protocol: "chat_completions", base_url: "http://manual", vendor: null },
+    ];
+    // A Space written before a Model carried a mapping omits the property; its
+    // level list is all the older reader has.
+    const legacy: Record<string, unknown> = {
+      ...thinker,
+      thinking_levels: ["low", "high"],
+    };
+    delete legacy.thinking;
+    space.models = [legacy as unknown as Model];
+    const view = await openSettings("Models");
+
+    expect(element(view, ".row--model").textContent).toContain("Atlas");
     expect(view.container.querySelector(".link-btn")).toBeNull();
     expect(view.container.querySelector(".model-thinking")).toBeNull();
+    expect(space.frames.some((frame) => frame.name === "model_thinking_set")).toBe(false);
   });
 
   it("sends no override when Advanced stays closed", async () => {
