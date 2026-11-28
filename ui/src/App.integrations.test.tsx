@@ -96,6 +96,7 @@ function renderView(overrides: Partial<IntegrationsViewProps> = {}) {
   const onRemove = vi.fn(() => Promise.resolve());
   const onBot = vi.fn(() => Promise.resolve());
   const onPackageEnabled = vi.fn(() => Promise.resolve());
+  const onPackageOpen = vi.fn(() => Promise.resolve());
   const onScopeChange = vi.fn();
   const props: IntegrationsViewProps = {
     account: admin,
@@ -110,6 +111,7 @@ function renderView(overrides: Partial<IntegrationsViewProps> = {}) {
     onRemove,
     onBot,
     onPackageEnabled,
+    onPackageOpen,
     onScopeChange,
     ...overrides,
   };
@@ -122,6 +124,7 @@ function renderView(overrides: Partial<IntegrationsViewProps> = {}) {
     onRemove,
     onBot,
     onPackageEnabled,
+    onPackageOpen,
     onScopeChange,
   };
 }
@@ -193,6 +196,25 @@ afterEach(() => {
 });
 
 describe("IntegrationsView", () => {
+  it("offers the Admin the package's own page", () => {
+    const { view, onPackageOpen } = renderView();
+    const packages = group(view, "packages");
+    click(button(packages, "Details"));
+
+    expect(onPackageOpen).toHaveBeenCalledWith("g1");
+  });
+
+  it("offers a Member no package page, because no package metadata is read", () => {
+    const { view } = renderView({ account: member, packages: [] });
+    const packages = group(view, "packages");
+
+    expect(
+      [...packages.querySelectorAll("button")].some(
+        (candidate) => candidate.textContent?.trim() === "Details",
+      ),
+    ).toBe(false);
+  });
+
   it("groups installed packages apart from the servers added directly", () => {
     const { view } = renderView();
     const packagesGroup = group(view, "packages");

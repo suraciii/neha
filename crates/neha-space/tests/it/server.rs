@@ -21160,6 +21160,26 @@ fn plugin_tarball(files: &[(&str, &str)]) -> Vec<u8> {
     gz.finish().unwrap()
 }
 
+/// Builds a `.tar.gz` whose entries may carry bytes, not only text.
+fn plugin_tarball_bytes(files: &[(&str, &[u8])]) -> Vec<u8> {
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use std::io::Write as _;
+
+    let mut tar = tar::Builder::new(Vec::new());
+    for (path, content) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(content.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        tar.append_data(&mut header, path, *content).unwrap();
+    }
+    let tar = tar.into_inner().unwrap();
+    let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+    gz.write_all(&tar).unwrap();
+    gz.finish().unwrap()
+}
+
 /// Serves one package tarball at `/repo/archive/<anything>.tar.gz`.
 async fn serve_plugin_archive(tarball: Vec<u8>) -> (String, tokio::task::JoinHandle<()>) {
     use axum::Router;
@@ -24940,6 +24960,124 @@ async fn the_admin_installs_a_package_and_its_bot_uses_it() {
     running.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_admin_previews_and_reads_one_package_page() {
+    let commit = "3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b";
+    let mcp_json = json!({
+        "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+        "mcpServers": {
+            "docs": {"type": "streamable-http", "url": "https://mcp.example.com/docs"},
+        },
+    })
+    .to_string();
+    let plugin_json = json!({
+        "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+        "name": "reports",
+        "version": "1.2.0",
+        "description": "Weekly reports",
+        "author": {"name": "Ada"},
+        "homepage": "https://example.com/reports",
+        "extensions": {"ai.neha": {"icon": "icon.png", "engines": {"neha": "^0.1.0"}}},
+    })
+    .to_string();
+    let icon = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+    let tarball = plugin_tarball_bytes(&[
+        ("reports-plugin/plugin.json", plugin_json.as_bytes()),
+        ("reports-plugin/icon.png", icon),
+        ("reports-plugin/mcp.json", mcp_json.as_bytes()),
+        (
+            "reports-plugin/skills/weekly-report/SKILL.md",
+            b"---\nname: weekly-report\ndescription: Write the weekly report.\n---\nCollect.",
+        ),
+    ]);
+    let (archive, archive_task) = serve_plugin_archive(tarball).await;
+    let config = format!("[plugins]\nsources = [\"{archive}/\"]\n");
+    let (_home, running, invite) = running_with_config(&config).await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let source = format!("{archive}/repo@{commit}");
+
+    // The preview reads the package and records nothing.
+    let preview = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginPreview {
+            source: source.clone(),
+        },
+    )
+    .await;
+    assert_eq!(preview["plugin"], json!(null));
+    assert_eq!(preview["enabled"], json!(null));
+    assert_eq!(preview["name"], json!("reports"));
+    assert_eq!(preview["version"], json!("1.2.0"));
+    assert_eq!(preview["description"], json!("Weekly reports"));
+    assert_eq!(preview["author"], json!("Ada"));
+    assert_eq!(preview["homepage"], json!("https://example.com/reports"));
+    assert_eq!(preview["commit"], json!(commit));
+    assert_eq!(preview["engines"], json!("^0.1.0"));
+    assert_eq!(preview["compatible"], json!(true));
+    assert!(
+        preview["icon"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
+    assert_eq!(preview["servers"][0]["name"], json!("reports-docs"));
+    assert_eq!(preview["skills"][0]["name"], json!("weekly-report"));
+    assert_eq!(preview["skipped"], json!([]));
+    let previewed_digest = preview["digest"].as_str().unwrap().to_owned();
+    assert_eq!(
+        command(&mut socket, Id::new(), CommandCall::PluginList).await,
+        json!([])
+    );
+
+    // A Member reads no package page.
+    let member_token = add_joined_account(&running, "Bo").await;
+    let mut member = open_socket(&running, &member_token).await;
+    let refused = try_command(
+        &mut member,
+        Id::new(),
+        CommandCall::PluginPreview {
+            source: source.clone(),
+        },
+    )
+    .await
+    .expect_err("a Member cannot preview a package");
+    assert_eq!(refused.0, ErrorCode::Forbidden, "{}", refused.1);
+    member.close(None).await.unwrap();
+
+    // The install records the package, and the page reads the bytes it pinned.
+    let installed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstall { source },
+    )
+    .await;
+    let plugin: Id = serde_json::from_value(installed["plugin"].clone()).unwrap();
+    assert_eq!(installed["digest"], json!(previewed_digest));
+
+    let detail = command(&mut socket, Id::new(), CommandCall::PluginDetail { plugin }).await;
+    assert_eq!(detail["plugin"], json!(plugin));
+    assert_eq!(detail["enabled"], json!(true));
+    assert_eq!(detail["name"], json!("reports"));
+    assert_eq!(detail["description"], json!("Weekly reports"));
+    assert_eq!(detail["digest"], json!(previewed_digest));
+    assert_eq!(detail["icon"], preview["icon"]);
+    assert_eq!(
+        detail["servers"][0]["server"],
+        installed["servers"][0]["server"]
+    );
+    assert_eq!(detail["servers"][0]["name"], json!("reports-docs"));
+    assert_eq!(
+        detail["skills"][0]["skill"],
+        installed["skills"][0]["skill"]
+    );
+    assert_eq!(detail["skipped"], json!([]));
+
+    socket.close(None).await.unwrap();
+    archive_task.abort();
+    running.shutdown().await;
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bot_calls_a_package_stdio_server_and_records_its_card() {
@@ -26841,7 +26979,10 @@ async fn a_member_sees_space_library_changes_and_not_personal_ones() {
     assert!(
         events.iter().all(|event| !matches!(
             event.kind,
-            EventKind::PluginInstalled | EventKind::PluginEnabled | EventKind::PluginDisabled
+            EventKind::PluginInstalled
+                | EventKind::PluginEnabled
+                | EventKind::PluginDisabled
+                | EventKind::PluginReported
         )),
         "a member receives no installation or enablement event"
     );
@@ -26878,6 +27019,237 @@ async fn a_member_sees_space_library_changes_and_not_personal_ones() {
     member_socket.close(None).await.unwrap();
     admin_socket.close(None).await.unwrap();
     mcp_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_handshake_skips_the_install_report_and_reads_on() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner_socket, token) = admin(&running, &invite).await;
+    let fields = running.test_fields();
+    let owner = {
+        let state = fields.state.lock().unwrap();
+        state
+            .users
+            .iter()
+            .find(|(_, user)| user.role == neha::role::Role::Owner)
+            .map(|(id, _)| *id)
+            .expect("the joining account owns the Space")
+    };
+
+    // A client that knows the protocol version but not the report kind: the
+    // handshake names no capability, as a handshake written before the kind
+    // does.
+    let mut old_socket = open_socket_with(&running, &token, &[]).await;
+    snapshot_events(&mut old_socket).await;
+
+    // The report is followed by a kind every caller of the version reads.
+    let plugin = Id::new();
+    let appended = fields
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "report-and-removal".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::PluginReported,
+                    Author::User(owner),
+                    json!({"plugin": plugin, "skipped": ["skills/x: the skill `x` is skipped"]}),
+                ),
+                EventDraft::new(
+                    EventKind::PluginRemoved,
+                    Author::User(owner),
+                    json!({"plugin": plugin}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    test_support::broadcast(&running, &appended.events);
+
+    let events = live_events(&mut old_socket).await;
+    assert!(
+        events
+            .iter()
+            .all(|event| event.kind != EventKind::PluginReported),
+        "a handshake that names no capability skips the report"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == EventKind::PluginRemoved),
+        "the next known event arrives after the skipped one"
+    );
+    // Catch-up follows the same rule.
+    let (_cursor, history) = snapshot_events(&mut old_socket).await;
+    assert!(
+        history
+            .iter()
+            .all(|event| event.kind != EventKind::PluginReported),
+        "a catch-up read skips the report too"
+    );
+    // The skipped event advanced the cursor: a later known kind still arrives.
+    let later = fields
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "later-enablement".to_owned(),
+            vec![EventDraft::new(
+                EventKind::PluginEnabled,
+                Author::User(owner),
+                json!({"plugin": plugin}),
+            )],
+        ))
+        .await
+        .unwrap();
+    test_support::broadcast(&running, &later.events);
+    let events = live_events(&mut old_socket).await;
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == EventKind::PluginEnabled),
+        "the cursor moved past the report"
+    );
+
+    old_socket.close(None).await.unwrap();
+    owner_socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_admin_sees_a_package_and_a_demoted_admin_stops_seeing_it() {
+    let (_dir, running, invite) = running().await;
+    let mut owner_socket = admin_socket(&running, &invite).await;
+    let fields = running.test_fields();
+    let owner = {
+        let state = fields.state.lock().unwrap();
+        state
+            .users
+            .iter()
+            .find(|(_, user)| user.role == neha::role::Role::Owner)
+            .map(|(id, _)| *id)
+            .expect("the joining account owns the Space")
+    };
+
+    // A second Admin joins and the Owner promotes it.
+    let (grace, grace_token) = add_joined_member(&running, "Grace").await;
+    let promoted = fields
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            format!("promote:{grace}"),
+            vec![EventDraft::new(
+                EventKind::UserUpdated,
+                Author::User(owner),
+                json!({"user": grace, "role": "admin"}),
+            )],
+        ))
+        .await
+        .unwrap();
+    {
+        let mut state = fields.state.lock().unwrap();
+        for event in &promoted.events {
+            state.apply(event).unwrap();
+        }
+    }
+    test_support::broadcast(&running, &promoted.events);
+    let mut grace_socket = open_socket_with(
+        &running,
+        &grace_token,
+        &[neha::surface::PACKAGE_REPORT_CAPABILITY],
+    )
+    .await;
+    snapshot_events(&mut grace_socket).await;
+    snapshot_events(&mut owner_socket).await;
+
+    // The Owner writes the events a package command writes.
+    let plugin = Id::new();
+    let appended = fields
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "package-events".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::PluginInstalled,
+                    Author::User(owner),
+                    json!({
+                        "plugin": plugin,
+                        "name": "reports",
+                        "digest": "a".repeat(64),
+                        "source": "https://example.com/acme/reports@abc1234",
+                        "servers": [],
+                        "skills": [],
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::PluginEnabled,
+                    Author::User(owner),
+                    json!({"plugin": plugin}),
+                ),
+                EventDraft::new(
+                    EventKind::PluginReported,
+                    Author::User(owner),
+                    json!({"plugin": plugin, "skipped": ["skills/x: the skill `x` is skipped"]}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    test_support::broadcast(&running, &appended.events);
+
+    // Every Admin reads a package's events, including one another Admin wrote.
+    let grace_events = live_events(&mut grace_socket).await;
+    for kind in [
+        EventKind::PluginInstalled,
+        EventKind::PluginEnabled,
+        EventKind::PluginReported,
+    ] {
+        assert!(
+            grace_events.iter().any(|event| event.kind == kind),
+            "another Admin sees {kind:?}"
+        );
+    }
+
+    // Demoting the second Admin takes those events out of its catch-up: the
+    // role it holds now decides, not the role it held when they were written.
+    let demoted = fields
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            format!("demote:{grace}"),
+            vec![EventDraft::new(
+                EventKind::UserUpdated,
+                Author::User(owner),
+                json!({"user": grace, "role": "member"}),
+            )],
+        ))
+        .await
+        .unwrap();
+    {
+        let mut state = fields.state.lock().unwrap();
+        for event in &demoted.events {
+            state.apply(event).unwrap();
+        }
+    }
+    test_support::broadcast(&running, &demoted.events);
+    let _ = live_events(&mut grace_socket).await;
+    let mut grace_after = open_socket(&running, &grace_token).await;
+    let (_cursor, history) = snapshot_events(&mut grace_after).await;
+    assert!(
+        history.iter().all(|event| !matches!(
+            event.kind,
+            EventKind::PluginInstalled
+                | EventKind::PluginEnabled
+                | EventKind::PluginDisabled
+                | EventKind::PluginReported
+        )),
+        "a demoted Admin has no package events"
+    );
+
+    grace_after.close(None).await.unwrap();
+    grace_socket.close(None).await.unwrap();
+    owner_socket.close(None).await.unwrap();
     running.shutdown().await;
 }
 

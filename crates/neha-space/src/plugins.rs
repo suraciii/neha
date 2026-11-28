@@ -64,6 +64,11 @@
 //!   decision against the roots it finds. Any other `${...}` text is not a
 //!   placeholder the client expands, so it names a directory with that literal
 //!   name and is kept as written.
+//!
+//! The `ai.neha` client extension names a package's icon and preview image
+//! under [`CLIENT_EXTENSION`], and the Neha versions it supports under
+//! `engines`. Those fields are display data: one this module refuses is
+//! reported in [`Package::skipped`] and the rest of the package still loads.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Read as _;
@@ -71,12 +76,16 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
+use neha::id::Id;
 use neha::record::{
     MAX_MCP_CWD_BYTES, MAX_SKILL_BODY_BYTES, normalize_stdio_command, valid_mcp_env_name,
     valid_script_name,
 };
+use semver::{Version, VersionReq};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use ts_rs::TS;
 
 /// The most regular files one package carries.
 pub const MAX_PACKAGE_FILES: usize = 200;
@@ -84,13 +93,22 @@ pub const MAX_PACKAGE_FILES: usize = 200;
 /// and skipped entry counts toward it.
 pub const MAX_PACKAGE_ENTRIES: usize = 1024;
 /// The most bytes one file in a package carries.
-pub const MAX_PACKAGE_FILE_BYTES: u64 = 100 * 1024;
+pub const MAX_PACKAGE_FILE_BYTES: u64 = 256 * 1024;
+/// The most bytes one package image carries: its icon or its preview.
+///
+/// An image is a package file, so this limit never exceeds
+/// [`MAX_PACKAGE_FILE_BYTES`].
+pub const MAX_PACKAGE_ASSET_BYTES: u64 = 256 * 1024;
 /// The most bytes one package carries.
 pub const MAX_PACKAGE_BYTES: u64 = 4 * 1024 * 1024;
+/// The most bytes a homepage may carry to be shown as the page's link.
+pub const MAX_HOMEPAGE_BYTES: usize = 2048;
 /// The Agent Plugins version this Space reads.
 pub const PLUGIN_SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
 /// The MCP configuration schema of the Agent Plugins version this Space reads.
 pub const MCP_SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
+/// The client extension namespace this Space reads in `plugin.json`.
+pub const CLIENT_EXTENSION: &str = "ai.neha";
 
 /// The most redirects one archive fetch follows.
 const MAX_REDIRECTS: usize = 3;
@@ -158,6 +176,10 @@ pub struct Manifest {
     pub version: Option<String>,
     /// The `description` field, when the manifest carries one.
     pub description: Option<String>,
+    /// The `author.name` field, when the manifest carries one.
+    pub author: Option<String>,
+    /// The `homepage` field, when the manifest carries one.
+    pub homepage: Option<String>,
 }
 
 /// One skill of a package, as `skills/` holds it.
@@ -223,6 +245,150 @@ pub struct Package {
     pub skills: Vec<PackageSkill>,
     /// The MCP servers the package configures, by key.
     pub servers: Vec<PackageServer>,
+    /// The image the package declares as its icon, when it declares one.
+    pub icon: Option<PackageAsset>,
+    /// The image the package declares as its preview, when it declares one.
+    pub preview: Option<PackageAsset>,
+    /// The Neha versions the package supports, when it declares them.
+    pub engines: Option<VersionReq>,
+    /// What was reported and ignored while loading, one line each.
+    pub skipped: Vec<String>,
+}
+
+impl Package {
+    /// Whether this package supports the named Neha version.
+    ///
+    /// A package that declares no range supports every version. A range is
+    /// matched as SemVer 2.0 defines it, so a prerelease of the version a range
+    /// names is outside the range unless the range itself names one.
+    #[must_use]
+    pub fn supports(&self, version: &Version) -> bool {
+        self.engines
+            .as_ref()
+            .is_none_or(|engines| engines.matches(version))
+    }
+}
+
+/// One image a package declares for the client: its icon, or its preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageAsset {
+    /// The package-relative path the extension names.
+    pub path: String,
+    /// The image type the file's extension and bytes agree on.
+    pub media_type: AssetMediaType,
+}
+
+impl PackageAsset {
+    /// Returns the media type a data URL carries for this asset.
+    #[must_use]
+    pub fn media_type(&self) -> &'static str {
+        self.media_type.as_str()
+    }
+}
+
+/// An image type a package asset may have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssetMediaType {
+    /// An SVG document.
+    Svg,
+    /// A PNG image.
+    Png,
+    /// A JPEG image.
+    Jpeg,
+    /// A WebP image.
+    Webp,
+}
+
+impl AssetMediaType {
+    /// Returns the media type, as `Content-Type` and a data URL spell it.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Svg => "image/svg+xml",
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Webp => "image/webp",
+        }
+    }
+}
+
+/// The Neha version this Space runs.
+///
+/// A package's `engines.neha` range is matched against this version.
+#[must_use]
+pub fn neha_version() -> Version {
+    Version::parse(env!("CARGO_PKG_VERSION")).expect("the crate version is a SemVer version")
+}
+
+/// One MCP server a package brings, as a package view states it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct PackageServerView {
+    /// The server the Space registered, when the package is installed.
+    pub server: Option<Id>,
+    /// The name the Space offers it under.
+    pub name: String,
+    /// `streamable-http` or `stdio`.
+    pub transport: String,
+    /// The address a `streamable-http` server is reached at.
+    pub url: Option<String>,
+    /// The executable a `stdio` server launches.
+    pub command: Option<String>,
+}
+
+/// One skill a package brings, as a package view states it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct PackageSkillView {
+    /// The skill the Space's library holds, when the package is installed.
+    pub skill: Option<Id>,
+    /// Its name.
+    pub name: String,
+    /// What it does and when to use it.
+    pub description: String,
+}
+
+/// One package as the client and the CLI show it.
+///
+/// The same view states a package the Space installed and one it is about to
+/// install: a preview carries no record identity, no enabled state, and no
+/// digest of installed bytes, while a detail carries all three. Both carry the
+/// content digest the install would pin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct PackageView {
+    /// The package the record holds, when it is installed.
+    pub plugin: Option<Id>,
+    /// Whether the Space offers it, when it is installed.
+    pub enabled: Option<bool>,
+    /// Its name from `plugin.json`.
+    pub name: String,
+    /// Its version from `plugin.json`, when it names one the record holds.
+    pub version: Option<String>,
+    /// The `description` field, when the manifest carries one.
+    pub description: Option<String>,
+    /// The `author.name` field, when the manifest carries one.
+    pub author: Option<String>,
+    /// The `homepage` field, when the manifest carries one.
+    pub homepage: Option<String>,
+    /// The digest of the package's bytes.
+    pub digest: String,
+    /// The commit it was fetched at, when it came from a repository.
+    pub commit: Option<String>,
+    /// The source it came from, as the record would name it.
+    pub source: String,
+    /// The Neha versions it supports, when it declares them.
+    pub engines: Option<String>,
+    /// Whether this Space's Neha version is inside the declared range.
+    pub compatible: bool,
+    /// The icon image as a data URL, when the package declares a usable one.
+    pub icon: Option<String>,
+    /// The preview image as a data URL, when the package declares a usable one.
+    pub preview: Option<String>,
+    /// The MCP servers it brings.
+    pub servers: Vec<PackageServerView>,
+    /// The skills it brings.
+    pub skills: Vec<PackageSkillView>,
     /// What was reported and ignored while loading, one line each.
     pub skipped: Vec<String>,
 }
@@ -646,6 +812,35 @@ pub fn read_directory(
     read_portable_root(&root, skipped)
 }
 
+/// Reads an installed package from the directory the Space published for it.
+///
+/// The root is the Space's own `<home>/plugins/<name>@<digest>`, pinned by the
+/// digest the record keeps, so the caller established containment when it
+/// published the bytes: this reader does not consult the install allow list. On
+/// Linux it walks the tree through opened descriptors like the install path;
+/// elsewhere it canonicalizes each candidate and refuses one that leaves the
+/// root or is a symlink. The map, the entries reported in `skipped`, and the
+/// limits are those of [`read_authorized_directory`].
+///
+/// # Errors
+///
+/// Returns [`PluginError::Read`] when the directory or one of its files cannot
+/// be read, and [`PluginError::Escape`] or [`PluginError::TooLarge`] when the
+/// published tree no longer meets the install limits.
+pub fn read_installed_package(
+    root: &Path,
+    skipped: &mut Vec<String>,
+) -> Result<BTreeMap<String, Vec<u8>>, PluginError> {
+    #[cfg(target_os = "linux")]
+    {
+        read_resolved_root(root, skipped)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        read_portable_root(root, skipped)
+    }
+}
+
 /// One directory level of the descriptor walk.
 #[cfg(target_os = "linux")]
 struct Level {
@@ -893,12 +1088,14 @@ fn read_resolved_root(
 
 /// Reads one canonical package root by pathname.
 ///
-/// This is the test reader's portable walk, not the install path: a caller that
-/// has not established containment must use [`read_authorized_directory`]
-/// instead. Each candidate is canonicalized before it is opened and refused
-/// when it leaves the root or is a symlink; that narrows the window between the
-/// check and the open but cannot eliminate it.
-#[cfg(test)]
+/// This is the portable walk, not the install path: a caller that installs from
+/// a source must use [`read_authorized_directory`] instead, because it has not
+/// established containment. Each candidate is canonicalized before it is opened
+/// and refused when it leaves the root or is a symlink; that narrows the window
+/// between the check and the open but cannot eliminate it. It is used on
+/// platforms without the descriptor walk, for a root the Space published itself,
+/// and by tests.
+#[cfg(any(test, not(target_os = "linux")))]
 fn read_portable_root(
     root: &Path,
     skipped: &mut Vec<String>,
@@ -1007,7 +1204,6 @@ fn count_regular_file(files: &mut usize) -> Result<(), PluginError> {
 /// through a bounded reader from the same handle. `None` answers a handle that
 /// is not a regular file: the entry changed between its metadata check and its
 /// open, and what was opened is not package data.
-#[cfg(any(test, target_os = "linux"))]
 fn read_regular_file(
     file: std::fs::File,
     relative: &str,
@@ -1047,7 +1243,7 @@ fn read_regular_file(
 }
 
 /// Returns one path relative to the package root, with `/` separators.
-#[cfg(test)]
+#[cfg(any(test, not(target_os = "linux")))]
 fn relative_path(root: &Path, path: &Path) -> Result<String, PluginError> {
     let relative = path
         .strip_prefix(root)
@@ -1069,7 +1265,7 @@ fn relative_path(root: &Path, path: &Path) -> Result<String, PluginError> {
 }
 
 /// Refuses one path that resolves outside the package root.
-#[cfg(test)]
+#[cfg(any(test, not(target_os = "linux")))]
 fn ensure_within(root: &Path, path: &Path, relative: &str) -> Result<(), PluginError> {
     let resolved = path
         .canonicalize()
@@ -1291,7 +1487,21 @@ fn hex(bytes: &[u8]) -> String {
 ///
 /// Returns [`PluginError::Manifest`] for a `plugin.json` that does not conform.
 pub fn validate(files: &BTreeMap<String, Vec<u8>>) -> Result<Package, PluginError> {
-    let (manifest, mut skipped) = read_manifest(files)?;
+    let (mut manifest, mut skipped) = read_manifest(files)?;
+    // The page shows a homepage as its link destination, so it keeps one only
+    // whole: an address longer than the page bounds is reported and left out
+    // rather than clipped into a destination the package never declared.
+    if let Some(homepage) = manifest.homepage.take() {
+        if homepage.len() > MAX_HOMEPAGE_BYTES {
+            skipped.push(format!(
+                "plugin.json: the `homepage` field is longer than {MAX_HOMEPAGE_BYTES} bytes, so \
+                 the page does not link it"
+            ));
+        } else {
+            manifest.homepage = Some(homepage);
+        }
+    }
+    let client = read_client_extension(files, &mut skipped);
     let skills = read_skills(files, &mut skipped);
     let servers = read_servers(files, &manifest.name, &mut skipped);
 
@@ -1299,8 +1509,245 @@ pub fn validate(files: &BTreeMap<String, Vec<u8>>) -> Result<Package, PluginErro
         manifest,
         skills,
         servers,
+        icon: client.icon,
+        preview: client.preview,
+        engines: client.engines,
         skipped,
     })
+}
+
+/// What a package declares to this client under `extensions["ai.neha"]`.
+struct ClientExtension {
+    /// The icon the extension names, when it names a readable one.
+    icon: Option<PackageAsset>,
+    /// The preview image the extension names, when it names a readable one.
+    preview: Option<PackageAsset>,
+    /// The Neha versions the package supports, when it declares them.
+    engines: Option<VersionReq>,
+}
+
+/// Reads `extensions["ai.neha"]`.
+///
+/// Only the fields this client defines are read; the namespaces under
+/// `extensions` belong to their clients, so a field this build does not know is
+/// left for a later one. One malformed field is reported and ignored, like
+/// every other part the specification isolates to one component, so a package
+/// with a bad icon still installs.
+fn read_client_extension(
+    files: &BTreeMap<String, Vec<u8>>,
+    skipped: &mut Vec<String>,
+) -> ClientExtension {
+    let none = ClientExtension {
+        icon: None,
+        preview: None,
+        engines: None,
+    };
+    let Some(manifest) = files.get("plugin.json") else {
+        return none;
+    };
+    let Ok(document) = serde_json::from_slice::<serde_json::Value>(manifest) else {
+        return none;
+    };
+    let Some(extensions) = document
+        .get("extensions")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return none;
+    };
+    let Some(extension) = extensions.get(CLIENT_EXTENSION) else {
+        return none;
+    };
+    let Some(extension) = extension.as_object() else {
+        skipped.push(format!(
+            "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"]` is not an object, so it is ignored"
+        ));
+        return none;
+    };
+
+    ClientExtension {
+        icon: read_asset(extension.get("icon"), files, "icon", skipped),
+        preview: read_asset(extension.get("preview"), files, "preview", skipped),
+        engines: read_engines(extension.get("engines"), skipped),
+    }
+}
+
+/// Reads one image the client extension names.
+///
+/// The named path is package-relative and must be a file the package carries;
+/// the extension and the bytes must agree on one of the image types the client
+/// renders. The bytes stay on the package's file map: a caller that shows the
+/// image builds its data URL from them.
+fn read_asset(
+    value: Option<&serde_json::Value>,
+    files: &BTreeMap<String, Vec<u8>>,
+    field: &str,
+    skipped: &mut Vec<String>,
+) -> Option<PackageAsset> {
+    let ignore = |skipped: &mut Vec<String>, cause: &str| {
+        skipped.push(format!(
+            "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].{field}` is ignored because {cause}"
+        ));
+    };
+    let value = value?;
+    let Some(path) = value.as_str() else {
+        ignore(skipped, "it is not text");
+        return None;
+    };
+    if path.is_empty() || path.len() > 256 || path.chars().any(char::is_control) {
+        ignore(skipped, "it is not a short relative path");
+        return None;
+    }
+    if path.contains("://") {
+        ignore(skipped, "it is not a relative path with `/` separators");
+        return None;
+    }
+    if path.starts_with('/') || path.starts_with('\\') || path.contains('\\') {
+        ignore(skipped, "it is not a relative path with `/` separators");
+        return None;
+    }
+    if path
+        .split('/')
+        .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        ignore(skipped, "it is not a normalized relative path");
+        return None;
+    }
+    let Some(bytes) = files.get(path) else {
+        ignore(skipped, "the package carries no file at that path");
+        return None;
+    };
+    if bytes.len() as u64 > MAX_PACKAGE_ASSET_BYTES {
+        ignore(skipped, "the file is larger than 256 KiB");
+        return None;
+    }
+    let Some(media_type) = asset_media_type(path, bytes) else {
+        ignore(
+            skipped,
+            "the file is not an SVG, PNG, JPEG, or WebP image whose type matches its extension",
+        );
+        return None;
+    };
+
+    Some(PackageAsset {
+        path: path.to_owned(),
+        media_type,
+    })
+}
+
+/// Reads the Neha version range a package declares, when it declares one.
+fn read_engines(
+    value: Option<&serde_json::Value>,
+    skipped: &mut Vec<String>,
+) -> Option<VersionReq> {
+    let value = value?;
+    let Some(engines) = value.as_object() else {
+        skipped.push(format!(
+            "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].engines` is not an object, so it is ignored"
+        ));
+        return None;
+    };
+    let neha = engines.get("neha")?;
+    let Some(range) = neha.as_str() else {
+        skipped.push(format!(
+            "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].engines.neha` is not text, so it is ignored"
+        ));
+        return None;
+    };
+    VersionReq::parse(range).map_or_else(
+        |_| {
+            skipped.push(format!(
+                "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].engines.neha` is not a SemVer \
+                 range, so it is ignored"
+            ));
+            None
+        },
+        Some,
+    )
+}
+
+/// Returns the image type a package asset's path and bytes agree on.
+///
+/// The extension and the leading bytes must name the same type, so a file
+/// renamed to an image extension is not rendered as one.
+fn asset_media_type(path: &str, bytes: &[u8]) -> Option<AssetMediaType> {
+    let extension = Path::new(path)
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)?
+        .to_ascii_lowercase();
+    let declared = match extension.as_str() {
+        "svg" => AssetMediaType::Svg,
+        "png" => AssetMediaType::Png,
+        "jpg" | "jpeg" => AssetMediaType::Jpeg,
+        "webp" => AssetMediaType::Webp,
+        _ => return None,
+    };
+    (detect_image(bytes) == Some(declared)).then_some(declared)
+}
+
+/// Recognizes the image types a package asset may carry from their leading
+/// bytes.
+fn detect_image(bytes: &[u8]) -> Option<AssetMediaType> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(AssetMediaType::Png)
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some(AssetMediaType::Jpeg)
+    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        Some(AssetMediaType::Webp)
+    } else if looks_like_svg(bytes) {
+        Some(AssetMediaType::Svg)
+    } else {
+        None
+    }
+}
+
+/// Whether the bytes are a text document whose root element is `svg`.
+///
+/// An XML declaration, a doctype, and comments may precede the root element, so
+/// they are skipped before the element name is read. A document that only
+/// mentions an `svg` element elsewhere is not an SVG. The client renders an SVG
+/// as an image, never as a document, so its content is not otherwise inspected.
+fn looks_like_svg(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let mut rest = text.trim_start_matches('\u{feff}').trim_start();
+    loop {
+        if let Some(after) = rest.strip_prefix("<?") {
+            let Some((_, tail)) = after.split_once("?>") else {
+                return false;
+            };
+            rest = tail.trim_start();
+        } else if let Some(after) = rest.strip_prefix("<!--") {
+            let Some((_, tail)) = after.split_once("-->") else {
+                return false;
+            };
+            rest = tail.trim_start();
+        } else if rest.starts_with("<!") {
+            // A doctype or another declaration: skip to the `>` that ends it.
+            let Some(end) = rest.find('>') else {
+                return false;
+            };
+            rest = rest[end + 1..].trim_start();
+        } else {
+            break;
+        }
+    }
+    let Some(element) = rest.strip_prefix('<') else {
+        return false;
+    };
+    // The element name ends at the first character an XML name cannot hold,
+    // and only a closing name boundary makes the element `svg`: `<svg.other>`
+    // names another element.
+    let name_end = element
+        .find(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, ':' | '-' | '_')))
+        .unwrap_or(element.len());
+    let (name, tail) = element.split_at(name_end);
+    let boundary = tail
+        .chars()
+        .next()
+        .is_some_and(|ch| matches!(ch, ' ' | '\t' | '\r' | '\n' | '>' | '/'));
+
+    name == "svg" && boundary
 }
 
 /// Reads `plugin.json`: the closed schema of §5, and the name rules of §5.5.
@@ -1365,22 +1812,30 @@ fn read_manifest(
     let description = text_field(fields, "description")
         .map_err(invalid)?
         .map(str::to_owned);
-    for field in ["homepage", "repository", "license"] {
+    let homepage = text_field(fields, "homepage")
+        .map_err(invalid)?
+        .map(str::to_owned);
+    for field in ["repository", "license"] {
         text_field(fields, field).map_err(invalid)?;
     }
-    if let Some(author) = fields.get("author") {
+    let mut author = None;
+    if let Some(value) = fields.get("author") {
         // The author object is closed too: `name`, `email`, and `url` of text,
         // and nothing else (§5.4).
-        let Some(author) = author.as_object() else {
+        let Some(author_object) = value.as_object() else {
             return Err(invalid("the `author` field is not an object".to_owned()));
         };
-        for (field, value) in author {
+        for (field, value) in author_object {
             if !matches!(field.as_str(), "name" | "email" | "url") || !value.is_string() {
                 return Err(invalid(format!(
                     "the `author` field names no `{field}` of text"
                 )));
             }
         }
+        author = author_object
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
     }
     if let Some(keywords) = fields.get("keywords") {
         let is_list = keywords
@@ -1398,6 +1853,8 @@ fn read_manifest(
             name,
             version,
             description,
+            author,
+            homepage,
         },
         skipped,
     ))
@@ -2179,12 +2636,12 @@ mod tests {
     #[cfg(target_os = "linux")]
     use super::open_child_file;
     use super::{
-        ArchiveTooLarge, CappedReader, MAX_PACKAGE_BYTES, MAX_PACKAGE_ENTRIES,
-        MAX_PACKAGE_FILE_BYTES, MAX_PACKAGE_FILES, MCP_SCHEMA, PLUGIN_SCHEMA, PackageScript,
-        PackageServer, PackageTransport, PluginError, Source, authorize_source, digest,
-        extract_archive, fetch_archive, fetch_archive_within, parse_source,
-        read_authorized_directory, read_directory, repository_archive_url, reserved_stdio_env_name,
-        validate,
+        ArchiveTooLarge, AssetMediaType, CappedReader, MAX_PACKAGE_ASSET_BYTES, MAX_PACKAGE_BYTES,
+        MAX_PACKAGE_ENTRIES, MAX_PACKAGE_FILE_BYTES, MAX_PACKAGE_FILES, MCP_SCHEMA, PLUGIN_SCHEMA,
+        PackageScript, PackageServer, PackageTransport, PluginError, Source, authorize_source,
+        digest, extract_archive, fetch_archive, fetch_archive_within, parse_source,
+        read_authorized_directory, read_directory, read_installed_package, repository_archive_url,
+        reserved_stdio_env_name, validate,
     };
 
     /// One commit object id: a git SHA-1 in lowercase hexadecimal.
@@ -3311,6 +3768,311 @@ mod tests {
         assert!(loaded.skipped.is_empty(), "{:?}", loaded.skipped);
         assert!(loaded.skills.is_empty());
         assert!(loaded.servers.is_empty());
+    }
+
+    /// The `plugin.json` of a package that declares the `ai.neha` extension.
+    fn plugin_json_with_extension(name: &str, extension: &str) -> String {
+        format!(
+            "{{\"$schema\":\"{PLUGIN_SCHEMA}\",\"name\":\"{name}\",\"extensions\":{{\"ai.neha\":{extension}}}}}"
+        )
+    }
+
+    /// The leading bytes of a PNG image.
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+    /// The leading bytes of a JPEG image.
+    const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0];
+
+    #[test]
+    fn reads_the_client_extension() {
+        let json = plugin_json_with_extension(
+            "weekly",
+            r#"{"icon":"icon.png","preview":"preview.svg","engines":{"neha":"^0.1.0"}}"#,
+        );
+        let mut files = package(&[("plugin.json", json.as_str())]);
+        files.insert("icon.png".to_owned(), PNG.to_vec());
+        files.insert(
+            "preview.svg".to_owned(),
+            br#"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>"#.to_vec(),
+        );
+
+        let loaded = validate(&files).expect("a package with an extension reads");
+
+        let icon = loaded.icon.as_ref().expect("the icon is read");
+        assert_eq!(icon.path, "icon.png");
+        assert_eq!(icon.media_type(), "image/png");
+        let preview = loaded.preview.as_ref().expect("the preview is read");
+        assert_eq!(preview.path, "preview.svg");
+        assert_eq!(preview.media_type(), "image/svg+xml");
+        assert_eq!(
+            loaded.engines.as_ref().map(ToString::to_string).as_deref(),
+            Some("^0.1.0")
+        );
+        assert!(loaded.skipped.is_empty(), "{:?}", loaded.skipped);
+    }
+
+    #[test]
+    fn reads_each_image_type_an_asset_may_have() {
+        for (path, bytes, media_type) in [
+            ("icon.png", PNG.to_vec(), AssetMediaType::Png),
+            ("icon.jpg", JPEG.to_vec(), AssetMediaType::Jpeg),
+            (
+                "icon.webp",
+                b"RIFF\x00\x00\x00\x00WEBP".to_vec(),
+                AssetMediaType::Webp,
+            ),
+            (
+                "icon.svg",
+                br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#.to_vec(),
+                AssetMediaType::Svg,
+            ),
+        ] {
+            let json = plugin_json_with_extension("weekly", &format!("{{\"icon\":\"{path}\"}}"));
+            let mut files = package(&[("plugin.json", json.as_str())]);
+            files.insert(path.to_owned(), bytes);
+
+            let loaded = validate(&files).expect("a package with an image reads");
+
+            assert_eq!(
+                loaded.icon.map(|asset| asset.media_type),
+                Some(media_type),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn matches_the_declared_engine_range_with_the_semver_rule() {
+        let json = plugin_json_with_extension("weekly", r#"{"engines":{"neha":"^0.1.0"}}"#);
+        let files = package(&[("plugin.json", json.as_str())]);
+        let loaded = validate(&files).expect("a package with engines reads");
+
+        assert!(loaded.supports(&semver::Version::parse("0.1.4").unwrap()));
+        assert!(!loaded.supports(&semver::Version::parse("0.2.0").unwrap()));
+        // A prerelease is outside a range that names no prerelease.
+        assert!(!loaded.supports(&semver::Version::parse("0.1.0-alpha.1").unwrap()));
+    }
+
+    #[test]
+    fn a_package_that_declares_no_engine_range_supports_every_version() {
+        let files = package(&[("plugin.json", plugin_json("weekly").as_str())]);
+        let loaded = validate(&files).expect("a package reads");
+
+        assert!(loaded.engines.is_none());
+        assert!(loaded.supports(&semver::Version::parse("9.9.9").unwrap()));
+    }
+
+    #[test]
+    fn reads_the_author_and_homepage() {
+        let json = format!(
+            "{{\"$schema\":\"{PLUGIN_SCHEMA}\",\"name\":\"weekly\",\"author\":{{\"name\":\"Ada\",\"url\":\"https://example.com\"}},\"homepage\":\"https://example.com/weekly\"}}"
+        );
+        let files = package(&[("plugin.json", json.as_str())]);
+
+        let loaded = validate(&files).expect("a manifest reads");
+
+        assert_eq!(loaded.manifest.author.as_deref(), Some("Ada"));
+        assert_eq!(
+            loaded.manifest.homepage.as_deref(),
+            Some("https://example.com/weekly")
+        );
+    }
+
+    #[test]
+    fn reports_an_icon_it_cannot_use_and_keeps_the_package() {
+        for (icon, expected) in [
+            (r#""icon":1"#, "it is not text"),
+            (r#""icon":"""#, "it is not a short relative path"),
+            (r#""icon":"/icon.png""#, "not a relative path"),
+            (r#""icon":"../icon.png""#, "not a normalized relative path"),
+            (
+                r#""icon":"https://example.com/icon.png""#,
+                "not a relative path",
+            ),
+            (r#""icon":"missing.png""#, "carries no file at that path"),
+            (r#""icon":"icon.png""#, "is not an SVG, PNG, JPEG, or WebP"),
+            (r#""preview":[]"#, "it is not text"),
+        ] {
+            let json = plugin_json_with_extension("weekly", &format!("{{{icon}}}"));
+            let mut files = package(&[("plugin.json", json.as_str())]);
+            files.insert("icon.png".to_owned(), b"not an image".to_vec());
+            files.insert("missing.txt".to_owned(), b"text".to_vec());
+
+            let loaded = validate(&files).expect("a bad icon does not reject the package");
+
+            assert!(loaded.icon.is_none(), "{icon}");
+            let reported = loaded.skipped.join("\n");
+            assert!(reported.contains(expected), "{icon}: {reported}");
+        }
+    }
+
+    #[test]
+    fn reports_an_image_whose_bytes_disagree_with_its_extension() {
+        let json = plugin_json_with_extension("weekly", r#"{"icon":"icon.svg"}"#);
+        let mut files = package(&[("plugin.json", json.as_str())]);
+        files.insert("icon.svg".to_owned(), PNG.to_vec());
+
+        let loaded = validate(&files).expect("a bad icon does not reject the package");
+
+        assert!(loaded.icon.is_none());
+        assert!(
+            loaded
+                .skipped
+                .join("\n")
+                .contains("is not an SVG, PNG, JPEG, or WebP"),
+            "{:?}",
+            loaded.skipped
+        );
+    }
+
+    #[test]
+    fn reads_an_svg_that_starts_after_its_declarations_and_comments() {
+        let json = plugin_json_with_extension("weekly", r#"{"icon":"icon.svg"}"#);
+        let mut files = package(&[("plugin.json", json.as_str())]);
+        files.insert(
+            "icon.svg".to_owned(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<!-- an icon for the weekly report -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"/>"#
+                .to_vec(),
+        );
+
+        let loaded = validate(&files).expect("an svg with declarations reads");
+
+        assert!(loaded.icon.is_some(), "{:?}", loaded.skipped);
+        assert!(loaded.skipped.is_empty(), "{:?}", loaded.skipped);
+    }
+
+    #[test]
+    fn does_not_read_a_document_that_only_mentions_an_svg() {
+        for root in [
+            r#"<html><body><svg xmlns="http://www.w3.org/2000/svg"/></body></html>"#,
+            r#"<!-- <svg> --><div>not an image</div>"#,
+            "<svg.other/>",
+            r#"<SVG xmlns="http://www.w3.org/2000/svg"/>"#,
+        ] {
+            let json = plugin_json_with_extension("weekly", r#"{"icon":"icon.svg"}"#);
+            let mut files = package(&[("plugin.json", json.as_str())]);
+            files.insert("icon.svg".to_owned(), root.as_bytes().to_vec());
+
+            let loaded = validate(&files).expect("a bad icon does not reject the package");
+
+            assert!(loaded.icon.is_none(), "{root}");
+            assert!(
+                loaded.skipped.join("\n").contains("is not an SVG"),
+                "{root}: {:?}",
+                loaded.skipped
+            );
+        }
+    }
+
+    #[test]
+    fn an_svg_reader_does_not_split_a_multibyte_character() {
+        // The bytes after the first few are one long multibyte text, so a
+        // reader that slices at a fixed byte offset cuts a character in two.
+        let json = plugin_json_with_extension("weekly", r#"{"icon":"icon.svg"}"#);
+        let mut files = package(&[("plugin.json", json.as_str())]);
+        let mut document = String::from("<div>");
+        document.push_str(&"é".repeat(4_096));
+        document.push_str("</div>");
+        files.insert("icon.svg".to_owned(), document.into_bytes());
+
+        let loaded = validate(&files).expect("a bad icon does not reject the package");
+
+        assert!(loaded.icon.is_none());
+        assert!(
+            loaded.skipped.join("\n").contains("is not an SVG"),
+            "{:?}",
+            loaded.skipped
+        );
+    }
+
+    #[test]
+    fn reports_an_oversized_asset() {
+        let json = plugin_json_with_extension("weekly", r#"{"icon":"icon.png"}"#);
+        let mut files = package(&[("plugin.json", json.as_str())]);
+        let mut icon = PNG.to_vec();
+        icon.resize(MAX_PACKAGE_ASSET_BYTES as usize + 1, 0);
+        files.insert("icon.png".to_owned(), icon);
+
+        // A reader refuses a file this large before the asset is read, so this
+        // map is one only a test can hand in: the check still refuses an image
+        // that reached validation some other way.
+        let loaded = validate(&files).expect("an oversized icon does not reject the package");
+
+        assert!(loaded.icon.is_none());
+        assert!(
+            loaded.skipped.join("\n").contains("larger than 256 KiB"),
+            "{:?}",
+            loaded.skipped
+        );
+    }
+
+    #[test]
+    fn an_image_at_the_file_limit_reads() {
+        let json = plugin_json_with_extension("weekly", r#"{"icon":"icon.png"}"#);
+        let mut icon = PNG.to_vec();
+        icon.resize(MAX_PACKAGE_ASSET_BYTES as usize, 0);
+        let entries: Vec<(&str, &[u8])> =
+            vec![("plugin.json", json.as_bytes()), ("icon.png", &icon)];
+        let bytes = tarball(&entries);
+        let mut skipped = Vec::new();
+
+        let files = extract_archive(&bytes, &mut skipped).expect("a file at the limit reads");
+        let loaded = validate(&files).expect("the package reads");
+
+        assert!(loaded.icon.is_some(), "{:?}", loaded.skipped);
+        assert!(skipped.is_empty(), "{skipped:?}");
+    }
+
+    #[test]
+    fn reports_an_invalid_engine_range_and_ignores_it() {
+        for (engines, expected) in [
+            (r#""engines":3"#, "is not an object"),
+            (r#""engines":{"neha":3}"#, "is not text"),
+            (r#""engines":{"neha":"nonsense"}"#, "is not a SemVer range"),
+        ] {
+            let json = plugin_json_with_extension("weekly", &format!("{{{engines}}}"));
+            let files = package(&[("plugin.json", json.as_str())]);
+
+            let loaded = validate(&files).expect("a bad range does not reject the package");
+
+            assert!(loaded.engines.is_none(), "{engines}");
+            assert!(loaded.skipped.join("\n").contains(expected), "{engines}");
+        }
+    }
+
+    #[test]
+    fn ignores_a_client_extension_field_this_build_does_not_read() {
+        let json = plugin_json_with_extension(
+            "weekly",
+            r#"{"cli":{"program":"lark-cli"},"icon":"icon.png"}"#,
+        );
+        let mut files = package(&[("plugin.json", json.as_str())]);
+        files.insert("icon.png".to_owned(), PNG.to_vec());
+
+        let loaded = validate(&files).expect("a package reads");
+
+        assert!(loaded.icon.is_some());
+        assert!(loaded.skipped.is_empty(), "{:?}", loaded.skipped);
+    }
+
+    #[test]
+    fn reads_an_installed_package_from_its_published_directory() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        std::fs::write(directory.path().join("plugin.json"), plugin_json("weekly"))
+            .expect("the manifest is written");
+        let mut skipped = Vec::new();
+
+        let files = read_installed_package(directory.path(), &mut skipped)
+            .expect("the published package reads");
+
+        assert_eq!(
+            files.get("plugin.json"),
+            Some(&plugin_json("weekly").into_bytes())
+        );
+        assert!(skipped.is_empty(), "{skipped:?}");
+        assert_eq!(validate(&files).unwrap().manifest.name, "weekly");
     }
 
     #[test]

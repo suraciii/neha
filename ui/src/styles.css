@@ -2527,6 +2527,13 @@ code,
 .state--done .dot {
   background: var(--accent-2);
 }
+.state--attention {
+  background: var(--attention-soft);
+  color: var(--attention);
+}
+.state--attention .dot {
+  background: var(--attention);
+}
 
 /* ------------------------------------------------------------- library --- */
 
@@ -2693,6 +2700,68 @@ textarea.library__script__content {
   padding: 10px 12px;
   line-height: 1.5;
   resize: vertical;
+}
+
+/* One package's own page: the images it declares, the facts a reader checks,
+   and the list of what the install brought. It reuses the library's groups and
+   rows, so the page reads as the list it was opened from. */
+.package-detail__intro {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 16px;
+  margin-top: 12px;
+}
+
+.package-detail__icon {
+  flex: none;
+  width: 56px;
+  height: 56px;
+  object-fit: contain;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.package-detail__title {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.package-detail h1 {
+  font-size: clamp(24px, 3vw, 32px);
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+  font-weight: 500;
+}
+
+.package-detail__version {
+  margin-left: 10px;
+  font-size: var(--text-sm);
+  letter-spacing: 0;
+}
+
+.package-detail__preview {
+  display: block;
+  max-width: 100%;
+  margin-top: 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.package-detail > .facts {
+  margin-top: 18px;
+}
+
+.package-detail__skipped {
+  display: grid;
+  gap: 6px;
+  padding: 12px 0;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.package-detail .library__row .library__description {
+  margin-top: 2px;
 }
 
 /* ------------------------------------------------------------- shared --- */
@@ -3018,6 +3087,12 @@ textarea.library__script__content {
   .library__script > .btn {
     grid-row: 2;
     grid-column: 2;
+  }
+  /* A package page's head puts the state action under the title when the two
+     cannot share a line. */
+  .package-detail__intro .library__actions {
+    flex-basis: 100%;
+    justify-content: flex-start;
   }
   .chat__attention-long {
     display: none;

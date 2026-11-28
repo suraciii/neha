@@ -51,15 +51,23 @@ downloads `{url}/archive/{commit}.tar.gz`. The commit and the package's digest
 are what the record keeps. A directory source is read where it is and gets no
 commit: use it for a package you built yourself, not for one to distribute.
 
-The install prints the package's id, name, version, digest, and source, the
-commit when it came from a repository, and what it brought: its servers, its
-skills, and every part it skipped and why. An invalid `plugin.json` rejects the
+The install first prints what the package would bring now: its name, version,
+digest, source, servers, skills, and every part it would skip and why. It then
+installs the package and prints its id. A source that changes between the report
+and the install is refused, and an install that brings a different set than the
+report showed prints that difference. An invalid `plugin.json` rejects the
 whole package. An invalid skill, an invalid server entry, an unsupported
 transport, or a name already taken is skipped and the rest of the package
 loads.
 
+A package can declare the Neha versions it supports. The Space refuses to
+install a package outside that range and prints the range.
+
+`neha plugin show <source>` prints the same report without installing anything.
+`neha plugin show <plugin-id>` prints the page of an installed package.
+
 The Space keeps a package under `<home>/plugins/<name>@<digest>/`. The limits
-are 200 files, 100 KiB per file, 1024 entries in all (files and directories),
+are 200 files, 256 KiB per file, 1024 entries in all (files and directories),
 and 4 MiB for the package; a package above any of them is refused with a
 report. Installing the same package again replaces the
 record of it with the new digest, and the servers and skills it brought are
@@ -122,6 +130,45 @@ A Bot uses a package's servers and skills only when its owner enables them:
 target/debug/neha bot mcp enable <bot-id> <server-id>
 target/debug/neha bot skill enable <bot-id> <skill-id>
 ```
+
+## What a package shows
+
+A package can declare what the client shows under `extensions["ai.neha"]` in
+`plugin.json`:
+
+```json
+{
+  "extensions": {
+    "ai.neha": {
+      "icon": "assets/icon.png",
+      "preview": "assets/preview.webp",
+      "engines": { "neha": "^0.1.0" }
+    }
+  }
+}
+```
+
+`icon` and `preview` name files inside the package. Each is an SVG, PNG, JPEG,
+or WebP image whose bytes agree with the extension, and is at most 256 KiB. The
+icon and the preview image are optional. A declaration the Space cannot use is
+reported as a skipped part and the rest of the package loads.
+
+`homepage`, when the manifest declares one, is shown as a link only when it is
+at most 2048 bytes and an HTTP or HTTPS address; a longer one is reported and
+left out rather than clipped into an address the package never declared.
+
+`engines.neha` is a SemVer range in Cargo's comparator form: a comma-separated
+list such as `^0.1`, `>=0.1, <1`, or `*`, and a bare version is a caret range.
+The npm `||` and hyphen forms are not accepted; a range the Space cannot read is
+ignored and reported. The Space compares the range with its own version and
+refuses to install a package outside it, so `^0.1.0` does not accept
+`0.1.0-alpha.1`.
+
+`neha plugin show <plugin-id>` prints an installed package's page: its name,
+description, version, author, homepage, source, commit, digest, the Neha
+versions it supports, and what it brought and skipped. A target with a path
+shape is always a source, so `neha plugin show ./reports` reads a directory even
+when its name looks like an identifier.
 
 ## Manage
 

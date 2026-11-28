@@ -24,6 +24,7 @@ import type {
   MemoryList,
   Message,
   Model,
+  PackageView,
   PlanEntry,
   Provider,
   RecordEvent,
@@ -229,6 +230,41 @@ const installedPackage: InstalledPackage = {
   ],
   skills: [{ skill: "k1", name: "Weekly report" }],
 };
+// The page `plugin_detail` answers with for one installed package. The package
+// list carries the facts the list needs; the page adds what the package
+// declares and what the install reported.
+function packageView(plugin: InstalledPackage): PackageView {
+  return {
+    plugin: plugin.plugin,
+    enabled: plugin.enabled,
+    name: plugin.name,
+    version: plugin.version,
+    description: null,
+    author: null,
+    homepage: null,
+    digest: plugin.digest,
+    commit: plugin.commit,
+    source: plugin.source,
+    engines: null,
+    compatible: true,
+    icon: null,
+    preview: null,
+    servers: plugin.servers.map((server) => ({
+      server: server.server,
+      name: server.name,
+      transport: server.transport ?? "streamable-http",
+      url: server.url ?? null,
+      command: server.command ?? null,
+    })),
+    skills: plugin.skills.map((skill) => ({
+      skill: skill.skill,
+      name: skill.name,
+      description: "",
+    })),
+    skipped: [],
+  };
+}
+
 const spaceSkill: Skill = {
   id: "k1",
   name: "Weekly report",
@@ -298,6 +334,10 @@ let ruleGate: { bot: string; gate: Promise<void>; open: () => void } | null = nu
 let holdingMemories = false;
 let listGate: Promise<void> | null = null;
 let openList: (() => void) | null = null;
+// One package's own page can be held open, so a test can leave the view while
+// the answer its read asked for is still in flight.
+let detailGate: Promise<void> | null = null;
+let openDetail: (() => void) | null = null;
 
 // The URL a browser sign-in is opened at: the Space's own origin, never the
 // provider's. The bind route sets the Space's cookie and redirects to the
@@ -539,6 +579,7 @@ export const space = {
     space.releaseDecide();
     space.releaseApprovals();
     space.releaseLists();
+    space.releaseDetails();
     space.releaseMemories();
     space.computer.kind = "local";
     space.computer.online = true;
@@ -731,6 +772,18 @@ export const space = {
     openList?.();
     openList = null;
     listGate = null;
+  },
+  // A package's own page can be held open, so a test can leave the view while
+  // the answer its read asked for is still in flight.
+  holdDetails() {
+    detailGate = new Promise<void>((resolve) => {
+      openDetail = resolve;
+    });
+  },
+  releaseDetails() {
+    openDetail?.();
+    openDetail = null;
+    detailGate = null;
   },
   holdRunShow(run: string) {
     let release!: () => void;
@@ -1576,6 +1629,14 @@ export class FakeCommands {
       case "plugin_list": {
         if (listGate) await listGate;
         return space.packages.map((plugin) => ({ ...plugin })) as T;
+      }
+      case "plugin_detail": {
+        const asked = args as { plugin: string };
+        space.sent.push(asked);
+        if (detailGate) await detailGate;
+        const known = space.packages.find((plugin) => plugin.plugin === asked.plugin);
+        if (!known) throw refuseCommand("not_found", "no such package");
+        return packageView(known) as T;
       }
       case "plugin_install": {
         const asked = args as { source: string };

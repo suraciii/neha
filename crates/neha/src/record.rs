@@ -156,6 +156,9 @@ pub enum EventKind {
     /// The Space no longer offers a package.
     #[serde(rename = "neha.plugin.disabled")]
     PluginDisabled,
+    /// What a package's install skipped, one line each.
+    #[serde(rename = "neha.plugin.reported")]
+    PluginReported,
     /// A Bot learned a memory entry.
     #[serde(rename = "neha.memory.added")]
     MemoryAdded,
@@ -219,6 +222,7 @@ impl EventKind {
             Self::PluginRemoved => "neha.plugin.removed",
             Self::PluginEnabled => "neha.plugin.enabled",
             Self::PluginDisabled => "neha.plugin.disabled",
+            Self::PluginReported => "neha.plugin.reported",
             Self::MemoryAdded => "neha.memory.added",
             Self::MemoryRemoved => "neha.memory.removed",
             Self::MemoryAnswered => "neha.memory.answered",
@@ -249,7 +253,10 @@ impl EventKind {
             Self::ChatCompacted | Self::InvitationChanged => EventClass::Presentation,
             // A plan decides nothing about access or work either: a reader
             // that does not know it shows no progress and reads on.
-            Self::RunPlanned => EventClass::Presentation,
+            // The install's report only states what the page shows, so a
+            // reader that does not know it skips the report and keeps the
+            // installation it already read.
+            Self::RunPlanned | Self::PluginReported => EventClass::Presentation,
             // Steps and actions decide which work may run again and what a
             // budget counted: a reader that does not know them must stop.
             Self::RunContext
@@ -336,6 +343,7 @@ impl FromStr for EventKind {
             "neha.plugin.removed" => Ok(Self::PluginRemoved),
             "neha.plugin.enabled" => Ok(Self::PluginEnabled),
             "neha.plugin.disabled" => Ok(Self::PluginDisabled),
+            "neha.plugin.reported" => Ok(Self::PluginReported),
             "neha.memory.added" => Ok(Self::MemoryAdded),
             "neha.memory.removed" => Ok(Self::MemoryRemoved),
             "neha.memory.answered" => Ok(Self::MemoryAnswered),
@@ -419,14 +427,33 @@ mod tests {
         ComputerSharing, ComputerUpdated, EventData, EventDataError, EventDraft, EventKind,
         FileAdded, FileError, MAX_CARD_CSP_BYTES, MAX_CARD_VALUE_BYTES, MAX_MCP_ARG_BYTES,
         MAX_MCP_ARGS, MAX_MCP_ARGS_BYTES, MAX_MCP_COMMAND_BYTES, MAX_MCP_ENV,
-        MAX_MCP_ENV_VALUE_BYTES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, McpScope, McpServerAdded,
-        McpTransport, MemoryAdded, MemoryAnswered, MemoryRemoved, PlanEntry, PlanState, RunAccess,
-        RunPlanned, RunQueued, SkillAdded, SkillLibrary, SkillScript,
+        MAX_MCP_ENV_VALUE_BYTES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES,
+        MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES, McpScope, McpServerAdded,
+        McpTransport, MemoryAdded, MemoryAnswered, MemoryRemoved, PlanEntry, PlanState,
+        PluginReported, RunAccess, RunPlanned, RunQueued, SkillAdded, SkillLibrary, SkillScript,
     };
     use crate::event::EventClass;
     use crate::file::MAX_FILE_BYTES;
     use crate::id::Id;
     use crate::memory::{MemoryKind, MemoryScope, MemorySourceKind};
+
+    #[test]
+    fn a_package_report_is_bounded() {
+        let mut data = PluginReported {
+            plugin: Id::new(),
+            skipped: Vec::new(),
+        };
+        assert!(data.validate().is_ok());
+
+        data.skipped = vec!["x".repeat(MAX_PLUGIN_SKIPPED_LINE_BYTES + 1)];
+        assert!(data.validate().is_err());
+        data.skipped = (0..=MAX_PLUGIN_SKIPPED_LINES)
+            .map(|index| format!("skipped part {index}"))
+            .collect();
+        assert!(data.validate().is_err());
+        data.skipped = vec!["a\ncontrol character".to_owned()];
+        assert!(data.validate().is_err());
+    }
 
     #[test]
     fn a_credential_holds_only_what_a_bearer_token_takes() {
@@ -901,6 +928,9 @@ mod tests {
         assert_eq!(EventKind::MemoryRemoved.class(), EventClass::Presentation);
         assert_eq!(EventKind::MemoryAnswered.class(), EventClass::Presentation);
         assert_eq!(EventKind::ChatCompacted.class(), EventClass::Presentation);
+        // The install's report only states what the page shows, so a reader
+        // that does not know it skips it and keeps the installation it read.
+        assert_eq!(EventKind::PluginReported.class(), EventClass::Presentation);
     }
     #[test]
     fn a_skill_round_trips_and_rejects_what_it_cannot_hold() {
@@ -2319,6 +2349,8 @@ pub enum EventData {
     PluginEnabled(PluginEnabled),
     /// The Space no longer offers a package.
     PluginDisabled(PluginDisabled),
+    /// What a package's install skipped, one line each.
+    PluginReported(PluginReported),
     /// A memory entry was added.
     MemoryAdded(MemoryAdded),
     /// A memory entry was removed.
@@ -2425,6 +2457,11 @@ impl EventKind {
                 data.validate()?;
                 EventData::PluginInstalled(data)
             }
+            Self::PluginReported => {
+                let data: PluginReported = decode(data)?;
+                data.validate()?;
+                EventData::PluginReported(data)
+            }
             Self::PluginRemoved => EventData::PluginRemoved(decode(data)?),
             Self::PluginEnabled => EventData::PluginEnabled(decode(data)?),
             Self::PluginDisabled => EventData::PluginDisabled(decode(data)?),
@@ -2481,7 +2518,8 @@ impl EventKind {
             | Self::PluginInstalled
             | Self::PluginRemoved
             | Self::PluginEnabled
-            | Self::PluginDisabled => {
+            | Self::PluginDisabled
+            | Self::PluginReported => {
                 if !matches!(author, Author::User(_)) || acting.is_some() {
                     return Err(EventDataError::Author);
                 }
@@ -4400,6 +4438,12 @@ pub struct BotSkillDisabled {
 
 /// The most bytes a package's name, version, and source may carry.
 pub const MAX_PLUGIN_SOURCE_BYTES: usize = 4096;
+/// The most skipped lines the record keeps for one package.
+pub const MAX_PLUGIN_SKIPPED_LINES: usize = 32;
+/// The most bytes one skipped line of a package may carry.
+pub const MAX_PLUGIN_SKIPPED_LINE_BYTES: usize = 512;
+/// The most bytes every skipped line of one package may carry together.
+pub const MAX_PLUGIN_SKIPPED_BYTES: usize = 16 * 1024;
 
 /// The data of `neha.plugin.installed`.
 #[derive(Clone, Debug, PartialEq, Deserialize, TS)]
@@ -4456,6 +4500,51 @@ impl PluginInstalled {
         if !valid(&self.source, MAX_PLUGIN_SOURCE_BYTES) {
             return Err(EventDataError::Data(
                 "a package names its source".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The data of `neha.plugin.reported`.
+///
+/// The install's own report of the parts it skipped, one line each. It is a
+/// kind of its own rather than a field of `neha.plugin.installed`, so a record
+/// written by a build that knows only the first version of that event still
+/// reads: the report is an added event, not a changed one.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct PluginReported {
+    /// The package.
+    pub plugin: Id,
+    /// The parts the install skipped, one line each.
+    pub skipped: Vec<String>,
+}
+
+impl PluginReported {
+    /// Checks the fields a record reader relies on.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        if self.skipped.len() > MAX_PLUGIN_SKIPPED_LINES {
+            return Err(EventDataError::Data(
+                "a package reports at most 32 skipped parts".to_owned(),
+            ));
+        }
+        let mut skipped_bytes = 0;
+        for line in &self.skipped {
+            if line.is_empty()
+                || line.len() > MAX_PLUGIN_SKIPPED_LINE_BYTES
+                || line.chars().any(char::is_control)
+            {
+                return Err(EventDataError::Data(
+                    "a skipped part is one short line of text".to_owned(),
+                ));
+            }
+            skipped_bytes += line.len();
+        }
+        if skipped_bytes > MAX_PLUGIN_SKIPPED_BYTES {
+            return Err(EventDataError::Data(
+                "a package reports at most 16 KiB of skipped parts".to_owned(),
             ));
         }
 

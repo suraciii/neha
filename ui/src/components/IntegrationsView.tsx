@@ -27,6 +27,9 @@ export interface IntegrationsViewProps {
   onRemove: (server: string) => Promise<void>;
   onBot: (bot: string, server: string, enabled: boolean) => Promise<void>;
   onPackageEnabled: (plugin: string, enabled: boolean) => Promise<void>;
+  // Opens one installed package's own page. The Admin is the only reader who
+  // sees the package's name and metadata, so the action is offered only there.
+  onPackageOpen: (plugin: string) => Promise<void>;
 }
 
 // One package's row: the metadata a caller could read, and the servers it
@@ -253,6 +256,11 @@ export default function IntegrationsView(props: IntegrationsViewProps) {
     run(() => props.onPackageEnabled(group.plugin, !group.enabled));
   }
 
+  function openPackage(group: PackageGroup) {
+    if (props.busy || group.name === null) return;
+    run(() => props.onPackageOpen(group.plugin));
+  }
+
   function serverRow(server: McpServer) {
     return (
       <div class="library__row" data-server={server.server}>
@@ -422,8 +430,18 @@ export default function IntegrationsView(props: IntegrationsViewProps) {
               </Show>
             </div>
           </div>
-          <Show when={group.enabled !== null}>
-            <div class="library__actions">
+          <div class="library__actions">
+            <Show when={group.name !== null}>
+              <button
+                class="btn btn--quiet"
+                type="button"
+                disabled={props.busy}
+                onClick={() => openPackage(group)}
+              >
+                {t("integrations.details")}
+              </button>
+            </Show>
+            <Show when={group.enabled !== null}>
               <button
                 class="btn btn--quiet"
                 type="button"
@@ -432,8 +450,8 @@ export default function IntegrationsView(props: IntegrationsViewProps) {
               >
                 {group.enabled ? t("integrations.disable") : t("integrations.enable")}
               </button>
-            </div>
-          </Show>
+            </Show>
+          </div>
         </div>
         <For each={group.servers}>{(server) => serverRow(server)}</For>
       </>

@@ -4610,6 +4610,19 @@ fn visible_to(account: Id, event: &neha::record::Event, administers: bool) -> bo
     if event.kind == EventKind::InvitationChanged {
         return administers;
     }
+    // So do a package's installation, enablement, and report: their payloads
+    // name the package's source, digest, contents, and skipped parts, which
+    // only an Admin reads. Every Admin sees them, and a demoted Admin stops
+    // seeing the ones it wrote.
+    if matches!(
+        event.kind,
+        EventKind::PluginInstalled
+            | EventKind::PluginEnabled
+            | EventKind::PluginDisabled
+            | EventKind::PluginReported
+    ) {
+        return administers;
+    }
     if matches!(event.author, neha::record::Author::User(author) if author == account) {
         return true;
     }

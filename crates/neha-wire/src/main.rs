@@ -103,6 +103,9 @@ fn main() {
         // The Space's projections.
         neha_space::catalog::CatalogRefresh,
         neha_space::catalog::CatalogStatus,
+        neha_space::plugins::PackageServerView,
+        neha_space::plugins::PackageSkillView,
+        neha_space::plugins::PackageView,
         neha_space::identity::Account,
         neha_space::state::ActionView,
         neha_space::state::ApprovalView,

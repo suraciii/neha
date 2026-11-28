@@ -48,6 +48,7 @@ import type {
   ClientFrame,
   CommandCall,
   FileSummary,
+  PackageView,
   ServerFrame,
   ThinkingLevel,
 } from "./generated/surface";
@@ -73,6 +74,7 @@ export type {
   MemorySourceKind,
   MemoryView as Memory,
   ModelView as Model,
+  PackageView,
   PlanEntry,
   PlanState,
   ProviderView as Provider,

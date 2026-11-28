@@ -87,7 +87,13 @@ Only an Admin refreshes the catalog. The other catalog commands are reads.
 
 The credential comes from `NEHA_MCP_TOKEN` or a sign-in the command opens in the browser, never from the command line. `neha mcp list` prints each server, its scope, who connected it, and whether it is connected.
 
-`neha plugin install <source>[@<commit>]` installs a package from a source an Admin allows. `neha plugin list` prints each package, its commit, and what it brought.
+`neha plugin show <identifier|source>` prints what a package brings and changes nothing. An identifier names an installed package; a source is read as an install would read it.
+
+`neha plugin install <source>[@<commit>]` prints that report before it installs. The Space refuses a package outside the Neha versions it supports and reports the range.
+
+A package that changed between the report and the install is refused, and an install that brings a different set than the report showed states the difference.
+
+`neha plugin list` prints each package, its commit, and what it brought.
 
 `neha skill add <path> [--bot <bot>]` adds a skill to the Space's library or to a Bot's. `neha bot mcp enable <bot> <server>` and `neha bot skill enable <bot> <skill>` give a Bot a server or a skill; `disable` takes it away.
 
