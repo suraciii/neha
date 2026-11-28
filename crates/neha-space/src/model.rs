@@ -15,7 +15,7 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
 use neha::error::ErrorCode;
-use neha::surface::{ProviderProtocol, ThinkingLevel};
+use neha::surface::{ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -139,6 +139,11 @@ pub struct ChatRequest<'a> {
     pub protocol: ProviderProtocol,
     /// How much thought the Model should give this reply.
     pub thinking: Option<ThinkingLevel>,
+    /// The thinking mapping of the Model this call runs on.
+    ///
+    /// Absent means the record names no mapping; the protocol's default table
+    /// then stands in for it.
+    pub thinking_map: Option<&'a Thinking>,
     /// Provider-native state from the previous step.
     pub continuation: Option<neha_loop::Continuation>,
 }
@@ -311,14 +316,24 @@ impl ModelClient {
     }
 
     async fn attempt(&self, request: &ChatRequest<'_>) -> Result<ChatReply, ModelError> {
+        // The mapping resolves before the call: a level the Model does not
+        // offer, or a value its protocol cannot send, fails without asking the
+        // Provider.
+        let reasoning = resolve_thinking(request)?;
         match request.protocol {
-            ProviderProtocol::ChatCompletions => self.chat_completions(request).await,
-            ProviderProtocol::OpenAiResponses => self.openai_responses(request).await,
-            ProviderProtocol::AnthropicMessages => self.anthropic_messages(request).await,
+            ProviderProtocol::ChatCompletions => self.chat_completions(request, &reasoning).await,
+            ProviderProtocol::OpenAiResponses => self.openai_responses(request, &reasoning).await,
+            ProviderProtocol::AnthropicMessages => {
+                self.anthropic_messages(request, &reasoning).await
+            }
         }
     }
 
-    async fn chat_completions(&self, request: &ChatRequest<'_>) -> Result<ChatReply, ModelError> {
+    async fn chat_completions(
+        &self,
+        request: &ChatRequest<'_>,
+        reasoning: &Reasoning,
+    ) -> Result<ChatReply, ModelError> {
         let url = format!(
             "{}/chat/completions",
             request.base_url.trim_end_matches('/')
@@ -356,7 +371,7 @@ impl ModelClient {
                 include_usage: true,
             },
             max_tokens: request.max_output,
-            reasoning_effort: request.thinking.map(reasoning_effort),
+            reasoning_effort: reasoning.effort(),
         };
         let response = send(self.http.post(url).bearer_auth(request.api_key).json(&body)).await?;
 
@@ -460,17 +475,25 @@ impl ModelClient {
         })
     }
 
-    async fn openai_responses(&self, request: &ChatRequest<'_>) -> Result<ChatReply, ModelError> {
+    async fn openai_responses(
+        &self,
+        request: &ChatRequest<'_>,
+        reasoning: &Reasoning,
+    ) -> Result<ChatReply, ModelError> {
         let url = format!("{}/responses", request.base_url.trim_end_matches('/'));
-        let body = responses_body(request);
+        let body = responses_body(request, reasoning);
         let response = send(self.http.post(url).bearer_auth(request.api_key).json(&body)).await?;
 
         read_responses_stream(response, request).await
     }
 
-    async fn anthropic_messages(&self, request: &ChatRequest<'_>) -> Result<ChatReply, ModelError> {
+    async fn anthropic_messages(
+        &self,
+        request: &ChatRequest<'_>,
+        reasoning: &Reasoning,
+    ) -> Result<ChatReply, ModelError> {
         let url = format!("{}/messages", request.base_url.trim_end_matches('/'));
-        let body = anthropic_body(request);
+        let (body, thinking_budget) = anthropic_body(request, reasoning);
         let response = send(
             self.http
                 .post(url)
@@ -480,7 +503,7 @@ impl ModelClient {
         )
         .await?;
 
-        read_anthropic_stream(response, request).await
+        read_anthropic_stream(response, request, thinking_budget).await
     }
 }
 
@@ -505,14 +528,71 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
         .map(Duration::from_secs)
 }
 
-/// The wire spelling of a thinking level.
-fn reasoning_effort(level: ThinkingLevel) -> &'static str {
-    match level {
-        ThinkingLevel::Minimal => "minimal",
-        ThinkingLevel::Low => "low",
-        ThinkingLevel::Medium => "medium",
-        ThinkingLevel::High => "high",
-        ThinkingLevel::Max => "max",
+/// The reasoning control one call sends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Reasoning {
+    /// Send no reasoning control.
+    None,
+    /// A textual effort value on an OpenAI protocol.
+    Effort(String),
+    /// A token budget on Anthropic Messages.
+    Budget(u32),
+}
+
+impl Reasoning {
+    /// The effort value this control sends on an OpenAI protocol.
+    fn effort(&self) -> Option<String> {
+        match self {
+            Self::Effort(value) => Some(value.clone()),
+            Self::None | Self::Budget(_) => None,
+        }
+    }
+}
+
+/// Resolves the Bot's level against the Model's mapping.
+///
+/// This is the one place a level becomes a wire value: a level the Model does
+/// not offer, or a value the protocol cannot send, fails before the Provider
+/// is called. A record written before mappings existed falls back to its
+/// protocol's default table, which is what the adapters used to hardcode.
+fn resolve_thinking(request: &ChatRequest<'_>) -> Result<Reasoning, ModelError> {
+    let Some(level) = request.thinking else {
+        return Ok(Reasoning::None);
+    };
+    if level == ThinkingLevel::Off {
+        return Ok(Reasoning::None);
+    }
+    let defaults;
+    let mapping = match request.thinking_map {
+        Some(mapping) => mapping,
+        None => {
+            defaults = Thinking::defaults(request.protocol);
+            &defaults
+        }
+    };
+    let Some(option) = mapping.option(level) else {
+        return Err(ModelError::Request(format!(
+            "the Model does not accept the {level:?} thinking level"
+        )));
+    };
+    match option.api.as_ref() {
+        None => Ok(Reasoning::None),
+        Some(ThinkingApi::Text(value)) => match request.protocol {
+            ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses => {
+                Ok(Reasoning::Effort(value.clone()))
+            }
+            ProviderProtocol::AnthropicMessages => Err(ModelError::Request(
+                "Anthropic Messages sends a token budget, not a text thinking value".to_owned(),
+            )),
+        },
+        Some(ThinkingApi::Tokens(tokens)) => match request.protocol {
+            ProviderProtocol::AnthropicMessages => Ok(Reasoning::Budget(*tokens)),
+            ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses => {
+                Err(ModelError::Request(
+                    "an OpenAI protocol sends an effort value, not a token budget".to_owned(),
+                ))
+            }
+        },
     }
 }
 
@@ -594,7 +674,7 @@ struct ResponsesTool<'a> {
 /// How much thought OpenAI Responses should give the reply.
 #[derive(Serialize)]
 struct ResponsesReasoning {
-    effort: &'static str,
+    effort: String,
 }
 
 /// The usage OpenAI Responses reports.
@@ -644,7 +724,7 @@ impl ResponsesUsage {
 }
 
 /// Builds the body of one OpenAI Responses call.
-fn responses_body<'a>(request: &'a ChatRequest<'_>) -> ResponsesBody<'a> {
+fn responses_body<'a>(request: &'a ChatRequest<'_>, reasoning: &Reasoning) -> ResponsesBody<'a> {
     let mut system_texts = Vec::new();
     let mut normalized: Vec<Vec<Value>> = Vec::with_capacity(request.messages.len());
     for message in &request.messages {
@@ -728,9 +808,7 @@ fn responses_body<'a>(request: &'a ChatRequest<'_>) -> ResponsesBody<'a> {
         tools,
         stream: true,
         max_output_tokens: request.max_output,
-        reasoning: request.thinking.map(|level| ResponsesReasoning {
-            effort: reasoning_effort(level),
-        }),
+        reasoning: reasoning.effort().map(|effort| ResponsesReasoning { effort }),
     }
 }
 
@@ -1116,8 +1194,15 @@ impl AnthropicBlock {
     }
 }
 
-/// Builds the body of one Anthropic Messages call.
-fn anthropic_body<'a>(request: &'a ChatRequest<'_>) -> AnthropicBody<'a> {
+/// Builds the body of one Anthropic Messages call and the budget it sends.
+///
+/// The returned budget is the one the call really sends, so the continuation
+/// records it: a tool round keeps the configuration its native turn used even
+/// after an Admin edits the Model's mapping.
+fn anthropic_body<'a>(
+    request: &'a ChatRequest<'_>,
+    reasoning: &Reasoning,
+) -> (AnthropicBody<'a>, Option<u32>) {
     let native_assistant = request
         .messages
         .iter()
@@ -1199,29 +1284,47 @@ fn anthropic_body<'a>(request: &'a ChatRequest<'_>) -> AnthropicBody<'a> {
             input_schema: &tool.parameters,
         })
         .collect();
-    AnthropicBody {
-        model: request.model,
-        max_tokens: request.max_output,
-        system: if system.is_empty() {
-            None
-        } else {
-            Some(system)
+    // A tool round needs its signed native turn. If this run lost it (an old
+    // record, or a mismatched Provider/Model), sending thinking without that
+    // turn would make Anthropic reject the request; continue without extended
+    // thinking instead.
+    let stored = if needs_native_turn && native_thinking {
+        stored_anthropic_budget(request)
+    } else {
+        None
+    };
+    let thinking_budget = if needs_native_turn && !native_thinking {
+        None
+    } else if let Some(stored) = stored {
+        // The native turn's own budget stands even when the mapping changed.
+        Some(stored)
+    } else {
+        match reasoning {
+            Reasoning::Budget(tokens) => anthropic_budget(*tokens, request.max_output),
+            Reasoning::None | Reasoning::Effort(_) => None,
+        }
+    };
+    let thinking = thinking_budget.map(|budget_tokens| AnthropicThinking {
+        kind: "enabled",
+        budget_tokens,
+    });
+
+    (
+        AnthropicBody {
+            model: request.model,
+            max_tokens: request.max_output,
+            system: if system.is_empty() {
+                None
+            } else {
+                Some(system)
+            },
+            messages,
+            tools,
+            stream: true,
+            thinking,
         },
-        messages,
-        tools,
-        stream: true,
-        // A tool round needs its signed native turn. If this run lost it
-        // (an old record, or a mismatched Provider/Model), sending thinking
-        // without that turn would make Anthropic reject the request; continue
-        // without extended thinking instead.
-        thinking: if needs_native_turn && !native_thinking {
-            None
-        } else {
-            request
-                .thinking
-                .and_then(|level| anthropic_thinking(level, request.max_output))
-        },
-    }
+        thinking_budget,
+    )
 }
 
 /// Whether a native assistant turn carries a signed thinking block.
@@ -1286,34 +1389,43 @@ fn anthropic_continuation(request: &ChatRequest<'_>) -> Option<Vec<Value>> {
     continuation.state.get("blocks")?.as_array().cloned()
 }
 
-/// The thinking budget Anthropic Messages accepts for a level.
-fn anthropic_thinking(level: ThinkingLevel, max_output: u32) -> Option<AnthropicThinking> {
-    if max_output < 1025 {
+/// The thinking budget Anthropic Messages accepts for a mapped token value.
+///
+/// The budget stays below the reply limit, and a reply limit that cannot leave
+/// 1024 tokens of thought sends no thinking control at all.
+fn anthropic_budget(tokens: u32, max_output: u32) -> Option<u32> {
+    if max_output <= 1024 {
         return None;
     }
-    let mut budget = match level {
-        ThinkingLevel::Minimal => 1024,
-        ThinkingLevel::Low => 2048,
-        ThinkingLevel::Medium => 4096,
-        ThinkingLevel::High => 8192,
-        ThinkingLevel::Max => 16384,
-    };
-    if max_output <= budget {
-        budget = max_output.saturating_sub(1);
-    }
-    if budget < 1024 {
+    let budget = tokens.min(max_output - 1);
+
+    (budget >= 1024).then_some(budget)
+}
+
+/// Returns the budget a continuation's native turn used, when it recorded one.
+///
+/// A continuation written before the field existed names none; the current
+/// mapping then decides, as it did before.
+fn stored_anthropic_budget(request: &ChatRequest<'_>) -> Option<u32> {
+    let continuation = request.continuation.as_ref()?;
+    if continuation.protocol != protocol_wire(ProviderProtocol::AnthropicMessages)
+        || continuation.provider != request.provider
+        || continuation.model != request.model
+    {
         return None;
     }
-    Some(AnthropicThinking {
-        kind: "enabled",
-        budget_tokens: budget,
-    })
+    continuation
+        .state
+        .get("thinking_budget")
+        .and_then(Value::as_u64)
+        .and_then(|budget| u32::try_from(budget).ok())
 }
 
 /// Reads one Anthropic Messages stream into the shared reply vocabulary.
 async fn read_anthropic_stream(
     response: reqwest::Response,
     request: &ChatRequest<'_>,
+    thinking_budget: Option<u32>,
 ) -> Result<ChatReply, ModelError> {
     let mut events = response.bytes_stream().eventsource();
     let mut blocks: std::collections::BTreeMap<u64, AnthropicBlock> =
@@ -1441,6 +1553,9 @@ async fn read_anthropic_stream(
             model: request.model.to_owned(),
             state: serde_json::json!({
                 "blocks": finished_blocks.into_values().collect::<Vec<_>>(),
+                // The configuration this native turn used, so its tool rounds
+                // keep it even if the Model's mapping changes meanwhile.
+                "thinking_budget": thinking_budget,
             }),
         })
     };
@@ -1461,6 +1576,7 @@ pub struct SpaceModel<'a> {
     model: &'a str,
     provider: &'a str,
     protocol: ProviderProtocol,
+    thinking: Option<Thinking>,
 }
 
 impl<'a> SpaceModel<'a> {
@@ -1473,6 +1589,7 @@ impl<'a> SpaceModel<'a> {
         model: &'a str,
         provider: &'a str,
         protocol: ProviderProtocol,
+        thinking: Option<Thinking>,
     ) -> Self {
         Self {
             client,
@@ -1481,6 +1598,7 @@ impl<'a> SpaceModel<'a> {
             model,
             provider,
             protocol,
+            thinking,
         }
     }
 }
@@ -1542,6 +1660,7 @@ impl neha_loop::Model for SpaceModel<'_> {
                     max_output: request.max_output,
                     protocol: self.protocol,
                     thinking: request.thinking,
+                    thinking_map: self.thinking.as_ref(),
                     continuation: request.continuation,
                 })
                 .await
@@ -1656,7 +1775,7 @@ struct RequestBody<'a> {
     stream_options: StreamOptions,
     max_tokens: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
-    reasoning_effort: Option<&'static str>,
+    reasoning_effort: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -2052,6 +2171,7 @@ mod tests {
             max_output: 128,
             protocol: ProviderProtocol::ChatCompletions,
             thinking: None,
+            thinking_map: None,
             continuation: None,
         }
     }

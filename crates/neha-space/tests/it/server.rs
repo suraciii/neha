@@ -1647,6 +1647,7 @@ fn provider_add(base_url: String) -> CommandCall {
             thinks: false,
 
             tools: true,
+            thinking: None,
             thinking_levels: Vec::new(),
         }],
         default_model: Some("test-model".to_owned()),
@@ -1666,6 +1667,7 @@ fn provider_add_two(base_url: String) -> CommandCall {
         reads_images: false,
         thinks: false,
         tools: true,
+        thinking: None,
         thinking_levels: Vec::new(),
     };
     CommandCall::ProviderAdd(ProviderAdd {
@@ -1699,6 +1701,7 @@ fn provider_add_on(
             thinks,
 
             tools: true,
+            thinking: None,
             thinking_levels: Vec::new(),
         }],
         default_model: Some("test-model".to_owned()),
@@ -5401,6 +5404,7 @@ fn provider_add_limits(base_url: String, context_limit: u32, max_output: u32) ->
             reads_images: false,
             thinks: false,
             tools: true,
+            thinking: None,
             thinking_levels: Vec::new(),
         }],
         default_model: Some("test-model".to_owned()),
@@ -5431,6 +5435,7 @@ fn model_spec(name: &str, thinks: bool, tools: bool, levels: Vec<ThinkingLevel>)
         reads_images: false,
         thinks,
         tools,
+        thinking: None,
         thinking_levels: levels,
     }
 }

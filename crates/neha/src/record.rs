@@ -2723,7 +2723,16 @@ pub struct ModelData {
     /// Whether it can call tools.
     #[serde(default = "model_tools_default")]
     pub tools: bool,
+    /// The value each thinking level sends to the Provider API.
+    ///
+    /// Absent means the record was written before a Model carried a mapping;
+    /// `thinking_levels` below then says how it reads.
+    #[serde(default)]
+    pub thinking: Option<crate::surface::Thinking>,
     /// The thinking levels it supports; empty means every level.
+    ///
+    /// This is a record written before a Model carried a mapping; a replay
+    /// materializes `thinking` from it.
     #[serde(default)]
     pub thinking_levels: Vec<crate::surface::ThinkingLevel>,
 }

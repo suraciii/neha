@@ -130,7 +130,18 @@ pub struct ModelView {
     /// Whether it can call tools.
     #[serde(default = "true_capability")]
     pub tools: bool,
-    /// The thinking levels it supports; empty means every level.
+    /// The value each thinking level sends to the Provider API, when the
+    /// record holds a mapping.
+    ///
+    /// A legacy record is resolved on replay, so this is filled whenever the
+    /// Model can think. A reader that does not know the field still reads
+    /// `thinking_levels` below.
+    #[serde(default)]
+    pub thinking: Option<neha::surface::Thinking>,
+    /// The accepted thinking levels for a reader written before `thinking`.
+    ///
+    /// Empty means every level to such a reader, so it is filled only when the
+    /// mapping does not accept every one of the old levels.
     #[serde(default)]
     pub thinking_levels: Vec<neha::surface::ThinkingLevel>,
     /// Whether it is the Space's default.
@@ -143,16 +154,87 @@ const fn true_capability() -> bool {
 }
 
 impl ModelView {
-    /// The thinking levels this Model accepts.
+    /// The thinking levels this Model accepts, cheapest first.
+    ///
+    /// A Model that cannot think accepts none. A Model with a mapping accepts
+    /// exactly the levels it lists; a record written before mappings existed
+    /// falls back to its legacy list, or to every level when it lists none.
     #[must_use]
     pub fn accepted_thinking(&self) -> Vec<neha::surface::ThinkingLevel> {
         if !self.thinks {
             return Vec::new();
         }
-        if self.thinking_levels.is_empty() {
-            return neha::surface::ThinkingLevel::ALL.to_vec();
-        }
-        self.thinking_levels.clone()
+        let mut levels = if let Some(thinking) = &self.thinking {
+            thinking.levels()
+        } else if self.thinking_levels.is_empty() {
+            neha::surface::ThinkingLevel::ALL.to_vec()
+        } else {
+            self.thinking_levels.clone()
+        };
+        // The old levels keep their order; sorting keeps the cheapest first and
+        // makes the closest-level choice prefer the cheaper of two ties.
+        levels.sort_unstable();
+        levels.dedup();
+        levels
+    }
+}
+
+/// Returns the accepted-level list an older reader expects.
+///
+/// Such a reader knows the five levels before `off` and reads an empty list as
+/// "every level", so a mapping that accepts all five sends nothing while one
+/// that accepts fewer names them.
+pub(crate) fn legacy_thinking_levels(
+    thinking: Option<&neha::surface::Thinking>,
+) -> Vec<neha::surface::ThinkingLevel> {
+    let Some(thinking) = thinking else {
+        return Vec::new();
+    };
+    let old: Vec<neha::surface::ThinkingLevel> = thinking
+        .levels()
+        .into_iter()
+        .filter(|level| *level != neha::surface::ThinkingLevel::Off)
+        .collect();
+    if old.len() == neha::surface::ThinkingLevel::ALL.len() - 1 {
+        Vec::new()
+    } else {
+        old
+    }
+}
+
+/// Reads a recorded protocol's wire name.
+fn recorded_protocol(wire: &str) -> Option<neha::surface::ProviderProtocol> {
+    use neha::surface::ProviderProtocol;
+
+    match wire {
+        "chat_completions" => Some(ProviderProtocol::ChatCompletions),
+        "openai_responses" => Some(ProviderProtocol::OpenAiResponses),
+        "anthropic_messages" => Some(ProviderProtocol::AnthropicMessages),
+        _ => None,
+    }
+}
+
+/// Resolves the mapping a recorded Model holds.
+///
+/// A record written before a Model carried a mapping gets one materialized
+/// from its protocol's defaults: exactly the levels it listed, every level when
+/// it thinks and lists none, and none when it cannot think.
+fn resolved_thinking(
+    model: &neha::record::ModelData,
+    protocol: Option<neha::surface::ProviderProtocol>,
+) -> Option<neha::surface::Thinking> {
+    if model.thinking.is_some() {
+        return model.thinking.clone();
+    }
+    if !model.thinks {
+        return None;
+    }
+    let protocol = protocol?;
+    let defaults = neha::surface::Thinking::defaults(protocol);
+    if model.thinking_levels.is_empty() {
+        Some(defaults)
+    } else {
+        Some(defaults.restrict(&model.thinking_levels))
     }
 }
 
@@ -1559,6 +1641,7 @@ impl Projection for State {
                     .role = neha::role::Role::Admin;
             }
             EventData::ProviderAdded(data) => {
+                let protocol = recorded_protocol(&data.protocol);
                 self.providers.insert(
                     data.provider,
                     ProviderView {
@@ -1575,6 +1658,12 @@ impl Projection for State {
                     self.default_thinking = data.thinking;
                 }
                 for model in data.models {
+                    let thinking = resolved_thinking(&model, protocol);
+                    let thinking_levels = if thinking.is_some() {
+                        legacy_thinking_levels(thinking.as_ref())
+                    } else {
+                        model.thinking_levels
+                    };
                     self.models.insert(
                         model.id,
                         ModelView {
@@ -1584,9 +1673,13 @@ impl Projection for State {
                             context_limit: model.context_limit,
                             max_output: model.max_output,
                             reads_images: model.reads_images,
-                            thinks: model.thinks,
+                            thinks: match &model.thinking {
+                                Some(mapping) => mapping.is_thinking(),
+                                None => model.thinks,
+                            },
                             tools: model.tools,
-                            thinking_levels: model.thinking_levels,
+                            thinking,
+                            thinking_levels,
                             is_default: data.default_model == Some(model.id),
                         },
                     );
@@ -1704,7 +1797,17 @@ impl Projection for State {
                         model.is_default = false;
                     }
                 }
+                let protocol = self
+                    .providers
+                    .get(&data.provider)
+                    .and_then(|provider| recorded_protocol(&provider.protocol));
                 for model in data.models {
+                    let thinking = resolved_thinking(&model, protocol);
+                    let thinking_levels = if thinking.is_some() {
+                        legacy_thinking_levels(thinking.as_ref())
+                    } else {
+                        model.thinking_levels
+                    };
                     self.models.insert(
                         model.id,
                         ModelView {
@@ -1714,9 +1817,13 @@ impl Projection for State {
                             context_limit: model.context_limit,
                             max_output: model.max_output,
                             reads_images: model.reads_images,
-                            thinks: model.thinks,
+                            thinks: match &model.thinking {
+                                Some(mapping) => mapping.is_thinking(),
+                                None => model.thinks,
+                            },
                             tools: model.tools,
-                            thinking_levels: model.thinking_levels,
+                            thinking,
+                            thinking_levels,
                             is_default: data.default_model == Some(model.id),
                         },
                     );

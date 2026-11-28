@@ -1622,6 +1622,7 @@ async fn provider(command: ProviderCommand) -> Result<()> {
                             reads_images: !no_images,
                             thinks,
                             tools: !no_tools,
+                            thinking: None,
                             thinking_levels: Vec::new(),
                         })
                         .collect(),

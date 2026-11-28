@@ -137,7 +137,18 @@ provider: string, } } | { "name": "catalog_list" } | { "name": "catalog_status" 
 /**
  * The Model the Space uses by default from now on.
  */
-model: string, } } | { "name": "computer_add", "args": { 
+model: string, } } | { "name": "model_thinking_set", "args": { 
+/**
+ * The Model to change.
+ */
+model: string, 
+/**
+ * One entry per accepted level, or absent to reset the Model.
+ *
+ * A reset restores the defaults of the Model's protocol for a Model
+ * that has a mapping, and leaves a Model that has none untouched.
+ */
+levels?: Array<ThinkingLevelInput> | null, } } | { "name": "computer_add", "args": { 
 /**
  * The pairing code the machine showed.
  */
@@ -583,7 +594,16 @@ thinks?: boolean,
  */
 tools?: boolean, 
 /**
+ * The value each thinking level sends to the Provider API.
+ *
+ * An absent mapping keeps the legacy `thinking_levels` reading below.
+ */
+thinking?: Thinking | null, 
+/**
  * The thinking levels the Model supports; empty means every level.
+ *
+ * This is the field a client written before `thinking` sends; the Space
+ * materializes it against its protocol's default values.
  */
 thinking_levels?: Array<ThinkingLevel>, };
 
@@ -874,6 +894,56 @@ name: string,
 content: string, };
 
 /**
+ * The thinking levels a Model offers, each with the value it sends.
+ *
+ * A level that is absent from the list is one the Model does not accept. The
+ * list always serializes its `api` field, so an accepted level with a `null`
+ * value reads differently from a missing level.
+ */
+export type Thinking = { 
+/**
+ * One entry per thinking level the Model accepts.
+ */
+levels: Array<ThinkingOption>, };
+
+/**
+ * The value one thinking level sends to the Provider API.
+ */
+export type ThinkingApi = string | number;
+
+/**
  * How much thought a Model should give a reply.
  */
-export type ThinkingLevel = "minimal" | "low" | "medium" | "high" | "max";
+export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "max";
+
+/**
+ * One thinking level an Admin sets for a manual Model.
+ *
+ * The API value stays a string on the wire, so a client needs no knowledge of
+ * the Provider's protocol: the Space reads it as a textual effort value on an
+ * OpenAI protocol and as a token budget on Anthropic Messages.
+ */
+export type ThinkingLevelInput = { 
+/**
+ * The level the Bot may choose.
+ */
+level: ThinkingLevel, 
+/**
+ * The value the Provider API receives; empty sends no reasoning control.
+ */
+api?: string | null, };
+
+/**
+ * One thinking level a Model offers and the value its Provider API receives.
+ */
+export type ThinkingOption = { 
+/**
+ * The level the Bot may choose.
+ */
+level: ThinkingLevel, 
+/**
+ * The value the Provider API receives for it.
+ *
+ * `null` sends no reasoning control at all.
+ */
+api: ThinkingApi | null, };

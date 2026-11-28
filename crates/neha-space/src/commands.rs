@@ -29,7 +29,7 @@ use neha::seq::Seq;
 use neha::surface::{
     BotComputer, BotCreate, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate, FileSummary,
     McpSignInStart, MessageSend, ModelSpec, ProviderAdd, ProviderConnect, ProviderProtocol,
-    SkillAdd, ThinkingLevel,
+    SkillAdd, Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption,
 };
 use rand::Rng as _;
 use serde_json::{Value, json};
@@ -57,6 +57,7 @@ use crate::server::{
 use crate::state::{
     ApprovalView, BotView, ChatView, ComputerView, InvitationView, McpServerView, MemoryView,
     ModelView, ProviderView, RemovedMcpView, RuleView, RunStatus, State, UserView,
+    legacy_thinking_levels,
 };
 use crate::store::{
     AppendRequest, AppendResult, CommandRecord, ContinuationWrite, Projection, Store,
@@ -314,6 +315,14 @@ pub async fn execute(
                 return Err(ApiError::forbidden("only the Admin sets the default Model"));
             }
             model_default(context, account, command_id, fingerprint, model).await
+        }
+        CommandCall::ModelThinkingSet { model, levels } => {
+            if !account.is_admin {
+                return Err(ApiError::forbidden(
+                    "only the Admin changes a Model's thinking levels",
+                ));
+            }
+            model_thinking_set(context, account, command_id, fingerprint, model, levels).await
         }
         CommandCall::ComputerAdd { code } => {
             computer_add(context, account, command_id, fingerprint, code).await
@@ -7072,8 +7081,174 @@ fn default_model_spec(name: String) -> ModelSpec {
         reads_images: false,
         thinks: false,
         tools: true,
+        thinking: None,
         thinking_levels: Vec::new(),
     }
+}
+
+/// Returns the thinking mapping a declared Model records.
+///
+/// A client's own mapping stands as it is. A client written before the field
+/// sends levels instead: they materialize against the protocol's default
+/// values, exactly those levels. A Model that cannot think has no mapping.
+fn declared_thinking(model: &ModelSpec, protocol: ProviderProtocol) -> Option<Thinking> {
+    if let Some(thinking) = &model.thinking {
+        return Some(thinking.clone());
+    }
+    if !model.thinks {
+        return None;
+    }
+    let defaults = Thinking::defaults(protocol);
+    if model.thinking_levels.is_empty() {
+        Some(defaults)
+    } else {
+        Some(defaults.restrict(&model.thinking_levels))
+    }
+}
+
+/// Checks and normalizes a mapping a client asks to record.
+///
+/// The same rule guards a Provider connection and an Admin's edit: a level
+/// appears once, `off` carries no value, and a mapping has a level beyond
+/// `off` to make the Model a thinking Model.
+fn checked_thinking(levels: Vec<ThinkingOption>) -> Result<Thinking, ApiError> {
+    for (index, option) in levels.iter().enumerate() {
+        if levels[..index]
+            .iter()
+            .any(|seen| seen.level == option.level)
+        {
+            return Err(ApiError::invalid_argument(
+                "the same thinking level appears twice",
+            ));
+        }
+        if option.level == ThinkingLevel::Off && option.api.is_some() {
+            return Err(ApiError::invalid_argument(
+                "off sends no reasoning control, so it carries no API value",
+            ));
+        }
+    }
+    if !levels.iter().any(|option| option.level != ThinkingLevel::Off) {
+        return Err(ApiError::invalid_argument(
+            "a thinking mapping needs a level other than off; reset the Model to make it a nonthinking Model",
+        ));
+    }
+    let mut levels = levels;
+    levels.sort_by_key(|option| option.level);
+
+    Ok(Thinking { levels })
+}
+
+/// Reads one Admin input value as the value the Provider protocol sends.
+///
+/// An empty value sends no control. An OpenAI protocol takes any text as its
+/// effort value; Anthropic Messages takes a positive token budget of at least
+/// 1024.
+fn thinking_api_value(
+    protocol: ProviderProtocol,
+    api: Option<String>,
+) -> Result<Option<ThinkingApi>, ApiError> {
+    let value = api
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    match protocol {
+        ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses => {
+            Ok(Some(ThinkingApi::Text(value)))
+        }
+        ProviderProtocol::AnthropicMessages => {
+            let tokens: u32 = value.parse().map_err(|_| {
+                ApiError::invalid_argument(
+                    "an Anthropic Messages thinking value must be a token budget, such as 2048",
+                )
+            })?;
+            if tokens < 1024 {
+                return Err(ApiError::invalid_argument(
+                    "an Anthropic Messages thinking budget must be at least 1024 tokens",
+                ));
+            }
+            Ok(Some(ThinkingApi::Tokens(tokens)))
+        }
+    }
+}
+
+/// Builds one Model's projection and its record entry in a Provider write.
+fn recorded_model_entry(
+    id: Id,
+    provider: Id,
+    model: &ModelSpec,
+    protocol: ProviderProtocol,
+) -> (ModelView, Value) {
+    let thinking = declared_thinking(model, protocol);
+    let thinks = thinking.as_ref().is_some_and(Thinking::is_thinking);
+    let view = ModelView {
+        id,
+        provider,
+        name: model.name.clone(),
+        context_limit: model.context_limit,
+        max_output: model.max_output,
+        reads_images: model.reads_images,
+        thinks,
+        tools: model.tools,
+        thinking: thinking.clone(),
+        thinking_levels: legacy_thinking_levels(thinking.as_ref()),
+        is_default: false,
+    };
+    let data = model_record(
+        id,
+        &model.name,
+        model.context_limit,
+        model.max_output,
+        model.reads_images,
+        thinks,
+        model.tools,
+        thinking.as_ref(),
+    );
+
+    (view, data)
+}
+
+/// Builds one Model's entry in a Provider write from its projection.
+fn recorded_model(view: &ModelView) -> Value {
+    model_record(
+        view.id,
+        &view.name,
+        view.context_limit,
+        view.max_output,
+        view.reads_images,
+        view.thinks,
+        view.tools,
+        view.thinking.as_ref(),
+    )
+}
+
+/// Builds one Model's record entry.
+///
+/// A new record states the mapping and leaves the legacy level list empty; a
+/// reader written before the mapping replays the Model from its `thinks` flag.
+#[allow(clippy::too_many_arguments)]
+fn model_record(
+    id: Id,
+    name: &str,
+    context_limit: u32,
+    max_output: u32,
+    reads_images: bool,
+    thinks: bool,
+    tools: bool,
+    thinking: Option<&Thinking>,
+) -> Value {
+    json!({
+        "id": id,
+        "name": name,
+        "context_limit": context_limit,
+        "max_output": max_output,
+        "reads_images": reads_images,
+        "thinks": thinks,
+        "tools": tools,
+        "thinking": thinking,
+        "thinking_levels": [],
+    })
 }
 
 async fn provider_add(
@@ -7215,7 +7390,7 @@ async fn catalog_plan(
             "the base URL still contains a catalog template; pass the resolved --base-url",
         ));
     }
-    let models = provider.models_for_space();
+    let models = provider.models_for_space(protocol);
     if models.is_empty() {
         return Err(ApiError::invalid_argument(format!(
             "the catalog vendor {vendor:?} names no usable Models"
@@ -7237,15 +7412,6 @@ async fn catalog_plan(
     })
 }
 
-/// The levels a Model records; an undeclared set means every level.
-fn recorded_thinking_levels(model: &ModelSpec) -> Vec<ThinkingLevel> {
-    if model.thinks && model.thinking_levels.is_empty() {
-        ThinkingLevel::ALL.to_vec()
-    } else {
-        model.thinking_levels.clone()
-    }
-}
-
 /// Records a Provider and its encrypted key.
 async fn record_provider(
     context: &CommandContext<'_>,
@@ -7256,36 +7422,19 @@ async fn record_provider(
     api_key: String,
     thinking: Option<ThinkingLevel>,
 ) -> Result<Outcome, ApiError> {
-    let mut model_views: Vec<ModelView> = Vec::with_capacity(plan.models.len());
-    let models: Vec<Value> = plan
+    plan.models
+        .iter()
+        .try_for_each(|model| match declared_thinking(model, plan.protocol) {
+            Some(thinking) => checked_thinking(thinking.levels.clone()).map(|_| ()),
+            None => Ok(()),
+        })?;
+    let entries: Vec<(ModelView, Value)> = plan
         .models
         .iter()
-        .map(|model| {
-            let id = Id::new();
-            model_views.push(ModelView {
-                id,
-                provider: plan.provider,
-                name: model.name.clone(),
-                context_limit: model.context_limit,
-                max_output: model.max_output,
-                reads_images: model.reads_images,
-                thinks: model.thinks,
-                tools: model.tools,
-                thinking_levels: recorded_thinking_levels(model),
-                is_default: false,
-            });
-            json!({
-                "id": id,
-                "name": model.name,
-                "context_limit": model.context_limit,
-                "max_output": model.max_output,
-                "reads_images": model.reads_images,
-                "thinks": model.thinks,
-                "tools": model.tools,
-                "thinking_levels": recorded_thinking_levels(model),
-            })
-        })
+        .map(|model| recorded_model_entry(Id::new(), plan.provider, model, plan.protocol))
         .collect();
+    let model_views: Vec<ModelView> = entries.iter().map(|(view, _)| view.clone()).collect();
+    let models: Vec<Value> = entries.iter().map(|(_, data)| data.clone()).collect();
     // A Provider add or connect makes one of its Models the Space's default.
     // That may strand a Bot that inherits the default and keeps a thinking
     // level: refuse the write before anything is recorded.
@@ -7398,6 +7547,7 @@ async fn provider_refresh(
             .map_err(|_| ApiError::internal("the Provider key is missing"))?;
         (view, api_key)
     };
+    let protocol = provider_protocol(&view)?;
     let old_models: HashMap<String, ModelView> = {
         let state = context
             .state
@@ -7416,7 +7566,9 @@ async fn provider_refresh(
         .map(|model| model.name.clone());
     let was_space_default = old_default.is_some();
     let (specs, default_name) = if let Some(vendor) = view.vendor.as_deref() {
-        let plan = catalog_plan(context, vendor, Some(view.base_url.clone()), None).await?;
+        // The refresh derives the same values the connection recorded, so an
+        // Admin's protocol override survives it.
+        let plan = catalog_plan(context, vendor, Some(view.base_url.clone()), Some(protocol)).await?;
         (plan.models, plan.default_model)
     } else {
         let specs = discover_models(&view.base_url, &api_key)
@@ -7433,7 +7585,10 @@ async fn provider_refresh(
                         reads_images: model.reads_images,
                         thinks: model.thinks,
                         tools: model.tools,
-                        thinking_levels: model.thinking_levels.clone(),
+                        // A Model whose name stays keeps the mapping an Admin
+                        // gave it; only a newly discovered Model starts plain.
+                        thinking: model.thinking.clone(),
+                        thinking_levels: Vec::new(),
                     }
                 } else {
                     default_model_spec(name)
@@ -7447,23 +7602,16 @@ async fn provider_refresh(
             "the Provider listed no Models; keep the current ones",
         ));
     }
-    let models: Vec<Value> = specs
+    let mut entries: Vec<(ModelView, Value)> = specs
         .iter()
         .map(|model| {
-            json!({
-                "id": old_models
-                    .get(&model.name)
-                    .map_or_else(Id::new, |old| old.id),
-                "name": model.name,
-                "context_limit": model.context_limit,
-                "max_output": model.max_output,
-                "reads_images": model.reads_images,
-                "thinks": model.thinks,
-                "tools": model.tools,
-                "thinking_levels": recorded_thinking_levels(model),
-            })
+            let id = old_models
+                .get(&model.name)
+                .map_or_else(Id::new, |old| old.id);
+            recorded_model_entry(id, provider, model, protocol)
         })
         .collect();
+    let models: Vec<Value> = entries.iter().map(|(_, data)| data.clone()).collect();
     let default_name = if was_space_default {
         old_default
             .filter(|name| specs.iter().any(|model| &model.name == name))
@@ -7479,11 +7627,14 @@ async fn provider_refresh(
         None
     };
     let default_model = default_name.as_deref().and_then(|name| {
-        models
+        entries
             .iter()
-            .find(|model| model["name"].as_str() == Some(name))
-            .map(|model| model["id"].clone())
+            .find(|(view, _)| view.name == name)
+            .map(|(view, _)| json!(view.id))
     });
+    for (view, _) in &mut entries {
+        view.is_default = default_model.as_ref() == Some(&json!(view.id));
+    }
     // The refresh replaces this Provider's Models and may move the Space's
     // default. Bot selection changes take the same lock as this write, so the
     // check below and the event cannot interleave with one; the record's final
@@ -7505,24 +7656,8 @@ async fn provider_refresh(
             .filter(|(id, _)| !old_models.values().any(|old| &old.id == *id))
             .map(|(id, model)| (*id, model.clone()))
             .collect();
-        for (spec, model) in specs.iter().zip(&models) {
-            let id: Id = serde_json::from_value(model["id"].clone())
-                .map_err(|_| ApiError::internal("the refreshed Model id"))?;
-            post.insert(
-                id,
-                ModelView {
-                    id,
-                    provider,
-                    name: spec.name.clone(),
-                    context_limit: spec.context_limit,
-                    max_output: spec.max_output,
-                    reads_images: spec.reads_images,
-                    thinks: spec.thinks,
-                    tools: spec.tools,
-                    thinking_levels: recorded_thinking_levels(spec),
-                    is_default: default_model.as_ref() == Some(&json!(id)),
-                },
-            );
+        for (view, _) in &entries {
+            post.insert(view.id, view.clone());
         }
         let default_id = default_model
             .as_ref()
@@ -7625,20 +7760,6 @@ async fn provider_refresh(
     })
 }
 
-/// Records one Model's current capabilities as one entry of a Model list.
-fn recorded_model(model: &ModelView) -> Value {
-    json!({
-        "id": model.id,
-        "name": model.name,
-        "context_limit": model.context_limit,
-        "max_output": model.max_output,
-        "reads_images": model.reads_images,
-        "thinks": model.thinks,
-        "tools": model.tools,
-        "thinking_levels": model.thinking_levels,
-    })
-}
-
 /// Makes one Model the Space's default Model.
 ///
 /// The default belongs to the Model's Provider: the record gets the Provider's
@@ -7700,6 +7821,165 @@ async fn model_default(
         "provider": provider,
         "models": models,
         "default_model": model,
+    });
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![EventDraft::new(
+            EventKind::ProviderModelsUpdated,
+            Author::User(account.id),
+            data,
+        )],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: None,
+        events: appended.events,
+    })
+}
+
+/// Replaces the values a manual Model sends for its thinking levels.
+///
+/// A catalog vendor's Models keep the values their catalog entry derives, so
+/// only a manual Provider's Model is editable. The write re-states the
+/// Provider's whole current Model list on the existing models-updated event,
+/// which keeps every sibling's identity and mapping.
+async fn model_thinking_set(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    model: Id,
+    levels: Option<Vec<ThinkingLevelInput>>,
+) -> Result<Outcome, ApiError> {
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    let _provider_write = context.provider_writes.lock().await;
+    // The Bot stranding check and the event answer one question with a run's
+    // selection, so they hold the same lock the selection takes.
+    let _decisions = context.approvals.lock().await;
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    let (provider, models, default_model) = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let selected = state
+            .models
+            .get(&model)
+            .ok_or_else(|| ApiError::not_found("no such Model"))?;
+        let provider = selected.provider;
+        let provider_view = state
+            .providers
+            .get(&provider)
+            .ok_or_else(|| ApiError::invalid_argument("the Model has no Provider"))?;
+        if provider_view.vendor.is_some() {
+            return Err(ApiError::invalid_argument(
+                "a catalog vendor's Models keep the values their catalog entry derives",
+            ));
+        }
+        let protocol = provider_protocol(provider_view)?;
+        let thinking = match levels {
+            // A reset restores the protocol's default values, but a Model
+            // recorded without a mapping stays a nonthinking Model.
+            None if selected.thinking.is_some() => Some(Thinking::defaults(protocol)),
+            None => None,
+            Some(levels) => {
+                let options = levels
+                    .into_iter()
+                    .map(|input| {
+                        Ok(ThinkingOption {
+                            level: input.level,
+                            api: thinking_api_value(protocol, input.api)?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, ApiError>>()?;
+                Some(checked_thinking(options)?)
+            }
+        };
+        let thinks = thinking.as_ref().is_some_and(Thinking::is_thinking);
+        let accepted: Vec<ThinkingLevel> =
+            thinking.as_ref().map(Thinking::levels).unwrap_or_default();
+        // Every Bot that runs on the edited Model must stay runnable: one
+        // pinned to it, and one inheriting it as the Space default. Counts
+        // never name another account's Bot.
+        let default_id = state
+            .models
+            .values()
+            .find(|view| view.is_default)
+            .map(|view| view.id);
+        let (mut cannot_think, mut unaccepted) = (0_usize, 0_usize);
+        for bot in state.bots.values() {
+            if bot.model.or(default_id) != Some(model) {
+                continue;
+            }
+            let Some(level) = bot.thinking else {
+                continue;
+            };
+            if !thinks {
+                cannot_think += 1;
+            } else if !accepted.contains(&level) {
+                unaccepted += 1;
+            }
+        }
+        if cannot_think > 0 {
+            return Err(ApiError::invalid_argument(format!(
+                "the edit would leave {cannot_think} Bot(s) with a thinking level their Model cannot think; reset their thinking levels first"
+            )));
+        }
+        if unaccepted > 0 {
+            return Err(ApiError::invalid_argument(format!(
+                "the edit would leave {unaccepted} Bot(s) with a thinking level their Model does not accept; reset their thinking levels first"
+            )));
+        }
+        let mut edited = selected.clone();
+        edited.thinking = thinking;
+        edited.thinks = thinks;
+        edited.thinking_levels = legacy_thinking_levels(edited.thinking.as_ref());
+        let mut provider_models: Vec<&ModelView> = state
+            .models
+            .values()
+            .filter(|view| view.provider == provider)
+            .collect();
+        provider_models.sort_by_key(|view| view.id);
+        let models: Vec<Value> = provider_models
+            .iter()
+            .map(|view| {
+                if view.id == model {
+                    recorded_model(&edited)
+                } else {
+                    recorded_model(view)
+                }
+            })
+            .collect();
+        // The default belongs to one Provider; a write by another Provider
+        // names none, so a replay cannot erase it.
+        let default_model = default_id
+            .filter(|default| provider_models.iter().any(|view| view.id == *default));
+        (provider, models, default_model)
+    };
+    let data = json!({
+        "provider": provider,
+        "models": models,
+        "default_model": default_model,
+    });
+    let result = json!({
+        "provider": provider,
+        "models": models,
+        "default_model": default_model,
     });
     let appended = append(
         context.store,
@@ -10878,6 +11158,7 @@ async fn finish_run_with(
         &pending.model.name,
         &provider_id,
         protocol,
+        pending.model.thinking.clone(),
     );
     let mut recorder = RunRecorder {
         log: log.clone(),
@@ -15429,6 +15710,9 @@ struct Compactor<'a> {
     model: String,
     provider: String,
     protocol: ProviderProtocol,
+    /// The Model's thinking mapping, so a private call resolves levels the
+    /// same way the run's calls do.
+    thinking: Option<Thinking>,
     /// The largest reply the Model's Provider declared: a private request may
     /// not ask for more than the Model can give.
     model_max_output: u32,
@@ -15443,6 +15727,7 @@ impl<'a> Compactor<'a> {
             model: pending.model.name.clone(),
             provider: pending.provider.id.to_string(),
             protocol: provider_protocol(&pending.provider)?,
+            thinking: pending.model.thinking.clone(),
             model_max_output: pending.model.max_output,
         })
     }
@@ -15455,6 +15740,7 @@ impl<'a> Compactor<'a> {
             &self.model,
             &self.provider,
             self.protocol,
+            self.thinking.clone(),
         )
     }
 
@@ -23989,6 +24275,7 @@ mod tests {
                 reads_images: false,
                 thinks: false,
                 tools: true,
+                thinking: None,
                 thinking_levels: Vec::new(),
                 is_default: false,
             },
