@@ -846,28 +846,14 @@ async fn serve(port: u16, ui: Option<std::path::PathBuf>, domain: Option<String>
     if let Some(path) = &ui
         && !path.join("index.html").is_file()
     {
-        tracing::error!(
-            target: "neha::space",
-            event = "space.start.failed",
-            phase = "ui",
-            error_kind = "ui",
-            error_message = "the browser client has no index.html",
-            "the Space could not start"
-        );
+        report_before_home("ui", "ui", "the browser client has no index.html");
         bail!("the browser client at {} has no index.html", path.display());
     }
     let domain = match domain.or_else(|| std::env::var("NEHA_DOMAIN").ok()) {
         Some(value) => {
             let value = value.trim().to_owned();
             if value.is_empty() {
-                tracing::error!(
-                    target: "neha::space",
-                    event = "space.start.failed",
-                    phase = "config",
-                    error_kind = "public_url",
-                    error_message = "the public domain is empty",
-                    "the Space could not start"
-                );
+                report_before_home("config", "public_url", "the public domain is empty");
                 bail!("--domain needs a host");
             }
             Some(value)
@@ -880,14 +866,7 @@ async fn serve(port: u16, ui: Option<std::path::PathBuf>, domain: Option<String>
             || domain.contains('?')
             || domain.contains('#'))
     {
-        tracing::error!(
-            target: "neha::space",
-            event = "space.start.failed",
-            phase = "config",
-            error_kind = "public_url",
-            error_message = "the public domain is not a host",
-            "the Space could not start"
-        );
+        report_before_home("config", "public_url", "the public domain is not a host");
         bail!("--domain takes a host[:port], not a URL or path");
     }
     let public_url = match domain {
@@ -988,6 +967,26 @@ async fn serve(port: u16, ui: Option<std::path::PathBuf>, domain: Option<String>
     running.shutdown().await;
 
     Ok(())
+}
+
+/// Records a failed start that may happen before the prepared start opens the
+/// home. When the home is usable the private report is written; otherwise the
+/// event alone carries the typed summary.
+fn report_before_home(phase: &str, error_kind: &str, message: &str) {
+    match Home::from_env() {
+        Ok(home) => report_start_failure(&home, phase, error_kind, message),
+        Err(error) => {
+            let (_, home_message) = diag::home_failure(&error);
+            tracing::error!(
+                target: "neha::space",
+                event = "space.start.failed",
+                phase,
+                error_kind,
+                error_message = home_message.as_str(),
+                "the Space could not start"
+            );
+        }
+    }
 }
 
 /// Records a failed start in the log and leaves a private report under the home.
