@@ -69,13 +69,17 @@ NEHA_PROVIDER_KEY=... neha provider add --base-url https://api.example.com/v1 \
 
 `--protocol` is `chat-completions` (the default), `openai-responses`, or `anthropic-messages`. `--thinks` marks the Models as able to think, and `--no-tools` marks them as unable to call tools.
 
-`--thinking minimal|low|medium|high|max` sets the Space's default thinking level; without it the default is `medium`. A Model that is not marked `--thinks` ignores the level.
+`--thinking off|minimal|low|medium|high|max` sets the Space's default thinking level; without it the default is `medium`. A Model that is not marked `--thinks` ignores the level.
 
 `neha provider refresh <provider>` reads the Models again from the catalog or the endpoint. A Model whose name is unchanged keeps its identity; a removed Model is retired.
 
-`neha provider list` prints each Provider's vendor, protocol, and address. `neha model list` prints each Model's context, output, image, thinking levels, tools, and default state.
+`neha provider list` prints each Provider's vendor, protocol, and address. `neha model list` prints each Model's context, output, image, thinking levels and the value each sends, tools, and default state.
 
 `neha model default <model>` sets the Space's default Model, as [Settings](../client/product.md#settings) does in the browser. Only an Admin sets it, and every Bot without its own Model uses it.
+
+`neha model thinking set <model> --level <LEVEL[=API]>...` replaces the value each thinking level of a manual Model sends to the Provider. `--level high=xhigh` sends `xhigh` for High, and `--level high=` sends no reasoning control. `neha model thinking reset <model>` restores the values of the Model's protocol.
+
+Only an Admin changes the values, and a catalog vendor's Model keeps the values its catalog entry derives. A rejection names what to fix: the same level twice, a value on `off`, a value Anthropic Messages cannot read as a token budget, or a Bot left with a level the edit drops.
 
 ## Catalog
 
@@ -135,7 +139,7 @@ Without the option, a new Bot starts on its owner's Space Computer. A machine wh
 
 A Hosted Bot has no file access to change: it starts in its own directory inside its Computer's Workspace, and that Workspace is the place where its shell writes persistent files.
 
-`neha bot create --model <model>` chooses the Bot's Model, and `--thinking minimal|low|medium|high|max` its level. Without them the Bot uses the Space's default. `neha model list` shows the Models and their levels.
+`neha bot create --model <model>` chooses the Bot's Model, and `--thinking off|minimal|low|medium|high|max` its level. Without them the Bot uses the Space's default. `neha model list` shows the Models and their levels.
 
 `neha bot set <bot> --model <model> --thinking <level>` changes the Bot's Model or level. A Model that cannot call tools refuses a run, and a level the Model does not accept is refused.
 

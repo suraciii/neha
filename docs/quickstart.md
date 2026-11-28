@@ -89,7 +89,7 @@ NEHA_PROVIDER_KEY=sk-... target/debug/neha provider add \
   --base-url https://api.example.com/v1 --model example-chat
 ```
 
-`--protocol` selects `chat-completions` (the default), `openai-responses`, or `anthropic-messages`. Add `--thinks` when the Model can think, `--no-tools` when it cannot call tools, and `--thinking minimal|low|medium|high|max` to set the Space's default level (default `medium`). `neha provider refresh <provider>` reads the Models again.
+`--protocol` selects `chat-completions` (the default), `openai-responses`, or `anthropic-messages`. Add `--thinks` when the Model can think, `--no-tools` when it cannot call tools, and `--thinking off|minimal|low|medium|high|max` to set the Space's default level (default `medium`). `neha provider refresh <provider>` reads the Models again.
 
 The API key is sealed with AES-256-GCM under a master key. The master key comes from `NEHA_MASTER_KEY`, or from `$NEHA_HOME/secrets/master.key`, which the Space creates with mode 0600.
 
@@ -108,6 +108,8 @@ target/debug/neha provider list
 target/debug/neha model list
 ```
 
+`neha model list` prints the levels each Model accepts and the value each sends. `neha model thinking set <model> --level high=xhigh` changes one of a manual Model's values, and `neha model thinking reset <model>` restores its protocol's defaults.
+
 ## Create a Bot and chat
 
 A new Bot gets its own Chat and starts on your Space Computer. That is the Hosted Computer every User receives, and the Space creates it the first time a Bot needs one.
@@ -120,7 +122,7 @@ CHAT_ID=$(target/debug/neha chat list | awk '{print $1; exit}')
 
 `neha bot list` prints each Bot's id, name, and Chat; `neha chat list` prints each Chat's id and Bot. The two lines above keep the ids in the shell for the rest of this guide.
 
-A Bot uses the Space's default Model and thinking level. Choose its own with `--model <model-id>` and `--thinking minimal|low|medium|high|max`; `neha bot show` prints them when set. `neha bot set <bot> --model <model-id> --thinking <level>` changes them later.
+A Bot uses the Space's default Model and thinking level. Choose its own with `--model <model-id>` and `--thinking off|minimal|low|medium|high|max`; `neha bot show` prints them when set. `neha bot set <bot> --model <model-id> --thinking <level>` changes them later.
 
 The output names the Bot, its Chat, and its Computer. Show them again, including the Computer's Workspace root:
 
