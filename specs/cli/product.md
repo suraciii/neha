@@ -77,9 +77,13 @@ NEHA_PROVIDER_KEY=... neha provider add --base-url https://api.example.com/v1 \
 
 `neha model default <model>` sets the Space's default Model, as [Settings](../client/product.md#settings) does in the browser. Only an Admin sets it, and every Bot without its own Model uses it.
 
-`neha model thinking set <model> --level <LEVEL[=API]>...` replaces the value each thinking level of a manual Model sends to the Provider. `--level high=xhigh` sends `xhigh` for High, and `--level high=` sends no reasoning control. `neha model thinking reset <model>` restores the values of the Model's protocol.
+`neha model thinking set <model> --level <LEVEL[=API]>...` replaces the complete mapping a manual Model sends to the Provider: a level the command does not name is removed.
 
-Only an Admin changes the values, and a catalog vendor's Model keeps the values its catalog entry derives. A rejection names what to fix: the same level twice, a value on `off`, a value Anthropic Messages cannot read as a token budget, or a Bot left with a level the edit drops.
+`--level high=xhigh` sends `xhigh` for High, `--level high=` sends no reasoning control, and `off` carries no value. `neha model thinking reset <model>` restores the protocol's default values of a Model that has a mapping.
+
+Only an Admin changes the values, and a catalog vendor's Model keeps the values its catalog entry derives.
+
+A rejection names what to fix: the same level twice, a value on `off`, an empty value, a value Anthropic Messages cannot read as a token budget, or a Bot left with a level the edit drops. A mapping needs a level other than `off`; a reset cannot make a thinking Model nonthinking.
 
 ## Catalog
 

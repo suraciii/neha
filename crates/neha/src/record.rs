@@ -2249,6 +2249,56 @@ mod tests {
         );
         assert!(EventKind::MemoryRemoved.validate_author(bot, None).is_err());
     }
+
+    #[test]
+    fn an_older_provider_event_keeps_its_legacy_thinking_levels() {
+        use crate::surface::ThinkingLevel;
+
+        let provider = Id::new();
+        let model = Id::new();
+        let models = serde_json::json!([{
+            "id": model,
+            "name": "legacy",
+            "context_limit": 1000,
+            "max_output": 100,
+            "reads_images": false,
+            "thinks": true,
+            "thinking_levels": ["low", "high"],
+        }]);
+
+        // A Provider event written before a Model carried a mapping still
+        // decodes; the level list is the only thinking information it has.
+        let data = serde_json::json!({
+            "provider": provider,
+            "protocol": "chat_completions",
+            "base_url": "http://127.0.0.1:9000/v1",
+            "models": models.clone(),
+        });
+        let EventData::ProviderAdded(added) = EventKind::ProviderAdded.decode(&data).unwrap()
+        else {
+            panic!("the event decodes as ProviderAdded");
+        };
+        assert_eq!(added.models[0].thinking, None);
+        assert_eq!(
+            added.models[0].thinking_levels,
+            vec![ThinkingLevel::Low, ThinkingLevel::High]
+        );
+
+        let data = serde_json::json!({
+            "provider": provider,
+            "models": models,
+        });
+        let EventData::ProviderModelsUpdated(updated) =
+            EventKind::ProviderModelsUpdated.decode(&data).unwrap()
+        else {
+            panic!("the event decodes as ProviderModelsUpdated");
+        };
+        assert_eq!(updated.models[0].thinking, None);
+        assert_eq!(
+            updated.models[0].thinking_levels,
+            vec![ThinkingLevel::Low, ThinkingLevel::High]
+        );
+    }
 }
 
 /// Where a run is: waiting, working, or how it ended.

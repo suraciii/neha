@@ -108,7 +108,7 @@ target/debug/neha provider list
 target/debug/neha model list
 ```
 
-`neha model list` prints the levels each Model accepts and the value each sends. `neha model thinking set <model> --level high=xhigh` changes one of a manual Model's values, and `neha model thinking reset <model>` restores its protocol's defaults.
+`neha model list` prints the levels each Model accepts and the value each sends. `neha model thinking set <model> --level high=xhigh` replaces the complete mapping of a manual Model, so a level it does not name is removed; `--level high=` sends no value for High, and `off` carries no value. `neha model thinking reset <model>` restores its protocol's defaults.
 
 ## Create a Bot and chat
 

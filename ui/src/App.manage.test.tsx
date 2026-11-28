@@ -1334,6 +1334,10 @@ describe("App management", () => {
     flush(() => fireEvent.click(button(view, "Thinking levels")));
     await waitFor(() => expect(field<HTMLInputElement>(view, "thinking_api_high")).toBeTruthy());
     expect(field<HTMLInputElement>(view, "thinking_api_high").value).toBe("high");
+    // A row is offered only when the Model's mapping names it, so Off stays
+    // absent here even though the protocol has a value for it.
+    expect(field<HTMLInputElement>(view, "thinking_offered_high").checked).toBe(true);
+    expect(field<HTMLInputElement>(view, "thinking_offered_off").checked).toBe(false);
     // Off sends no reasoning control, so its value is not editable.
     expect(field<HTMLInputElement>(view, "thinking_api_off").disabled).toBe(true);
     type(view, "thinking_api_high", "xhigh");
@@ -1345,10 +1349,14 @@ describe("App management", () => {
     const call = space.frames.find((frame) => frame.name === "model_thinking_set");
     expect(call).toBeTruthy();
     if (!call) throw new Error("no model_thinking_set frame");
-    const args = call.args as { model: string; levels: { level: string; api?: string }[] };
-    expect(args).toMatchObject({ model: "m1" });
-    expect(args.levels).toContainEqual({ level: "high", api: "xhigh" });
-    expect(args.levels).toContainEqual({ level: "off" });
+    // Only the offered levels travel, and the mapping was not widened.
+    expect(call.args).toEqual({
+      model: "m1",
+      levels: [
+        { level: "minimal", api: "minimal" },
+        { level: "high", api: "xhigh" },
+      ],
+    });
     await waitFor(() =>
       expect(space.models[0]?.thinking?.levels).toContainEqual({
         level: "high",
@@ -1374,6 +1382,103 @@ describe("App management", () => {
         expect.objectContaining({ bot: "b1", thinking: "high" }),
       ),
     );
+  });
+
+  it("saves exactly the levels a mapping offers", async () => {
+    space.providers = [
+      { id: "v1", protocol: "chat_completions", base_url: "http://manual", vendor: null },
+    ];
+    space.models = [
+      {
+        ...thinker,
+        thinking: sends("low", "high"),
+        thinking_levels: ["low", "high"],
+      },
+    ];
+    const view = await openSettings("Models");
+    flush(() => fireEvent.click(button(view, "Thinking levels")));
+    await waitFor(() =>
+      expect(field<HTMLInputElement>(view, "thinking_offered_low").checked).toBe(true),
+    );
+    expect(field<HTMLInputElement>(view, "thinking_offered_high").checked).toBe(true);
+    for (const level of ["off", "minimal", "medium", "max"]) {
+      expect(field<HTMLInputElement>(view, `thinking_offered_${level}`).checked).toBe(false);
+    }
+
+    type(view, "thinking_api_high", "xhigh");
+    press(view, "Save");
+    await waitFor(() =>
+      expect(space.frames.some((frame) => frame.name === "model_thinking_set")).toBe(true),
+    );
+    const call = space.frames.find((frame) => frame.name === "model_thinking_set");
+    if (!call) throw new Error("no model_thinking_set frame");
+    expect(call.args).toEqual({
+      model: "m1",
+      levels: [
+        { level: "low", api: "low" },
+        { level: "high", api: "xhigh" },
+      ],
+    });
+    // The edit changes values, not the offered set: the resulting level set is
+    // the fixture's.
+    await waitFor(() =>
+      expect(space.models[0]?.thinking?.levels.map((option) => option.level)).toEqual([
+        "low",
+        "high",
+      ]),
+    );
+  });
+
+  it("keeps an offered level with no value as null", async () => {
+    space.providers = [
+      { id: "v1", protocol: "chat_completions", base_url: "http://manual", vendor: null },
+    ];
+    space.models = [
+      {
+        ...thinker,
+        thinking: sends("low", "high"),
+        thinking_levels: ["low", "high"],
+      },
+    ];
+    const view = await openSettings("Models");
+    flush(() => fireEvent.click(button(view, "Thinking levels")));
+    await waitFor(() =>
+      expect(field<HTMLInputElement>(view, "thinking_offered_low").checked).toBe(true),
+    );
+
+    type(view, "thinking_api_low", "");
+    press(view, "Save");
+    await waitFor(() =>
+      expect(space.frames.some((frame) => frame.name === "model_thinking_set")).toBe(true),
+    );
+    const call = space.frames.find((frame) => frame.name === "model_thinking_set");
+    if (!call) throw new Error("no model_thinking_set frame");
+    // An empty value on an offered level is null, not a removed level.
+    expect(call.args).toEqual({
+      model: "m1",
+      levels: [
+        { level: "low", api: null },
+        { level: "high", api: "high" },
+      ],
+    });
+    await waitFor(() =>
+      expect(space.models[0]?.thinking?.levels).toEqual([
+        { level: "low", api: null },
+        { level: "high", api: "high" },
+      ]),
+    );
+  });
+
+  it("offers no thinking editor for a Model without a mapping", async () => {
+    space.providers = [
+      { id: "v1", protocol: "chat_completions", base_url: "http://manual", vendor: null },
+    ];
+    space.models = [{ ...plain, id: "m1", provider: "v1" }];
+    const view = await openSettings("Models");
+
+    expect(element(view, ".row__name").textContent).toBe("Atlas plain");
+    expect(view.container.querySelector(".link-btn")).toBeNull();
+    expect(view.container.querySelector(".model-thinking")).toBeNull();
   });
 
   it("sends no override when Advanced stays closed", async () => {

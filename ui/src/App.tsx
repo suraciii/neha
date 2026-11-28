@@ -3493,7 +3493,9 @@ export default function App() {
     try {
       const args: Record<string, unknown> = { model };
       if (levels !== null) {
-        args.levels = levels.map(({ level, api }) => (api === null ? { level } : { level, api }));
+        // An enabled level with no value travels as null: the Space records
+        // the level as offered while sending no reasoning control for it.
+        args.levels = levels.map(({ level, api }) => ({ level, api }));
       }
       await commands.command("model_thinking_set", args);
       await refreshProviders();

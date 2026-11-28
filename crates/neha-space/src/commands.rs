@@ -7088,30 +7088,47 @@ fn default_model_spec(name: String) -> ModelSpec {
 
 /// Returns the thinking mapping a declared Model records.
 ///
-/// A client's own mapping stands as it is. A client written before the field
-/// sends levels instead: they materialize against the protocol's default
-/// values, exactly those levels. A Model that cannot think has no mapping.
-fn declared_thinking(model: &ModelSpec, protocol: ProviderProtocol) -> Option<Thinking> {
+/// A client's own mapping is normalized and checked against the protocol the
+/// Provider speaks, and the normalized mapping is what the projection and the
+/// record hold. A client written before the field sends levels instead: they
+/// materialize against the protocol's default values, exactly those levels. A
+/// Model that cannot think has no mapping.
+///
+/// A catalog connection derives its own mapping, so its empty mapping — the
+/// conservative "accepts no level" — stands; a client's empty mapping is
+/// refused.
+fn declared_thinking(
+    model: &ModelSpec,
+    protocol: ProviderProtocol,
+    vendor_derived: bool,
+) -> Result<Option<Thinking>, ApiError> {
     if let Some(thinking) = &model.thinking {
-        return Some(thinking.clone());
+        if vendor_derived && thinking.levels.is_empty() {
+            return Ok(Some(thinking.clone()));
+        }
+        return checked_thinking(thinking.levels.clone(), protocol).map(Some);
     }
     if !model.thinks {
-        return None;
+        return Ok(None);
     }
     let defaults = Thinking::defaults(protocol);
-    if model.thinking_levels.is_empty() {
-        Some(defaults)
+    Ok(Some(if model.thinking_levels.is_empty() {
+        defaults
     } else {
-        Some(defaults.restrict(&model.thinking_levels))
-    }
+        defaults.restrict(&model.thinking_levels)
+    }))
 }
 
-/// Checks and normalizes a mapping a client asks to record.
+/// Checks and normalizes a mapping against the protocol it will speak.
 ///
-/// The same rule guards a Provider connection and an Admin's edit: a level
-/// appears once, `off` carries no value, and a mapping has a level beyond
-/// `off` to make the Model a thinking Model.
-fn checked_thinking(levels: Vec<ThinkingOption>) -> Result<Thinking, ApiError> {
+/// The same rule guards a Provider connection, a catalog derivation, and an
+/// Admin's edit: a level appears once, `off` carries no value, at least one
+/// level beyond `off` makes the Model a thinking Model, each value is one the
+/// protocol can send, and the levels come out cheapest first.
+fn checked_thinking(
+    levels: Vec<ThinkingOption>,
+    protocol: ProviderProtocol,
+) -> Result<Thinking, ApiError> {
     for (index, option) in levels.iter().enumerate() {
         if levels[..index]
             .iter()
@@ -7132,13 +7149,53 @@ fn checked_thinking(levels: Vec<ThinkingOption>) -> Result<Thinking, ApiError> {
         .any(|option| option.level != ThinkingLevel::Off)
     {
         return Err(ApiError::invalid_argument(
-            "a thinking mapping needs a level other than off; reset the Model to make it a nonthinking Model",
+            "a thinking mapping needs at least one level other than off; include one, and a reset restores the protocol's defaults only for a Model that has a mapping",
         ));
     }
     let mut levels = levels;
+    for option in &mut levels {
+        option.api = checked_thinking_api(option.api.take(), protocol)?;
+    }
     levels.sort_by_key(|option| option.level);
 
     Ok(Thinking { levels })
+}
+
+/// Checks and normalizes one mapping value against the protocol it will speak.
+fn checked_thinking_api(
+    api: Option<ThinkingApi>,
+    protocol: ProviderProtocol,
+) -> Result<Option<ThinkingApi>, ApiError> {
+    match api {
+        None => Ok(None),
+        Some(ThinkingApi::Text(value)) => match protocol {
+            ProviderProtocol::AnthropicMessages => Err(ApiError::invalid_argument(
+                "Anthropic Messages takes a token budget, not a text thinking value",
+            )),
+            ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses => {
+                let value = value.trim();
+                if value.is_empty() {
+                    return Err(ApiError::invalid_argument(
+                        "a thinking level sends a non-empty effort value, or no value at all",
+                    ));
+                }
+                Ok(Some(ThinkingApi::Text(value.to_owned())))
+            }
+        },
+        Some(ThinkingApi::Tokens(tokens)) => match protocol {
+            ProviderProtocol::AnthropicMessages if tokens >= 1024 => {
+                Ok(Some(ThinkingApi::Tokens(tokens)))
+            }
+            ProviderProtocol::AnthropicMessages => Err(ApiError::invalid_argument(
+                "an Anthropic Messages thinking budget must be at least 1024 tokens",
+            )),
+            ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses => {
+                Err(ApiError::invalid_argument(
+                    "an OpenAI protocol takes an effort value, not a token budget",
+                ))
+            }
+        },
+    }
 }
 
 /// Reads one Admin input value as the value the Provider protocol sends.
@@ -7181,9 +7238,8 @@ fn recorded_model_entry(
     id: Id,
     provider: Id,
     model: &ModelSpec,
-    protocol: ProviderProtocol,
+    thinking: Option<Thinking>,
 ) -> (ModelView, Value) {
-    let thinking = declared_thinking(model, protocol);
     let thinks = thinking.as_ref().is_some_and(Thinking::is_thinking);
     let view = ModelView {
         id,
@@ -7228,8 +7284,8 @@ fn recorded_model(view: &ModelView) -> Value {
 
 /// Builds one Model's record entry.
 ///
-/// A new record states the mapping and leaves the legacy level list empty; a
-/// reader written before the mapping replays the Model from its `thinks` flag.
+/// The record states the mapping and the accepted-level list an older reader
+/// expects: empty only when it means every level to that reader.
 #[allow(clippy::too_many_arguments)]
 fn model_record(
     id: Id,
@@ -7250,7 +7306,7 @@ fn model_record(
         "thinks": thinks,
         "tools": tools,
         "thinking": thinking,
-        "thinking_levels": [],
+        "thinking_levels": legacy_thinking_levels(thinking),
     })
 }
 
@@ -7425,21 +7481,22 @@ async fn record_provider(
     api_key: String,
     thinking: Option<ThinkingLevel>,
 ) -> Result<Outcome, ApiError> {
-    // A catalog Model whose options name no value records an empty mapping,
-    // which is its conservative "accepts no level"; a client's own mapping is
-    // checked, because only it may name a level with no accepted entry.
-    plan.models
-        .iter()
-        .try_for_each(|model| match declared_thinking(model, plan.protocol) {
-            Some(thinking) if thinking.levels.is_empty() => Ok(()),
-            Some(thinking) => checked_thinking(thinking.levels.clone()).map(|_| ()),
-            None => Ok(()),
-        })?;
+    // The mapping is normalized and checked once, and the result is what the
+    // projection and the record hold. A catalog connection derives its own
+    // mapping, so its empty "accepts no level" stands.
     let entries: Vec<(ModelView, Value)> = plan
         .models
         .iter()
-        .map(|model| recorded_model_entry(Id::new(), plan.provider, model, plan.protocol))
-        .collect();
+        .map(|model| {
+            let thinking = declared_thinking(model, plan.protocol, plan.vendor.is_some())?;
+            Ok(recorded_model_entry(
+                Id::new(),
+                plan.provider,
+                model,
+                thinking,
+            ))
+        })
+        .collect::<Result<Vec<_>, ApiError>>()?;
     let model_views: Vec<ModelView> = entries.iter().map(|(view, _)| view.clone()).collect();
     let models: Vec<Value> = entries.iter().map(|(_, data)| data.clone()).collect();
     // A Provider add or connect makes one of its Models the Space's default.
@@ -7616,9 +7673,10 @@ async fn provider_refresh(
             let id = old_models
                 .get(&model.name)
                 .map_or_else(Id::new, |old| old.id);
-            recorded_model_entry(id, provider, model, protocol)
+            let thinking = declared_thinking(model, protocol, view.vendor.is_some())?;
+            Ok(recorded_model_entry(id, provider, model, thinking))
         })
-        .collect();
+        .collect::<Result<Vec<_>, ApiError>>()?;
     let models: Vec<Value> = entries.iter().map(|(_, data)| data.clone()).collect();
     let default_name = if was_space_default {
         old_default
@@ -7915,7 +7973,7 @@ async fn model_thinking_set(
                         })
                     })
                     .collect::<Result<Vec<_>, ApiError>>()?;
-                Some(checked_thinking(options)?)
+                Some(checked_thinking(options, protocol)?)
             }
         };
         let thinks = thinking.as_ref().is_some_and(Thinking::is_thinking);

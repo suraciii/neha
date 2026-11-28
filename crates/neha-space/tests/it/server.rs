@@ -1038,7 +1038,8 @@ use neha::record::{Author, ComputerSharing, EventDraft, EventKind};
 use neha::seq::Seq;
 use neha::surface::{
     BotComputer, BotCreate, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate, MessageSend,
-    ModelSpec, ProviderAdd, ProviderConnect, ProviderProtocol, ThinkingLevel, ThinkingLevelInput,
+    ModelSpec, ProviderAdd, ProviderConnect, ProviderProtocol, Thinking, ThinkingApi,
+    ThinkingLevel, ThinkingLevelInput, ThinkingOption,
 };
 use serde_json::Value;
 use tokio::net::TcpStream;
@@ -5705,8 +5706,8 @@ async fn the_catalog_refreshes_and_uses_its_cache() {
     );
     assert_eq!(
         thinking["thinking_levels"],
-        json!([]),
-        "a new record states the mapping, not the legacy level list"
+        json!(["low", "high"]),
+        "the record also names the restricted levels an older reader reads"
     );
     let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
     let default = models
@@ -6385,6 +6386,369 @@ async fn a_provider_discovers_and_refreshes_its_models() {
     running.shutdown().await;
 }
 
+/// A declared Model that names its thinking mapping instead of legacy levels.
+fn mapped_model(name: &str, levels: Vec<(ThinkingLevel, Option<ThinkingApi>)>) -> ModelSpec {
+    ModelSpec {
+        name: name.to_owned(),
+        context_limit: 128_000,
+        max_output: 8_192,
+        reads_images: false,
+        thinks: true,
+        tools: true,
+        thinking: Some(Thinking {
+            levels: levels
+                .into_iter()
+                .map(|(level, api)| ThinkingOption { level, api })
+                .collect(),
+        }),
+        thinking_levels: Vec::new(),
+    }
+}
+
+/// A Provider add that declares one Model with the mapping the test names.
+fn mapped_provider_add(
+    protocol: ProviderProtocol,
+    base_url: String,
+    model: ModelSpec,
+) -> CommandCall {
+    let default_model = Some(model.name.clone());
+    CommandCall::ProviderAdd(ProviderAdd {
+        protocol,
+        base_url,
+        api_key: "sk-test".to_owned(),
+        models: vec![model],
+        default_model,
+        thinking: None,
+        vendor: None,
+        discover: false,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declared_providers_thinking_mapping_is_checked_and_normalized() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+
+    // A declared mapping is normalized once: the levels come out cheapest
+    // first in both the record the write returns and the Model list.
+    let added = command(
+        &mut socket,
+        Id::new(),
+        mapped_provider_add(
+            ProviderProtocol::ChatCompletions,
+            "http://127.0.0.1:1/v1".to_owned(),
+            mapped_model(
+                "reversed",
+                vec![
+                    (
+                        ThinkingLevel::High,
+                        Some(ThinkingApi::Text("high".to_owned())),
+                    ),
+                    (
+                        ThinkingLevel::Low,
+                        Some(ThinkingApi::Text("low".to_owned())),
+                    ),
+                    (ThinkingLevel::Off, None),
+                ],
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        thinking_levels_of(&added["models"][0]),
+        vec![
+            ("off".to_owned(), None),
+            ("low".to_owned(), Some("low".to_owned())),
+            ("high".to_owned(), Some("high".to_owned())),
+        ],
+        "the record holds the sorted, checked mapping"
+    );
+    assert_eq!(
+        added["models"][0]["thinking_levels"],
+        json!(["low", "high"]),
+        "the record names the restricted levels an older reader reads"
+    );
+    let listed = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    let view = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["name"] == "reversed")
+        .unwrap();
+    assert_eq!(
+        thinking_levels_of(view),
+        vec![
+            ("off".to_owned(), None),
+            ("low".to_owned(), Some("low".to_owned())),
+            ("high".to_owned(), Some("high".to_owned())),
+        ],
+        "the Model list shows the same sorted mapping"
+    );
+    assert_eq!(view["thinking_levels"], json!(["low", "high"]));
+
+    // A mapping that accepts every level records the empty list, which an
+    // older reader reads as every level.
+    let added = command(
+        &mut socket,
+        Id::new(),
+        mapped_provider_add(
+            ProviderProtocol::ChatCompletions,
+            "http://127.0.0.1:2/v1".to_owned(),
+            mapped_model(
+                "every",
+                vec![
+                    (ThinkingLevel::Off, None),
+                    (
+                        ThinkingLevel::Minimal,
+                        Some(ThinkingApi::Text("minimal".to_owned())),
+                    ),
+                    (
+                        ThinkingLevel::Low,
+                        Some(ThinkingApi::Text("low".to_owned())),
+                    ),
+                    (
+                        ThinkingLevel::Medium,
+                        Some(ThinkingApi::Text("medium".to_owned())),
+                    ),
+                    (
+                        ThinkingLevel::High,
+                        Some(ThinkingApi::Text("high".to_owned())),
+                    ),
+                    (
+                        ThinkingLevel::Max,
+                        Some(ThinkingApi::Text("max".to_owned())),
+                    ),
+                ],
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        added["models"][0]["thinking_levels"],
+        json!([]),
+        "a full mapping leaves the older reader's list empty"
+    );
+
+    // A declared value the protocol cannot send is refused before anything is
+    // recorded.
+    let before = running.test_fields().store.last_seq().await.unwrap();
+    for (protocol, api, expected) in [
+        (
+            ProviderProtocol::ChatCompletions,
+            ThinkingApi::Text(String::new()),
+            "non-empty effort value",
+        ),
+        (
+            ProviderProtocol::ChatCompletions,
+            ThinkingApi::Tokens(2048),
+            "effort value, not a token budget",
+        ),
+        (
+            ProviderProtocol::AnthropicMessages,
+            ThinkingApi::Text("high".to_owned()),
+            "token budget, not a text",
+        ),
+        (
+            ProviderProtocol::AnthropicMessages,
+            ThinkingApi::Tokens(1023),
+            "at least 1024",
+        ),
+    ] {
+        let refused = try_command(
+            &mut socket,
+            Id::new(),
+            mapped_provider_add(
+                protocol,
+                "http://127.0.0.1:3/v1".to_owned(),
+                mapped_model(
+                    "refused",
+                    vec![(ThinkingLevel::Off, None), (ThinkingLevel::High, Some(api))],
+                ),
+            ),
+        )
+        .await;
+        assert!(
+            matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
+                    if message.contains(expected)),
+            "{refused:?}"
+        );
+        assert_eq!(
+            running.test_fields().store.last_seq().await.unwrap(),
+            before,
+            "a refused declaration records nothing"
+        );
+    }
+
+    // A token budget Anthropic Messages can send is accepted as declared.
+    let added = command(
+        &mut socket,
+        Id::new(),
+        mapped_provider_add(
+            ProviderProtocol::AnthropicMessages,
+            "http://127.0.0.1:4/v1".to_owned(),
+            mapped_model(
+                "budget",
+                vec![
+                    (ThinkingLevel::Off, None),
+                    (ThinkingLevel::High, Some(ThinkingApi::Tokens(2048))),
+                ],
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        thinking_levels_of(&added["models"][0]),
+        vec![
+            ("off".to_owned(), None),
+            ("high".to_owned(), Some("2048".to_owned())),
+        ]
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_legacy_provider_record_replays_its_five_levels() {
+    use neha::record::EventKind;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let user = Id::new();
+    seed_account(&home, user, "Ada").await;
+    let provider = Id::new();
+    let (restricted, every, plain) = (Id::new(), Id::new(), Id::new());
+    let legacy_model = |id: Id, name: &str, thinks: bool, levels: Value| {
+        json!({
+            "id": id,
+            "name": name,
+            "context_limit": 1000,
+            "max_output": 100,
+            "reads_images": false,
+            "thinks": thinks,
+            "thinking_levels": levels,
+        })
+    };
+    let store = Store::open(&home).await.unwrap();
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(user),
+            json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        // Both replay arms read records written before Models carried a
+        // thinking mapping.
+        EventDraft::new(
+            EventKind::ProviderAdded,
+            Author::User(user),
+            json!({
+                "provider": provider,
+                "protocol": "chat_completions",
+                "base_url": "http://127.0.0.1:1/v1",
+                "models": [
+                    legacy_model(restricted, "restricted", true, json!(["low", "high"])),
+                    legacy_model(plain, "plain", false, json!([])),
+                ],
+                "default_model": restricted,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ProviderModelsUpdated,
+            Author::User(user),
+            json!({
+                "provider": provider,
+                "models": [
+                    legacy_model(restricted, "restricted", true, json!(["low", "high"])),
+                    legacy_model(every, "every", true, json!([])),
+                    legacy_model(plain, "plain", false, json!([])),
+                ],
+            }),
+        ),
+    ];
+    store
+        .append(AppendRequest::new(Id::new(), "legacy record", drafts))
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+
+    let running = start(home, 0).await.unwrap();
+    let token = sign_in(&running, "Ada").await;
+    let mut socket = open_socket(&running, &token).await;
+    let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    let view = |id: Id| {
+        models
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|model| model["id"] == json!(id))
+            .unwrap()
+            .clone()
+    };
+    let restricted_view = view(restricted);
+    assert_eq!(
+        thinking_levels_of(&restricted_view),
+        vec![
+            ("low".to_owned(), Some("low".to_owned())),
+            ("high".to_owned(), Some("high".to_owned())),
+        ],
+        "a restricted legacy list means exactly those levels and values"
+    );
+    assert_eq!(restricted_view["thinking_levels"], json!(["low", "high"]));
+    let every_view = view(every);
+    assert_eq!(
+        thinking_levels_of(&every_view),
+        vec![
+            ("minimal".to_owned(), Some("minimal".to_owned())),
+            ("low".to_owned(), Some("low".to_owned())),
+            ("medium".to_owned(), Some("medium".to_owned())),
+            ("high".to_owned(), Some("high".to_owned())),
+            ("max".to_owned(), Some("max".to_owned())),
+        ],
+        "an empty list means the five levels of its time, never off"
+    );
+    assert_eq!(
+        every_view["thinking_levels"],
+        json!([]),
+        "the older reader's list stays empty"
+    );
+    let plain_view = view(plain);
+    assert_eq!(plain_view["thinking"], json!(null));
+    assert_eq!(plain_view["thinks"], json!(false));
+
+    // The replayed level set is what a Bot may choose: the five old levels
+    // work, off is refused because the record never named it.
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: Some(ThinkingLevel::Off),
+            model: Some(every),
+        }),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("does not support that thinking level")),
+        "{refused:?}"
+    );
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: Some(ThinkingLevel::Max),
+            model: Some(every),
+        }),
+    )
+    .await;
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
 /// The levels a Model list shows for one Model, as `(level, value)` pairs.
 fn thinking_levels_of(model: &Value) -> Vec<(String, Option<String>)> {
     model["thinking"]["levels"]
@@ -6443,8 +6807,8 @@ async fn an_admin_sets_a_manual_models_thinking_values() {
     )
     .unwrap();
 
-    // A record written with legacy levels materializes its mapping from the
-    // protocol's default values, restricted to exactly those levels.
+    // A declaration that names legacy levels materializes its mapping from
+    // the protocol's default values, restricted to exactly those levels.
     let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
     let view = models
         .as_array()

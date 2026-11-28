@@ -1,5 +1,5 @@
 import qrcode from "qrcode-generator";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 
 import { locale, type MessageKey, t } from "../i18n";
 import { dayLabel, timeOfDay } from "../lib/format";
@@ -192,13 +192,38 @@ function sharingOf(computer: Computer): string {
     : t("computer.sharing.shared");
 }
 
+// One level of a Model's thinking mapping in the editor: whether the Model
+// offers it, and the value it sends. The two are separate: an offered level
+// with an empty value sends no reasoning control, while a level that is not
+// offered is removed from the mapping.
+interface ThinkingRow {
+  offered: boolean;
+  api: string;
+}
+
+// The draft a mapped Model starts from: every level off, then the levels the
+// Model offers with the values it sends.
+function thinkingRows(thinking: NonNullable<Model["thinking"]>): Record<string, ThinkingRow> {
+  const rows: Record<string, ThinkingRow> = {};
+  for (const level of LEVELS) rows[level] = { offered: false, api: "" };
+  for (const option of thinking.levels) {
+    rows[option.level] = {
+      offered: true,
+      api: option.api === null ? "" : String(option.api),
+    };
+  }
+  return rows;
+}
+
 // One Model, with what it can do and the offer to make it the default. A Model
 // that cannot call tools cannot answer a Chat, so the Space refuses it as the
 // default, and the page says so rather than offering a change that fails.
 //
-// A manual Provider's Model states the value each thinking level sends, and an
-// Admin edits that mapping here. A catalog vendor's Model keeps the values its
-// catalog entry derives, so no editor is offered for it.
+// A manual Provider's Model that has a thinking mapping states the value each
+// level sends, and an Admin edits that mapping here. A Model without a mapping
+// is nonthinking, and the page offers no editor: it becomes thinking through
+// the command surface, not by saving a blank editor. A catalog vendor's Model
+// keeps the values its catalog entry derives, so no editor is offered for it.
 function ModelRow(props: {
   model: Model;
   baseUrl: string;
@@ -214,22 +239,32 @@ function ModelRow(props: {
   const model = () => props.model;
   const [open, setOpen] = createSignal(false);
   const [saved, setSaved] = createSignal(false);
-  // The editor starts from what the Model sends now; a row an older Space does
-  // not name starts empty, which sends no reasoning control.
-  const initial = (): Record<string, string> => {
-    const values: Record<string, string> = {};
-    for (const level of LEVELS) values[level] = "";
-    for (const option of model().thinking?.levels ?? []) {
-      values[option.level] = option.api === null ? "" : String(option.api);
-    }
-    return values;
-  };
-  const [draft, setDraft] = createSignal<Record<string, string>>(initial());
+  // The editor starts from what the Model sends now. The draft is filled from
+  // the Model in an effect, because a signal initializer must not read the
+  // Model's signal.
+  const [rows, setRows] = createSignal<Record<string, ThinkingRow> | null>(null);
+  createEffect(
+    () => {
+      const thinking = model().thinking;
+      return thinking === null ? null : thinkingRows(thinking);
+    },
+    (rows) => {
+      setRows(rows);
+    },
+  );
+  const row = (level: ThinkingLevel): ThinkingRow => rows()?.[level] ?? { offered: false, api: "" };
+  // A mapping needs a level other than off to make a Model a thinking Model.
+  const canSave = () => LEVELS.some((level) => level !== "off" && row(level).offered);
+
+  function setRow(level: ThinkingLevel, next: ThinkingRow) {
+    setRows({ ...rows(), [level]: next });
+    setSaved(false);
+  }
 
   async function saveThinking() {
-    if (props.busy) return;
-    const levels = LEVELS.map((level) => {
-      const value = (draft()[level] ?? "").trim();
+    if (props.busy || !canSave()) return;
+    const levels = LEVELS.filter((level) => row(level).offered).map((level) => {
+      const value = row(level).api.trim();
       return { level, api: level === "off" || value === "" ? null : value };
     });
     if (await props.onThinking(model().id, levels)) setSaved(true);
@@ -270,7 +305,7 @@ function ModelRow(props: {
           {t("settings.models.setDefault")}
         </button>
       </Show>
-      <Show when={props.admin && props.manual}>
+      <Show when={props.admin && props.manual && model().thinking !== null}>
         <button
           class="link-btn"
           type="button"
@@ -284,23 +319,36 @@ function ModelRow(props: {
       <Show when={open()}>
         <div class="model-thinking">
           <span class="field__hint">{t("settings.models.thinking.hint")}</span>
-          <div class="field-row">
+          <div class="model-thinking__rows">
             <For each={LEVELS}>
               {(level) => (
-                <label class="field">
-                  <span class="field__label">{t(`level.${level}`)}</span>
+                <div class="model-thinking__row">
+                  <label class="check">
+                    <input
+                      type="checkbox"
+                      name={`thinking_offered_${level}`}
+                      checked={row(level).offered}
+                      disabled={props.busy}
+                      onChange={(event) =>
+                        setRow(level, { ...row(level), offered: event.currentTarget.checked })
+                      }
+                    />
+                    <span>{t(`level.${level}`)}</span>
+                  </label>
                   <input
                     class="input mono"
                     name={`thinking_api_${level}`}
-                    value={level === "off" ? t("settings.models.thinking.off") : draft()[level]}
+                    value={level === "off" ? t("settings.models.thinking.off") : row(level).api}
                     placeholder={t("settings.models.thinking.value")}
-                    disabled={props.busy || level === "off"}
-                    onInput={(event) => {
-                      setDraft({ ...draft(), [level]: event.currentTarget.value });
-                      setSaved(false);
-                    }}
+                    aria-label={t("settings.models.thinking.valueFor", {
+                      level: t(`level.${level}`),
+                    })}
+                    disabled={props.busy || level === "off" || !row(level).offered}
+                    onInput={(event) =>
+                      setRow(level, { ...row(level), api: event.currentTarget.value })
+                    }
                   />
-                </label>
+                </div>
               )}
             </For>
           </div>
@@ -316,7 +364,7 @@ function ModelRow(props: {
             <button
               class="btn btn--primary"
               type="button"
-              disabled={props.busy}
+              disabled={props.busy || !canSave()}
               onClick={() => void saveThinking()}
             >
               {t("common.save")}

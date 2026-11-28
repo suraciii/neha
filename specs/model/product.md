@@ -45,7 +45,7 @@ The catalog's image capability comes from its input modalities: a Model reads im
 
 A thinking Model states its thinking levels. Each level names the value its Provider API receives: an effort value, a token budget, or none. A level with no value, and `off`, send no reasoning control.
 
-A catalog vendor's Models derive their values from the catalog's reasoning options and from the protocol the connection speaks. An Admin edits a manual Model's values in [Settings](../client/product.md#settings); a catalog Model's values are not editable.
+A catalog vendor's Models derive their values from the catalog's reasoning options and from the protocol the connection speaks. An Admin edits a manual Model's values in [Settings](../client/product.md#settings); a catalog Model's values are not editable. A Model's record written before `off` existed accepts the five levels of its time.
 
 A Model that cannot think has no level; a Model that can think accepts exactly the levels it states.
 

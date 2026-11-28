@@ -309,15 +309,18 @@ enum ModelCommand {
 
 #[derive(Subcommand)]
 enum ModelThinkingCommand {
-    /// Set the value each thinking level sends to the Provider API.
+    /// Replace the value each thinking level sends to the Provider API.
     Set {
         /// The Model identifier.
         model: Id,
-        /// One LEVEL or LEVEL=API per level; an empty API sends nothing.
+        /// One LEVEL or LEVEL=API per level, replacing the whole mapping: a
+        /// level it does not name is removed. An empty API sends no value, and
+        /// off sends none.
         #[arg(long = "level", value_name = "LEVEL[=API]", required = true)]
         levels: Vec<String>,
     },
-    /// Reset the Model to its Provider protocol's default values.
+    /// Restore a Model that has a thinking mapping to its Provider
+    /// protocol's default values.
     Reset {
         /// The Model identifier.
         model: Id,

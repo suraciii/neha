@@ -153,12 +153,25 @@ const fn true_capability() -> bool {
     true
 }
 
+/// The thinking levels a record written before `off` existed knows.
+///
+/// Such a record accepts only these five; replaying it must never add `off`,
+/// which that record never named.
+pub(crate) const LEGACY_THINKING_LEVELS: [neha::surface::ThinkingLevel; 5] = [
+    neha::surface::ThinkingLevel::Minimal,
+    neha::surface::ThinkingLevel::Low,
+    neha::surface::ThinkingLevel::Medium,
+    neha::surface::ThinkingLevel::High,
+    neha::surface::ThinkingLevel::Max,
+];
+
 impl ModelView {
     /// The thinking levels this Model accepts, cheapest first.
     ///
     /// A Model that cannot think accepts none. A Model with a mapping accepts
     /// exactly the levels it lists; a record written before mappings existed
-    /// falls back to its legacy list, or to every level when it lists none.
+    /// falls back to its legacy list, or to the five levels of its time when it
+    /// lists none.
     #[must_use]
     pub fn accepted_thinking(&self) -> Vec<neha::surface::ThinkingLevel> {
         if !self.thinks {
@@ -167,7 +180,7 @@ impl ModelView {
         let mut levels = if let Some(thinking) = &self.thinking {
             thinking.levels()
         } else if self.thinking_levels.is_empty() {
-            neha::surface::ThinkingLevel::ALL.to_vec()
+            LEGACY_THINKING_LEVELS.to_vec()
         } else {
             self.thinking_levels.clone()
         };
@@ -195,7 +208,7 @@ pub(crate) fn legacy_thinking_levels(
         .into_iter()
         .filter(|level| *level != neha::surface::ThinkingLevel::Off)
         .collect();
-    if old.len() == neha::surface::ThinkingLevel::ALL.len() - 1 {
+    if old.len() == LEGACY_THINKING_LEVELS.len() {
         Vec::new()
     } else {
         old
@@ -217,8 +230,8 @@ fn recorded_protocol(wire: &str) -> Option<neha::surface::ProviderProtocol> {
 /// Resolves the mapping a recorded Model holds.
 ///
 /// A record written before a Model carried a mapping gets one materialized
-/// from its protocol's defaults: exactly the levels it listed, every level when
-/// it thinks and lists none, and none when it cannot think.
+/// from its protocol's defaults: exactly the levels it listed, the five levels
+/// of its time when it thinks and lists none, and none when it cannot think.
 fn resolved_thinking(
     model: &neha::record::ModelData,
     protocol: Option<neha::surface::ProviderProtocol>,
@@ -232,7 +245,8 @@ fn resolved_thinking(
     let protocol = protocol?;
     let defaults = neha::surface::Thinking::defaults(protocol);
     if model.thinking_levels.is_empty() {
-        Some(defaults)
+        // The record predates `off`: keep the five levels it knew.
+        Some(defaults.restrict(&LEGACY_THINKING_LEVELS))
     } else {
         Some(defaults.restrict(&model.thinking_levels))
     }
@@ -6658,6 +6672,173 @@ mod tests {
                 ))
                 .is_err(),
             "an entry that no longer applies cannot be removed"
+        );
+    }
+
+    /// One Model entry of a Provider event, in the shape a record written
+    /// before Models carried a thinking mapping holds.
+    fn legacy_model(
+        id: Id,
+        name: &str,
+        thinks: bool,
+        levels: serde_json::Value,
+        context_limit: u32,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "name": name,
+            "context_limit": context_limit,
+            "max_output": 100,
+            "reads_images": false,
+            "thinks": thinks,
+            "thinking_levels": levels,
+        })
+    }
+
+    /// Asserts the view of a Model replayed from a record before `off` existed.
+    fn assert_legacy_thinking(state: &State, model: Id, expected: &[neha::surface::ThinkingLevel]) {
+        let view = state.models.get(&model).expect("the replayed Model");
+        assert_eq!(view.accepted_thinking(), expected, "accepted levels");
+        assert_eq!(
+            view.thinking_levels,
+            {
+                let mut old: Vec<neha::surface::ThinkingLevel> = expected
+                    .iter()
+                    .copied()
+                    .filter(|level| *level != neha::surface::ThinkingLevel::Off)
+                    .collect();
+                if old.len() == super::LEGACY_THINKING_LEVELS.len() {
+                    old.clear();
+                }
+                old
+            },
+            "the older reader's level list"
+        );
+        if expected.is_empty() {
+            assert!(!view.thinks);
+            assert_eq!(view.thinking, None);
+        } else {
+            let thinking = view.thinking.as_ref().expect("a materialized mapping");
+            assert!(!thinking.accepts(neha::surface::ThinkingLevel::Off));
+        }
+    }
+
+    #[test]
+    fn a_replayed_provider_added_event_keeps_its_legacy_thinking_levels() {
+        use neha::surface::{ThinkingApi, ThinkingLevel};
+
+        let owner = Id::new();
+        let provider = Id::new();
+        let (restricted, every, plain) = (Id::new(), Id::new(), Id::new());
+        let mut state = State::default();
+        state
+            .apply(&event(
+                EventKind::ProviderAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "provider": provider,
+                    "protocol": "chat_completions",
+                    "base_url": "http://127.0.0.1:9000/v1",
+                    "models": [
+                        legacy_model(restricted, "restricted", true, serde_json::json!(["low", "high"]), 1000),
+                        legacy_model(every, "every", true, serde_json::json!([]), 1000),
+                        legacy_model(plain, "plain", false, serde_json::json!([]), 1000),
+                    ],
+                    "default_model": restricted,
+                }),
+                1,
+            ))
+            .unwrap();
+
+        // A list means exactly those levels; a thinking Model that lists none
+        // means the five levels of its time, never `off`.
+        assert_legacy_thinking(
+            &state,
+            restricted,
+            &[ThinkingLevel::Low, ThinkingLevel::High],
+        );
+        assert_legacy_thinking(&state, every, &super::LEGACY_THINKING_LEVELS);
+        assert_legacy_thinking(&state, plain, &[]);
+        let restricted_view = &state.models[&restricted];
+        assert_eq!(
+            restricted_view
+                .thinking
+                .as_ref()
+                .unwrap()
+                .api_for(ThinkingLevel::Low),
+            Some(Some(&ThinkingApi::Text("low".to_owned()))),
+            "a materialized level sends the protocol's default value"
+        );
+        let every_view = &state.models[&every];
+        assert_eq!(
+            every_view
+                .thinking
+                .as_ref()
+                .unwrap()
+                .api_for(ThinkingLevel::Max),
+            Some(Some(&ThinkingApi::Text("max".to_owned())))
+        );
+    }
+
+    #[test]
+    fn a_replayed_models_updated_event_keeps_its_legacy_thinking_levels() {
+        use neha::surface::ThinkingLevel;
+
+        let owner = Id::new();
+        let provider = Id::new();
+        let (restricted, every, plain) = (Id::new(), Id::new(), Id::new());
+        let mut state = State::default();
+        state
+            .apply(&event(
+                EventKind::ProviderAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "provider": provider,
+                    "protocol": "anthropic_messages",
+                    "base_url": "http://127.0.0.1:9000/v1",
+                    "models": [],
+                    "default_model": null,
+                }),
+                1,
+            ))
+            .unwrap();
+
+        state
+            .apply(&event(
+                EventKind::ProviderModelsUpdated,
+                Author::User(owner),
+                serde_json::json!({
+                    "provider": provider,
+                    "models": [
+                        legacy_model(restricted, "restricted", true, serde_json::json!(["low", "high"]), 2000),
+                        legacy_model(every, "every", true, serde_json::json!([]), 2000),
+                        legacy_model(plain, "plain", false, serde_json::json!([]), 2000),
+                    ],
+                    "default_model": null,
+                }),
+                2,
+            ))
+            .unwrap();
+
+        assert_eq!(
+            state.models[&restricted].context_limit, 2000,
+            "the update's Model fields are applied"
+        );
+        assert_legacy_thinking(
+            &state,
+            restricted,
+            &[ThinkingLevel::Low, ThinkingLevel::High],
+        );
+        assert_legacy_thinking(&state, every, &super::LEGACY_THINKING_LEVELS);
+        assert_legacy_thinking(&state, plain, &[]);
+        // The Provider's recorded protocol decides the values.
+        assert_eq!(
+            state.models[&restricted]
+                .thinking
+                .as_ref()
+                .unwrap()
+                .api_for(ThinkingLevel::Low),
+            Some(Some(&neha::surface::ThinkingApi::Tokens(2048)))
         );
     }
 }

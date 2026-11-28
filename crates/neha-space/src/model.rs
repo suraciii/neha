@@ -559,9 +559,6 @@ fn resolve_thinking(request: &ChatRequest<'_>) -> Result<Reasoning, ModelError> 
     let Some(level) = request.thinking else {
         return Ok(Reasoning::None);
     };
-    if level == ThinkingLevel::Off {
-        return Ok(Reasoning::None);
-    }
     let defaults;
     let mapping = match request.thinking_map {
         Some(mapping) => mapping,
@@ -570,25 +567,30 @@ fn resolve_thinking(request: &ChatRequest<'_>) -> Result<Reasoning, ModelError> 
             &defaults
         }
     };
+    // `off` is a level like any other: the Model states whether it is offered,
+    // and a mapping without it refuses the step before the Provider is called.
     let Some(option) = mapping.option(level) else {
-        return Err(ModelError::Request(format!(
+        return Err(ModelError::Thinking(format!(
             "the Model does not accept the {level:?} thinking level"
         )));
     };
+    if level == ThinkingLevel::Off {
+        return Ok(Reasoning::None);
+    }
     match option.api.as_ref() {
         None => Ok(Reasoning::None),
         Some(ThinkingApi::Text(value)) => match request.protocol {
             ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses => {
                 Ok(Reasoning::Effort(value.clone()))
             }
-            ProviderProtocol::AnthropicMessages => Err(ModelError::Request(
+            ProviderProtocol::AnthropicMessages => Err(ModelError::Thinking(
                 "Anthropic Messages sends a token budget, not a text thinking value".to_owned(),
             )),
         },
         Some(ThinkingApi::Tokens(tokens)) => match request.protocol {
             ProviderProtocol::AnthropicMessages => Ok(Reasoning::Budget(*tokens)),
             ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses => {
-                Err(ModelError::Request(
+                Err(ModelError::Thinking(
                     "an OpenAI protocol sends an effort value, not a token budget".to_owned(),
                 ))
             }
@@ -1215,7 +1217,7 @@ fn anthropic_body<'a>(
                 .iter()
                 .all(|message| message.role == ChatRole::Tool)
     });
-    let native_blocks = native_assistant
+    let mut native_blocks = native_assistant
         .filter(|index| {
             *index + 1 < request.messages.len()
                 && request.messages[*index + 1..]
@@ -1229,6 +1231,31 @@ fn anthropic_body<'a>(
     let native_thinking = native_blocks
         .as_deref()
         .is_some_and(has_signed_thinking_block);
+    // A tool round needs its signed native turn and the budget that turn was
+    // called with. The current mapping never fills in for it: an edited value
+    // beside the original signed blocks would make Anthropic reject the call.
+    // Without a recoverable budget the round recovers the way a lost native
+    // turn does, continuing without extended thinking.
+    let thinking_budget = if needs_native_turn {
+        if !native_thinking {
+            None
+        } else {
+            match stored_anthropic_budget(request) {
+                Some(stored) if stored >= 1024 && stored < request.max_output => Some(stored),
+                // A refreshed output limit can fall below the stored budget;
+                // sending it would be an invalid body.
+                _ => {
+                    native_blocks = None;
+                    None
+                }
+            }
+        }
+    } else {
+        match reasoning {
+            Reasoning::Budget(tokens) => anthropic_budget(*tokens, request.max_output),
+            Reasoning::None | Reasoning::Effort(_) => None,
+        }
+    };
 
     let mut system_texts = Vec::new();
     let mut messages = Vec::new();
@@ -1286,26 +1313,6 @@ fn anthropic_body<'a>(
             input_schema: &tool.parameters,
         })
         .collect();
-    // A tool round needs its signed native turn. If this run lost it (an old
-    // record, or a mismatched Provider/Model), sending thinking without that
-    // turn would make Anthropic reject the request; continue without extended
-    // thinking instead.
-    let stored = if needs_native_turn && native_thinking {
-        stored_anthropic_budget(request)
-    } else {
-        None
-    };
-    let thinking_budget = if needs_native_turn && !native_thinking {
-        None
-    } else if let Some(stored) = stored {
-        // The native turn's own budget stands even when the mapping changed.
-        Some(stored)
-    } else {
-        match reasoning {
-            Reasoning::Budget(tokens) => anthropic_budget(*tokens, request.max_output),
-            Reasoning::None | Reasoning::Effort(_) => None,
-        }
-    };
     let thinking = thinking_budget.map(|budget_tokens| AnthropicThinking {
         kind: "enabled",
         budget_tokens,
@@ -1980,6 +1987,7 @@ fn model_error_kind(error: &ModelError) -> &'static str {
         ModelError::Protocol => "protocol",
         ModelError::Provider(_) => "provider",
         ModelError::Request(_) => "request",
+        ModelError::Thinking(_) => "thinking",
     }
 }
 
@@ -2054,6 +2062,9 @@ pub enum ModelError {
     /// The request itself was rejected.
     #[error("the Provider rejected the request: {0}")]
     Request(String),
+    /// The Model's thinking mapping cannot serve the step, so nothing is sent.
+    #[error("the Model cannot serve this thinking level: {0}")]
+    Thinking(String),
 }
 
 impl ModelError {
@@ -2125,7 +2136,8 @@ impl ModelError {
             | Self::Truncated { .. }
             | Self::Filtered { .. }
             | Self::Provider(_)
-            | Self::Request(_) => ErrorCode::InvalidArgument,
+            | Self::Request(_)
+            | Self::Thinking(_) => ErrorCode::InvalidArgument,
         }
     }
 }
@@ -4100,6 +4112,22 @@ mod tests {
         off.thinking_map = Some(map);
         client.chat(off).await.unwrap();
 
+        // An accepted `off` suppresses reasoning whatever its entry holds.
+        let stray = mapping(&[
+            (
+                ThinkingLevel::Off,
+                Some(ThinkingApi::Text("off".to_owned())),
+            ),
+            (
+                ThinkingLevel::High,
+                Some(ThinkingApi::Text("xhigh".to_owned())),
+            ),
+        ]);
+        let mut stray_off = request(&base, "sk-test");
+        stray_off.thinking = Some(ThinkingLevel::Off);
+        stray_off.thinking_map = Some(stray);
+        client.chat(stray_off).await.unwrap();
+
         let bodies = bodies(&recorded);
         assert_eq!(
             bodies[0]["reasoning_effort"], "xhigh",
@@ -4113,24 +4141,35 @@ mod tests {
             bodies[2].get("reasoning_effort").is_none(),
             "off sends no reasoning control"
         );
+        assert!(
+            bodies[3].get("reasoning_effort").is_none(),
+            "an accepted off sends no reasoning control even with a stray value"
+        );
         task.abort();
     }
 
     #[tokio::test]
     async fn a_level_or_value_the_model_cannot_serve_fails_before_the_call() {
+        use axum::body::Bytes;
+
         let client = ModelClient::fast_retry().unwrap();
 
-        // The mapping does not offer the level.
+        // The mapping does not offer the level. These are local refusals: the
+        // Space never sends a request, and the failure does not blame the
+        // Provider for it.
         let mut missing = request("http://127.0.0.1:1/v1", "sk-test");
         missing.thinking = Some(ThinkingLevel::High);
         missing.thinking_map = Some(mapping(&[(
             ThinkingLevel::Low,
             Some(ThinkingApi::Text("low".to_owned())),
         )]));
-        assert!(matches!(
-            client.chat(missing).await.unwrap_err(),
-            ModelError::Request(_)
-        ));
+        let error = client.chat(missing).await.unwrap_err();
+        assert!(matches!(error, ModelError::Thinking(_)));
+        assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
+        assert!(
+            !error.to_string().contains("Provider rejected"),
+            "a local refusal does not say the Provider rejected it: {error}"
+        );
 
         // The value is a budget, which Chat Completions cannot send.
         let mut tokens = request("http://127.0.0.1:1/v1", "sk-test");
@@ -4141,7 +4180,7 @@ mod tests {
         )]));
         assert!(matches!(
             client.chat(tokens).await.unwrap_err(),
-            ModelError::Request(_)
+            ModelError::Thinking(_)
         ));
 
         // The value is text, which Anthropic Messages cannot send.
@@ -4154,8 +4193,44 @@ mod tests {
         )]));
         assert!(matches!(
             client.chat(text).await.unwrap_err(),
-            ModelError::Request(_)
+            ModelError::Thinking(_)
         ));
+
+        // `off` is a level too: a mapping that does not offer it refuses the
+        // step before any Provider call.
+        let recorded = recorder();
+        let seen = Arc::clone(&recorded);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |body: Bytes| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    record(&seen, &body);
+                    event_stream(concat!(
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n",
+                        "data: [DONE]\n\n",
+                    ))
+                }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let mut off = request(&base, "sk-test");
+        off.thinking = Some(ThinkingLevel::Off);
+        off.thinking_map = Some(mapping(&[(
+            ThinkingLevel::High,
+            Some(ThinkingApi::Text("high".to_owned())),
+        )]));
+        let error = client.chat(off).await.unwrap_err();
+        assert!(matches!(error, ModelError::Thinking(_)));
+        assert!(
+            error.to_string().contains("Off"),
+            "the refusal names the level: {error}"
+        );
+        assert!(
+            bodies(&recorded).is_empty(),
+            "no Provider request is made for a refused level"
+        );
+        task.abort();
     }
 
     /// An Anthropic Messages stream with a signed thinking block and one tool
@@ -4304,6 +4379,111 @@ mod tests {
             Some(3999),
             "the tool round keeps the stored budget rather than the edited one"
         );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn anthropic_recovers_a_tool_round_without_a_usable_stored_budget() {
+        use axum::body::Bytes;
+
+        let recorded = recorder();
+        let seen = Arc::clone(&recorded);
+        let app = Router::new().route(
+            "/v1/messages",
+            post(move |body: Bytes| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    record(&seen, &body);
+                    event_stream(native_anthropic_tool_reply())
+                }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+
+        // A native turn records the budget it was called with.
+        let map = mapping(&[
+            (ThinkingLevel::Off, None),
+            (ThinkingLevel::High, Some(ThinkingApi::Tokens(8192))),
+        ]);
+        let mut first = anthropic_request(&base);
+        first.max_output = 4000;
+        first.thinking = Some(ThinkingLevel::High);
+        first.thinking_map = Some(map);
+        let reply = client.chat(first).await.unwrap();
+        let continuation = reply
+            .continuation
+            .expect("a tool call keeps the native state");
+        assert_eq!(continuation.state["thinking_budget"].as_u64(), Some(3999));
+
+        // An old record carries the signed blocks but not the budget. The
+        // tool round must not fill it in from the edited current mapping: it
+        // recovers without native thinking instead.
+        let mut old_record = continuation.clone();
+        old_record
+            .state
+            .as_object_mut()
+            .unwrap()
+            .remove("thinking_budget");
+        let edited = mapping(&[
+            (ThinkingLevel::Off, None),
+            (ThinkingLevel::High, Some(ThinkingApi::Tokens(1024))),
+        ]);
+        let messages = || {
+            vec![
+                ChatMessage::new(ChatRole::System, "be brief"),
+                ChatMessage::new(ChatRole::User, "hello"),
+                ChatMessage::assistant_calls(
+                    Some("Thinking about it.".to_owned()),
+                    vec![ChatToolCall {
+                        id: "toolu_1".to_owned(),
+                        name: "read_file".to_owned(),
+                        arguments: "{\"path\":\"a.txt\"}".to_owned(),
+                    }],
+                ),
+                ChatMessage::tool_result("toolu_1", "file contents"),
+            ]
+        };
+        let mut second = anthropic_request(&base);
+        second.max_output = 4000;
+        second.thinking = Some(ThinkingLevel::High);
+        second.thinking_map = Some(edited);
+        second.messages = messages();
+        second.continuation = Some(old_record);
+        client.chat(second).await.unwrap();
+
+        // A refreshed output limit can fall below the stored budget: sending
+        // it would be an invalid body, so the same recovery applies.
+        let mut third = anthropic_request(&base);
+        third.max_output = 3000;
+        third.thinking = Some(ThinkingLevel::High);
+        third.thinking_map = Some(edited);
+        third.messages = messages();
+        third.continuation = Some(continuation);
+        client.chat(third).await.unwrap();
+
+        let bodies = bodies(&recorded);
+        for (index, body) in [(1, &bodies[1]), (2, &bodies[2])] {
+            assert!(
+                body.get("thinking").is_none(),
+                "recovered round {index} sends no thinking: {body}"
+            );
+            let assistant = body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|message| message["role"] == "assistant")
+                .unwrap();
+            let content = assistant["content"].as_array().unwrap();
+            assert!(
+                content.iter().all(|block| block["type"] != "thinking"),
+                "the signed native blocks are not replayed: {content:?}"
+            );
+            assert_eq!(
+                content[0]["text"], "Thinking about it.",
+                "the generated assistant content is used instead"
+            );
+        }
         task.abort();
     }
 
