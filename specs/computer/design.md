@@ -41,7 +41,7 @@ The greeting a Computer sends when its channel opens states whether its machine 
 
 The Space keeps the statement after the Computer's channel drops, and its view carries it. Before a Computer's first greeting in this Space's process the Space knows nothing about its access, and shows and allows none of it. A client offers only the access the statement names, and a command that widens access past it is refused.
 
-The greeting states whether the Computer reports operating-system permissions. For a Computer that does, the greeting carries `permissions`: each permission's `kind` and a `state`.
+The greeting states whether the Computer declares screen-control support. For a Computer that does, the greeting carries `permissions`: each permission's `kind` and a `state`.
 
 A `DeviceFrame::Permissions` frame replaces that list, and the daemon MAY send one at any time. The Space keeps the last list after the channel drops, as it keeps the access statement.
 
