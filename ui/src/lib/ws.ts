@@ -81,6 +81,8 @@ const UNIT_COMMAND_NAMES = [
   "user_list",
   "invitation_create",
   "invitation_list",
+  "session_list",
+  "session_revoke_all",
 ] as const;
 
 const ARGUMENT_COMMAND_NAMES = [
@@ -129,6 +131,8 @@ const ARGUMENT_COMMAND_NAMES = [
   "invitation_revoke",
   "user_set_role",
   "user_transfer",
+  "session_revoke",
+  "password_change",
 ] as const;
 
 /** A command whose frame carries no `args` object. */
@@ -182,6 +186,15 @@ export class Commands {
   private following: Following | null = null;
   private reconnectTimer: number | null = null;
   private closed = false;
+  // The Space refused this client's session, so the page signs in again rather
+  // than reconnecting: a refused session never comes back on its own.
+  private authLost = false;
+
+  /**
+   * Runs when the Space refuses this client's session, so the page can leave
+   * the workspace it can no longer read.
+   */
+  onUnauthorized: (() => void) | null = null;
 
   async close(): Promise<void> {
     this.closed = true;
@@ -203,6 +216,7 @@ export class Commands {
    */
   async subscribe(handlers: SubscriptionHandlers, options: SubscribeOptions = {}): Promise<void> {
     this.closed = false;
+    this.authLost = false;
     this.following = {
       handlers,
       cursor: options.cursor ?? null,
@@ -223,6 +237,9 @@ export class Commands {
   async command<T>(name: UnitCommandName): Promise<T>;
   async command<T>(name: ArgumentCommandName, args: object, timeoutMs?: number): Promise<T>;
   async command<T>(name: CommandName, args?: unknown, timeoutMs = 20_000): Promise<T> {
+    if (this.authLost) {
+      throw new ProtocolError("unauthorized", "The Space ended this session.");
+    }
     await this.ensureConnected();
     const socket = this.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN) {
@@ -262,6 +279,9 @@ export class Commands {
   }
 
   private async ensureConnected(): Promise<void> {
+    if (this.authLost) {
+      throw new ProtocolError("unauthorized", "The Space ended this session.");
+    }
     if (this.socket?.readyState === WebSocket.OPEN) return;
     if (this.connecting) return this.connecting;
 
@@ -270,6 +290,10 @@ export class Commands {
       const socket = new WebSocket(`${scheme}//${location.host}/api/socket`);
       this.socket = socket;
       let settled = false;
+      // Whether the Space answered hello on this socket. An error before it
+      // may be a refused upgrade, which the browser reports only as `error`
+      // followed by `close`.
+      let greeted = false;
       const timer = window.setTimeout(() => {
         fail(new ProtocolError("hello_timeout", "The Space did not open the session."));
       }, 10_000);
@@ -318,6 +342,7 @@ export class Commands {
             const frame = parse(event);
             if (frame?.type === "hello") {
               socket.removeEventListener("message", onHello);
+              greeted = true;
               helloResolve();
             } else if (frame?.type === "protocol_error") {
               socket.removeEventListener("message", onHello);
@@ -367,6 +392,9 @@ export class Commands {
           return;
         }
         if (frame.type === "confirmed" || frame.type === "error") {
+          // The Space no longer accepts this session: the page signs in again,
+          // and no reconnect races that sign-in.
+          if (frame.type === "error" && frame.code === "unauthorized") this.refuseSession();
           if (frame.type === "error" && !frame.id) {
             this.following?.handlers.onError?.(
               new ProtocolError(frame.code ?? "error", frame.message ?? "The subscription failed."),
@@ -413,6 +441,23 @@ export class Commands {
         this.hello = null;
         if (this.following) this.following.frameSent = false;
         this.rejectAll(new ProtocolError("closed", "The Space connection closed."));
+        if (!greeted) {
+          if (!settled) {
+            settled = true;
+            window.clearTimeout(timer);
+            reject(
+              new ProtocolError("closed", "The Space connection closed before the session opened."),
+            );
+          }
+          // A refused upgrade closes before hello, and the browser may report
+          // only an error and a close. Probe the authenticated route, so a
+          // refused session signs in again while a lost connection resumes.
+          void this.probeRefusedSession().then((refused) => {
+            if (refused) this.refuseSession();
+            else if (!this.authLost) this.scheduleReconnect();
+          });
+          return;
+        }
         if (!settled) {
           settled = true;
           window.clearTimeout(timer);
@@ -420,7 +465,7 @@ export class Commands {
             new ProtocolError("closed", "The Space connection closed before the session opened."),
           );
         }
-        this.scheduleReconnect();
+        if (!this.authLost) this.scheduleReconnect();
       });
       socket.addEventListener("error", () => {
         if (this.socket !== socket) {
@@ -438,11 +483,32 @@ export class Commands {
     return guarded;
   }
 
+  // Asks the Space whether this browser still has a session. A refused
+  // upgrade or a socket that closed without a frame is ambiguous on its own:
+  // only the Space's answer tells a lost session from a lost connection.
+  private async probeRefusedSession(): Promise<boolean> {
+    try {
+      const response = await fetch("/api/me", { credentials: "same-origin" });
+      return response.status === 401;
+    } catch {
+      return false;
+    }
+  }
+
+  // The Space refused this session: tell the page once, and let no reconnect
+  // race the sign-in the User has not made yet.
+  private refuseSession(): void {
+    const first = !this.authLost;
+    this.authLost = true;
+    this.rejectAll(new ProtocolError("unauthorized", "The Space ended this session."));
+    if (first) this.onUnauthorized?.();
+  }
+
   private scheduleReconnect(): void {
-    if (this.closed || !this.following || this.reconnectTimer !== null) return;
+    if (this.closed || this.authLost || !this.following || this.reconnectTimer !== null) return;
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
-      if (this.closed || !this.following) return;
+      if (this.closed || this.authLost || !this.following) return;
       void this.ensureConnected().catch(() => this.scheduleReconnect());
     }, 1_000);
   }

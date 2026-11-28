@@ -20,6 +20,9 @@ class FakeSocket {
   static accepts = SERVER_PROTOCOL_VERSION;
   // A socket that closes before it ever opens, so no session is established.
   static failsToOpen = false;
+  // A test sets this to model an upgrade the Space refuses with HTTP 401: the
+  // browser never sees the protocol, only a socket that closes.
+  static refuseUpgrade = false;
 
   readyState = FakeSocket.CONNECTING;
   readonly sent: Array<Record<string, unknown>> = [];
@@ -29,6 +32,13 @@ class FakeSocket {
     FakeSocket.instances.push(this);
     queueMicrotask(() => {
       if (FakeSocket.failsToOpen) {
+        this.readyState = FakeSocket.CLOSED;
+        this.emit("close");
+        return;
+      }
+      if (FakeSocket.refuseUpgrade) {
+        // A real browser reports a refused upgrade as error, then close.
+        this.emit("error");
         this.readyState = FakeSocket.CLOSED;
         this.emit("close");
         return;
@@ -97,6 +107,7 @@ afterEach(() => {
   FakeSocket.pages = [{ cursor: "5" }];
   FakeSocket.accepts = SERVER_PROTOCOL_VERSION;
   FakeSocket.failsToOpen = false;
+  FakeSocket.refuseUpgrade = false;
 });
 
 describe("record subscription", () => {
@@ -113,6 +124,28 @@ describe("record subscription", () => {
       capabilities: ["memory", "compaction", "plan"],
     });
     await commands.close();
+  });
+
+  it("leaves the sign-in when a refused upgrade closed the socket", async () => {
+    vi.useFakeTimers();
+    try {
+      FakeSocket.refuseUpgrade = true;
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const fetchMock = vi.fn(async () => new Response(null, { status: 401 }));
+      vi.stubGlobal("fetch", fetchMock);
+      const commands = new Commands();
+      const onUnauthorized = vi.fn();
+      commands.onUnauthorized = onUnauthorized;
+
+      await expect(commands.subscribe({ onSnapshot: vi.fn() })).rejects.toBeInstanceOf(Error);
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      expect(fetchMock).toHaveBeenCalled();
+      expect(onUnauthorized).toHaveBeenCalledTimes(1);
+      expect(FakeSocket.instances).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("refuses a Space that answers another protocol version", async () => {
@@ -269,6 +302,38 @@ describe("record subscription", () => {
     expect(socket.sent.find((frame) => frame.type === "subscribe")).not.toHaveProperty("cursor");
     expect(handlers.onSnapshot).toHaveBeenCalledWith([], "5", false);
     await commands.close();
+  });
+
+  it("stops reconnecting once the Space refuses the session", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const handlers: SubscriptionHandlers = { onSnapshot: vi.fn(), onError: vi.fn() };
+      const commands = new Commands();
+      const refused = vi.fn();
+      commands.onUnauthorized = refused;
+
+      await commands.subscribe(handlers);
+      await Promise.resolve();
+      const socket = FakeSocket.instances[0]!;
+      socket.message({
+        type: "error",
+        code: "unauthorized",
+        message: "this session was removed",
+      });
+
+      // The page hears once that the session is gone, and no command opens a
+      // second socket behind its back.
+      expect(refused).toHaveBeenCalledTimes(1);
+      await expect(commands.command("user_list")).rejects.toMatchObject({ code: "unauthorized" });
+      // An ordinary close resumes a second later; a refused session does not.
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(FakeSocket.instances).toHaveLength(1);
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

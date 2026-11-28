@@ -368,6 +368,22 @@ pub enum CommandCall {
         /// The User who becomes the Owner.
         user: Id,
     },
+    /// Lists the clients signed in as the caller.
+    SessionList,
+    /// Ends one of the caller's sessions.
+    SessionRevoke {
+        /// The session.
+        session: Id,
+    },
+    /// Ends every session of the caller.
+    SessionRevokeAll,
+    /// Changes the caller's password.
+    PasswordChange {
+        /// The password the caller signed in with.
+        current: String,
+        /// The password that replaces it.
+        new: String,
+    },
 }
 
 /// The parameters of `mcp_add`.

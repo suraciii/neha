@@ -13,8 +13,31 @@ Owned by identity. [CLI](../cli/product.md) and [Computer](../computer/product.m
 3. A code works once, expires, and belongs to one caller and one Space. A code that a User types can be tried only a limited number of times.
 4. A device on another machine validates the Space's certificate against the system trust store before it connects; without a public certificate it checks a key it received from a signed-in User.
 5. The Space stores only a hash of a token, never its plaintext.
+
 6. A client that loads the Space's own pages keeps its token only in an HttpOnly cookie. Any other client sends its token in the Authorization header.
 7. An invitation admits one User, and the Space stores only a hash of its secret.
+
+## Sessions
+
+A signed-in client is one row of the `sessions` table: an identifier the wire carries, the digest of its token, its account, the kind of client, the name the client gave, when it signed in, and when it last acted. The table replaces the older token table, and an upgrade copies its rows as sessions of an unknown client.
+
+Login and join name the client. A browser is named by its user agent's family, and the CLI sends its machine name. No session stores an address.
+
+`authenticate` reads the token's account and session and records the session's last activity at most once a minute, so reading does not write on every request.
+
+The session commands are identity commands: `session_list`, `session_revoke`, `session_revoke_all`, and `password_change`. Each write records its redacted answer in the same immediate transaction as its effect, as invitation commands do, so a retry answers from the record.
+
+Revoke only matches a session of the caller (`WHERE id = ? AND account_id = ?`); another account's session is not found.
+
+A revoked session's identifier is broadcast to the Space's open sockets. A socket whose own session is revoked sends one `unauthorized` error and closes, so a removed client stops acting instead of retrying a dead session.
+
+Before each command the socket checks that its session is still live, so a removal whose broadcast a crash lost cannot leave a removed session acting.
+
+Signing out through `POST /api/logout` ends the current session, or every session of the account with `{ "all": true }`. The Space broadcasts the ended sessions and clears the browser's session cookie.
+
+Changing a password verifies the current password, stores the new Argon2id hash, ends the account's other sessions, and answers with their identifiers so their sockets close. The calling session stays.
+
+A password command's fingerprint is keyed by the Space's own secret, so a retry with the same payload matches while the command table holds nothing a password guess could confirm.
 
 ## Local Space and Hosted Space
 

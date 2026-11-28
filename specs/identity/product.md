@@ -38,9 +38,11 @@ The record holds at most one Space Owner. A transfer makes its receiver the Spac
 | Password | Every Space reached over the network |
 | An external provider | An Admin has added one as a Plugin |
 
-A signed-in client stays signed in until the User signs out or removes that client, or the Admin removes the account. This milestone's clients sign out on their own.
+A signed-in client stays signed in until the User signs out, signs out everywhere, removes that client from the session list, or changes the password the client signed in with.
 
-A User can see the clients signed in as them and remove any one of them once the device list arrives in a later milestone; this milestone has no device list, so a client leaves only by signing out.
+A User sees the clients signed in as them: each client's kind, the name it gave itself, when it signed in, when it last acted, and which one is the current client. The list records no address. A removed client is signed out at once, and its open connection closes.
+
+Changing the password ends the account's other sessions and keeps the one that changed it.
 
 ## Inviting
 
@@ -71,6 +73,5 @@ A Bot has no account. The Space gives a Bot its own credential when the Bot is c
 ## What this does not do yet
 
 - Removing a User from a Space, demoting one as removal, or leaving a Space.
-- Listing a User's signed-in devices, signing one out, or signing out everywhere.
 - Changing a forgotten password, or resetting another User's account.
 - Deleting a Space.

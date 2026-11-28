@@ -188,6 +188,8 @@ pub async fn join(link: &str, display_name: &str, password: &str) -> Result<Cred
             "secret": secret,
             "display_name": display_name,
             "password": password,
+            "kind": "cli",
+            "name": crate::computer::machine_name(),
         }),
     ))
     .await?;
@@ -208,6 +210,8 @@ pub async fn login(url: &str, display_name: &str, password: &str) -> Result<Cred
             .json(&serde_json::json!({
                 "display_name": display_name,
                 "password": password,
+                "kind": "cli",
+                "name": crate::computer::machine_name(),
             })),
     )
     .await?;
@@ -217,6 +221,45 @@ pub async fn login(url: &str, display_name: &str, password: &str) -> Result<Cred
         token: session.0,
         account: session.1,
     })
+}
+
+/// What a sign-out found at the Space.
+pub enum LogoutOutcome {
+    /// The Space ended the session now.
+    SignedOut,
+    /// The Space no longer knows the session; the client signs out anyway.
+    AlreadySignedOut,
+}
+
+/// Signs this client out, or every client of the account out.
+pub async fn logout(credential: &Credential, all: bool) -> Result<LogoutOutcome> {
+    let response = reqwest::Client::new()
+        .post(format!(
+            "{}/api/logout",
+            credential.url.trim_end_matches('/')
+        ))
+        .bearer_auth(&credential.token)
+        .json(&serde_json::json!({ "all": all }))
+        .send()
+        .await
+        .context("the Space could not be reached")?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return Ok(LogoutOutcome::AlreadySignedOut);
+    }
+    accepted(response).await?;
+
+    Ok(LogoutOutcome::SignedOut)
+}
+
+/// Removes the saved credential after a sign-out.
+pub fn forget_credential() -> Result<()> {
+    crate::computer::migrate_legacy_credential()?;
+    let path = crate::computer::credential_path()?;
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).with_context(|| format!("cannot remove {}", path.display())),
+    }
 }
 
 async fn session(request: reqwest::RequestBuilder) -> Result<(String, SignedIn)> {

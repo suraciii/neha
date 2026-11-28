@@ -221,6 +221,8 @@ pub struct CommandContext<'a> {
     pub runs: &'a crate::runs::RunQueue,
     /// The live event stream a command may broadcast on.
     pub events: &'a tokio::sync::broadcast::Sender<Event>,
+    /// Tells the sockets a command ended their session.
+    pub revocations: &'a tokio::sync::broadcast::Sender<Id>,
     /// The models.dev catalog and its cache.
     pub catalog: &'a CatalogStore,
     /// Where this Space may install a package from.
@@ -242,10 +244,30 @@ pub struct CommandContext<'a> {
 pub async fn execute(
     context: &CommandContext<'_>,
     account: &Account,
+    session: &crate::identity::Session,
     command_id: Id,
     command: CommandCall,
 ) -> Result<Outcome, ApiError> {
-    let fingerprint = fingerprint(&command)?;
+    // A password command's fingerprint is keyed by the Space's own secret, so
+    // a retry with the same payload matches while the command table holds
+    // nothing a password guess could confirm.
+    let fingerprint = match &command {
+        CommandCall::PasswordChange { .. } => {
+            // The caller and command id are part of what is keyed, so another
+            // account's command id cannot match this caller's request.
+            let mut payload = command_id.to_string().into_bytes();
+            payload.push(b':');
+            payload.extend_from_slice(account.id.to_string().as_bytes());
+            payload.push(b':');
+            payload.extend_from_slice(
+                &serde_json::to_vec(&command).map_err(|_| ApiError::internal("bad command"))?,
+            );
+            context
+                .secrets
+                .command_fingerprint("password-change", &payload)
+        }
+        _ => fingerprint(&command)?,
+    };
     // The record decides a role; the account row is what authenticates the
     // call. A change that reached the record but not the row must not make a
     // demoted Admin keep acting or refuse the new Owner.
@@ -592,6 +614,33 @@ pub async fn execute(
         }
         CommandCall::UserTransfer { user } => {
             user_transfer(context, account, command_id, fingerprint, user).await
+        }
+        CommandCall::SessionList => session_list(context, account, session.id).await,
+        CommandCall::SessionRevoke { session: revoked } => {
+            session_revoke(
+                context,
+                account,
+                session.id,
+                command_id,
+                fingerprint,
+                revoked,
+            )
+            .await
+        }
+        CommandCall::SessionRevokeAll => {
+            session_revoke_all(context, account, session.id, command_id, fingerprint).await
+        }
+        CommandCall::PasswordChange { current, new } => {
+            password_change(
+                context,
+                account,
+                session.id,
+                command_id,
+                fingerprint,
+                current,
+                new,
+            )
+            .await
         }
     }
 }
@@ -4313,6 +4362,132 @@ async fn invitation_list(
         .collect::<Result<Vec<_>, _>>()?;
 
     read(context.state, |_| Ok(json!(views)))
+}
+
+/// Lists the clients signed in as the caller.
+async fn session_list(
+    context: &CommandContext<'_>,
+    account: &Account,
+    current: Id,
+) -> Result<Outcome, ApiError> {
+    let sessions = context
+        .identity
+        .sessions(account.id)
+        .await
+        .map_err(identity_error)?;
+    let views = sessions
+        .into_iter()
+        .map(|session| crate::state::SessionView {
+            id: session.id,
+            kind: session.kind,
+            name: session.name,
+            created_at: session.created_at,
+            last_seen: session.last_seen,
+            current: session.id == current,
+        })
+        .collect::<Vec<_>>();
+
+    read(context.state, |_| Ok(json!(views)))
+}
+
+/// Ends one of the caller's sessions.
+async fn session_revoke(
+    context: &CommandContext<'_>,
+    account: &Account,
+    caller: Id,
+    command_id: Id,
+    fingerprint: String,
+    session: Id,
+) -> Result<Outcome, ApiError> {
+    let answer = context
+        .identity
+        .revoke_session_for_command(command_id, &fingerprint, account.id, caller, session)
+        .await
+        .map_err(identity_error)?;
+    recorded_owner(&answer, account)?;
+    if let Some(id) = answer
+        .get("session")
+        .and_then(|id| id.as_str())
+        .and_then(|text| text.parse::<Id>().ok())
+    {
+        let _ = context.revocations.send(id);
+    }
+
+    Ok(Outcome {
+        committed: None,
+        result: answer,
+        queued: None,
+        events: Vec::new(),
+    })
+}
+
+/// Ends every session of the caller.
+async fn session_revoke_all(
+    context: &CommandContext<'_>,
+    account: &Account,
+    caller: Id,
+    command_id: Id,
+    fingerprint: String,
+) -> Result<Outcome, ApiError> {
+    let answer = context
+        .identity
+        .revoke_all_sessions_for_command(command_id, &fingerprint, account.id, caller)
+        .await
+        .map_err(identity_error)?;
+    recorded_owner(&answer, account)?;
+    broadcast_revoked(context, &answer);
+
+    Ok(Outcome {
+        committed: None,
+        result: answer,
+        queued: None,
+        events: Vec::new(),
+    })
+}
+
+/// Changes the caller's password, ending its other sessions.
+async fn password_change(
+    context: &CommandContext<'_>,
+    account: &Account,
+    current_session: Id,
+    command_id: Id,
+    fingerprint: String,
+    current: String,
+    new: String,
+) -> Result<Outcome, ApiError> {
+    let answer = context
+        .identity
+        .change_password_for_command(
+            command_id,
+            &fingerprint,
+            account.id,
+            current_session,
+            &current,
+            &new,
+        )
+        .await
+        .map_err(identity_error)?;
+    recorded_owner(&answer, account)?;
+    broadcast_revoked(context, &answer);
+
+    Ok(Outcome {
+        committed: None,
+        result: answer,
+        queued: None,
+        events: Vec::new(),
+    })
+}
+
+/// Tells every socket whose session the answer revoked.
+fn broadcast_revoked(context: &CommandContext<'_>, answer: &Value) {
+    let Some(ids) = answer.get("revoked").and_then(|ids| ids.as_array()) else {
+        return;
+    };
+    for id in ids {
+        if let Some(id) = id.as_str().and_then(|text| text.parse::<Id>().ok()) {
+            let _ = context.revocations.send(id);
+        }
+    }
 }
 
 /// Revokes a pending invitation.
@@ -15146,6 +15321,7 @@ mod tests {
         roles: tokio::sync::Mutex<()>,
         runs: RunQueue,
         events: tokio::sync::broadcast::Sender<Event>,
+        revocations: tokio::sync::broadcast::Sender<Id>,
         catalog: CatalogStore,
         plugins: PluginsConfig,
         signins: tokio::sync::Mutex<HashMap<Id, PendingSignIn>>,
@@ -15166,6 +15342,7 @@ mod tests {
             let identity = Identity::open(&home).await.unwrap();
             let catalog = CatalogStore::open(&home, &CatalogConfig::default());
             let (events, _) = tokio::sync::broadcast::channel(8);
+            let (revocations, _) = tokio::sync::broadcast::channel(8);
 
             Self {
                 home,
@@ -15183,6 +15360,7 @@ mod tests {
                 roles: tokio::sync::Mutex::new(()),
                 runs: RunQueue::new(),
                 events,
+                revocations,
                 catalog,
                 plugins: PluginsConfig::default(),
                 signins: tokio::sync::Mutex::new(HashMap::new()),
@@ -15211,6 +15389,7 @@ mod tests {
                 roles: &self.roles,
                 runs: &self.runs,
                 events: &self.events,
+                revocations: &self.revocations,
                 catalog: &self.catalog,
                 plugins: &self.plugins,
                 signins: &self.signins,

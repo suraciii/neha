@@ -51,6 +51,25 @@ impl UserView {
     }
 }
 
+/// A client signed in as a User, as the caller reads it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct SessionView {
+    /// The session's identifier.
+    pub id: Id,
+    /// The kind of client that signed in: a browser, the CLI, or an older
+    /// client whose kind was not recorded.
+    pub kind: String,
+    /// The name the client gave itself; empty when it gave none.
+    pub name: String,
+    /// When the client signed in.
+    pub created_at: i64,
+    /// When the client last used its session.
+    pub last_seen: i64,
+    /// Whether this is the caller's own session.
+    pub current: bool,
+}
+
 /// An invitation that still admits one User.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]

@@ -215,6 +215,14 @@ A Space with no Provider shows that empty state with the action that connects on
 
 The Devices section accepts the code a terminal shows after `neha login --device-code`. The User confirms that the terminal acts as their account, and the section says the sign-in succeeded. [Identity](../identity/product.md#devices) covers the code.
 
+### Account
+
+Settings opens Account, where the signed-in User reads who they are, the role they hold now, and the clients signed in as them. Each session shows its kind, the name it gave, when it signed in, when it last acted, and marks the current client. The list records no address.
+
+The User signs one session out there, or signs out everywhere after a second press names what it ends. A client whose session is removed stops at once and shows the sign-in screen, including a session removed from another client.
+
+The User changes their password there with the current password and a new one they type twice. The Space ends the account's other sessions, and the panel says so while the current client stays signed in.
+
 ### People
 
 Settings opens People, where every signed-in User reads the Space's Users and each User's role. The Space Owner and Admins create an invitation there and revoke a pending one, and the list shows when each pending invitation expires.

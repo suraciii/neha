@@ -44,6 +44,12 @@ A command that names a `<user>` reads a display name first. If the argument is a
 
 The terminal saves its credential only after the approved token works for an authenticated command; a failed or cancelled sign-in leaves any saved credential unchanged.
 
+`neha session list` prints each client signed in as the saved account: its identifier, kind, name, sign-in time, last activity, and which is the current client. `neha session revoke <session>` ends one of them.
+
+`neha logout` signs the saved client out and removes the saved credential; `neha logout --all` ends every session of the account the same way.
+
+`neha password` reads the current and new passwords without echoing them, changes the password, and keeps this client signed in while the account's other clients are signed out.
+
 ## Providers
 
 `neha provider connect <vendor>` connects a vendor the catalog knows, with the vendor's address, protocol, and Models.

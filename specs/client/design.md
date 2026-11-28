@@ -42,7 +42,9 @@ The control waits a bounded time for the service worker and offers a retry when 
 
 On iOS and iPadOS, the client MUST NOT request notification permission outside an installed Home Screen app. It shows the Add to Home Screen prerequisite instead.
 
-The Space stores a subscription with its account and the endpoint's encryption keys, in a private state file. The VAPID private key lives with the Space's sealed secrets and MUST NOT rotate silently: every subscription is bound to it.
+The Space stores a subscription with its account, the session that registered it, and the endpoint's encryption keys, in a private state file. The VAPID private key lives with the Space's sealed secrets and MUST NOT rotate silently: every subscription is bound to it.
+
+Delivery reads the account's live sessions, so a device whose session was ended receives nothing, even while its browser is closed.
 
 A subscription the push service reports as gone is removed. The Space sends a push only for a finished or failed Run and a waiting Approval, and only while the Space is not muted; it never sends one for progress.
 

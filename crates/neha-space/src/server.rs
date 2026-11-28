@@ -20,7 +20,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Query, Request, State};
 use axum::http::header::{
     AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, COOKIE, HOST, ORIGIN,
-    SET_COOKIE,
+    SET_COOKIE, USER_AGENT,
 };
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
@@ -192,6 +192,9 @@ pub struct SpaceServer {
     pub(crate) catalog: std::sync::Arc<CatalogStore>,
     pub(crate) model: ModelClient,
     pub(crate) events: broadcast::Sender<neha::record::Event>,
+    /// The sessions a command or a sign-out just ended, so a socket holding one
+    /// closes instead of acting on a dead session.
+    pub(crate) revocations: broadcast::Sender<Id>,
     pub(crate) tool_timeout: Duration,
     /// The live channel of each connected real Computer.
     pub(crate) links: ComputerLinks,
@@ -433,6 +436,7 @@ impl SpaceServer {
         let push = crate::push::Push::open(&home, &secrets, push_contact);
         let model = ModelClient::new()?;
         let (events, _) = broadcast::channel(256);
+        let (revocations, _) = broadcast::channel(64);
 
         Ok(Self {
             home,
@@ -448,6 +452,7 @@ impl SpaceServer {
             catalog,
             model,
             events,
+            revocations,
             tool_timeout,
             links: if worker_config.is_some() {
                 ComputerLinks::with_hosted_workers()
@@ -547,6 +552,7 @@ impl SpaceServer {
             .route("/api/login", post(login))
             .route("/api/me", get(me))
             .route("/api/diagnostics", get(diagnostics))
+            .route("/api/logout", post(logout))
             .route("/api/push", get(push_status))
             .route(
                 "/api/push/subscriptions",
@@ -2435,12 +2441,24 @@ struct JoinRequest {
     secret: String,
     display_name: String,
     password: String,
+    /// The kind of client joining; absent names an unknown client.
+    #[serde(default)]
+    kind: Option<String>,
+    /// The name the client gives itself; absent names none.
+    #[serde(default)]
+    name: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct LoginRequest {
     display_name: String,
     password: String,
+    /// The kind of client signing in; absent names an unknown client.
+    #[serde(default)]
+    kind: Option<String>,
+    /// The name the client gives itself; absent names none.
+    #[serde(default)]
+    name: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -2533,6 +2551,13 @@ async fn join_invited(
     headers: &HeaderMap,
     request: JoinRequest,
 ) -> Result<Response, ApiError> {
+    let browser = browser_request(server, headers);
+    let client = session_client(
+        browser,
+        headers,
+        request.kind.as_deref(),
+        request.name.as_deref(),
+    );
     let startup = server
         .invite
         .lock()
@@ -2543,7 +2568,7 @@ async fn join_invited(
     let (account, token) = if startup {
         let (account, token) = server
             .identity
-            .create_owner(&request.display_name, &request.password)
+            .create_owner_with(&request.display_name, &request.password, client.clone())
             .await
             .map_err(identity_error)?;
         if let Err(error) = append_join(server, &account).await {
@@ -2569,7 +2594,7 @@ async fn join_invited(
         }
         let created = server
             .identity
-            .create_invited(id, &request.display_name, &request.password)
+            .create_invited_with(id, &request.display_name, &request.password, client)
             .await;
         let (account, token) = match created {
             Ok(created) => created,
@@ -2592,7 +2617,6 @@ async fn join_invited(
         (account, token)
     };
 
-    let browser = browser_request(server, headers);
     let cookie = browser.then(|| server.session_headers(&token));
     let response = if browser {
         Json(account).into_response()
@@ -2632,13 +2656,20 @@ async fn login(
         ));
     }
 
+    let browser = browser_request(&server, &headers);
+    let client = session_client(
+        browser,
+        &headers,
+        request.kind.as_deref(),
+        request.name.as_deref(),
+    );
+
     match server
         .identity
-        .login(&request.display_name, &request.password)
+        .login_with(&request.display_name, &request.password, client)
         .await
     {
         Ok((account, token)) => {
-            let browser = browser_request(&server, &headers);
             let cookie = browser.then(|| server.session_headers(&token));
             let response = if browser {
                 Json(account).into_response()
@@ -2689,6 +2720,23 @@ impl SpaceServer {
         }
     }
 
+    fn clear_session_headers(&self) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        let secure = if self.public_url.is_some() {
+            "; Secure"
+        } else {
+            ""
+        };
+        let cookie = format!(
+            "{}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{secure}",
+            self.session_cookie
+        );
+        if let Ok(value) = axum::http::HeaderValue::from_str(&cookie) {
+            headers.insert(SET_COOKIE, value);
+        }
+        headers
+    }
+
     fn session_headers(&self, token: &str) -> HeaderMap {
         let mut headers = HeaderMap::new();
         let secure = if self.public_url.is_some() {
@@ -2726,6 +2774,47 @@ fn browser_request(server: &SpaceServer, headers: &HeaderMap) -> bool {
                 && same_authority(origin, host, server.browser_scheme())
         })
     })
+}
+
+/// Names the session a join or sign-in makes.
+///
+/// A browser names its own kind and the family its user agent reports; a CLI
+/// sends the kind and machine name it knows. Neither records an address.
+fn session_client(
+    browser: bool,
+    headers: &HeaderMap,
+    kind: Option<&str>,
+    name: Option<&str>,
+) -> crate::identity::SessionClient {
+    if browser {
+        return crate::identity::SessionClient::new("browser", &browser_name(headers));
+    }
+    match (kind, name) {
+        (Some(kind), name) => crate::identity::SessionClient::new(kind, name.unwrap_or("")),
+        (None, _) => crate::identity::SessionClient::default(),
+    }
+}
+
+/// Returns the browser family a user agent names, within the width a session
+/// list shows.
+fn browser_name(headers: &HeaderMap) -> String {
+    let agent = headers
+        .get(USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    let family = if agent.contains("Firefox") {
+        "Firefox"
+    } else if agent.contains("Edg/") {
+        "Edge"
+    } else if agent.contains("Chrome") {
+        "Chrome"
+    } else if agent.contains("Safari") {
+        "Safari"
+    } else {
+        "Browser"
+    };
+
+    family.to_owned()
 }
 
 /// Returns the account a browser request's session cookie names, when it
@@ -2770,7 +2859,7 @@ fn log_report_value() -> &'static str {
 /// credentials, or raw error strings.
 async fn diagnostics(
     State(server): State<Arc<SpaceServer>>,
-    Authed { account }: Authed,
+    Authed { account, .. }: Authed,
 ) -> Result<Json<Value>, ApiError> {
     if !account.is_admin {
         return Err(ApiError::forbidden("only the Admin may read diagnostics"));
@@ -2862,8 +2951,52 @@ async fn diagnostics(
     })))
 }
 
-async fn me(Authed { account }: Authed) -> Json<Account> {
+async fn me(Authed { account, .. }: Authed) -> Json<Account> {
     Json(account)
+}
+
+#[derive(Deserialize, Default)]
+struct LogoutRequest {
+    /// End every session of the account, not only this one.
+    #[serde(default)]
+    all: bool,
+}
+
+/// Signs the caller out, or every client of the caller out.
+async fn logout(
+    State(server): State<Arc<SpaceServer>>,
+    headers: HeaderMap,
+    Authed { account, session }: Authed,
+    Json(request): Json<LogoutRequest>,
+) -> Result<Response, ApiError> {
+    let revoked = if request.all {
+        server
+            .identity
+            .end_all_sessions(account.id, session.id)
+            .await
+            .map_err(identity_error)?
+    } else {
+        server
+            .identity
+            .end_session(account.id, session.id)
+            .await
+            .map_err(identity_error)?;
+        vec![session.id]
+    };
+    for id in revoked {
+        let _ = server.revocations.send(id);
+    }
+
+    let mut response = Json(serde_json::json!({"signed_out": true})).into_response();
+    if browser_request(&server, &headers) {
+        for (name, value) in server.clear_session_headers() {
+            if let Some(name) = name {
+                response.headers_mut().append(name, value);
+            }
+        }
+    }
+
+    Ok(response)
 }
 
 #[derive(Serialize)]
@@ -2897,7 +3030,7 @@ struct PushMuteBody {
 /// Returns the VAPID public key and the Space's mute, when push is configured.
 async fn push_status(
     State(server): State<Arc<SpaceServer>>,
-    Authed { account: _ }: Authed,
+    Authed { .. }: Authed,
 ) -> Result<Json<PushStatusBody>, ApiError> {
     let status = server
         .push
@@ -2913,12 +3046,24 @@ async fn push_status(
 /// Stores one browser's subscription for the signed-in account.
 async fn push_subscribe(
     State(server): State<Arc<SpaceServer>>,
-    Authed { account }: Authed,
+    Authed { account, session }: Authed,
     Json(body): Json<PushSubscribeBody>,
 ) -> Result<Json<Value>, ApiError> {
+    let live = server
+        .identity
+        .live_session_ids()
+        .await
+        .map_err(identity_error)?;
     server
         .push
-        .subscribe(account.id, body.endpoint, body.keys.p256dh, body.keys.auth)
+        .subscribe(
+            account.id,
+            session.id,
+            body.endpoint,
+            body.keys.p256dh,
+            body.keys.auth,
+            Some(&live),
+        )
         .map_err(push_error)?;
 
     Ok(Json(serde_json::json!({"subscribed": true})))
@@ -2927,7 +3072,7 @@ async fn push_subscribe(
 /// Forgets one browser's subscription for the signed-in account.
 async fn push_unsubscribe(
     State(server): State<Arc<SpaceServer>>,
-    Authed { account }: Authed,
+    Authed { account, .. }: Authed,
     Json(body): Json<PushUnsubscribeBody>,
 ) -> Result<Json<Value>, ApiError> {
     server
@@ -2941,7 +3086,7 @@ async fn push_unsubscribe(
 /// Mutes the whole Space for a number of minutes.
 async fn push_mute(
     State(server): State<Arc<SpaceServer>>,
-    Authed { account: _ }: Authed,
+    Authed { .. }: Authed,
     Json(body): Json<PushMuteBody>,
 ) -> Result<Json<Value>, ApiError> {
     let until = server.push.mute(body.minutes).map_err(push_error)?;
@@ -2952,7 +3097,7 @@ async fn push_mute(
 /// Ends a mute.
 async fn push_unmute(
     State(server): State<Arc<SpaceServer>>,
-    Authed { account: _ }: Authed,
+    Authed { .. }: Authed,
 ) -> Result<Json<Value>, ApiError> {
     server.push.unmute().map_err(push_error)?;
 
@@ -2976,7 +3121,7 @@ struct UploadQuery {
 /// Stores the request body as a File of a Chat the account owns.
 async fn file_upload(
     State(server): State<Arc<SpaceServer>>,
-    Authed { account }: Authed,
+    Authed { account, .. }: Authed,
     PathParams(chat): PathParams<String>,
     query: Result<Query<UploadQuery>, QueryRejection>,
     body: Result<Bytes, BytesRejection>,
@@ -3024,7 +3169,7 @@ async fn file_upload(
 /// Sends the bytes of a File in a Chat the account owns.
 async fn file_download(
     State(server): State<Arc<SpaceServer>>,
-    Authed { account }: Authed,
+    Authed { account, .. }: Authed,
     PathParams(id): PathParams<String>,
 ) -> Result<Response, ApiError> {
     let file = {
@@ -3597,7 +3742,7 @@ async fn computer_ticket(
     State(server): State<Arc<SpaceServer>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Authed { account }: Authed,
+    Authed { account, .. }: Authed,
 ) -> Result<Json<LocalTicketBody>, ApiError> {
     local_ticket_only(&server, peer, &headers)?;
     let ticket = ticket::issue(&server.identity, account.id)
@@ -4119,7 +4264,7 @@ fn percent_encode(value: &str) -> String {
 }
 
 async fn socket(
-    Authed { account }: Authed,
+    Authed { account, session }: Authed,
     ws: WebSocketUpgrade,
     State(server): State<Arc<SpaceServer>>,
 ) -> Response {
@@ -4142,7 +4287,7 @@ async fn socket(
                 span.in_scope(|| {
                     tracing::debug!(target: "neha::ws", event = "ws.connect", connection_id = %connection_id, "a client connected");
                 });
-                handle_socket(socket, server, account)
+                handle_socket(socket, server, account, session)
                     .instrument(span.clone())
                     .await;
                 span.in_scope(|| {
@@ -4153,9 +4298,102 @@ async fn socket(
         })
 }
 
-async fn handle_socket(mut socket: WebSocket, server: Arc<SpaceServer>, account: Account) {
-    let Some(Ok(Message::Text(text))) = socket.recv().await else {
-        return;
+async fn handle_socket(
+    mut socket: WebSocket,
+    server: Arc<SpaceServer>,
+    account: Account,
+    session: crate::identity::Session,
+) {
+    // The handshake and the record subscription are two waits; a removal that
+    // lands between the request's authentication and this point must still
+    // end the socket. Subscribe first, and state the session is live.
+    let mut revocations = server.revocations.subscribe();
+    match server
+        .identity
+        .session_is_live(account.id, session.id)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = send_raw(
+                &mut socket,
+                ServerFrame::Error {
+                    id: None,
+                    code: ErrorCode::Unauthorized,
+                    message: "this session was removed".to_owned(),
+                },
+            )
+            .await;
+            let _ = socket.close().await;
+            return;
+        }
+        Err(error) => {
+            let _ = send_raw(
+                &mut socket,
+                ServerFrame::Error {
+                    id: None,
+                    code: ErrorCode::Internal,
+                    message: error.to_string(),
+                },
+            )
+            .await;
+            let _ = socket.close().await;
+            return;
+        }
+    }
+    let mut handshake_heartbeat = tokio::time::interval(HEARTBEAT);
+    handshake_heartbeat.tick().await;
+    let text = loop {
+        tokio::select! {
+            revoked = revocations.recv() => {
+                let removed = match revoked {
+                    Ok(id) => id == session.id,
+                    Err(broadcast::error::RecvError::Lagged(_)) => !server
+                        .identity
+                        .session_is_live(account.id, session.id)
+                        .await
+                        .unwrap_or(false),
+                    Err(broadcast::error::RecvError::Closed) => false,
+                };
+                if removed {
+                    let _ = send_raw(
+                        &mut socket,
+                        ServerFrame::Error {
+                            id: None,
+                            code: ErrorCode::Unauthorized,
+                            message: "this session was removed".to_owned(),
+                        },
+                    )
+                    .await;
+                    let _ = socket.close().await;
+                    return;
+                }
+            }
+            _ = handshake_heartbeat.tick() => {
+                if !server
+                    .identity
+                    .session_is_live(account.id, session.id)
+                    .await
+                    .unwrap_or(false)
+                {
+                    let _ = send_raw(
+                        &mut socket,
+                        ServerFrame::Error {
+                            id: None,
+                            code: ErrorCode::Unauthorized,
+                            message: "this session was removed".to_owned(),
+                        },
+                    )
+                    .await;
+                    let _ = socket.close().await;
+                    return;
+                }
+            }
+            frame = socket.recv() => match frame {
+                Some(Ok(Message::Text(text))) => break text,
+                _ => return,
+            },
+        }
     };
     let (hello, capabilities) = match serde_json::from_str::<ClientFrame>(text.as_str()) {
         Ok(ClientFrame::Hello {
@@ -4219,6 +4457,9 @@ async fn handle_socket(mut socket: WebSocket, server: Arc<SpaceServer>, account:
                 break;
             }
         }
+        // A socket the Space ends says goodbye instead of resetting the
+        // connection, so a client can tell the Space closed it.
+        let _ = sink.send(Message::Close(None)).await;
     });
 
     let mut forwarder: Option<JoinHandle<()>> = None;
@@ -4227,6 +4468,36 @@ async fn handle_socket(mut socket: WebSocket, server: Arc<SpaceServer>, account:
 
     loop {
         tokio::select! {
+            revoked = revocations.recv() => {
+                // A command or a sign-out ended this session; finish the frames
+                // already queued and tell the client why its next request will
+                // fail, rather than letting a removed session act.
+                let removed = match revoked {
+                    Ok(id) => id == session.id,
+                    // Revocations outran the channel: ask the record whether
+                    // this session is still one of them.
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        !server
+                            .identity
+                            .session_is_live(account.id, session.id)
+                            .await
+                            .unwrap_or(false)
+                    }
+                    Err(broadcast::error::RecvError::Closed) => false,
+                };
+                if removed {
+                    let _ = send(
+                        &out,
+                        ServerFrame::Error {
+                            id: None,
+                            code: ErrorCode::Unauthorized,
+                            message: "this session was removed".to_owned(),
+                        },
+                    )
+                    .await;
+                    break;
+                }
+            }
             message = stream.next() => {
                 let Some(Ok(message)) = message else { break; };
                 let Message::Text(text) = message else { continue; };
@@ -4237,6 +4508,35 @@ async fn handle_socket(mut socket: WebSocket, server: Arc<SpaceServer>, account:
                         }
                     }
                     Ok(ClientFrame::Subscribe { id: _, cursor, limit }) => {
+                        // A removed session must read no snapshots and no live
+                        // events, whether its broadcast arrived or not.
+                        match server.identity.session_is_live(account.id, session.id).await {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                let _ = send(
+                                    &out,
+                                    ServerFrame::Error {
+                                        id: None,
+                                        code: ErrorCode::Unauthorized,
+                                        message: "this session was removed".to_owned(),
+                                    },
+                                )
+                                .await;
+                                break;
+                            }
+                            Err(error) => {
+                                let _ = send(
+                                    &out,
+                                    ServerFrame::Error {
+                                        id: None,
+                                        code: ErrorCode::Internal,
+                                        message: error.to_string(),
+                                    },
+                                )
+                                .await;
+                                break;
+                            }
+                        }
                         if let Some(task) = forwarder.take() {
                             task.abort();
                         }
@@ -4247,7 +4547,7 @@ async fn handle_socket(mut socket: WebSocket, server: Arc<SpaceServer>, account:
                             out.clone(),
                             cursor.unwrap_or(neha::seq::Seq::ZERO),
                             limit,
-                            account.id,
+                            (account.id, session.id),
                             capabilities.clone(),
                         ));
                     }
@@ -4258,6 +4558,35 @@ async fn handle_socket(mut socket: WebSocket, server: Arc<SpaceServer>, account:
                         }
                         if send(&out, ServerFrame::Accepted { id }).await.is_err() {
                             break;
+                        }
+                        // A session a command ended must not act again even if
+                        // the broadcast of its removal was lost.
+                        match server.identity.session_is_live(account.id, session.id).await {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                let _ = send(
+                                    &out,
+                                    ServerFrame::Error {
+                                        id: Some(id),
+                                        code: ErrorCode::Unauthorized,
+                                        message: "this session was removed".to_owned(),
+                                    },
+                                )
+                                .await;
+                                break;
+                            }
+                            Err(error) => {
+                                let _ = send(
+                                    &out,
+                                    ServerFrame::Error {
+                                        id: Some(id),
+                                        code: ErrorCode::Internal,
+                                        message: error.to_string(),
+                                    },
+                                )
+                                .await;
+                                break;
+                            }
                         }
                         // A recorded command answers from the record; it must not
                         // hold the Bot's place while it waits for the run's result.
@@ -4336,6 +4665,7 @@ async fn handle_socket(mut socket: WebSocket, server: Arc<SpaceServer>, account:
                             roles: &server.roles,
                             runs: &server.runs,
                             events: &server.events,
+                            revocations: &server.revocations,
                             catalog: &server.catalog,
                             plugins: &server.plugins,
                             signins: &server.signins,
@@ -4353,7 +4683,7 @@ async fn handle_socket(mut socket: WebSocket, server: Arc<SpaceServer>, account:
                         command_span.in_scope(|| {
                             tracing::debug!(target: "neha::command", event = "command.start", command_id = %id, "a command started");
                         });
-                        let outcome = commands::execute(&context, &account, id, command)
+                        let outcome = commands::execute(&context, &account, &session, id, command)
                             .instrument(command_span.clone())
                             .await;
                         // A Message that arrived during a reset queued a run
@@ -4406,6 +4736,22 @@ async fn handle_socket(mut socket: WebSocket, server: Arc<SpaceServer>, account:
                 }
             }
             _ = heartbeat.tick() => {
+                match server.identity.session_is_live(account.id, session.id).await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        let _ = send(
+                            &out,
+                            ServerFrame::Error {
+                                id: None,
+                                code: ErrorCode::Unauthorized,
+                                message: "this session was removed".to_owned(),
+                            },
+                        )
+                        .await;
+                        break;
+                    }
+                    Err(_) => {}
+                }
                 let cursor = server.store.last_seq().await.unwrap_or(neha::seq::Seq::ZERO);
                 if send(&out, ServerFrame::Heartbeat { cursor }).await.is_err() {
                     break;
@@ -4445,11 +4791,22 @@ fn spawn_forwarder(
     out: mpsc::Sender<ServerFrame>,
     cursor: neha::seq::Seq,
     limit: Option<usize>,
-    account: Id,
+    (account, session): (Id, Id),
     capabilities: HashSet<String>,
 ) -> JoinHandle<()> {
     let capabilities = Arc::new(capabilities);
     tokio::spawn(async move {
+        // The socket ends a removed session too; the forwarder checks on its
+        // own so a lost end cannot leave events streaming to it.
+        let mut revocations = server.revocations.subscribe();
+        if !server
+            .identity
+            .session_is_live(account, session)
+            .await
+            .unwrap_or(false)
+        {
+            return;
+        }
         let reader = server.store.reader();
         let allows = || administers(&server, account);
         let mut cursor = match catch_up(
@@ -4484,7 +4841,25 @@ fn spawn_forwarder(
             }
         };
         loop {
-            match receiver.recv().await {
+            let received = tokio::select! {
+                revoked = revocations.recv() => {
+                    let removed = match revoked {
+                        Ok(id) => id == session,
+                        Err(broadcast::error::RecvError::Lagged(_)) => !server
+                            .identity
+                            .session_is_live(account, session)
+                            .await
+                            .unwrap_or(false),
+                        Err(broadcast::error::RecvError::Closed) => false,
+                    };
+                    if removed {
+                        return;
+                    }
+                    continue;
+                }
+                event = receiver.recv() => event,
+            };
+            match received {
                 Ok(event) => {
                     if event.seq <= cursor {
                         continue;
@@ -4771,6 +5146,8 @@ fn visible_to(account: Id, event: &neha::record::Event, administers: bool) -> bo
 pub struct Authed {
     /// The account the request's token belongs to.
     pub account: Account,
+    /// The session that signed the request in.
+    pub session: crate::identity::Session,
 }
 
 impl FromRequestParts<Arc<SpaceServer>> for Authed {
@@ -4798,9 +5175,9 @@ impl FromRequestParts<Arc<SpaceServer>> for Authed {
                     "a session token is required",
                 )
             })?;
-        let account = server
+        let authenticated = server
             .identity
-            .authenticate(token)
+            .authenticate_session(token)
             .await
             .map_err(identity_error)?
             .ok_or_else(|| {
@@ -4811,7 +5188,10 @@ impl FromRequestParts<Arc<SpaceServer>> for Authed {
                 )
             })?;
 
-        Ok(Self { account })
+        Ok(Self {
+            account: authenticated.account,
+            session: authenticated.session,
+        })
     }
 }
 
@@ -5211,6 +5591,13 @@ pub(crate) fn identity_error(error: IdentityError) -> ApiError {
         IdentityError::InvalidDeviceCode => {
             ApiError::invalid_argument("the device code is not usable")
         }
+        IdentityError::WrongPassword => ApiError::invalid_argument("the current password is wrong"),
+        IdentityError::SessionNotFound => ApiError::not_found("no such session"),
+        IdentityError::SessionEnded => ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            ErrorCode::Unauthorized,
+            "this session was removed",
+        ),
         IdentityError::TooManyPending => ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             ErrorCode::RateLimited,
@@ -5595,6 +5982,7 @@ pub mod test_support {
     pub fn subscribe_push(
         running: &Running,
         account: neha::id::Id,
+        session: neha::id::Id,
         endpoint: String,
         p256dh: String,
         auth: String,
@@ -5602,7 +5990,7 @@ pub mod test_support {
         running
             .server
             .push
-            .subscribe(account, endpoint, p256dh, auth)
+            .subscribe(account, session, endpoint, p256dh, auth, None)
             .map_err(|error| error.message().to_owned())
     }
 
@@ -5754,6 +6142,7 @@ impl Running {
             roles: &server.roles,
             runs: &server.runs,
             events: &server.events,
+            revocations: &server.revocations,
             catalog: &server.catalog,
             plugins: &server.plugins,
             signins: &server.signins,

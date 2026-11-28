@@ -15,6 +15,7 @@ import type {
   Model,
   Provider,
   Role,
+  Session,
   ThinkingLevel,
   User,
 } from "../types";
@@ -57,6 +58,8 @@ interface SettingsPageProps {
   // Admins read the invitation.
   users: User[];
   invitation: Invitation | null;
+  // The clients signed in as this User, which the Account section lists.
+  sessions: Session[];
   section: SettingsSection;
   // A write is on its way to the Space.
   busy: boolean;
@@ -95,11 +98,39 @@ interface SettingsPageProps {
   onSetRole: (user: string, role: "admin" | "member") => Promise<boolean>;
   // Gives the Space to another User; only the Space Owner may.
   onTransfer: (user: string) => Promise<boolean>;
+  // Ends one of the User's other sessions.
+  onRevokeSession: (session: string) => Promise<boolean>;
+  // Signs this client out, or every client of the User out.
+  onSignOut: () => void;
+  onSignOutEverywhere: () => Promise<boolean>;
+  // Changes the User's password, which ends the User's other sessions.
+  onChangePassword: (current: string, next: string) => Promise<boolean>;
 }
 
 // What each role is called in the User's words.
 function roleLabel(role: Role): string {
   return t(ROLE_LABEL[role]);
+}
+
+// What a session's client kind is called in the User's words. A kind this build
+// does not know reads as the Space recorded it.
+function sessionKind(kind: string): string {
+  if (kind === "browser") return t("settings.account.kind.browser");
+  if (kind === "cli") return t("settings.account.kind.cli");
+  return kind;
+}
+
+// What one session is called: the client's kind and the name it gave itself,
+// which the Space leaves empty when the client gave none.
+function sessionLabel(session: Session): string {
+  const kind = sessionKind(session.kind);
+  return session.name === "" ? kind : `${kind} (${session.name})`;
+}
+
+// When a session signed in or last used it, in the reader's language. The Space
+// states microseconds since the epoch.
+function sessionStamp(microseconds: number): string {
+  return new Date(Math.floor(microseconds / 1_000)).toLocaleString(locale());
 }
 
 // The invitation link as a QR code, drawn from the code's own module grid. The
@@ -387,7 +418,9 @@ export default function SettingsPage(props: SettingsPageProps) {
             ? t("sidebar.settings.devices")
             : props.section === "people"
               ? t("sidebar.settings.people")
-              : t("sidebar.settings.catalog");
+              : props.section === "catalog"
+                ? t("sidebar.settings.catalog")
+                : t("sidebar.settings.account");
 
   // The Bots that work on one Computer, and what each of them may write. A
   // Local Computer's access belongs to its Bots, so this is where the summary
@@ -427,6 +460,16 @@ export default function SettingsPage(props: SettingsPageProps) {
   const [armedComputerRevoke, setArmedComputerRevoke] = createSignal<string | null>(null);
   // The code a terminal without a session shows.
   const [deviceCode, setDeviceCode] = createSignal("");
+  // The Account panel: whether the way to end every session is armed by a first
+  // press, and the password form the User types into. A change shows its own
+  // error and its own note, because a refused password is not another panel's
+  // business.
+  const [armedSignOutEverywhere, setArmedSignOutEverywhere] = createSignal(false);
+  const [currentPassword, setCurrentPassword] = createSignal("");
+  const [newPassword, setNewPassword] = createSignal("");
+  const [againPassword, setAgainPassword] = createSignal("");
+  const [passwordError, setPasswordError] = createSignal<string | null>(null);
+  const [passwordChanged, setPasswordChanged] = createSignal(false);
 
   async function createComputer() {
     const name = computerName().trim();
@@ -476,6 +519,55 @@ export default function SettingsPage(props: SettingsPageProps) {
     }
     setArmedReset(null);
     if (await props.onReset(computer)) setNote(t("settings.computers.reset.done"));
+  }
+
+  // Ends another client's session. Signing in again brings it back, so the row
+  // asks once.
+  async function revokeSession(session: string) {
+    if (props.busy) return;
+    setNote(null);
+    if (await props.onRevokeSession(session)) setNote(t("settings.account.session.signOut.done"));
+  }
+
+  // Ending every session is not reversible from this client, so it asks twice.
+  async function signOutEverywhere() {
+    if (props.busy) return;
+    if (!armedSignOutEverywhere()) {
+      setArmedSignOutEverywhere(true);
+      return;
+    }
+    setArmedSignOutEverywhere(false);
+    setNote(null);
+    await props.onSignOutEverywhere();
+  }
+
+  function signOut() {
+    if (props.busy) return;
+    setNote(null);
+    props.onSignOut();
+  }
+
+  // The new password is typed twice, and the two fields are compared here: a
+  // mismatch is the form's own to say, not the Space's.
+  async function changePassword() {
+    if (props.busy) return;
+    setPasswordError(null);
+    setPasswordChanged(false);
+    if (currentPassword() === "" || newPassword() === "") {
+      setPasswordError(t("settings.account.password.empty"));
+      return;
+    }
+    if (newPassword() !== againPassword()) {
+      setPasswordError(t("settings.account.password.mismatch"));
+      return;
+    }
+    setNote(null);
+    if (await props.onChangePassword(currentPassword(), newPassword())) {
+      setCurrentPassword("");
+      setNewPassword("");
+      setAgainPassword("");
+      setPasswordChanged(true);
+    }
   }
 
   return (
@@ -1188,6 +1280,158 @@ export default function SettingsPage(props: SettingsPageProps) {
                   <p class="panel__note">{t("settings.people.invite.local")}</p>
                 </Show>
               </Show>
+            </div>
+          </section>
+        </Show>
+
+        <Show when={props.section === "account"}>
+          <section class="panel">
+            <div class="panel__head">
+              <div>
+                <h2>{t("sidebar.settings.account")}</h2>
+              </div>
+              <span class="badge">
+                {props.account.display_name} · {roleLabel(props.account.role)}
+              </span>
+            </div>
+            <div class="panel__body">
+              <p class="panel__note">{t("settings.account.hint")}</p>
+
+              <h3 class="panel__subtitle">{t("settings.account.sessions")}</h3>
+              <Show
+                when={props.sessions.length > 0}
+                fallback={<p class="rows__empty">{t("common.loading")}</p>}
+              >
+                <div class="rows">
+                  <For each={props.sessions}>
+                    {(session) => (
+                      <div class="row">
+                        <span class="row__text">
+                          <span class="row__name">{sessionLabel(session)}</span>
+                          <span class="row__meta">
+                            {t("settings.account.session.signedIn", {
+                              time: sessionStamp(session.created_at),
+                            })}
+                          </span>
+                          <span class="row__meta">
+                            {t("settings.account.session.lastSeen", {
+                              time: sessionStamp(session.last_seen),
+                            })}
+                          </span>
+                          <Show when={!session.current}>
+                            <span class="row__meta">{t("settings.account.session.immediate")}</span>
+                          </Show>
+                        </span>
+                        <Show
+                          when={session.current}
+                          fallback={
+                            <button
+                              class="btn btn--quiet"
+                              type="button"
+                              disabled={props.busy}
+                              onClick={() => void revokeSession(session.id)}
+                            >
+                              {t("settings.account.session.signOut")}
+                            </button>
+                          }
+                        >
+                          <span class="chip chip--default">
+                            {t("settings.account.session.current")}
+                          </span>
+                        </Show>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
+
+              <p class="panel__note">{t("settings.account.signOut.client.hint")}</p>
+              <p class="panel__note">{t("settings.account.signOut.everywhere.hint")}</p>
+              <div class="panel__foot panel__foot--end">
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  disabled={props.busy}
+                  onClick={() => signOut()}
+                >
+                  {t("settings.account.signOut.client")}
+                </button>
+                <button
+                  class={`btn ${armedSignOutEverywhere() ? "btn--danger" : "btn--quiet"}`}
+                  type="button"
+                  disabled={props.busy}
+                  onClick={() => void signOutEverywhere()}
+                >
+                  <Icon name="alert" size="sm" />
+                  {armedSignOutEverywhere()
+                    ? t("settings.account.signOut.everywhere.armed")
+                    : t("settings.account.signOut.everywhere")}
+                </button>
+              </div>
+
+              <form
+                class="panel__form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void changePassword();
+                }}
+              >
+                <h3 class="panel__subtitle">{t("settings.account.password.title")}</h3>
+                <p class="panel__note">{t("settings.account.password.hint")}</p>
+                <div class="field-row">
+                  <label class="field">
+                    <span class="field__label">{t("settings.account.password.current")}</span>
+                    <input
+                      class="input"
+                      name="current_password"
+                      type="password"
+                      autocomplete="current-password"
+                      value={currentPassword()}
+                      onInput={(event) => setCurrentPassword(event.currentTarget.value)}
+                    />
+                  </label>
+                  <label class="field">
+                    <span class="field__label">{t("settings.account.password.new")}</span>
+                    <input
+                      class="input"
+                      name="new_password"
+                      type="password"
+                      autocomplete="new-password"
+                      value={newPassword()}
+                      onInput={(event) => setNewPassword(event.currentTarget.value)}
+                    />
+                  </label>
+                </div>
+                <label class="field">
+                  <span class="field__label">{t("settings.account.password.again")}</span>
+                  <input
+                    class="input"
+                    name="new_password_again"
+                    type="password"
+                    autocomplete="new-password"
+                    value={againPassword()}
+                    onInput={(event) => setAgainPassword(event.currentTarget.value)}
+                  />
+                </label>
+                <Show when={passwordError()}>
+                  <p class="form__error" role="alert">
+                    {passwordError()}
+                  </p>
+                </Show>
+                <Show when={passwordChanged()}>
+                  <p class="panel__note" role="status">
+                    {t("settings.account.password.done")}
+                  </p>
+                </Show>
+                <div class="panel__foot panel__foot--end">
+                  <button class="btn btn--primary" type="submit" disabled={props.busy}>
+                    {props.busy
+                      ? t("settings.account.password.working")
+                      : t("settings.account.password.action")}
+                    <Icon name="arrow-right" size="sm" />
+                  </button>
+                </div>
+              </form>
             </div>
           </section>
         </Show>

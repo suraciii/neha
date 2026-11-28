@@ -20,14 +20,15 @@ import NotificationSetting from "./NotificationSetting";
 import type { RailView } from "./Rail";
 
 // What the Settings surface opens: the Providers, the Models, the Computers,
-// the People, the Devices, or the catalog.
+// the People, the Devices, the catalog, or the reader's own account.
 export type SettingsSection =
   | "providers"
   | "models"
   | "computers"
   | "people"
   | "devices"
-  | "catalog";
+  | "catalog"
+  | "account";
 
 interface SidebarProps {
   account: Account;
@@ -245,6 +246,7 @@ export default function Sidebar(props: SidebarProps) {
     { section: "people", icon: "users" },
     { section: "devices", icon: "key" },
     { section: "catalog", icon: "book" },
+    { section: "account", icon: "shield" },
   ];
 
   return (
@@ -440,7 +442,9 @@ export default function Sidebar(props: SidebarProps) {
                               ? "sidebar.settings.people"
                               : entry.section === "devices"
                                 ? "sidebar.settings.devices"
-                                : "sidebar.settings.catalog",
+                                : entry.section === "catalog"
+                                  ? "sidebar.settings.catalog"
+                                  : "sidebar.settings.account",
                     )}
                     active={props.section === entry.section}
                     onSelect={() => props.onSection(entry.section)}

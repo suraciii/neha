@@ -386,7 +386,9 @@ async fn a_finished_run_reaches_its_subscribed_device() {
 
     let (_dir, running, invite) = running().await;
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = session["token"].as_str().unwrap();
     let account: Id = session["account"]["id"].as_str().unwrap().parse().unwrap();
+    let signed_in = signed_in_session(&running, token).await;
     let bot = Id::new();
     let chat = Id::new();
     let run = Id::new();
@@ -429,6 +431,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
     neha_space::test_support::server::subscribe_push(
         &running,
         account,
+        signed_in,
         format!("http://{address}/push"),
         P256DH.to_owned(),
         AUTH.to_owned(),
@@ -555,7 +558,9 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
 
     let (_dir, running, invite) = running().await;
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = session["token"].as_str().unwrap();
     let account: Id = session["account"]["id"].as_str().unwrap().parse().unwrap();
+    let signed_in = signed_in_session(&running, token).await;
     let bot = Id::new();
     let chat = Id::new();
     let run = Id::new();
@@ -598,6 +603,7 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
     neha_space::test_support::server::subscribe_push(
         &running,
         account,
+        signed_in,
         format!("http://{first_address}/push"),
         P256DH.to_owned(),
         AUTH.to_owned(),
@@ -606,6 +612,7 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
     neha_space::test_support::server::subscribe_push(
         &running,
         account,
+        signed_in,
         format!("http://{second_address}/push"),
         P256DH.to_owned(),
         AUTH.to_owned(),
@@ -714,6 +721,194 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
             .unwrap()
             .is_err(),
         "a muted Space must not start the next device"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
+    const P256DH: &str =
+        "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY";
+    const AUTH: &str = "_ordMnz7uTCmrpBTeUV4Bw";
+
+    let (_dir, running, invite) = running().await;
+    let joined = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = joined["token"].as_str().unwrap();
+    let account: Id = joined["account"]["id"].as_str().unwrap().parse().unwrap();
+    let signed_in = signed_in_session(&running, token).await;
+    let second = login_client(&running, "Ada", "cli", "phone").await;
+    let second_token = second["token"].as_str().unwrap();
+    let second_session = signed_in_session(&running, second_token).await;
+    let bot = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let reply = Id::new();
+    let computer = Id::new();
+
+    let first = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let first_address = first.local_addr().unwrap();
+    let (accepted, wait_accepted) = tokio::sync::oneshot::channel();
+    let (release, wait_release) = tokio::sync::oneshot::channel();
+    let first_device = tokio::spawn(async move {
+        let (mut socket, _) = first.accept().await.unwrap();
+        let mut request = Vec::new();
+        loop {
+            let mut chunk = [0_u8; 4096];
+            let read = tokio::io::AsyncReadExt::read(&mut socket, &mut chunk)
+                .await
+                .unwrap();
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&chunk[..read]);
+            if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+        let _ = accepted.send(());
+        let _ = wait_release.await;
+        tokio::io::AsyncWriteExt::write_all(
+            &mut socket,
+            b"HTTP/1.1 201 Created\r\ncontent-length: 0\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        String::from_utf8_lossy(&request).to_lowercase()
+    });
+    let second_endpoint = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let second_address = second_endpoint.local_addr().unwrap();
+
+    neha_space::test_support::server::subscribe_push(
+        &running,
+        account,
+        signed_in,
+        format!("http://{first_address}/push"),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+    )
+    .unwrap();
+    neha_space::test_support::server::subscribe_push(
+        &running,
+        account,
+        second_session,
+        format!("http://{second_address}/push"),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+    )
+    .unwrap();
+    {
+        let mut state = running.test_fields().state.lock().unwrap();
+        state.bots.insert(
+            bot,
+            neha_space::state::BotView {
+                id: bot,
+                owner: account,
+                name: "Scout".to_owned(),
+                computer,
+                chat,
+                full_access: false,
+                grants: Vec::new(),
+                thinking: None,
+                model: None,
+                skills: Vec::new(),
+                mcps: Vec::new(),
+            },
+        );
+        state.chats.insert(
+            chat,
+            neha_space::state::ChatView {
+                id: chat,
+                owner: account,
+                bot,
+                status: neha_space::state::ChatStatus::Idle,
+                active_run: None,
+                plan: None,
+            },
+        );
+        state.runs.insert(
+            run,
+            neha_space::state::RunView {
+                id: run,
+                chat,
+                bot,
+                acting: account,
+                command: Id::new(),
+                message: Id::new(),
+                seq: neha::seq::Seq::ZERO,
+                started: None,
+                status: neha::record::RunStatus::Succeeded,
+                reply: Some(reply),
+                usage: None,
+                error: None,
+                approval: None,
+                cwd: None,
+                cwd_writable: false,
+                once_grant: None,
+                computer: None,
+                access: None,
+                steps: Vec::new(),
+                actions: Vec::new(),
+                plan: Vec::new(),
+            },
+        );
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let appended = running
+        .test_fields()
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "revoke-dispatch",
+            vec![
+                neha::record::EventDraft::new(
+                    neha::record::EventKind::RunFinished,
+                    neha::record::Author::Bot(bot),
+                    serde_json::json!({"run": run, "status": "succeeded", "reply": reply}),
+                )
+                .acting(account),
+            ],
+        ))
+        .await
+        .unwrap();
+    let event = appended.events.first().unwrap().clone();
+    for _ in 0..100 {
+        if running.test_fields().events.send(event.clone()).is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    wait_accepted
+        .await
+        .expect("the first device received the first request");
+    // The second device sits behind the first endpoint. Ending its session
+    // now must stop its queued send, not only the next notice.
+    assert!(
+        running
+            .test_fields()
+            .identity
+            .end_session(account, second_session)
+            .await
+            .unwrap()
+    );
+    let _ = release.send(());
+    let first_request = tokio::time::timeout(std::time::Duration::from_secs(2), first_device)
+        .await
+        .expect("the first device finished")
+        .unwrap();
+    assert!(first_request.contains("authorization: vapid t="));
+    let second_device = tokio::spawn(async move {
+        tokio::time::timeout(
+            std::time::Duration::from_millis(700),
+            second_endpoint.accept(),
+        )
+        .await
+    });
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(2), second_device)
+            .await
+            .expect("the second device check finished")
+            .unwrap()
+            .is_err(),
+        "a session ended while its notice was queued starts no delivery"
     );
 }
 
@@ -1358,6 +1553,19 @@ async fn open_socket(running: &Running, token: &str) -> Socket {
     open_socket_with(running, token, &[]).await
 }
 
+/// Opens an authenticated socket without greeting the Space, as a client that
+/// connected and then stalled does.
+async fn open_silent_socket(running: &Running, token: &str) -> Socket {
+    let mut request = format!("ws://{}/api/socket", running.addr)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let (socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    socket
+}
+
 async fn open_socket_with(running: &Running, token: &str, capabilities: &[&str]) -> Socket {
     let mut request = format!("ws://{}/api/socket", running.addr)
         .into_client_request()
@@ -1509,12 +1717,499 @@ async fn admin(running: &Running, invite: &str) -> (Socket, String) {
     (socket, token)
 }
 
+/// Returns the session a joined test client signed in with.
+async fn signed_in_session(running: &Running, token: &str) -> Id {
+    running
+        .test_fields()
+        .identity
+        .authenticate_session(token)
+        .await
+        .unwrap()
+        .expect("the token signs in")
+        .session
+        .id
+}
+
+/// Signs a CLI-shaped client in and returns the session response.
+async fn login_client(running: &Running, name: &str, kind: &str, label: &str) -> serde_json::Value {
+    reqwest::Client::new()
+        .post(format!("{}/api/login", running.url()))
+        .json(&json!({
+            "display_name": name,
+            "password": "correct horse battery",
+            "kind": kind,
+            "name": label,
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+/// Reads frames until the Space refuses the session or closes the socket.
+async fn wait_for_unauthorized(socket: &mut Socket) -> bool {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut refused = false;
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        let frame = tokio::time::timeout(remaining, socket.next()).await;
+        match frame {
+            Ok(Some(Ok(message))) => {
+                let Message::Text(text) = message else {
+                    continue;
+                };
+                let Ok(frame) = serde_json::from_str::<ServerFrame>(text.as_str()) else {
+                    continue;
+                };
+                match frame {
+                    ServerFrame::Error { code, .. } => {
+                        refused = code == ErrorCode::Unauthorized;
+                    }
+                    ServerFrame::Heartbeat { .. } | ServerFrame::Event { .. } => {}
+                    _ => {}
+                }
+            }
+            // Only the end of the stream proves the Space closed its side;
+            // a timeout or a transport error proves nothing.
+            Ok(None) => return refused,
+            Ok(Some(Err(_))) | Err(_) => return false,
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revoking_a_session_disconnects_its_socket_and_keeps_the_other() {
+    let (_dir, running, invite) = running().await;
+    let joined = join(&running, &invite, "Ada", "correct horse battery").await;
+    let first_token = joined["token"].as_str().unwrap().to_owned();
+    let second = login_client(&running, "Ada", "cli", "desk").await;
+    let second_token = second["token"].as_str().unwrap().to_owned();
+    let mut first = open_socket(&running, &first_token).await;
+    let mut second_socket = open_socket(&running, &second_token).await;
+
+    let listed = command(&mut first, Id::new(), CommandCall::SessionList).await;
+    let sessions = listed.as_array().unwrap();
+    assert_eq!(sessions.len(), 2);
+    let current = sessions
+        .iter()
+        .find(|session| session["current"].as_bool().unwrap() && session["kind"] == "unknown")
+        .expect("the joining client's session is the caller's");
+    assert_eq!(current["name"], "");
+    let other = sessions
+        .iter()
+        .find(|session| session["name"] == "desk")
+        .expect("the CLI named its session on sign-in");
+    let other_id: Id = other["id"].as_str().unwrap().parse().unwrap();
+
+    // Ending the other session closes its socket and leaves this one working.
+    let revoked = command(
+        &mut first,
+        Id::new(),
+        CommandCall::SessionRevoke { session: other_id },
+    )
+    .await;
+    assert_eq!(revoked["revoked"], true);
+    assert!(
+        wait_for_unauthorized(&mut second_socket).await,
+        "the removed session is told why its socket closes, and the Space closes it"
+    );
+    let me = reqwest::Client::new()
+        .get(format!("{}/api/me", running.url()))
+        .bearer_auth(&second_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(me.status(), reqwest::StatusCode::UNAUTHORIZED);
+    let listed = command(&mut first, Id::new(), CommandCall::SessionList).await;
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+
+    first.close(None).await.unwrap();
+    drop(second_socket);
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changing_a_password_ends_the_other_clients_session() {
+    let (_dir, running, invite) = running().await;
+    let joined = join(&running, &invite, "Ada", "correct horse battery").await;
+    let first_token = joined["token"].as_str().unwrap().to_owned();
+    let second = login_client(&running, "Ada", "cli", "desk").await;
+    let second_token = second["token"].as_str().unwrap().to_owned();
+    let mut first = open_socket(&running, &first_token).await;
+    let mut second_socket = open_socket(&running, &second_token).await;
+
+    // A wrong current password changes nothing.
+    let refused = try_command(
+        &mut first,
+        Id::new(),
+        CommandCall::PasswordChange {
+            current: "not the password".to_owned(),
+            new: "a much better password".to_owned(),
+        },
+    )
+    .await;
+    assert!(matches!(refused, Err((ErrorCode::InvalidArgument, _))));
+    let me = reqwest::Client::new()
+        .get(format!("{}/api/me", running.url()))
+        .bearer_auth(&second_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(me.status(), reqwest::StatusCode::OK);
+
+    command(
+        &mut first,
+        Id::new(),
+        CommandCall::PasswordChange {
+            current: "correct horse battery".to_owned(),
+            new: "a much better password".to_owned(),
+        },
+    )
+    .await;
+    assert!(wait_for_unauthorized(&mut second_socket).await);
+
+    let client = reqwest::Client::new();
+    let me = client
+        .get(format!("{}/api/me", running.url()))
+        .bearer_auth(&first_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        me.status(),
+        reqwest::StatusCode::OK,
+        "the client that changed the password stays signed in"
+    );
+    let old = client
+        .post(format!("{}/api/login", running.url()))
+        .json(&json!({"display_name": "Ada", "password": "correct horse battery"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(old.status(), reqwest::StatusCode::UNAUTHORIZED);
+    let new = client
+        .post(format!("{}/api/login", running.url()))
+        .json(&json!({"display_name": "Ada", "password": "a much better password"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(new.status(), reqwest::StatusCode::OK);
+
+    first.close(None).await.unwrap();
+    drop(second_socket);
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_session_cannot_send_a_command_even_without_its_broadcast() {
+    let (_dir, running, invite) = running().await;
+    let joined = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = joined["token"].as_str().unwrap().to_owned();
+    let mut socket = open_socket(&running, &token).await;
+
+    // Delete the session without the revocation broadcast a command sends, as
+    // a crash between the transaction and the broadcast would.
+    let authenticated = running
+        .test_fields()
+        .identity
+        .authenticate_session(&token)
+        .await
+        .unwrap()
+        .unwrap();
+    running
+        .test_fields()
+        .identity
+        .end_session(authenticated.account.id, authenticated.session.id)
+        .await
+        .unwrap();
+
+    let refused = try_command(&mut socket, Id::new(), CommandCall::SessionList).await;
+    assert!(
+        matches!(refused, Err((ErrorCode::Unauthorized, _))),
+        "a removed session is refused: {refused:?}"
+    );
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_removed_before_hello_is_refused() {
+    let (_dir, running, invite) = running().await;
+    let joined = join(&running, &invite, "Ada", "correct horse battery").await;
+    let first_token = joined["token"].as_str().unwrap().to_owned();
+    let second = login_client(&running, "Ada", "cli", "desk").await;
+    let second_token = second["token"].as_str().unwrap().to_owned();
+    let mut first = open_socket(&running, &first_token).await;
+    // A client that connected but never greeted the Space must still learn
+    // that its session is gone, instead of staying connected forever.
+    let mut silent = open_silent_socket(&running, &second_token).await;
+    let listed = command(&mut first, Id::new(), CommandCall::SessionList).await;
+    let other = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|session| session["name"] == "desk")
+        .unwrap();
+    let other_id: Id = other["id"].as_str().unwrap().parse().unwrap();
+    command(
+        &mut first,
+        Id::new(),
+        CommandCall::SessionRevoke { session: other_id },
+    )
+    .await;
+
+    assert!(
+        wait_for_unauthorized(&mut silent).await,
+        "a silent socket is refused and closed by the Space"
+    );
+    first.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_session_reads_no_snapshot() {
+    let (_dir, running, invite) = running().await;
+    let joined = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = joined["token"].as_str().unwrap().to_owned();
+    let mut socket = open_socket(&running, &token).await;
+    let authenticated = running
+        .test_fields()
+        .identity
+        .authenticate_session(&token)
+        .await
+        .unwrap()
+        .unwrap();
+    running
+        .test_fields()
+        .identity
+        .end_session(authenticated.account.id, authenticated.session.id)
+        .await
+        .unwrap();
+
+    // Deleting without the broadcast still refuses the record and closes.
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                id: Id::new(),
+                cursor: None,
+                limit: None,
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let mut refused = false;
+    let mut snapshots = 0;
+    loop {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(2), socket.next()).await;
+        match frame {
+            Ok(Some(Ok(message))) => {
+                let Message::Text(text) = message else {
+                    continue;
+                };
+                let Ok(frame) = serde_json::from_str::<ServerFrame>(text.as_str()) else {
+                    continue;
+                };
+                match frame {
+                    ServerFrame::Error { code, .. } => refused = code == ErrorCode::Unauthorized,
+                    ServerFrame::Snapshot { .. } => snapshots += 1,
+                    _ => {}
+                }
+            }
+            _ => break,
+        }
+    }
+    assert!(refused, "the removed session is refused");
+    assert_eq!(snapshots, 0, "a removed session reads no record");
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_password_change_retry_answers_the_record_and_a_changed_payload_conflicts() {
+    let (_dir, running, invite) = running().await;
+    let joined = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = joined["token"].as_str().unwrap().to_owned();
+    let mut socket = open_socket(&running, &token).await;
+    let command_id = Id::new();
+    let first = command(
+        &mut socket,
+        command_id,
+        CommandCall::PasswordChange {
+            current: "correct horse battery".to_owned(),
+            new: "a much better password".to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(first["changed"], true);
+
+    // The same command and payload answers the recorded answer, even though
+    // the old password is no longer valid.
+    let retry = command(
+        &mut socket,
+        command_id,
+        CommandCall::PasswordChange {
+            current: "correct horse battery".to_owned(),
+            new: "a much better password".to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(retry, first);
+
+    // The same identifier with another payload is a reused command.
+    let changed = try_command(
+        &mut socket,
+        command_id,
+        CommandCall::PasswordChange {
+            current: "a much better password".to_owned(),
+            new: "yet another password".to_owned(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(changed, Err((ErrorCode::Conflict, _))),
+        "a reused command id with another payload conflicts: {changed:?}"
+    );
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_everywhere_ends_the_sessions() {
+    let (_dir, running, invite) = running().await;
+    let joined = join(&running, &invite, "Ada", "correct horse battery").await;
+    let first_token = joined["token"].as_str().unwrap().to_owned();
+    let second = login_client(&running, "Ada", "cli", "desk").await;
+    let second_token = second["token"].as_str().unwrap().to_owned();
+
+    let mut first = open_socket(&running, &first_token).await;
+    let mut second_socket = open_socket(&running, &second_token).await;
+    let listed = command(&mut first, Id::new(), CommandCall::SessionList).await;
+    assert_eq!(listed.as_array().unwrap().len(), 2);
+
+    let answer = command(&mut first, Id::new(), CommandCall::SessionRevokeAll).await;
+    assert_eq!(answer["revoked"].as_array().unwrap().len(), 2);
+    assert!(wait_for_unauthorized(&mut second_socket).await);
+    let client = reqwest::Client::new();
+    for token in [&first_token, &second_token] {
+        let me = client
+            .get(format!("{}/api/me", running.url()))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(me.status(), reqwest::StatusCode::UNAUTHORIZED);
+    }
+
+    // Signing out again is as harmless as the first time.
+    let again = client
+        .post(format!("{}/api/logout", running.url()))
+        .bearer_auth(&first_token)
+        .json(&json!({"all": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(again.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    first.close(None).await.unwrap();
+    drop(second_socket);
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_a_browser_clears_its_cookie() {
+    let (_dir, running, _invite) = running().await;
+    let origin = running.browser_url();
+    let host = origin
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .to_owned();
+    let client = reqwest::Client::new();
+    let signed_in = client
+        .post(format!("{}/api/login", running.url()))
+        .header("host", &host)
+        .header("origin", &origin)
+        .json(&json!({"display_name": "Ada", "password": "correct horse battery"}))
+        .send()
+        .await
+        .unwrap();
+    // The fresh Space signs up first, then the login answers the cookie.
+    let signed_in = if signed_in.status() == reqwest::StatusCode::UNAUTHORIZED {
+        let invite = running.invite.clone().unwrap();
+        let secret = invite.split_once('#').unwrap().1;
+        client
+            .post(format!("{}/api/join", running.url()))
+            .header("host", &host)
+            .header("origin", &origin)
+            .json(&json!({
+                "secret": secret,
+                "display_name": "Ada",
+                "password": "correct horse battery",
+            }))
+            .send()
+            .await
+            .unwrap()
+    } else {
+        signed_in
+    };
+    assert_eq!(signed_in.status(), reqwest::StatusCode::OK);
+    let cookie = signed_in
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+
+    let out = client
+        .post(format!("{}/api/logout", running.url()))
+        .header("host", &host)
+        .header("origin", &origin)
+        .header("cookie", &cookie)
+        .json(&json!({"all": false}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(out.status(), reqwest::StatusCode::OK);
+    let cleared = out.headers().get("set-cookie").unwrap().to_str().unwrap();
+    assert!(cleared.contains("Max-Age=0"), "{cleared}");
+    let me = client
+        .get(format!("{}/api/me", running.url()))
+        .header("host", &host)
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(me.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    running.shutdown().await;
+}
+
 /// Adds an account with its recorded User, as an invitation join does, and
 /// returns the account's token.
 ///
 /// The integration tests need more than one account; the product makes the
 /// second one by joining an invitation, so the fixture writes both the account
 /// and the `neha.user.joined` event the join would write.
+/// A session a test passes when it calls the command layer directly.
+fn test_session() -> neha_space::identity::Session {
+    neha_space::identity::Session {
+        id: Id::new(),
+        kind: "test".to_owned(),
+        name: "test".to_owned(),
+        created_at: 0,
+        last_seen: 0,
+    }
+}
+
 async fn add_joined_account(running: &Running, name: &str) -> String {
     add_joined_member(running, name).await.1
 }
@@ -2239,6 +2934,16 @@ async fn a_restart_notifies_about_the_run_it_fails() {
     let store = Store::open(&home).await.unwrap();
     let user = Id::new();
     seed_account(&home, user, "Ada").await;
+    // A push registration belongs to the session that made it; seed the
+    // session the seeded account signed in with.
+    let registered = neha_space::identity::Identity::open(&home)
+        .await
+        .unwrap()
+        .sessions(user)
+        .await
+        .unwrap()
+        .remove(0)
+        .id;
     let bot = Id::new();
     let computer = Id::new();
     let chat = Id::new();
@@ -2327,6 +3032,7 @@ async fn a_restart_notifies_about_the_run_it_fails() {
                 "p256dh": P256DH,
                 "auth": AUTH,
                 "account": user,
+                "session": registered,
             }],
         })
         .to_string(),
@@ -15243,6 +15949,7 @@ async fn only_the_acting_user_answers_once() {
     let error = neha_space::commands::execute(
         &context,
         &stranger,
+        &test_session(),
         Id::new(),
         CommandCall::ApprovalList { chat: None },
     )
@@ -15252,6 +15959,7 @@ async fn only_the_acting_user_answers_once() {
     let error = match neha_space::commands::execute(
         &context,
         &stranger,
+        &test_session(),
         Id::new(),
         CommandCall::ApprovalDecide {
             approval: approval_id,
@@ -15317,6 +16025,7 @@ async fn only_the_acting_user_answers_once() {
     let not_owner = neha_space::commands::execute(
         &context,
         &stranger,
+        &test_session(),
         Id::new(),
         add_rule(
             local.bot,
@@ -15332,6 +16041,7 @@ async fn only_the_acting_user_answers_once() {
     let not_maker = neha_space::commands::execute(
         &context,
         &stranger,
+        &test_session(),
         Id::new(),
         CommandCall::RuleRemove { rule: rule_id },
     )
@@ -15346,6 +16056,7 @@ async fn only_the_acting_user_answers_once() {
     let missing = neha_space::commands::execute(
         &unknown_rule,
         &stranger,
+        &test_session(),
         Id::new(),
         CommandCall::RuleRemove { rule: Id::new() },
     )
