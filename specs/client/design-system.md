@@ -36,17 +36,17 @@ Warm paper, forest green, and an editorial grotesk. The client reads as a calm i
 
 #### Color
 
-The client uses a warm paper ground, a forest accent, and an amber attention color. Components MUST use semantic tokens, not raw colors. Body text and placeholders MUST keep at least 4.5:1 contrast.
+The client uses a warm paper ground, a forest accent, and an amber attention color. Components use semantic tokens, not raw colors. Body text and placeholders keep at least 4.5:1 contrast, and the boundary of a form field keeps at least 3:1 against its surface.
 
 #### Typography
 
 Schibsted Grotesk carries the interface; Noto Sans SC carries Chinese. Geist Mono is limited to code, commands, URLs, and machine data.
 
-Functional text has a readable floor; body text is the default size. The scale is role-named in [styles.css](../../ui/src/styles.css).
+Functional text keeps a 13px floor, and body text is 15px. The scale is role-named in [styles.css](../../ui/src/styles.css).
 
 #### Space
 
-Spacing follows one compact rhythm. Component groups stay tight; sections separate with generous space.
+Spacing uses a 4px scale, and its shared steps are the `--sp-*` tokens in [styles.css](../../ui/src/styles.css). Component groups stay tight; sections separate with generous space.
 
 #### Elevation
 
@@ -58,7 +58,7 @@ Cards use soft corners; controls use a smaller radius. Pills are limited to smal
 
 #### Motion
 
-Motion explains a change; it never decorates. The client honors reduced motion and keeps one working indicator.
+Motion explains a change; it never decorates. Hover and press feedback takes 140ms and one easing token, `--ease-soft`. The client honors reduced motion and keeps one working indicator.
 
 ### Layout
 
@@ -101,7 +101,8 @@ These patterns state composition; behavior is in [product.md](product.md).
 
 ### Accessibility
 
-- Focus uses a visible ring with at least 3:1 contrast.
+- Focus shows a visible indicator with at least 3:1 contrast.
+- A control answers a press with a pressed state.
 - Primary touch controls meet the 40px target; the compact language switch uses its 36px target.
 - Reduced motion is honored.
 
@@ -121,11 +122,12 @@ These patterns state composition; behavior is in [product.md](product.md).
 
 | Group | Contract | Source |
 | --- | --- | --- |
-| Color | Warm paper, forest accent, amber attention; semantic roles; 4.5:1 body and placeholder contrast. | `--ground`, `--accent`, `--attention` in [styles.css](../../ui/src/styles.css) |
-| Type | 12px functional floor; 15px body; role-named scale. | `--font-*`, `--text-*` in [styles.css](../../ui/src/styles.css) |
-| Space | 4px rhythm. | `--sp-*` in [styles.css](../../ui/src/styles.css) |
+| Color | Warm paper, forest accent, amber attention; semantic roles; 4.5:1 body and placeholder contrast; 3:1 form-field boundary. | `--ground`, `--accent`, `--attention`, `--control-line` in [styles.css](../../ui/src/styles.css) |
+| Type | 13px functional floor; 15px body; role-named scale. | `--font-*`, `--text-*` in [styles.css](../../ui/src/styles.css) |
+| Space | 4px scale; the shared steps are tokens. | `--sp-*` in [styles.css](../../ui/src/styles.css) |
 | Radius | Raised cards 12–16px; File card 10px; controls 8–10px; pills for small controls. | [styles.css](../../ui/src/styles.css) |
-| Elevation | Border or shadow, not both; no default card shadow. | `--line` in [styles.css](../../ui/src/styles.css) |
+| Elevation | Border or shadow, not both; no default card shadow. | `--line`, `--line-strong`, `--control-line` in [styles.css](../../ui/src/styles.css) |
+| Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [styles.css](../../ui/src/styles.css) |
 | Touch | 40px primary controls; 36px compact language switch. | [styles.css](../../ui/src/styles.css) |
 | Breakpoints | 900px product boundary; 1080, 560, and 360px visual breakpoints. | [product.md](product.md), [styles.css](../../ui/src/styles.css) |
 
