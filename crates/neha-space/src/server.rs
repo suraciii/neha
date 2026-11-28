@@ -38,7 +38,7 @@ use neha::record::{Author, EventDraft, EventKind, McpScope};
 use neha::surface::{ClientFrame, CommandCall, MAX_FRAME_BYTES, PROTOCOL_VERSION, ServerFrame};
 use neha_computer::channel::{CHANNEL_VERSION, DeviceFrame, HostFrame, MAX_CHANNEL_FRAME_BYTES};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::{Component, Path};
 use subtle::ConstantTimeEq;
@@ -66,6 +66,7 @@ use crate::proxy::{self, TrustedProxies};
 const ANONYMOUS_PAIR_PERMITS: usize = 8;
 use crate::runs::RunQueue;
 use crate::secrets::{Secrets, SecretsError};
+use crate::state::RunStatus;
 use crate::state::State as SpaceState;
 use crate::store::{AppendRequest, Projection, Store, StoreError, StoreReader};
 use crate::ticket::{self, PairLimiter, TicketError};
@@ -545,6 +546,7 @@ impl SpaceServer {
             .route("/api/join", post(join))
             .route("/api/login", post(login))
             .route("/api/me", get(me))
+            .route("/api/diagnostics", get(diagnostics))
             .route("/api/push", get(push_status))
             .route(
                 "/api/push/subscriptions",
@@ -2745,6 +2747,119 @@ async fn browser_session(server: &SpaceServer, headers: &HeaderMap) -> Option<Ac
     }
     let token = cookie_token(headers, &server.session_cookie)?;
     server.identity.authenticate(token).await.ok().flatten()
+}
+
+/// Reports the log filter without echoing a custom directive's private text.
+fn log_report_value() -> &'static str {
+    match std::env::var("NEHA_LOG").as_deref() {
+        Ok("off") => "off",
+        Ok("error") => "error",
+        Ok("warn") => "warn",
+        Ok("info") => "info",
+        Ok("debug") => "debug",
+        Ok("trace") => "trace",
+        Ok(_) => "custom",
+        Err(_) => "default",
+    }
+}
+
+/// Answers the Admin with a local, content-free report for support.
+///
+/// The report carries identifiers and counts so it can be correlated with the
+/// logs, but never message text, display names, paths, prompts, tool arguments,
+/// credentials, or raw error strings.
+async fn diagnostics(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { account }: Authed,
+) -> Result<Json<Value>, ApiError> {
+    if !account.is_admin {
+        return Err(ApiError::forbidden("only the Admin may read diagnostics"));
+    }
+    let (counts, recent_runs) = {
+        let state = server
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let mut runs: Vec<_> = state.runs.values().collect();
+        runs.sort_by_key(|run| std::cmp::Reverse(run.seq));
+        let recent_runs: Vec<Value> = runs
+            .into_iter()
+            .take(10)
+            .map(|run| {
+                json!({
+                    "run": run.id,
+                    "bot": run.bot,
+                    "status": run.status,
+                    "queued_seq": run.seq,
+                    "started_seq": run.started,
+                    "usage": run.usage,
+                })
+            })
+            .collect();
+        let counts = json!({
+            "accounts": state.users.len(),
+            "bots": state.bots.len(),
+            "chats": state.chats.len(),
+            "computers": {
+                // A simulated Computer is online whenever the Space is; a
+                // remote one only while its channel is up, exactly as the
+                // Computer views show it.
+                "online": state.computers.values().filter(|computer| {
+                    let remote = computer.kind == "local"
+                        || (computer.kind == "hosted" && server.links.hosted_workers());
+                    !remote || server.links.online(computer.id)
+                }).count(),
+                "offline": state.computers.values().filter(|computer| {
+                    let remote = computer.kind == "local"
+                        || (computer.kind == "hosted" && server.links.hosted_workers());
+                    remote && !server.links.online(computer.id)
+                }).count(),
+            },
+            "runs": {
+                "queued": state.runs.values().filter(|run| run.status == RunStatus::Queued).count(),
+                "running": state.runs.values().filter(|run| run.status == RunStatus::Running).count(),
+                "waiting": state.runs.values().filter(|run| run.status == RunStatus::Waiting).count(),
+            },
+            "approvals_pending": state.approvals.iter().filter(|approval| approval.decided.is_none()).count(),
+        });
+        (counts, recent_runs)
+    };
+    let storage = match &server.storage {
+        Storage::Local => "local",
+        Storage::S3(_) => "s3",
+    };
+    Ok(Json(json!({
+        "report": "neha-diagnostics/1",
+        "notice": "This report comes from this machine and contains no message content; review it before sharing.",
+        "build": {
+            "version": env!("CARGO_PKG_VERSION"),
+            "schema_version": crate::schema::SCHEMA_VERSION,
+            "protocol_version": neha::surface::PROTOCOL_VERSION,
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+        },
+        "runtime": {
+            "uptime_seconds": crate::metrics::uptime_seconds(),
+            "address": if server.public_url.is_some() { "public" } else { "loopback" },
+            "storage": storage,
+            "workers": server.worker_config.is_some(),
+            "catalog_refresh_hours": server.catalog.refresh_hours(),
+        },
+        "counts": counts,
+        "recent_runs": recent_runs,
+        "configuration": {
+            // A report is shareable: a custom filter can name private targets,
+            // so only a plain level is echoed and everything else is `custom`.
+            "log": log_report_value(),
+            "log_format": match std::env::var("NEHA_LOG_FORMAT").as_deref() {
+                Ok("json") => "json",
+                Ok("text") => "text",
+                Ok(_) => "custom",
+                Err(_) => "json",
+            },
+            "metrics_enabled": crate::metrics::token().is_some(),
+        },
+    })))
 }
 
 async fn me(Authed { account }: Authed) -> Json<Account> {

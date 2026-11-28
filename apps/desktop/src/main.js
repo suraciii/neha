@@ -7,6 +7,7 @@
 const {
   app,
   BrowserWindow,
+  dialog,
   ipcMain,
   Menu,
   net,
@@ -23,6 +24,7 @@ const { pathToFileURL } = require("node:url");
 
 const { normalizeRemoteUrl, probeUrl, settledRemoteUrl } = require("./selection");
 const { parseStartupLine } = require("./startup");
+const logs = require("./logs");
 
 const REPO_ROOT = path.resolve(__dirname, "../../..");
 const START_TIMEOUT_MS = 20_000;
@@ -46,8 +48,12 @@ let currentOrigin;
 let quitting = false;
 let cleanupDone = false;
 
+const desktopLog = logs.configure(app);
+
 function log(...args) {
-  console.error("[neha-desktop]", ...args);
+  const text = args.map((value) => logs.redactText(value));
+  desktopLog.info(...text);
+  console.error("[neha-desktop]", ...text);
 }
 
 function userDataDir() {
@@ -228,7 +234,7 @@ function createWindow() {
     mainWindow.webContents.on(eventName, (event, url) => {
       if (!navigationAllowed(url)) {
         event.preventDefault();
-        log(`blocked ${eventName} to ${url}`);
+        log(`blocked ${eventName} to ${logs.redactUrl(url)}`);
       } else if (eventName === "will-redirect") {
         // A canonical loopback -> *.localhost redirect is now this window's
         // origin; keep later same-origin navigation allowed.
@@ -264,6 +270,10 @@ function installMenu() {
           label: "Change Space…",
           accelerator: "CommandOrControl+Shift+K",
           click: () => void resetToLauncher(),
+        },
+        {
+          label: "Open Logs Folder",
+          click: () => void shell.openPath(path.dirname(logs.logFile(app))),
         },
         { type: "separator" },
         { role: "quit" },
@@ -311,9 +321,9 @@ function rememberSettledRemoteUrl(url) {
 async function showUrl(url) {
   if (!mainWindow) throw new Error("the desktop window is not open");
   currentOrigin = new URL(url).origin;
-  log(`loading ${url}`);
+  log(`loading ${logs.redactUrl(url)}`);
   await mainWindow.loadURL(url);
-  log(`loaded ${url}`);
+  log(`loaded ${logs.redactUrl(url)}`);
   maybeCapture();
 }
 
@@ -397,7 +407,10 @@ function startSpace(useLocalComputer) {
       if (parsed.invite) invite = parsed.invite;
       if (parsed.browser) browser = parsed.browser;
     });
-    child.stderr.on("data", (chunk) => process.stderr.write(`[space] ${chunk}`));
+    child.stderr.on("data", (chunk) => {
+      process.stderr.write(`[space] ${chunk}`);
+      desktopLog.scope("space").error(String(chunk).trimEnd());
+    });
     child.once("error", (error) => fail(error));
     child.once("exit", (code, signal) => {
       if (server === child) server = undefined;
@@ -552,7 +565,10 @@ async function runPairing(spaceUrl, ticketFile, signal) {
   const abort = () => killTree(child);
   signal.addEventListener("abort", abort, { once: true });
   child.stdout.on("data", (chunk) => process.stdout.write(`[pair] ${chunk}`));
-  child.stderr.on("data", (chunk) => process.stderr.write(`[pair:err] ${chunk}`));
+  child.stderr.on("data", (chunk) => {
+    process.stderr.write(`[pair:err] ${chunk}`);
+    desktopLog.scope("pair").error(String(chunk).trimEnd());
+  });
   try {
     const code = await new Promise((resolve) => {
       child.once("error", () => resolve(1));
@@ -624,12 +640,34 @@ async function startLocalComputer(spaceUrl, origin, cookie, signal) {
     windowsHide: true,
   });
   localComputer.stdout.on("data", (chunk) => process.stdout.write(`[computer] ${chunk}`));
-  localComputer.stderr.on("data", (chunk) => process.stderr.write(`[computer:err] ${chunk}`));
+  localComputer.stderr.on("data", (chunk) => {
+    process.stderr.write(`[computer:err] ${chunk}`);
+    desktopLog.scope("computer").error(String(chunk).trimEnd());
+  });
   localComputer.once("exit", (code, signal) => {
     log(`the Local Computer exited (${code ?? signal})`);
   });
   log(`started the Local Computer at ${computerWorkspace()}`);
   await waitForComputerConnected(localComputer);
+}
+
+/// Shows the same local-start failure in the window and the log tail, whether
+/// the start came from the chooser or from a saved local choice.
+function showLocalStartFailure(error) {
+  const tail = logs.tail(app);
+  dialog.showErrorBox(
+    "Neha could not start",
+    logs.redactText(
+      [
+        error?.message || String(error),
+        "",
+        `Logs: ${logs.logFile(app)}`,
+        tail ? `\n${tail}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    ),
+  );
 }
 
 // -------------------------------------------------------------------- choices ---
@@ -689,6 +727,7 @@ function registerIpc() {
       await stopLocalComputer();
       await stopSpace();
       await showLauncher();
+      showLocalStartFailure(error);
       return { ok: false, message: error?.message || String(error) };
     }
   });
@@ -768,6 +807,9 @@ if (!app.requestSingleInstanceLock()) {
       if (error?.cause) log("cause:", error.cause);
       // A saved Space may be temporarily offline. Keep the choice so the next
       // launch retries it; only Change Space forgets it.
+      if (readSelection()?.mode === "local") {
+        showLocalStartFailure(error);
+      }
       await stopLocalComputer();
       await stopSpace();
       await showLauncher();

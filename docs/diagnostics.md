@@ -118,6 +118,26 @@ work and 503 `{"status":"shutting_down"}` once shutdown starts. It reports
 whether new work is accepted, not whether a dependency is healthy; `/healthz`
 remains the liveness check.
 
+## A diagnostics report
+
+An Admin can ask the running Space for a local, content-free report:
+
+```sh
+neha diagnostics          # a Markdown report to paste into an issue
+neha diagnostics --json   # the same report for a script
+```
+
+It names the build, schema and protocol versions, OS and architecture,
+uptime, whether the listener is loopback or public, the File store kind, worker
+mode, counts of accounts, Bots, Chats, Computers (online/offline), runs
+(queued/running/waiting) and pending approvals, the last ten runs (identifier,
+Bot, status, cursor, token usage), and the logging and metrics switches. The
+`configuration.log` field reports only `off`, a plain level, `default`, or
+`custom`: a custom `NEHA_LOG` directive can name private targets, so its text is
+not echoed. It never contains message text, display names, paths, prompts, tool
+arguments, credentials, or raw error strings. The Admin only can fetch it; a
+Member receives 403.
+
 ## A failed start
 
 A `neha serve` that fails before it serves writes one private report under the
@@ -161,6 +181,22 @@ summary warning; review it before you paste it into an issue.
 | a start fails with no reason | read `space.start.failed` on stderr and the report it names under `<NEHA_HOME>/logs` |
 | a service manager shows no stderr | the unit or compose service captures stderr; `journalctl` or `docker compose logs` shows it |
 | a report is unreadable | the file is owned by the user that ran `neha`; on Unix the directory is 0700 |
+
+## Desktop logs
+
+The Neha desktop shell writes `neha-desktop.log` in Electron's per-user logs
+directory and rotates it at 5 MB to `neha-desktop.old.log`:
+
+- Windows: `%APPDATA%\Neha\logs`
+- macOS: `~/Library/Logs/Neha`
+- Linux: `~/.config/Neha/logs`
+
+The shell logs its own events and the Space's stderr; it does not copy startup
+stdout, and it logs an invitation's origin without its secret. On a failed start it shows the
+error, the log tail, and the log path; **Neha → Open Logs Folder** opens the
+directory. The file stays on this machine and is never uploaded; it can contain
+local paths, so review it before sharing. `neha diagnostics` is the shareable
+report.
 
 ## Related
 

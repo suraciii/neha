@@ -407,3 +407,46 @@ fn a_missing_browser_client_also_leaves_a_report() {
     assert_eq!(report["phase"], "ui");
     assert_eq!(report["error"], failed["error_message"]);
 }
+
+#[test]
+fn diagnostics_reports_a_custom_log_filter_without_its_text() {
+    let home = tempfile::tempdir().expect("home");
+    let canary = "PRIVATE_FILTER_CANARY";
+    let filter = format!("neha::space=info,{canary}=trace");
+    let served = spawn_serve(home.path(), &[("NEHA_LOG", &filter)]).start();
+    let invite = served
+        .stdout_lines
+        .iter()
+        .find_map(|line| line.strip_prefix("Invite: "))
+        .expect("the invitation")
+        .to_owned();
+
+    let joined = command(
+        home.path(),
+        &["join", &invite, "--name", "Ada"],
+        &[("NEHA_PASSWORD", "correct horse battery")],
+    )
+    .output()
+    .expect("neha join runs");
+    assert!(
+        joined.status.success(),
+        "join failed: {}",
+        String::from_utf8_lossy(&joined.stderr)
+    );
+
+    let output = command(home.path(), &["diagnostics", "--json"], &[])
+        .output()
+        .expect("neha diagnostics runs");
+    assert!(
+        output.status.success(),
+        "diagnostics failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(!text.contains(canary), "a custom filter value was echoed");
+    let report: serde_json::Value = serde_json::from_str(&text).expect("one JSON object");
+    assert_eq!(report["configuration"]["log"], "custom");
+    // The command helper clears NEHA_LOG_FORMAT, so this is the default.
+    assert_eq!(report["configuration"]["log_format"], "json");
+    assert_eq!(report["counts"]["accounts"], 1);
+}

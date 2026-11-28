@@ -113,6 +113,12 @@ impl CatalogStore {
         Ok(self.status_now())
     }
 
+    /// Returns how many hours the cache stays fresh; 0 disables background refresh.
+    #[must_use]
+    pub fn refresh_hours(&self) -> u64 {
+        self.config.refresh_hours
+    }
+
     /// Fetches the catalog again, keeping the last good copy when the fetch fails.
     ///
     /// Callers are serialized: a second refresh waits for the first one and

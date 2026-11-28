@@ -193,6 +193,20 @@ Model call, action, worker operation, MCP call, or push delivery, never inside
 a loop. Access `http.request` is debug; failures are one `http.failed` error
 per 5xx response, with the span's ids attached by the JSON formatter.
 
+## Diagnostics report
+
+`GET /api/diagnostics` is an Admin-only read (`403` for anyone else) that
+returns `application/json`. It is a support snapshot, not an event stream: the
+fields are the build (`version`, `schema_version`, `protocol_version`, `os`,
+`arch`), runtime (`uptime_seconds`, `address` as `loopback|public`, `storage`
+as `local|s3`, `workers`, `catalog_refresh_hours`), counts of accounts, Bots,
+Chats, Computers (online/offline), runs (queued/running/waiting), pending
+approvals, the last ten runs (`run`, `bot`, `status`, `queued_seq`,
+`started_seq`, `usage`), and `configuration` (`log`, `log_format`,
+`metrics_enabled`). Message text, display names, paths, prompts, tool
+arguments, credentials, and raw errors are never part of it. The report names
+full identifiers so it can be correlated with the logs.
+
 ## Metrics
 
 `GET /metrics` serves Prometheus text (`text/plain; version=0.0.4`), never
