@@ -1269,6 +1269,14 @@ mod tests {
                     "skills": [],
                 }),
             ),
+            EventKind::PluginReported => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({
+                    "plugin": Id::new(),
+                    "skipped": ["skills/x: the skill `x` is skipped"],
+                }),
+            ),
             EventKind::PluginRemoved => EventDraft::new(
                 kind,
                 Author::User(user),

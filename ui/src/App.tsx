@@ -15,6 +15,7 @@ import BotPage from "./components/BotPage";
 import ChatView from "./components/ChatView";
 import Icon from "./components/Icon";
 import IntegrationsView from "./components/IntegrationsView";
+import PackageDetailView from "./components/PackageDetailView";
 import Rail, { type RailView } from "./components/Rail";
 import SettingsPage from "./components/SettingsPage";
 import SetupView from "./components/SetupView";
@@ -50,6 +51,7 @@ import type {
   MemoryList,
   Message,
   Model,
+  PackageView,
   PlanEntry,
   PlanProgress,
   PlanRead,
@@ -501,6 +503,18 @@ export default function App() {
   // view is first opened, and again when the record says it changed.
   const [integrations, setIntegrations] = createSignal<McpServer[]>([]);
   const [packages, setPackages] = createSignal<InstalledPackage[]>([]);
+  // The package page the Admin opened from the list, or null when the list is
+  // on screen.
+  const [packageDetail, setPackageDetail] = createSignal<PackageView | null>(null);
+  // Which opening of the package page the reader is on. Every detail answer
+  // carries the opening that asked for it, so one that lands after the reader
+  // closed the page, left the view, or lost the role is dropped instead of
+  // reopening what they left.
+  let packageDetailToken = 0;
+  // The package list the open page's answer was read beside. A page read is
+  // newer than the list that was on screen when it was asked for, so its state
+  // stands until the list reads itself again.
+  let packageDetailList: InstalledPackage[] | null = null;
   const [skills, setSkills] = createSignal<Skill[]>([]);
   // One library command or read is in flight.
   const [libraryBusy, setLibraryBusy] = createSignal(false);
@@ -1984,11 +1998,93 @@ export default function App() {
     );
   }
 
-  function setPackageEnabled(plugin: string, enabled: boolean): Promise<void> {
-    return libraryCommand(() =>
+  async function setPackageEnabled(plugin: string, enabled: boolean): Promise<void> {
+    await libraryCommand(() =>
       commands.command(enabled ? "plugin_enable" : "plugin_disable", { plugin }),
     );
+    // A refusal keeps its line; a package page open on this package reads the
+    // state its own command just changed.
+    if (libraryError() !== null) return;
+    if (packageDetail()?.plugin === plugin) await openPackageDetail(plugin);
   }
+
+  // Whether a detail answer still speaks about the page the reader is on: the
+  // opening that asked for it is the current one, and the view and the Admin
+  // role that made it a page both still stand.
+  function packagePageCurrent(token: number): boolean {
+    return token === packageDetailToken && view() === "integrations" && isAdmin();
+  }
+
+  // Opens one installed package's own page. The page re-reads the package when
+  // it opens, so its facts are the ones the record and the pinned bytes hold
+  // now.
+  async function openPackageDetail(plugin: string): Promise<void> {
+    if (libraryBusy()) return;
+    const token = ++packageDetailToken;
+    const listed = packages();
+    beginLibraryWork();
+    setLibraryError(null);
+    try {
+      const detail = await commands.command<PackageView>("plugin_detail", { plugin });
+      if (!packagePageCurrent(token)) return;
+      packageDetailList = listed;
+      setPackageDetail(detail);
+    } catch (reason) {
+      if (packagePageCurrent(token)) setLibraryError(messageFor(reason));
+    } finally {
+      endLibraryWork();
+    }
+  }
+
+  // Leaving the page drops a detail read still on its way: its answer speaks
+  // about a page the reader is gone from.
+  function closePackageDetail() {
+    packageDetailToken += 1;
+    setPackageDetail(null);
+    setLibraryError(null);
+  }
+
+  // The page is the Admin's and belongs to the Integrations view: losing the
+  // role or leaving the view closes it, and a detail read still on its way is
+  // dropped rather than reopening what the reader left.
+  createEffect(
+    () => view() === "integrations" && isAdmin(),
+    (onPage) => {
+      if (onPage) return;
+      packageDetailToken += 1;
+      setPackageDetail(null);
+    },
+  );
+
+  // The library views follow the record's events by reading their lists again;
+  // an open page follows the list the same way instead of asking for itself
+  // again: a package the list no longer holds closes it, and a state another
+  // client changed shows on it. The rest of the page stays as the read gave it.
+  createEffect(
+    () => {
+      const page = packageDetail();
+      if (page === null) return null;
+      const listed = packages();
+      return {
+        page,
+        listed: listed.find((known) => known.plugin === page.plugin) ?? null,
+        fresh: listed === packageDetailList,
+      };
+    },
+    (followed) => {
+      if (followed === null) return;
+      if (followed.listed === null) {
+        closePackageDetail();
+        return;
+      }
+      // The page's own read is newer than the list beside it; the page keeps
+      // what that read gave until the list reads itself again.
+      if (followed.fresh) return;
+      if (followed.listed.enabled !== followed.page.enabled) {
+        setPackageDetail({ ...followed.page, enabled: followed.listed.enabled });
+      }
+    },
+  );
 
   // Adds a skill to the library the Add form names. The Space reads one
   // SKILL.md document, so the form's fields become its frontmatter and body.
@@ -2253,6 +2349,7 @@ export default function App() {
   // so the stack keeps its length and its Back returns to the screen before.
   async function restoreScreen() {
     const shown = screenOf(history.state);
+    setPackageDetail(null);
     // An entry that names a Chat the Space no longer has keeps the rest of its
     // screen, so a Back never lands on a Chat that cannot open.
     if (shown.chat !== null && !state.chats.some((chat) => chat.id === shown.chat)) {
@@ -3820,7 +3917,7 @@ export default function App() {
               <main class="main">
                 {/* A narrow viewport gives the library view the whole screen and
                     the sidebar gives way, so the view carries its own way back. */}
-                <Show when={libraryView() && isMobile()}>
+                <Show when={libraryView() && isMobile() && packageDetail() === null}>
                   <div class="library__back">
                     <button
                       class="btn btn--quiet"
@@ -3834,22 +3931,43 @@ export default function App() {
                   </div>
                 </Show>
                 <Show when={view() === "integrations"}>
-                  <IntegrationsView
-                    account={viewAccount()}
-                    bots={state.bots}
-                    servers={integrations()}
-                    packages={packages()}
-                    busy={libraryBusy()}
-                    error={libraryError()}
-                    signInUrl={signInFallback()}
-                    onScopeChange={() => setLibraryError(null)}
-                    onAdd={addIntegration}
-                    onConnect={connectIntegration}
-                    onSignIn={startSignIn}
-                    onRemove={removeIntegration}
-                    onBot={setBotIntegration}
-                    onPackageEnabled={setPackageEnabled}
-                  />
+                  <Show
+                    when={isAdmin() ? packageDetail() : null}
+                    fallback={
+                      <IntegrationsView
+                        account={viewAccount()}
+                        bots={state.bots}
+                        servers={integrations()}
+                        packages={packages()}
+                        busy={libraryBusy()}
+                        error={libraryError()}
+                        signInUrl={signInFallback()}
+                        onScopeChange={() => setLibraryError(null)}
+                        onAdd={addIntegration}
+                        onConnect={connectIntegration}
+                        onSignIn={startSignIn}
+                        onRemove={removeIntegration}
+                        onBot={setBotIntegration}
+                        onPackageEnabled={setPackageEnabled}
+                        onPackageOpen={openPackageDetail}
+                      />
+                    }
+                  >
+                    {(detail) => (
+                      <PackageDetailView
+                        package={detail()}
+                        busy={libraryBusy()}
+                        error={libraryError()}
+                        onBack={closePackageDetail}
+                        onEnabled={(enabled) => {
+                          const plugin = detail().plugin;
+                          return plugin === null
+                            ? Promise.resolve()
+                            : setPackageEnabled(plugin, enabled);
+                        }}
+                      />
+                    )}
+                  </Show>
                 </Show>
                 <Show when={view() === "skills"}>
                   <SkillsView

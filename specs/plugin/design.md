@@ -52,6 +52,20 @@ Neha recognizes only that version: it validates the `$schema` of `plugin.json` a
 
 Neha reads a skill as the Agent Skills specification defines it, and an MCP server with the `streamable-http` or the `stdio` transport.
 
+A package MAY declare what this client shows under `extensions["ai.neha"]`: `icon`, `preview`, and `engines.neha`. Each image is a path inside the package, of SVG, PNG, JPEG, or WebP bytes that agree with the extension, and at most 256 KiB.
+
+A declaration this client cannot use is reported in the package's skipped parts, and the rest of the package loads.
+
+`engines.neha` is a SemVer range in Cargo's comparator form: a comma-separated list such as `^0.1`, `>=0.1, <1`, or `*`, where a bare version is a caret range. Neha matches it against the Space's Neha version, and a prerelease is outside a range that names no prerelease.
+
+A range this client cannot read, and the npm union and hyphen forms, are reported in the package's skipped parts and ignored.
+
+Neha keeps an installed package under `<home>/plugins/<name>@<digest>/`. A page of an installed package reads that copy and checks its digest, so a source that changes later does not change the page.
+
+An install and a preview apply the same checks against the Space's current state, so a preview states what an install would bring then. A page states the report the install recorded.
+
+A page carries its images only while they fit its answer; one that would not fit leaves them out.
+
 Neha enforces a size limit on a package and rejects a package above it with a report; the help states the limit.
 
 An invalid `plugin.json` rejects the package. An invalid skill, server entry, or unsupported transport is skipped and reported, and the rest of the package loads.
@@ -92,12 +106,13 @@ An installed Plugin reads and writes the record like a member and holds none of 
 | --- | --- |
 | `neha.mcp.server.added`, `neha.mcp.server.updated`, `neha.mcp.server.removed` | An MCP server, its scope, and the account that connected it |
 | `neha.plugin.installed`, `neha.plugin.removed` | A package, its digest, its commit, and what it brought |
+| `neha.plugin.reported` | The parts one install skipped, one line each |
 | `neha.plugin.enabled`, `neha.plugin.disabled` | Whether the Space offers a package |
 | `neha.bot.mcp.enabled`, `neha.bot.mcp.disabled` | Whether a Bot can use a server |
 | `neha.skill.added`, `neha.skill.removed` | A skill, its library, and the package that brought it when one did |
 | `neha.bot.skill.enabled`, `neha.bot.skill.disabled` | Whether a Bot can use a skill |
 
-Each is an Authority event. An installed Plugin declares no kind.
+Each is an Authority event, except the install's report: its lines only state what the page shows, so a reader that does not know the kind skips it and reads on. An installed Plugin declares no kind.
 
 ## Skills
 
@@ -120,6 +135,8 @@ A built-in Plugin is in every composition. A row replaces only the row of a Plug
 ## Failures
 
 A Plugin declares the versions of Neha it supports. Neha does not activate a Plugin outside that range and reports the row.
+
+A package declares its range in `engines.neha`. The Space refuses to install a package outside that range and reports the range.
 
 A Plugin that fails to activate does not prevent another Plugin from activating.
 

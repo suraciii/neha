@@ -195,6 +195,12 @@ The page offers no control that adds or changes an entry. A User adds and change
 
 The Integrations view lists the MCP servers the Space and the signed-in User hold, and the packages an Admin installed. Each server shows whether it is connected, who connected it, and the Bots that use it.
 
+Selecting an installed package opens its page. The page shows its icon and preview image when it declares usable ones, and states its name, description, version, author, homepage, source, commit, digest, and state.
+
+The page lists the servers and skills the package brought, and the parts the install skipped, as the install reported them. An Admin enables or disables the package there.
+
+The page states the Neha version range the package supports, and whether the Space's version is inside it. The page links a homepage only when it is an HTTP or HTTPS address.
+
 [Plugin](../plugin/product.md) states who adds or installs what. A server added with a sign-in opens the browser's sign-in, and the client never shows a credential after it is saved.
 
 ## Skills

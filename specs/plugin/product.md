@@ -42,9 +42,25 @@ The Bot never sees the credential. A server the Space cannot reach stays listed 
 
 ## Installing a package
 
-An Admin installs a package from a source an Admin allows. The install pins the package's content and, for a repository, one commit, and shows what the package brings: its servers, its skills, and the parts it skipped.
+An Admin installs a package from a source an Admin allows. The install pins the package's content and, for a repository, one commit.
+
+Before the install, the Space reads the package and shows what it would bring: its servers, its skills, and the parts it would skip. A package that changed after that report is refused, and the report is read again.
+
+A package that supports other Neha versions than the Space's is refused, and the report names the range.
 
 Installing runs no code. Removing a package removes the servers and skills it brought, and leaves the record as it was.
+
+## Package page
+
+Each installed package has a page. The page states the package's name, description, version, author, homepage, source, commit, and digest.
+
+The page shows the package's icon and its preview image, when the package declares usable ones. It lists the servers and skills the package brought, and the parts the install skipped, as the install reported them.
+
+The page states the Neha versions the package supports, when it declares them. It states whether the Space's version is inside that range.
+
+The page states whether the Space offers the package. An Admin changes that state there.
+
+Only an Admin reads a package page.
 
 ## Code on a Computer
 

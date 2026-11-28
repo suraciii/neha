@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
@@ -44,7 +44,9 @@ use crate::identity::{Account, Identity, PairingRequest};
 use crate::mcp::{HeaderClass, header_class};
 use crate::model::{ModelClient, SpaceModel};
 use crate::plugins::{
-    Source, extract_archive, fetch_archive, parse_source, read_authorized_directory, validate,
+    Package, PackageAsset, PackageServerView, PackageSkillView, PackageView, Source,
+    extract_archive, fetch_archive, neha_version, parse_source, read_authorized_directory,
+    read_installed_package, validate,
 };
 use crate::remote::{RemoteRuntime, TIMEOUT_GRACE};
 use crate::secrets::Secrets;
@@ -578,8 +580,21 @@ pub async fn execute(
             .await
         }
         CommandCall::PluginInstall { source } => {
-            plugin_install(context, account, command_id, fingerprint, source).await
+            plugin_install(context, account, command_id, fingerprint, source, None).await
         }
+        CommandCall::PluginInstallPinned { source, digest } => {
+            plugin_install(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                source,
+                Some(digest),
+            )
+            .await
+        }
+        CommandCall::PluginDetail { plugin } => plugin_detail(context, account, plugin),
+        CommandCall::PluginPreview { source } => plugin_preview(context, account, source).await,
         CommandCall::PluginList => plugin_list(context, account),
         CommandCall::PluginRemove { plugin } => {
             plugin_remove(context, account, command_id, fingerprint, plugin).await
@@ -5310,6 +5325,646 @@ fn plugin_error(error: crate::plugins::PluginError) -> ApiError {
     }
 }
 
+/// The most skipped lines one package report carries.
+///
+/// The record keeps the same report, so the bound matches the record's.
+const MAX_REPORT_SKIPPED_LINES: usize = neha::record::MAX_PLUGIN_SKIPPED_LINES;
+/// The most bytes one reported skipped line carries.
+const MAX_REPORT_SKIPPED_LINE_BYTES: usize = 400;
+/// The most bytes one package page's answer may carry.
+///
+/// A command frame is [`neha::surface::MAX_FRAME_BYTES`], and the answer rides
+/// inside it with the protocol's envelope; this leaves that envelope room.
+const MAX_PACKAGE_VIEW_BYTES: usize = 800 * 1024;
+/// The most bytes a package page shows of its description.
+const MAX_VIEW_DESCRIPTION_BYTES: usize = 4_000;
+/// The most bytes a package page shows of its author.
+const MAX_VIEW_AUTHOR_BYTES: usize = 200;
+/// The most bytes a package page shows of one skill's description.
+const MAX_VIEW_SKILL_DESCRIPTION_BYTES: usize = 512;
+
+/// Returns at most `max_bytes` of the text, cut at a character boundary.
+fn clip_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut clipped = text[..end].to_owned();
+    clipped.push('…');
+
+    clipped
+}
+
+/// Bounds one package's skipped report to what a report and the record carry.
+///
+/// The bound is one rule for the install's answer, the preview's answer, and
+/// the record: a package that trips many parts reports the first ones and how
+/// many the report left out, so no answer can outgrow its frame.
+fn bound_skipped(skipped: Vec<String>) -> Vec<String> {
+    let mut bounded: Vec<String> = skipped
+        .into_iter()
+        .map(|line| {
+            // A report line can quote package data, and the record holds no
+            // control character: a newline in a refused address becomes a
+            // space rather than an event the record refuses.
+            let line: String = line
+                .chars()
+                .map(|character| {
+                    if character.is_control() {
+                        ' '
+                    } else {
+                        character
+                    }
+                })
+                .collect();
+            let line = line.trim();
+            if line.is_empty() {
+                "a part was skipped".to_owned()
+            } else {
+                clip_bytes(line, MAX_REPORT_SKIPPED_LINE_BYTES)
+            }
+        })
+        .collect();
+    if bounded.len() > MAX_REPORT_SKIPPED_LINES {
+        let left_out = bounded.len() - (MAX_REPORT_SKIPPED_LINES - 1);
+        bounded.truncate(MAX_REPORT_SKIPPED_LINES - 1);
+        bounded.push(format!("and {left_out} more skipped parts"));
+    }
+
+    bounded
+}
+
+/// Returns one package view as a command answer, dropping images that would
+/// push the answer past what a frame carries.
+///
+/// The images are the largest part of a page and the least essential: a page
+/// whose facts, contents, and skipped report already approach the frame shows
+/// them without its preview image, and then without its icon.
+fn view_outcome(view: PackageView) -> Result<Outcome, ApiError> {
+    let mut view = view;
+    for drop in 0..3 {
+        let result = serde_json::to_value(&view)
+            .map_err(|_| ApiError::internal("the package view is not serializable"))?;
+        let size = serde_json::to_string(&result)
+            .map_err(|_| ApiError::internal("the package view is not serializable"))?
+            .len();
+        if size <= MAX_PACKAGE_VIEW_BYTES {
+            return Ok(Outcome {
+                committed: None,
+                result,
+                queued: None,
+                events: Vec::new(),
+            });
+        }
+        match drop {
+            0 => view.preview = None,
+            1 => view.icon = None,
+            _ => break,
+        }
+    }
+
+    Err(ApiError::invalid_argument(
+        "the package's page is too large to show; its contents are smaller than a page",
+    ))
+}
+
+/// One package read from its source, before any part of it is recorded.
+struct ReadPackage {
+    /// The source, trimmed, as the record names it.
+    source: String,
+    /// The commit it was fetched at, when it came from a repository.
+    commit: Option<String>,
+    /// The package's files, by package-relative path.
+    files: BTreeMap<String, Vec<u8>>,
+    /// The package, read and validated.
+    package: Package,
+    /// The digest of the package's bytes.
+    digest: String,
+    /// The version the record can hold, when the manifest names one.
+    version: Option<String>,
+    /// What reading and validation reported and ignored.
+    skipped: Vec<String>,
+}
+
+impl ReadPackage {
+    /// Whether the Space's Neha version is inside the package's declared range.
+    fn compatible(&self) -> bool {
+        self.package.supports(&neha_version())
+    }
+
+    /// States this package as the client and the CLI show it.
+    ///
+    /// A page clips the manifest text it shows: the record bounds the name and
+    /// source, and a description or homepage is package data of any length. The
+    /// skipped report and the skills are already bounded by their own rules.
+    fn view(
+        &self,
+        plugin: Option<Id>,
+        enabled: Option<bool>,
+        servers: Vec<PackageServerView>,
+        skills: Vec<PackageSkillView>,
+        skipped: Vec<String>,
+    ) -> PackageView {
+        PackageView {
+            plugin,
+            enabled,
+            name: self.package.manifest.name.clone(),
+            version: self.version.clone(),
+            description: self
+                .package
+                .manifest
+                .description
+                .as_deref()
+                .map(|text| clip_bytes(text, MAX_VIEW_DESCRIPTION_BYTES)),
+            author: self
+                .package
+                .manifest
+                .author
+                .as_deref()
+                .map(|text| clip_bytes(text, MAX_VIEW_AUTHOR_BYTES)),
+            // A homepage is a destination, not prose: clipping it would link
+            // an address the package never declared. The read keeps one only
+            // whole, and reports the one it leaves out.
+            homepage: self.package.manifest.homepage.clone(),
+            digest: self.digest.clone(),
+            commit: self.commit.clone(),
+            source: self.source.clone(),
+            engines: self.package.engines.as_ref().map(ToString::to_string),
+            compatible: self.compatible(),
+            icon: package_asset_data_url(self.package.icon.as_ref(), &self.files),
+            preview: package_asset_data_url(self.package.preview.as_ref(), &self.files),
+            servers,
+            skills,
+            skipped,
+        }
+    }
+}
+
+/// Reads and validates one package from a source the Admin allowed.
+///
+/// This is the one path an install and a preview both read a package through,
+/// so a preview shows what an install would bring. It reads or fetches outside
+/// the library lock, so a stalled archive body does not hold the Space's
+/// libraries for the request's whole timeout.
+async fn read_package(context: &CommandContext<'_>, source: &str) -> Result<ReadPackage, ApiError> {
+    let source = source.trim().to_owned();
+    // The record names the source, so it must be one the record holds. The
+    // allow list is a prefix rule, so a source may carry trailing bytes the
+    // record cannot: refuse rather than record part of it.
+    if source.len() > MAX_PLUGIN_SOURCE_BYTES || source.chars().any(char::is_control) {
+        return Err(ApiError::invalid_argument(
+            "a package source is at most 4096 printable bytes",
+        ));
+    }
+    let parsed = parse_source(&source).map_err(plugin_error)?;
+    let mut skipped = Vec::new();
+    let files = match &parsed {
+        // A directory source is authorized and read as one decision: the bytes
+        // that are read are the bytes the allow list decided about.
+        Source::Directory { path } => {
+            read_authorized_directory(path, &context.plugins.sources, &mut skipped)
+                .map_err(plugin_error)?
+        }
+        Source::Repository { .. } => {
+            // What the Space may install from is the loader's one decision, and
+            // it is checked before anything is fetched: a refused source costs
+            // no request.
+            crate::plugins::authorize_source(&parsed, &context.plugins.sources)
+                .map_err(plugin_error)?;
+            let bytes = fetch_archive(&parsed, &context.plugins.sources)
+                .await
+                .map_err(plugin_error)?;
+            extract_archive(&bytes, &mut skipped).map_err(plugin_error)?
+        }
+    };
+    let package = validate(&files).map_err(plugin_error)?;
+    let digest = crate::plugins::digest(&files);
+    skipped.extend(package.skipped.clone());
+    // A version the record cannot hold is reported and dropped; the package
+    // still installs, as with every other part a package may get wrong.
+    let version = record_version(package.manifest.version.as_deref(), &mut skipped);
+    let commit = match &parsed {
+        Source::Repository { commit, .. } => Some(commit.clone()),
+        Source::Directory { .. } => None,
+    };
+
+    Ok(ReadPackage {
+        source,
+        commit,
+        files,
+        package,
+        digest,
+        version,
+        skipped,
+    })
+}
+
+/// Returns the manifest's version when the record can hold it, reporting one it
+/// cannot.
+fn record_version(version: Option<&str>, skipped: &mut Vec<String>) -> Option<String> {
+    match version {
+        Some(version)
+            if version.is_empty()
+                || version.len() > 128
+                || version.chars().any(char::is_control) =>
+        {
+            skipped.push(
+                "plugin.json: the `version` field is not short printable text, so it is not kept"
+                    .to_owned(),
+            );
+            None
+        }
+        version => version.map(str::to_owned),
+    }
+}
+
+/// States the servers one plan keeps, as a package view lists them.
+fn declared_servers(servers: &[crate::plugins::PackageServer]) -> Vec<PackageServerView> {
+    servers
+        .iter()
+        .map(|server| {
+            let mut row = PackageServerView {
+                server: None,
+                name: server.name.clone(),
+                transport: "streamable-http".to_owned(),
+                url: None,
+                command: None,
+            };
+            match &server.transport {
+                crate::plugins::PackageTransport::Http { url, .. } => {
+                    row.url = Some(url.clone());
+                }
+                crate::plugins::PackageTransport::Stdio(stdio) => {
+                    row.transport = "stdio".to_owned();
+                    row.command = Some(stdio.command.clone());
+                }
+            }
+            row
+        })
+        .collect()
+}
+
+/// States the skills one plan keeps, as a package view lists them.
+fn declared_skills(skills: &[crate::plugins::PackageSkill]) -> Vec<PackageSkillView> {
+    skills
+        .iter()
+        .map(|skill| PackageSkillView {
+            skill: None,
+            name: skill.name.clone(),
+            description: clip_bytes(&skill.description, MAX_VIEW_SKILL_DESCRIPTION_BYTES),
+        })
+        .collect()
+}
+
+/// Returns one package image as the data URL the client loads.
+///
+/// The path was checked against the package's file map when the package was
+/// read, so a missing entry is the package changing under the reader and the
+/// image is simply left out.
+fn package_asset_data_url(
+    asset: Option<&PackageAsset>,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Option<String> {
+    let asset = asset?;
+    let bytes = files.get(&asset.path)?;
+    let mut url = String::with_capacity(32 + bytes.len().div_ceil(3) * 4);
+    url.push_str("data:");
+    url.push_str(asset.media_type());
+    url.push_str(";base64,");
+    url.push_str(&STANDARD.encode(bytes));
+
+    Some(url)
+}
+
+/// One package's plan against what the Space holds now.
+struct PackagePlan {
+    /// The servers the install would register.
+    servers: Vec<crate::plugins::PackageServer>,
+    /// The skills the install would add.
+    skills: Vec<crate::plugins::PackageSkill>,
+    /// The parts the install would skip, one line each.
+    skipped: Vec<String>,
+}
+
+/// Plans what an install of this package would add to the Space.
+///
+/// The plan applies every check that needs the Space's current state: a server
+/// or skill name already taken, a header that could carry a credential, an
+/// address the record refuses, a stdio server this machine cannot sandbox, a
+/// working directory that leaves its root, and the Space's server limit. A
+/// preview shows the plan, and an install applies it again under the library
+/// lock, so both answer the same question against the state they read.
+fn plan_package(
+    state: &State,
+    package: &Package,
+    replaced: Option<&crate::state::PluginView>,
+    published_root: &Path,
+    published_data: &Path,
+    mut skipped: Vec<String>,
+) -> Result<PackagePlan, ApiError> {
+    let belongs_to_replaced =
+        |plugin: Option<Id>| replaced.is_some_and(|view| plugin == Some(view.plugin));
+    let mut server_names: HashSet<String> = state
+        .mcps
+        .iter()
+        .filter(|view| !belongs_to_replaced(view.plugin))
+        .map(|view| view.name.clone())
+        .collect();
+    let mut skill_names: HashSet<String> = state
+        .skills
+        .iter()
+        .filter(|view| view.library == SkillLibrary::Space)
+        .filter(|view| !belongs_to_replaced(view.plugin))
+        .map(|view| view.name.clone())
+        .collect();
+    let mut servers = Vec::with_capacity(package.servers.len());
+    for mut server in package.servers.clone() {
+        if server_names.contains(&server.name) {
+            skipped.push(format!(
+                "mcp.json: the server `{}` is skipped because the Space already holds a server \
+                 named `{}`",
+                server.key, server.name
+            ));
+            continue;
+        }
+        match &mut server.transport {
+            crate::plugins::PackageTransport::Http { url, headers } => {
+                // A header that could carry a credential keeps the whole server
+                // out of the record: the loader checks a header's shape, and
+                // the command decides which names the Space sends. The report
+                // names the header and never its value.
+                if let Some(header) = headers.keys().find_map(|name| {
+                    matches!(header_class(name), Some(HeaderClass::Credential))
+                        .then(|| name.clone())
+                }) {
+                    skipped.push(format!(
+                        "mcp.json: the server `{}` is skipped because it configures the `{header}` \
+                         header, which could carry a credential",
+                        server.key
+                    ));
+                    continue;
+                }
+                // The package schema admits addresses the record refuses, and a
+                // server the record cannot hold must not fail the whole package.
+                if !neha::record::McpServerAdded::valid_url(url) {
+                    skipped.push(format!(
+                        "mcp.json: the server `{}` names an address this Space cannot call: \
+                         {url}",
+                        server.key
+                    ));
+                    continue;
+                }
+                // A header the client owns is dropped with a report: the record
+                // holds visible data, and the client supplies this one itself.
+                let generated: Vec<String> = headers
+                    .keys()
+                    .filter(|name| matches!(header_class(name), Some(HeaderClass::Generated)))
+                    .cloned()
+                    .collect();
+                for header in generated {
+                    headers.remove(&header);
+                    skipped.push(format!(
+                        "mcp.json: the server `{}` drops the `{header}` header it configures, \
+                         because the Space sets that header itself",
+                        server.key
+                    ));
+                }
+            }
+            crate::plugins::PackageTransport::Stdio(stdio) => {
+                // The contract skips a stdio server a machine cannot sandbox
+                // rather than registering one that can never run. The install
+                // asks the smoke check, not the cheap one: a machine with
+                // bubblewrap installed can still refuse to start a sandboxed
+                // process. The same checks run at launch time as defense in
+                // depth.
+                if !crate::stdio::sandbox_smoke() {
+                    skipped.push(format!(
+                        "mcp.json: the server `{}` is skipped because this Space cannot sandbox \
+                         a stdio server",
+                        server.key
+                    ));
+                    continue;
+                }
+                // The loader keeps the working directory's symbolic
+                // expression; only these final roots say what a `..` or a
+                // second placeholder removes. Resolve the expression with the
+                // launch's own helper and skip only the server whose directory
+                // leaves the root it names.
+                if recorded_working_directory(stdio, published_root, published_data).is_err() {
+                    skipped.push(format!(
+                        "mcp.json: the server `{}` is skipped because its `cwd` leaves the \
+                         directory it is rooted at",
+                        server.key
+                    ));
+                    continue;
+                }
+                // The loader reads a launch configuration into the form the
+                // record keeps; the record is the last gate, and a server it
+                // cannot hold is skipped with a report like any other.
+                if let Err(reason) = stdio.validate() {
+                    skipped.push(format!(
+                        "mcp.json: the server `{}` has a launch configuration this Space cannot \
+                         hold: {reason}",
+                        server.key
+                    ));
+                    continue;
+                }
+            }
+        }
+        server_names.insert(server.name.clone());
+        servers.push(server);
+    }
+    let mut skills = Vec::with_capacity(package.skills.len());
+    for skill in package.skills.clone() {
+        if skill_names.contains(&skill.name) {
+            skipped.push(format!(
+                "skills/{}: the skill `{}` is skipped because the Space's library already holds \
+                 that name",
+                skill.directory, skill.name
+            ));
+            continue;
+        }
+        skill_names.insert(skill.name.clone());
+        skills.push(skill);
+    }
+    // The server limit would make the projection refuse the appended events;
+    // refuse the install with a clear answer before anything is written instead.
+    let freed = replaced.map_or(0, |old| {
+        state
+            .mcps
+            .iter()
+            .filter(|view| view.plugin == Some(old.plugin))
+            .count()
+    });
+    if state.mcps.len().saturating_sub(freed) + servers.len() > crate::state::MAX_MCP_SERVERS {
+        return Err(ApiError::invalid_argument(format!(
+            "a Space connects at most {} MCP servers; this package cannot be installed now",
+            crate::state::MAX_MCP_SERVERS
+        )));
+    }
+
+    Ok(PackagePlan {
+        servers,
+        skills,
+        skipped,
+    })
+}
+
+/// Reads one installed package and what it brought.
+fn plugin_detail(
+    context: &CommandContext<'_>,
+    account: &Account,
+    plugin: Id,
+) -> Result<Outcome, ApiError> {
+    if !account.is_admin {
+        return Err(ApiError::forbidden(
+            "only the Admin reads an installed package",
+        ));
+    }
+    let (recorded, servers, skills) = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let recorded = state
+            .plugins
+            .iter()
+            .find(|package| package.plugin == plugin)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such package"))?;
+        let servers = recorded
+            .servers
+            .iter()
+            .filter_map(|server| state.mcp(*server))
+            .map(|server| {
+                let mut row = PackageServerView {
+                    server: Some(server.server),
+                    name: server.name.clone(),
+                    transport: "streamable-http".to_owned(),
+                    url: server.url.clone(),
+                    command: None,
+                };
+                if server.url.is_none() {
+                    row.transport = "stdio".to_owned();
+                    row.command = server.command.clone();
+                }
+                row
+            })
+            .collect();
+        let skills = recorded
+            .skills
+            .iter()
+            .filter_map(|skill| state.skill(*skill))
+            .map(|skill| PackageSkillView {
+                skill: Some(skill.id),
+                name: skill.name.clone(),
+                description: clip_bytes(&skill.description, MAX_VIEW_SKILL_DESCRIPTION_BYTES),
+            })
+            .collect();
+        (recorded, servers, skills)
+    };
+
+    // The record names the directory the install published, so the page reads
+    // the bytes that were pinned, not whatever a source holds now.
+    let root = context
+        .home
+        .plugins_dir()
+        .join(format!("{}@{}", recorded.name, recorded.digest));
+    if !root.is_dir() {
+        return Err(ApiError::not_found(
+            "the installed copy of the package is missing; install it again",
+        ));
+    }
+    // A directory walk reports what it skips; a copy the install published has
+    // no such entry, and the digest decides whether the copy is the one the
+    // record pins, so the report is not the page's.
+    let files = read_installed_package(&root, &mut Vec::new()).map_err(plugin_error)?;
+    // The record pins the bytes, so the page checks the digest before it reads
+    // anything else out of them.
+    let digest = crate::plugins::digest(&files);
+    if digest != recorded.digest {
+        return Err(ApiError::internal(
+            "the installed copy of the package does not match its recorded digest",
+        ));
+    }
+    let package = validate(&files).map_err(plugin_error)?;
+    if package.manifest.name != recorded.name {
+        return Err(ApiError::internal(
+            "the installed copy of the package names another package",
+        ));
+    }
+    let read = ReadPackage {
+        source: recorded.source.clone(),
+        commit: recorded.commit.clone(),
+        files,
+        package,
+        digest,
+        version: recorded.version.clone(),
+        skipped: recorded.skipped.clone(),
+    };
+    // The page states the install's own report: what it brought and what it
+    // skipped are the record's, not a new reading of the same bytes.
+    let view = read.view(
+        Some(recorded.plugin),
+        Some(recorded.enabled),
+        servers,
+        skills,
+        recorded.skipped.clone(),
+    );
+
+    view_outcome(view)
+}
+
+/// Reads a package from a source without installing it.
+///
+/// The preview runs the install's read, validation, and plan: it records no
+/// event, writes no package, and starts nothing. It answers what the install
+/// would bring now, so a caller can show that before the Admin installs the
+/// package; the install plans again against the state it writes to.
+async fn plugin_preview(
+    context: &CommandContext<'_>,
+    account: &Account,
+    source: String,
+) -> Result<Outcome, ApiError> {
+    if !account.is_admin {
+        return Err(ApiError::forbidden("only the Admin previews a package"));
+    }
+    let read = read_package(context, &source).await?;
+    let name = read.package.manifest.name.clone();
+    let published_root = context
+        .home
+        .plugins_dir()
+        .join(format!("{name}@{}", read.digest));
+    let published_data = context.home.plugin_data_dir(&name);
+    let plan = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let replaced = state.plugins.iter().find(|view| view.name == name);
+        plan_package(
+            &state,
+            &read.package,
+            replaced,
+            &published_root,
+            &published_data,
+            read.skipped.clone(),
+        )?
+    };
+    let view = read.view(
+        None,
+        None,
+        declared_servers(&plan.servers),
+        declared_skills(&plan.skills),
+        bound_skipped(plan.skipped),
+    );
+
+    view_outcome(view)
+}
+
 /// Installs a package from a source the Admin allowed.
 ///
 /// Reading a package is the whole install: no code from it runs. Every check
@@ -5344,6 +5999,7 @@ async fn plugin_install(
     command_id: Id,
     fingerprint: String,
     source: String,
+    expected_digest: Option<String>,
 ) -> Result<Outcome, ApiError> {
     if !account.is_admin {
         return Err(ApiError::forbidden("only the Admin installs a package"));
@@ -5363,69 +6019,48 @@ async fn plugin_install(
         return Ok(warned_replay(outcome, &failures));
     }
 
-    let source = source.trim().to_owned();
-    // The record names the source, so it must be one the record holds. The
-    // allow list is a prefix rule, so a source may carry trailing bytes the
-    // record cannot: refuse rather than record part of it.
-    if source.len() > MAX_PLUGIN_SOURCE_BYTES || source.chars().any(char::is_control) {
+    let read = read_package(context, &source).await?;
+    // A caller that read the package first names the digest it showed, and a
+    // directory source can change between the two reads. Refuse instead of
+    // installing and recording bytes that are not the ones the caller showed.
+    if let Some(expected) = &expected_digest
+        && expected != &read.digest
+    {
         return Err(ApiError::invalid_argument(
-            "a package source is at most 4096 printable bytes",
+            "the package changed since it was read; review it again before installing",
         ));
     }
-    let parsed = parse_source(&source).map_err(plugin_error)?;
-    // Reading a package is the network's work, not the registry's.
-    let mut skipped = Vec::new();
-    let files = match &parsed {
-        // A directory source is authorized and read as one decision: the bytes
-        // that are read are the bytes the allow list decided about.
-        Source::Directory { path } => {
-            read_authorized_directory(path, &context.plugins.sources, &mut skipped)
-                .map_err(plugin_error)?
-        }
-        Source::Repository { .. } => {
-            // What the Space may install from is the loader's one decision, and
-            // it is checked before anything is fetched: a refused source costs
-            // no request.
-            crate::plugins::authorize_source(&parsed, &context.plugins.sources)
-                .map_err(plugin_error)?;
-            let bytes = fetch_archive(&parsed, &context.plugins.sources)
-                .await
-                .map_err(plugin_error)?;
-            extract_archive(&bytes, &mut skipped).map_err(plugin_error)?
-        }
-    };
-    let package = validate(&files).map_err(plugin_error)?;
-    let digest = crate::plugins::digest(&files);
-    let name = package.manifest.name;
-    skipped.extend(package.skipped);
-    // A version the record cannot hold is reported and dropped; the package
-    // still installs, as with every other part a package may get wrong.
-    let version = match package.manifest.version {
-        Some(version)
-            if version.is_empty()
-                || version.len() > 128
-                || version.chars().any(char::is_control) =>
-        {
-            skipped.push(
-                "plugin.json: the `version` field is not short printable text, so it is not kept"
-                    .to_owned(),
-            );
-            None
-        }
-        version => version,
-    };
-    let commit = match &parsed {
-        Source::Repository { commit, .. } => Some(commit.clone()),
-        Source::Directory { .. } => None,
-    };
-    let served = package.servers;
+    // A package outside the Neha versions it supports would be recorded and
+    // then never work; refuse it before anything is written and say what it
+    // needs.
+    if !read.compatible() {
+        let range = read
+            .package
+            .engines
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        return Err(ApiError::invalid_argument(format!(
+            "the package supports Neha {range}, and this Space runs {}",
+            neha_version()
+        )));
+    }
+    let ReadPackage {
+        source,
+        commit,
+        files,
+        package,
+        digest,
+        version,
+        skipped,
+    } = read;
+    let name = package.manifest.name.clone();
     // A package's own stdio command names a file the install publishes, and
     // extraction keeps every file as data: the writer marks those files
     // executable so the launch can start one. Computed from the package as
     // read, so the published bytes do not depend on which servers this Space
     // decides to register.
-    let executables = package_executable_paths(&served);
-    let carried = package.skills;
+    let executables = package_executable_paths(&package.servers);
 
     // The install adds to the Space's library, so it takes the same lock a
     // skill add or remove takes: its checks and its append are one decision. A
@@ -5446,166 +6081,30 @@ async fn plugin_install(
     // `stdio_locations` resolves for a launch, so one rule governs both.
     let published_root = context.home.plugins_dir().join(format!("{name}@{digest}"));
     let published_data = context.home.plugin_data_dir(&name);
-
-    // The Space's servers and the Space library's skills have unique names.
-    // What the record holds is taken, except for what the replaced package
-    // brought: its removal is the first event appended, so its names become
-    // free for this package.
-    let (replaced, servers, skills) = {
+    // The preview shows this same plan against the state it read; the install
+    // applies it again now that it holds the lock, and records what it did.
+    let (replaced, plan) = {
         let state = context
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
         let replaced = state.plugins.iter().find(|view| view.name == name).cloned();
-        let replaced_id = replaced.as_ref().map(|view| view.plugin);
-        let belongs_to_replaced =
-            |plugin: Option<Id>| replaced_id.is_some_and(|id| plugin == Some(id));
-        let mut server_names: HashSet<String> = state
-            .mcps
-            .iter()
-            .filter(|view| !belongs_to_replaced(view.plugin))
-            .map(|view| view.name.clone())
-            .collect();
-        let mut skill_names: HashSet<String> = state
-            .skills
-            .iter()
-            .filter(|view| view.library == SkillLibrary::Space)
-            .filter(|view| !belongs_to_replaced(view.plugin))
-            .map(|view| view.name.clone())
-            .collect();
-        let mut servers = Vec::with_capacity(served.len());
-        for mut server in served {
-            if server_names.contains(&server.name) {
-                skipped.push(format!(
-                    "mcp.json: the server `{}` is skipped because the Space already holds a \
-                     server named `{}`",
-                    server.key, server.name
-                ));
-                continue;
-            }
-            match &mut server.transport {
-                crate::plugins::PackageTransport::Http { url, headers } => {
-                    // A header that could carry a credential keeps the whole
-                    // server out of the record: the loader checks a header's
-                    // shape, and the command is what decides which names the
-                    // Space sends. The report names the header and never its
-                    // value.
-                    if let Some(header) = headers.keys().find_map(|name| {
-                        matches!(header_class(name), Some(HeaderClass::Credential))
-                            .then(|| name.clone())
-                    }) {
-                        skipped.push(format!(
-                            "mcp.json: the server `{}` is skipped because it configures the \
-                             `{header}` header, which could carry a credential",
-                            server.key
-                        ));
-                        continue;
-                    }
-                    // The package schema admits addresses the record refuses,
-                    // and a server the record cannot hold must not fail the
-                    // whole package.
-                    if !neha::record::McpServerAdded::valid_url(url) {
-                        skipped.push(format!(
-                            "mcp.json: the server `{}` names an address this Space cannot call: \
-                             {url}",
-                            server.key
-                        ));
-                        continue;
-                    }
-                    // A header the client owns is dropped with a report: the
-                    // record holds visible data, and the client supplies this
-                    // one itself.
-                    let generated: Vec<String> = headers
-                        .keys()
-                        .filter(|name| matches!(header_class(name), Some(HeaderClass::Generated)))
-                        .cloned()
-                        .collect();
-                    for header in generated {
-                        headers.remove(&header);
-                        skipped.push(format!(
-                            "mcp.json: the server `{}` drops the `{header}` header it \
-                             configures, because the Space sets that header itself",
-                            server.key
-                        ));
-                    }
-                }
-                crate::plugins::PackageTransport::Stdio(stdio) => {
-                    // The contract skips a stdio server a machine cannot
-                    // sandbox rather than registering one that can never run.
-                    // The install asks the smoke check, not the cheap one: a
-                    // machine with bubblewrap installed can still refuse to
-                    // start a sandboxed process. The same checks run at launch
-                    // time as defense in depth.
-                    if !crate::stdio::sandbox_smoke() {
-                        skipped.push(format!(
-                            "mcp.json: the server `{}` is skipped because this Space cannot \
-                             sandbox a stdio server",
-                            server.key
-                        ));
-                        continue;
-                    }
-                    // The loader keeps the working directory's symbolic
-                    // expression; only these final roots say what a `..` or a
-                    // second placeholder removes. Resolve the expression with
-                    // the launch's own helper and skip only the server whose
-                    // directory leaves the root it names.
-                    if recorded_working_directory(stdio, &published_root, &published_data).is_err()
-                    {
-                        skipped.push(format!(
-                            "mcp.json: the server `{}` is skipped because its `cwd` leaves the \
-                             directory it is rooted at",
-                            server.key
-                        ));
-                        continue;
-                    }
-                    // The loader reads a launch configuration into the form
-                    // the record keeps; the record is the last gate, and a
-                    // server it cannot hold is skipped with a report like any
-                    // other.
-                    if let Err(reason) = stdio.validate() {
-                        skipped.push(format!(
-                            "mcp.json: the server `{}` has a launch configuration this Space \
-                             cannot hold: {reason}",
-                            server.key
-                        ));
-                        continue;
-                    }
-                }
-            }
-            server_names.insert(server.name.clone());
-            servers.push(server);
-        }
-        let mut skills = Vec::with_capacity(carried.len());
-        for skill in carried {
-            if skill_names.contains(&skill.name) {
-                skipped.push(format!(
-                    "skills/{}: the skill `{}` is skipped because the Space's library already \
-                     holds that name",
-                    skill.directory, skill.name
-                ));
-                continue;
-            }
-            skill_names.insert(skill.name.clone());
-            skills.push(skill);
-        }
-        // The server limit would make the projection refuse the appended
-        // events; refuse the install with a clear answer before anything is
-        // written instead.
-        let freed = replaced_id.map_or(0, |id| {
-            state
-                .mcps
-                .iter()
-                .filter(|view| view.plugin == Some(id))
-                .count()
-        });
-        if state.mcps.len().saturating_sub(freed) + servers.len() > crate::state::MAX_MCP_SERVERS {
-            return Err(ApiError::invalid_argument(format!(
-                "a Space connects at most {} MCP servers; this package cannot be installed now",
-                crate::state::MAX_MCP_SERVERS
-            )));
-        }
-        (replaced, servers, skills)
+        let plan = plan_package(
+            &state,
+            &package,
+            replaced.as_ref(),
+            &published_root,
+            &published_data,
+            skipped,
+        )?;
+        (replaced, plan)
     };
+    let PackagePlan {
+        servers,
+        skills,
+        skipped,
+    } = plan;
+    let skipped = bound_skipped(skipped);
 
     let plugin = Id::new();
     let server_ids: Vec<Id> = servers.iter().map(|_| Id::new()).collect();
@@ -5662,7 +6161,7 @@ async fn plugin_install(
             "skill": id,
             "name": skill.name,
         })).collect::<Vec<_>>(),
-        "skipped": skipped,
+        "skipped": skipped.clone(),
         // A recorded command answers only the User whose command it was.
         "user": account.id,
     });
@@ -5696,6 +6195,13 @@ async fn plugin_install(
             "skills": skill_ids,
         }),
     ));
+    if !skipped.is_empty() {
+        drafts.push(EventDraft::new(
+            EventKind::PluginReported,
+            Author::User(account.id),
+            json!({"plugin": plugin, "skipped": skipped}),
+        ));
+    }
     for (server, id) in servers.iter().zip(&server_ids) {
         let mut data = json!({
             "server": id,
@@ -18313,6 +18819,486 @@ mod tests {
         package
     }
 
+    /// A directory package that declares the client extension and the display
+    /// facts a package page states.
+    fn write_package_page_source(space: &TestSpace, engines: &str) -> std::path::PathBuf {
+        let package = space.home.root().join("packages").join("reports");
+        std::fs::create_dir_all(package.join("skills/weekly")).unwrap();
+        std::fs::write(
+            package.join("plugin.json"),
+            format!(
+                "{{\"$schema\":\"{}\",\"name\":\"reports\",\"version\":\"1.2.0\",\
+                 \"description\":\"Weekly reports.\",\"author\":{{\"name\":\"Ada\"}},\
+                 \"homepage\":\"https://example.com/reports\",\"extensions\":{{\"ai.neha\":\
+                 {{\"icon\":\"icon.png\",\"preview\":\"preview.svg\",\
+                 \"engines\":{{\"neha\":\"{engines}\"}}}}}}}}",
+                crate::plugins::PLUGIN_SCHEMA
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            package.join("icon.png"),
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR",
+        )
+        .unwrap();
+        std::fs::write(
+            package.join("preview.svg"),
+            "<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+        )
+        .unwrap();
+        std::fs::write(
+            package.join("skills/weekly/SKILL.md"),
+            "---\nname: weekly\ndescription: Write the weekly report.\n---\nFollow the steps.",
+        )
+        .unwrap();
+        std::fs::write(
+            package.join("mcp.json"),
+            format!(
+                "{{\"$schema\":\"{}\",\"mcpServers\":{{\"weekly\":{{\"type\":\
+                 \"streamable-http\",\"url\":\"https://example.com/mcp\"}}}}}}",
+                crate::plugins::MCP_SCHEMA
+            ),
+        )
+        .unwrap();
+
+        package
+    }
+
+    /// Allows one directory package and returns it with the config and a
+    /// context the tests use.
+    fn page_source(space: &mut TestSpace, engines: &str) -> (std::path::PathBuf, PluginsConfig) {
+        let package = write_package_page_source(space, engines);
+        let config = PluginsConfig {
+            sources: vec![format!("{}/", package.parent().unwrap().display())],
+        };
+        (package, config)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_admin_previews_a_package_without_installing_it() {
+        let mut space = TestSpace::open().await;
+        let (package, config) = page_source(&mut space, "^0.1.0");
+        space.plugins = config;
+        let context = space.context();
+        let admin = account(true);
+
+        let preview = super::plugin_preview(&context, &admin, package.display().to_string())
+            .await
+            .unwrap();
+        let view = &preview.result;
+
+        assert_eq!(view["name"], json!("reports"));
+        assert_eq!(view["version"], json!("1.2.0"));
+        assert_eq!(view["description"], json!("Weekly reports."));
+        assert_eq!(view["author"], json!("Ada"));
+        assert_eq!(view["homepage"], json!("https://example.com/reports"));
+        assert_eq!(view["source"], json!(package.display().to_string()));
+        assert_eq!(view["commit"], json!(null));
+        assert_eq!(view["engines"], json!("^0.1.0"));
+        assert_eq!(view["compatible"], json!(true));
+        assert_eq!(view["plugin"], json!(null));
+        assert_eq!(view["enabled"], json!(null));
+        let icon = view["icon"].as_str().expect("the preview states its icon");
+        assert!(icon.starts_with("data:image/png;base64,"), "{icon}");
+        let preview_image = view["preview"]
+            .as_str()
+            .expect("the preview states its image");
+        assert!(preview_image.starts_with("data:image/svg+xml;base64,"));
+        assert_eq!(view["servers"][0]["name"], json!("reports-weekly"));
+        assert_eq!(view["servers"][0]["transport"], json!("streamable-http"));
+        assert_eq!(view["servers"][0]["url"], json!("https://example.com/mcp"));
+        assert_eq!(view["skills"][0]["name"], json!("weekly"));
+        assert_eq!(
+            view["skills"][0]["description"],
+            json!("Write the weekly report.")
+        );
+        assert_eq!(view["skipped"], json!([]));
+
+        // Reading a package is the whole preview: nothing is recorded.
+        assert!(space.state.lock().unwrap().plugins.is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_install_refuses_a_package_this_neha_version_is_outside() {
+        let mut space = TestSpace::open().await;
+        let (package, config) = page_source(&mut space, "^9.0.0");
+        space.plugins = config;
+        let context = space.context();
+        let admin = account(true);
+
+        let preview = super::plugin_preview(&context, &admin, package.display().to_string())
+            .await
+            .unwrap();
+        assert_eq!(preview.result["compatible"], json!(false));
+
+        let error = refused(
+            super::plugin_install(
+                &context,
+                &admin,
+                Id::new(),
+                "install".to_owned(),
+                package.display().to_string(),
+                None,
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert!(
+            error.to_string().contains("supports Neha ^9.0.0"),
+            "{error}"
+        );
+        assert!(space.state.lock().unwrap().plugins.is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_package_page_states_the_installed_package_and_what_it_brought() {
+        let mut space = TestSpace::open().await;
+        let (package, config) = page_source(&mut space, "^0.1.0");
+        space.plugins = config;
+        let context = space.context();
+        let admin = account(true);
+
+        let installed = super::plugin_install(
+            &context,
+            &admin,
+            Id::new(),
+            "install".to_owned(),
+            package.display().to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        let plugin: Id = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
+
+        let detail = super::plugin_detail(&context, &admin, plugin).unwrap();
+        let view = &detail.result;
+
+        assert_eq!(view["plugin"], json!(plugin));
+        assert_eq!(view["enabled"], json!(true));
+        assert_eq!(view["name"], json!("reports"));
+        assert_eq!(view["version"], json!("1.2.0"));
+        assert_eq!(view["description"], json!("Weekly reports."));
+        assert_eq!(view["author"], json!("Ada"));
+        assert_eq!(view["homepage"], json!("https://example.com/reports"));
+        assert_eq!(view["digest"], installed.result["digest"]);
+        assert_eq!(view["source"], json!(package.display().to_string()));
+        assert_eq!(view["engines"], json!("^0.1.0"));
+        assert_eq!(view["compatible"], json!(true));
+        assert!(
+            view["icon"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,")
+        );
+        assert_eq!(
+            view["servers"][0]["server"],
+            installed.result["servers"][0]["server"]
+        );
+        assert_eq!(view["servers"][0]["name"], json!("reports-weekly"));
+        assert_eq!(
+            view["skills"][0]["skill"],
+            installed.result["skills"][0]["skill"]
+        );
+        assert_eq!(
+            view["skills"][0]["description"],
+            json!("Write the weekly report.")
+        );
+        assert_eq!(view["skipped"], json!([]));
+
+        // The page reads the bytes the install pinned: a source that changes
+        // after the install does not change the page.
+        std::fs::write(
+            package.join("plugin.json"),
+            format!(
+                "{{\"$schema\":\"{}\",\"name\":\"reports\",\"description\":\"Changed.\"}}",
+                crate::plugins::PLUGIN_SCHEMA
+            ),
+        )
+        .unwrap();
+        let again = super::plugin_detail(&context, &admin, plugin).unwrap();
+        assert_eq!(again.result["description"], json!("Weekly reports."));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_package_page_answers_not_found_when_the_pinned_copy_is_gone() {
+        let mut space = TestSpace::open().await;
+        let (package, config) = page_source(&mut space, "^0.1.0");
+        space.plugins = config;
+        let context = space.context();
+        let admin = account(true);
+
+        let installed = super::plugin_install(
+            &context,
+            &admin,
+            Id::new(),
+            "install".to_owned(),
+            package.display().to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        let plugin: Id = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
+        let digest = installed.result["digest"].as_str().unwrap().to_owned();
+        std::fs::remove_dir_all(space.home.plugins_dir().join(format!("reports@{digest}")))
+            .unwrap();
+
+        let error = refused(super::plugin_detail(&context, &admin, plugin));
+        assert_eq!(error.code(), ErrorCode::NotFound);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_preview_states_what_the_install_would_skip() {
+        let mut space = TestSpace::open().await;
+        let (package, config) = page_source(&mut space, "^0.1.0");
+        space.plugins = config;
+        let context = space.context();
+        let admin = account(true);
+        super::plugin_install(
+            &context,
+            &admin,
+            Id::new(),
+            "install".to_owned(),
+            package.display().to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+
+        // A second package whose skill names one the library already holds.
+        let second = package.parent().unwrap().join("second");
+        std::fs::create_dir_all(second.join("skills/weekly")).unwrap();
+        std::fs::write(
+            second.join("plugin.json"),
+            format!(
+                "{{\"$schema\":\"{}\",\"name\":\"second\",\"version\":\"1.0.0\"}}",
+                crate::plugins::PLUGIN_SCHEMA
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            second.join("skills/weekly/SKILL.md"),
+            "---\nname: weekly\ndescription: Another weekly report.\n---\nDo it.",
+        )
+        .unwrap();
+
+        let preview = super::plugin_preview(&context, &admin, second.display().to_string())
+            .await
+            .unwrap();
+        assert_eq!(preview.result["skills"], json!([]));
+        let preview_skipped = preview.result["skipped"].as_array().unwrap();
+        assert!(
+            preview_skipped
+                .iter()
+                .any(|line| line.as_str().unwrap().contains("already holds that name")),
+            "{preview_skipped:?}"
+        );
+
+        let installed = super::plugin_install(
+            &context,
+            &admin,
+            Id::new(),
+            "second".to_owned(),
+            second.display().to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(installed.result["skipped"], preview.result["skipped"]);
+
+        // The page states the install's own report, not a second reading.
+        let plugin: Id = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
+        let detail = super::plugin_detail(&context, &admin, plugin).unwrap();
+        assert_eq!(detail.result["skipped"], installed.result["skipped"]);
+        assert_eq!(detail.result["skills"], json!([]));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_install_refuses_a_source_that_changed_after_it_was_read() {
+        let mut space = TestSpace::open().await;
+        let (package, config) = page_source(&mut space, "^0.1.0");
+        space.plugins = config;
+        let context = space.context();
+        let admin = account(true);
+        let preview = super::plugin_preview(&context, &admin, package.display().to_string())
+            .await
+            .unwrap();
+        let digest = preview.result["digest"].as_str().unwrap().to_owned();
+
+        std::fs::write(
+            package.join("plugin.json"),
+            format!(
+                "{{\"$schema\":\"{}\",\"name\":\"reports\",\"description\":\
+                 \"Changed after the preview.\"}}",
+                crate::plugins::PLUGIN_SCHEMA
+            ),
+        )
+        .unwrap();
+
+        let error = refused(
+            super::plugin_install(
+                &context,
+                &admin,
+                Id::new(),
+                "install".to_owned(),
+                package.display().to_string(),
+                Some(digest),
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert!(
+            error.to_string().contains("changed since it was read"),
+            "{error}"
+        );
+        assert!(space.state.lock().unwrap().plugins.is_empty());
+        let published =
+            std::fs::read_dir(context.home.plugins_dir()).map_or(0, |entries| entries.count());
+        assert_eq!(published, 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_page_does_not_link_a_homepage_that_is_too_long() {
+        let mut space = TestSpace::open().await;
+        let (package, config) = page_source(&mut space, "^0.1.0");
+        space.plugins = config;
+        let context = space.context();
+        let admin = account(true);
+        let homepage = format!("https://example.com/{}", "x".repeat(2_048));
+        std::fs::write(
+            package.join("plugin.json"),
+            format!(
+                "{{\"$schema\":\"{}\",\"name\":\"reports\",\"version\":\"1.2.0\",\
+                 \"description\":\"Weekly reports.\",\"homepage\":\"{homepage}\"}}",
+                crate::plugins::PLUGIN_SCHEMA
+            ),
+        )
+        .unwrap();
+
+        let preview = super::plugin_preview(&context, &admin, package.display().to_string())
+            .await
+            .unwrap();
+
+        // A link destination is either the one the package declared or no
+        // link at all; a clipped URL would send the reader elsewhere. The
+        // preview, the install's report, and the installed page agree.
+        assert_eq!(preview.result["homepage"], json!(null));
+        let skipped = preview.result["skipped"].as_array().unwrap();
+        assert!(
+            skipped
+                .iter()
+                .any(|line| line.as_str().unwrap().contains("does not link it")),
+            "{skipped:?}"
+        );
+
+        let installed = super::plugin_install(
+            &context,
+            &admin,
+            Id::new(),
+            "install".to_owned(),
+            package.display().to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(installed.result["skipped"], preview.result["skipped"]);
+        let plugin: Id = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
+        let detail = super::plugin_detail(&context, &admin, plugin).unwrap();
+        assert_eq!(detail.result["homepage"], json!(null));
+        assert_eq!(detail.result["skipped"], preview.result["skipped"]);
+    }
+
+    #[test]
+    fn a_skipped_report_is_bounded_and_one_line_per_part() {
+        let mut lines: Vec<String> = (0..40)
+            .map(|index| format!("part {index}\nwith a newline"))
+            .collect();
+        lines.push(String::new());
+
+        let bounded = super::bound_skipped(lines);
+
+        assert_eq!(bounded.len(), super::MAX_REPORT_SKIPPED_LINES);
+        assert!(
+            bounded
+                .iter()
+                .all(|line| !line.is_empty() && !line.chars().any(char::is_control)),
+            "{bounded:?}"
+        );
+        assert!(
+            bounded.last().unwrap().contains("more skipped parts"),
+            "{bounded:?}"
+        );
+        let long = super::bound_skipped(vec!["x".repeat(1_000)]);
+        assert!(long[0].len() <= super::MAX_REPORT_SKIPPED_LINE_BYTES + '…'.len_utf8());
+    }
+
+    #[test]
+    fn a_page_drops_images_that_would_outgrow_its_frame() {
+        let page = |description: String, icon: Option<String>, preview: Option<String>| {
+            super::PackageView {
+                plugin: None,
+                enabled: None,
+                name: "reports".to_owned(),
+                version: Some("1.2.0".to_owned()),
+                description: Some(description),
+                author: None,
+                homepage: None,
+                digest: "0".repeat(64),
+                commit: None,
+                source: "/srv/packages/reports".to_owned(),
+                engines: None,
+                compatible: true,
+                icon,
+                preview,
+                servers: Vec::new(),
+                skills: Vec::new(),
+                skipped: Vec::new(),
+            }
+        };
+
+        // Both images and a long description outgrow the frame; the preview
+        // image goes first, and the icon fits once it is gone.
+        let outcome = match super::view_outcome(page(
+            "d".repeat(200_000),
+            Some("i".repeat(400_000)),
+            Some("p".repeat(400_000)),
+        )) {
+            Ok(outcome) => outcome,
+            Err(error) => panic!("a page that drops its images is answered: {error}"),
+        };
+        assert!(outcome.result["preview"].is_null());
+        assert!(outcome.result["icon"].is_string());
+        // Text alone can still outgrow it, and then the page is refused rather
+        // than written past what a frame carries.
+        let refused = super::view_outcome(page("d".repeat(900_000), None, None));
+        let Err(error) = refused else {
+            panic!("a page past the frame is refused");
+        };
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_member_cannot_preview_or_read_a_package() {
+        let mut space = TestSpace::open().await;
+        let (package, config) = page_source(&mut space, "^0.1.0");
+        space.plugins = config;
+        let context = space.context();
+        let member = account(false);
+
+        let preview =
+            refused(super::plugin_preview(&context, &member, package.display().to_string()).await);
+        assert_eq!(preview.code(), ErrorCode::Forbidden);
+        let detail = refused(super::plugin_detail(&context, &member, Id::new()));
+        assert_eq!(detail.code(), ErrorCode::Forbidden);
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn the_admin_installs_a_package_from_a_directory() {
@@ -18329,6 +19315,7 @@ mod tests {
             Id::new(),
             "install".to_owned(),
             package.display().to_string(),
+            None,
         )
         .await
         .unwrap();
@@ -18470,6 +19457,7 @@ mod tests {
             Id::new(),
             "install".to_owned(),
             package.display().to_string(),
+            None,
         )
         .await
         .unwrap();
@@ -18637,6 +19625,7 @@ mod tests {
             Id::new(),
             "install".to_owned(),
             package.display().to_string(),
+            None,
         )
         .await
         .unwrap();
@@ -18762,6 +19751,7 @@ mod tests {
             Id::new(),
             "install".to_owned(),
             package.display().to_string(),
+            None,
         )
         .await
         .unwrap();
@@ -18813,6 +19803,7 @@ mod tests {
             Id::new(),
             "install".to_owned(),
             bare.display().to_string(),
+            None,
         )
         .await
         .unwrap();
@@ -19605,6 +20596,7 @@ mod tests {
             Id::new(),
             "first".to_owned(),
             source.clone(),
+            None,
         )
         .await
         .unwrap();
@@ -19619,10 +20611,16 @@ mod tests {
         // The same package at a new version is a new digest: it replaces the
         // package the Space holds under that name.
         write_package_source(&space, "2.0.0");
-        let second =
-            super::plugin_install(&context, &admin, Id::new(), "second".to_owned(), source)
-                .await
-                .unwrap();
+        let second = super::plugin_install(
+            &context,
+            &admin,
+            Id::new(),
+            "second".to_owned(),
+            source,
+            None,
+        )
+        .await
+        .unwrap();
         let second_plugin: Id = serde_json::from_value(second.result["plugin"].clone()).unwrap();
         assert_ne!(second_plugin, first_plugin);
         assert_eq!(second.result["version"], json!("2.0.0"));
@@ -19713,6 +20711,7 @@ mod tests {
             Id::new(),
             "install".to_owned(),
             package.display().to_string(),
+            None,
         )
         .await
         .unwrap();
@@ -20297,6 +21296,7 @@ mod tests {
             Id::new(),
             "install".to_owned(),
             package.display().to_string(),
+            None,
         )
         .await
         .unwrap();
@@ -20353,6 +21353,7 @@ mod tests {
             Id::new(),
             "install".to_owned(),
             package.display().to_string(),
+            None,
         )
         .await
         .unwrap();
@@ -20410,6 +21411,7 @@ mod tests {
             Id::new(),
             "install".to_owned(),
             package.display().to_string(),
+            None,
         )
         .await
         .unwrap();
@@ -20448,6 +21450,7 @@ mod tests {
             Id::new(),
             "first".to_owned(),
             source.clone(),
+            None,
         )
         .await
         .unwrap();
@@ -20471,6 +21474,7 @@ mod tests {
             Id::new(),
             "second".to_owned(),
             source.clone(),
+            None,
         )
         .await
         .unwrap();
@@ -20494,14 +21498,16 @@ mod tests {
             command,
             "third".to_owned(),
             source.clone(),
+            None,
         )
         .await
         .unwrap();
         let stray = super::staging_dir(&space.home.plugins_dir(), command);
         std::fs::create_dir_all(stray.join("leftover")).unwrap();
-        let replay = super::plugin_install(&context, &admin, command, "third".to_owned(), source)
-            .await
-            .unwrap();
+        let replay =
+            super::plugin_install(&context, &admin, command, "third".to_owned(), source, None)
+                .await
+                .unwrap();
         assert_eq!(replay.result, installed.result);
         assert!(replay.events.is_empty(), "a replay appends nothing");
         assert!(
@@ -20545,6 +21551,7 @@ mod tests {
                 command,
                 "install".to_owned(),
                 source.clone(),
+                None,
             )
             .await,
         );
@@ -20562,10 +21569,16 @@ mod tests {
 
         // With the blocking file gone, the same command installs.
         std::fs::remove_file(&blocked).unwrap();
-        let installed =
-            super::plugin_install(&context, &admin, command, "install".to_owned(), source)
-                .await
-                .unwrap();
+        let installed = super::plugin_install(
+            &context,
+            &admin,
+            command,
+            "install".to_owned(),
+            source,
+            None,
+        )
+        .await
+        .unwrap();
         assert!(installed.committed.is_some());
         assert_eq!(installed.result["digest"], json!(digest));
         assert!(
@@ -20696,6 +21709,7 @@ mod tests {
             Id::new(),
             "first".to_owned(),
             source.clone(),
+            None,
         )
         .await
         .unwrap();
@@ -20718,10 +21732,16 @@ mod tests {
 
         // The same bytes install again: a new package, with a new server and
         // skill, under the directory name the old removal's record holds.
-        let second =
-            super::plugin_install(&context, &admin, Id::new(), "second".to_owned(), source)
-                .await
-                .unwrap();
+        let second = super::plugin_install(
+            &context,
+            &admin,
+            Id::new(),
+            "second".to_owned(),
+            source,
+            None,
+        )
+        .await
+        .unwrap();
         let second_plugin: Id = serde_json::from_value(second.result["plugin"].clone()).unwrap();
         assert_eq!(second.result["digest"], json!(digest));
         let second_server: Id =
@@ -21527,6 +22547,7 @@ mod tests {
             Id::new(),
             "first".to_owned(),
             source.clone(),
+            None,
         )
         .await
         .unwrap();
@@ -21542,9 +22563,10 @@ mod tests {
         // A new version replaces the package under that name.
         write_package_source(&space, "2.0.0");
         let command = Id::new();
-        let second = super::plugin_install(&context, &admin, command, "second".to_owned(), source)
-            .await
-            .unwrap();
+        let second =
+            super::plugin_install(&context, &admin, command, "second".to_owned(), source, None)
+                .await
+                .unwrap();
         let second_digest = second.result["digest"].as_str().unwrap().to_owned();
         let second_dir = space
             .home
@@ -21567,6 +22589,7 @@ mod tests {
             command,
             "second".to_owned(),
             package.display().to_string(),
+            None,
         )
         .await
         .unwrap();
@@ -21602,6 +22625,7 @@ mod tests {
             Id::new(),
             "first".to_owned(),
             source.clone(),
+            None,
         )
         .await
         .unwrap();
@@ -21620,9 +22644,12 @@ mod tests {
         let command = Id::new();
         // The replacement changes the record, so it answers; the cleanup it
         // could not finish is named in the answer instead of an error.
-        let second = super::plugin_install(&context, &admin, command, "second".to_owned(), source)
-            .await
-            .expect("a cleanup that does not finish does not suppress the committed replacement");
+        let second =
+            super::plugin_install(&context, &admin, command, "second".to_owned(), source, None)
+                .await
+                .expect(
+                    "a cleanup that does not finish does not suppress the committed replacement",
+                );
         assert_eq!(second.result["version"], json!("2.0.0"));
         assert_eq!(
             second.result["cleanup"],
@@ -21649,6 +22676,7 @@ mod tests {
             command,
             "second".to_owned(),
             package.display().to_string(),
+            None,
         )
         .await
         .unwrap();

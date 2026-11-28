@@ -28,12 +28,15 @@ pub const COMPACTION_CAPABILITY: &str = "compaction";
 /// The capability a caller names to receive the plan event kind.
 pub const PLAN_CAPABILITY: &str = "plan";
 
+/// The capability a caller names to receive a package install's report.
+pub const PACKAGE_REPORT_CAPABILITY: &str = "package_report";
+
 /// Returns the capability a caller must name to read one event kind the
 /// protocol version does not already carry.
 ///
 /// A kind this function does not name is one every caller of the current
-/// protocol version reads; the memory and compaction kinds are the later
-/// Presentation kinds a capability admits.
+/// protocol version reads; the memory, compaction, plan, and package-report
+/// kinds are the later Presentation kinds a capability admits.
 #[must_use]
 pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static str> {
     match kind {
@@ -42,6 +45,7 @@ pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static
         | crate::record::EventKind::MemoryAnswered => Some(MEMORY_CAPABILITY),
         crate::record::EventKind::ChatCompacted => Some(COMPACTION_CAPABILITY),
         crate::record::EventKind::RunPlanned => Some(PLAN_CAPABILITY),
+        crate::record::EventKind::PluginReported => Some(PACKAGE_REPORT_CAPABILITY),
         _ => None,
     }
 }
@@ -312,6 +316,27 @@ pub enum CommandCall {
     },
     /// Installs an Agent Plugins package from an allowed source.
     PluginInstall {
+        /// The source: a repository URL pinned to a commit, or a directory.
+        source: String,
+    },
+    /// Installs a package whose bytes were already read and shown.
+    ///
+    /// The digest is a precondition: a directory source can change between the
+    /// read that showed it and this command, and the bytes the Space records
+    /// must be the bytes the caller showed.
+    PluginInstallPinned {
+        /// The source: a repository URL pinned to a commit, or a directory.
+        source: String,
+        /// The digest of the package the caller read.
+        digest: String,
+    },
+    /// Reads one installed package and what it brought.
+    PluginDetail {
+        /// The package.
+        plugin: Id,
+    },
+    /// Reads a package from a source without installing it.
+    PluginPreview {
         /// The source: a repository URL pinned to a commit, or a directory.
         source: String,
     },
@@ -812,9 +837,9 @@ pub enum ServerFrame {
 mod tests {
     use super::{
         BotComputer, BotCreate, BotUpdate, COMPACTION_CAPABILITY, ClientFrame, CommandCall,
-        MEMORY_CAPABILITY, McpSignInStart, MessageSend, ModelSpec, PLAN_CAPABILITY,
-        PROTOCOL_VERSION, ProviderAdd, ProviderConnect, ProviderProtocol, ServerFrame,
-        ThinkingLevel, event_capability,
+        MEMORY_CAPABILITY, McpSignInStart, MessageSend, ModelSpec, PACKAGE_REPORT_CAPABILITY,
+        PLAN_CAPABILITY, PROTOCOL_VERSION, ProviderAdd, ProviderConnect, ProviderProtocol,
+        ServerFrame, ThinkingLevel, event_capability,
     };
     use crate::error::ErrorCode;
     use crate::id::Id;
@@ -1492,6 +1517,10 @@ mod tests {
         assert_eq!(
             event_capability(crate::record::EventKind::RunPlanned),
             Some(PLAN_CAPABILITY)
+        );
+        assert_eq!(
+            event_capability(crate::record::EventKind::PluginReported),
+            Some(PACKAGE_REPORT_CAPABILITY)
         );
         for kind in [
             crate::record::EventKind::MessageAdded,

@@ -323,6 +323,22 @@ server: string, } } | { "name": "plugin_install", "args": {
 /**
  * The source: a repository URL pinned to a commit, or a directory.
  */
+source: string, } } | { "name": "plugin_install_pinned", "args": { 
+/**
+ * The source: a repository URL pinned to a commit, or a directory.
+ */
+source: string, 
+/**
+ * The digest of the package the caller read.
+ */
+digest: string, } } | { "name": "plugin_detail", "args": { 
+/**
+ * The package.
+ */
+plugin: string, } } | { "name": "plugin_preview", "args": { 
+/**
+ * The source: a repository URL pinned to a commit, or a directory.
+ */
 source: string, } } | { "name": "plugin_list" } | { "name": "plugin_remove", "args": { 
 /**
  * The package.
@@ -570,6 +586,126 @@ tools?: boolean,
  * The thinking levels the Model supports; empty means every level.
  */
 thinking_levels?: Array<ThinkingLevel>, };
+
+/**
+ * One MCP server a package brings, as a package view states it.
+ */
+export type PackageServerView = { 
+/**
+ * The server the Space registered, when the package is installed.
+ */
+server: string | null, 
+/**
+ * The name the Space offers it under.
+ */
+name: string, 
+/**
+ * `streamable-http` or `stdio`.
+ */
+transport: string, 
+/**
+ * The address a `streamable-http` server is reached at.
+ */
+url: string | null, 
+/**
+ * The executable a `stdio` server launches.
+ */
+command: string | null, };
+
+/**
+ * One skill a package brings, as a package view states it.
+ */
+export type PackageSkillView = { 
+/**
+ * The skill the Space's library holds, when the package is installed.
+ */
+skill: string | null, 
+/**
+ * Its name.
+ */
+name: string, 
+/**
+ * What it does and when to use it.
+ */
+description: string, };
+
+/**
+ * One package as the client and the CLI show it.
+ *
+ * The same view states a package the Space installed and one it is about to
+ * install: a preview carries no record identity, no enabled state, and no
+ * digest of installed bytes, while a detail carries all three. Both carry the
+ * content digest the install would pin.
+ */
+export type PackageView = { 
+/**
+ * The package the record holds, when it is installed.
+ */
+plugin: string | null, 
+/**
+ * Whether the Space offers it, when it is installed.
+ */
+enabled: boolean | null, 
+/**
+ * Its name from `plugin.json`.
+ */
+name: string, 
+/**
+ * Its version from `plugin.json`, when it names one the record holds.
+ */
+version: string | null, 
+/**
+ * The `description` field, when the manifest carries one.
+ */
+description: string | null, 
+/**
+ * The `author.name` field, when the manifest carries one.
+ */
+author: string | null, 
+/**
+ * The `homepage` field, when the manifest carries one.
+ */
+homepage: string | null, 
+/**
+ * The digest of the package's bytes.
+ */
+digest: string, 
+/**
+ * The commit it was fetched at, when it came from a repository.
+ */
+commit: string | null, 
+/**
+ * The source it came from, as the record would name it.
+ */
+source: string, 
+/**
+ * The Neha versions it supports, when it declares them.
+ */
+engines: string | null, 
+/**
+ * Whether this Space's Neha version is inside the declared range.
+ */
+compatible: boolean, 
+/**
+ * The icon image as a data URL, when the package declares a usable one.
+ */
+icon: string | null, 
+/**
+ * The preview image as a data URL, when the package declares a usable one.
+ */
+preview: string | null, 
+/**
+ * The MCP servers it brings.
+ */
+servers: Array<PackageServerView>, 
+/**
+ * The skills it brings.
+ */
+skills: Array<PackageSkillView>, 
+/**
+ * What was reported and ignored while loading, one line each.
+ */
+skipped: Array<string>, };
 
 /**
  * The parameters of `provider_add`.

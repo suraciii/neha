@@ -303,6 +303,9 @@ pub struct PluginView {
     pub servers: Vec<Id>,
     /// The skills it brought.
     pub skills: Vec<Id>,
+    /// The parts the install skipped, one line each.
+    #[serde(default)]
+    pub skipped: Vec<String>,
     /// The cursor of `plugin.installed`.
     pub seq: Seq,
 }
@@ -2440,8 +2443,17 @@ impl Projection for State {
                     enabled: true,
                     servers: data.servers,
                     skills: data.skills,
+                    skipped: Vec::new(),
                     seq: event.seq,
                 });
+            }
+            EventData::PluginReported(data) => {
+                let view = self
+                    .plugins
+                    .iter_mut()
+                    .find(|view| view.plugin == data.plugin)
+                    .ok_or("a reported package must exist")?;
+                view.skipped = data.skipped;
             }
             EventData::PluginRemoved(data) => {
                 let position = self

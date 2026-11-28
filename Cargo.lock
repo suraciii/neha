@@ -1846,6 +1846,7 @@ dependencies = [
  "reqwest",
  "rustix",
  "sad-web-push",
+ "semver",
  "serde",
  "serde_json",
  "serde_norway",
