@@ -139,7 +139,7 @@ The reference's conversation values the client applies:
 | Reading column | 720px at most, centred with growing side gutters; the stream, its bubbles, and the composer share its edges at every width |
 | Time group | Centred, quaternary grey, 13px; a five-minute lull or the day's first span opens one, and the day's label carries that span's time |
 | Header | 52px minimum tall (53px measured with its hairline, 55px with a Chinese sub line); one line with a 14px medium name beside a 26px picture; on a phone, a floating 44px name pill and Back circle |
-| Composer | Full-round pill, 50px tall, 1px `--control-line`; 36px ink send circle; on a phone, the `+` floats as a 44px circle beside a 44px field with a 40px send circle, and its placeholder asks the Bot (`Ask {name}`) |
+| Composer | Full-round pill, 50px tall, 1px `--control-line`; 36px ink send circle; on a phone, the `+` floats as a 44px circle beside a field that is 44px minimum and 48px empty with a 40px send circle, and its placeholder asks the Bot (`Ask {name}`) |
 | In-chat card | Raised surface, 1px `--line`, 14px corner; 14px semibold titles on the Approval and Credential cards, 14px medium on the activity title |
 | File card | 10px corner; a compact row inside the Message bubble, with no card shell or answers |
 
@@ -180,13 +180,13 @@ The reference's phone composition values the client applies at 900px and narrowe
 
 | Part | Value |
 | --- | --- |
-| Phone Chat header | No bar: transparent ground and no rule; a 44px white Back circle, and a 44px white name pill with a 32px picture and the name on the 16px medium step |
+| Phone Chat header | No bar: transparent ground and no rule; a 44px white Back circle that keeps its width beside a long name, and a 44px white name pill whose button covers the whole pill as one target, with a 32px picture and the name on the 16px medium step; a long name truncates inside the pill |
 | Phone header controls | The waiting pill, the working mark, and Stop as 40px white pills with a hairline edge; a 560px viewport and narrower keeps their glyph alone, with the control's accessible name carrying the words |
-| Phone composer | A 44px white `+` circle beside a 44px pill field with a 1px `--control-line` edge; a 40px ink send circle inside the field; 16px text; the placeholder asks the Bot (`Ask {name}`) |
-| Phone bubble | 24px corner; 12px 16px padding; 86% of the reading column at most; 8px between turns |
+| Phone composer | A 44px white `+` circle beside a pill field that is 44px tall minimum and 48px empty (the shipped, measured height), with a 1px `--control-line` edge; a 40px ink send circle inside the field; 16px text; the placeholder asks the Bot (`Ask {name}`) |
+| Phone bubble | 24px corner; 12px 16px padding; up to 64% of the reading column, and 86% at a 560px viewport and narrower; 8px between turns |
 | Phone inline card | 16px corner on the raised white shell the wide card carries |
 | Phone roster | White ground without the sidebar fill or a column rule; 44px search pill; 56px rows with 8px 12px padding, a 12px corner, and 12px between picture and text |
-| Phone sign-in | Centred mark and one-line tagline on the white ground, with the Bot pictures as hidden floating decoration; one ink pill action at 50px; 48px pill fields |
+| Phone sign-in | Centred mark and one-line tagline on the white ground, with the Bot pictures as hidden decoration on two anchored bands above the mark and below the form, clear of the ink action; one ink pill action at 50px; 48px pill fields |
 | Phone sheet | Rounded 20px top corners over the scrim, a floating 44px title pill, and a 44px close circle; the Bot details pane takes the same sheet and floating header |
 | Safe areas | Every phone surface carries the top and bottom insets; the roster clears the notch and the home indicator, and the composer sits above them |
 

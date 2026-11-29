@@ -24,7 +24,9 @@ When the Space already has an account, the client asks for the display name and 
 
 A client without a valid session shows the sign-in page. A client with a valid session opens the Chats view. An invitation page is the one exception: it opens whether or not the client is signed in, because it joins a new User rather than the signed-in one.
 
-On a viewport 900 CSS pixels or narrower, the sign-in page is the reference's centred composition: the mark and one tagline over the white ground, then the form's one ink action. Bot pictures float around it as decoration hidden from assistive technology, and reduced motion stops them. The join and missing-invitation pages keep their words and states.
+On a viewport 900 CSS pixels or narrower, the sign-in page is the reference's centred composition: the mark and one tagline over the white ground, then the form's one ink action.
+
+Bot pictures float above the mark and below the form as decoration hidden from assistive technology, and reduced motion stops them. A viewport too short to hold them drops the pictures, so the form keeps its room. The join and missing-invitation pages keep their words and states.
 
 ## The desktop entry
 

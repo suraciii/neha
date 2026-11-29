@@ -299,6 +299,30 @@ describe("the mobile client", () => {
     expect(rosterRow(view, "Scout")).toBeTruthy();
   });
 
+  it("keeps the phone header's navigation target when a Bot name is long", async () => {
+    // A long name truncates inside the name pill; it must not shrink Back or
+    // stretch the pill over the state controls. The stylesheet contract test
+    // pins the 44px sizes, and this test proves the long name still renders in
+    // the one pill target between Back and the controls.
+    const longName = "Board Preparation and Weekly Review Assistant";
+    space.bot.name = longName;
+    history.replaceState(null, "");
+    mobile();
+    const view = renderApp();
+
+    await waitFor(() => expect(rosterRow(view, longName)).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, longName)));
+    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe(longName));
+
+    const identity = element(view, ".chat__identity");
+    expect(identity.querySelector(".chat__avatar")).toBeTruthy();
+    expect(identity.querySelector(".chat__name-text")?.textContent).toBe(longName);
+    // Back stays in the header next to the pill, and the pill is one target
+    // holding the picture and the truncated name.
+    expect(element(view, ".chat__back")).toBeTruthy();
+    expect(identity.parentElement?.classList.contains("chat__head")).toBe(true);
+  });
+
   it("keeps the phone composer's +, pill field, and send control, and sends on Enter", async () => {
     // The `+` floats beside the pill input and the send circle sits inside it;
     // Shift+Enter still inserts a line, and Enter sends.

@@ -22,7 +22,7 @@ function rule(css: string, selector: string): string {
   const pattern = new RegExp(`(?:^|\\n)\\s*${escaped} \\{`, "g");
   for (let match = pattern.exec(css); match !== null; match = pattern.exec(css)) {
     let cursor = match.index - 1;
-    while (cursor >= 0 && /\\s/.test(css[cursor] ?? "")) cursor -= 1;
+    while (cursor >= 0 && /\s/.test(css[cursor] ?? "")) cursor -= 1;
     if (css[cursor] === ",") continue;
     const open = css.indexOf("{", match.index);
     const close = css.indexOf("}", open);
@@ -100,10 +100,27 @@ describe("the phone Chat header", () => {
 
     const identity = media(chat, PHONE, ".chat__identity");
     expect(declaration(identity, "display")).toBe("flex");
+    expect(declaration(identity, "position")).toBe("relative");
     expect(declaration(identity, "height")).toBe("44px");
     expect(declaration(identity, "border-radius")).toBe("999px");
     expect(declaration(identity, "border")).toBe("1px solid var(--line)");
     expect(declaration(identity, "background")).toBe("var(--raised)");
+    // Navigation keeps its target geometry: Back cannot shrink when the
+    // name is long, and the name's button covers the whole visible pill as
+    // one 44px-tall target.
+    expect(declaration(back, "flex")).toBe("none");
+    expect(declaration(back, "min-width")).toBe("44px");
+    expect(declaration(back, "min-height")).toBe("44px");
+    const nameHit = media(chat, PHONE, ".chat__name::before");
+    expect(declaration(nameHit, "content")).toBe('""');
+    expect(declaration(nameHit, "position")).toBe("absolute");
+    expect(declaration(nameHit, "inset")).toBe("0");
+    expect(declaration(media(chat, PHONE, ".chat__titles"), "min-width")).toBe("0");
+    // The words truncate inside the pill instead of pushing the controls.
+    expect(declaration(media(chat, PHONE, ".chat__name-text"), "text-overflow")).toBe("ellipsis");
+    for (const control of [".chat__attention", ".chat__state", ".chat__stop"]) {
+      expect(declaration(sharedRule(chat, control), "flex")).toBe("none");
+    }
     // The pill's picture takes the reference's 32px size and the name the
     // body title step at medium weight.
     expect(declaration(media(chat, PHONE, ".chat__avatar .bav"), "--bav-size")).toBe("32px");
@@ -287,31 +304,170 @@ describe("the phone sign-in page", () => {
     expect(auth).toContain("form__error");
   });
 
-  it("puts the Bot pictures behind the composition and keeps them decoration", () => {
+  it("hangs the Bot pictures above and below the form, clear of its ink action", () => {
+    // The decoration is two zero-height anchors in the page's column: the top
+    // one hangs its pictures above the mark, the bottom one drops them below
+    // the form. A picture only ever uses one side of its anchor, so it cannot
+    // reach the form between the anchors, whatever height the card takes.
+    expect(declaration(rule(styles, ".auth__decor"), "display")).toBe("none");
     const decor = media(styles, PHONE, ".auth__decor");
     expect(declaration(decor, "display")).toBe("block");
-    expect(declaration(decor, "position")).toBe("absolute");
+    expect(declaration(decor, "position")).toBe("relative");
+    expect(declaration(decor, "height")).toBe("0");
+    expect(declaration(decor, "flex")).toBe("none");
     expect(declaration(decor, "pointer-events")).toBe("none");
-    expect(declaration(rule(styles, ".auth__decor"), "display")).toBe("none");
     expect(declaration(media(styles, PHONE, ".auth__decor .auth__shape"), "position")).toBe(
       "absolute",
     );
-    expect(styles).toContain("@keyframes auth-float");
+    // The form paints above the decoration, so its action always answers.
+    const card = media(styles, PHONE, ".auth__card");
+    expect(declaration(card, "position")).toBe("relative");
+    expect(declaration(card, "z-index")).toBe("1");
+
+    // Every offset is a plain pixel distance from its anchor, and each band
+    // only reaches away from the form: a percentage or an inward offset would
+    // let a picture back over the card.
+    type Shape = {
+      size: number;
+      band: "top" | "bottom";
+      offset: number;
+      left?: number;
+      right?: number;
+    };
+    const shapes: Shape[] = [];
+    for (const band of ["top", "bottom"] as const) {
+      const indices = band === "top" ? [1, 2, 3] : [4, 5, 6];
+      for (const index of indices) {
+        const body = media(styles, PHONE, `.auth__decor--${band} .auth__shape--${index}`);
+        const size = declaration(body, "--bav-size");
+        expect(size).toMatch(/^\d+px$/);
+        if (band === "top") {
+          expect(body).not.toMatch(/(?:^|;|\s)top:/);
+          const offset = declaration(body, "bottom");
+          expect(offset).toMatch(/^\d+px$/);
+          const left = body.match(/(?:^|;|\s)left:\s*([\d.]+)%/);
+          const right = body.match(/(?:^|;|\s)right:\s*([-\d.]+)%/);
+          shapes.push({
+            band,
+            size: Number.parseFloat(size),
+            offset: Number.parseFloat(offset),
+            left: left ? Number.parseFloat(left[1]!) : undefined,
+            right: right ? Number.parseFloat(right[1]!) : undefined,
+          });
+        } else {
+          expect(body).not.toMatch(/(?:^|;|\s)bottom:/);
+          const offset = declaration(body, "top");
+          expect(offset).toMatch(/^\d+px$/);
+          const left = body.match(/(?:^|;|\s)left:\s*([\d.]+)%/);
+          const right = body.match(/(?:^|;|\s)right:\s*([-\d.]+)%/);
+          shapes.push({
+            band,
+            size: Number.parseFloat(size),
+            offset: Number.parseFloat(offset),
+            left: left ? Number.parseFloat(left[1]!) : undefined,
+            right: right ? Number.parseFloat(right[1]!) : undefined,
+          });
+        }
+      }
+    }
+    expect(shapes).toHaveLength(6);
+
+    // The measured layout the client ships: 20px page padding, 24px gaps, a
+    // 105.4px intro, and the tallest card the error state draws (432.2px) —
+    // the browser evidence in /tmp/v5-evidence measured these. The check runs
+    // on the invitation phone widths, and the short-phone rule turns the
+    // pictures off instead.
+    const PADDING = 20;
+    const GAP = 24;
+    const INTRO = 105.4;
+    const CARD = 432.2;
+    const viewports = [
+      { width: 390, height: 844 },
+      { width: 430, height: 932 },
+    ];
+    for (const viewport of viewports) {
+      const { width, height } = viewport;
+      const column = INTRO + CARD + 3 * GAP;
+      const anchor = PADDING + Math.max(0, (height - 2 * PADDING - column) / 2);
+      const introTop = anchor + GAP;
+      const cardTop = introTop + INTRO + GAP;
+      const cardBottom = cardTop + CARD;
+      const cardWidth = Math.min(width - 32, 380);
+      const cardLeft = (width - cardWidth) / 2;
+      const cardBox = {
+        left: cardLeft,
+        right: cardLeft + cardWidth,
+        top: cardTop,
+        bottom: cardBottom,
+      };
+      const primaryBox = {
+        left: cardLeft,
+        right: cardLeft + cardWidth,
+        top: cardBottom - 40.8 - 50,
+        bottom: cardBottom - 40.8,
+      };
+      const intersect = (a: typeof cardBox, b: typeof cardBox) =>
+        Math.min(a.right, b.right) > Math.max(a.left, b.left) &&
+        Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top);
+      for (const shape of shapes) {
+        const left =
+          shape.left !== undefined
+            ? (width * shape.left) / 100
+            : width - (width * (shape.right ?? 0)) / 100 - shape.size;
+        const box = {
+          left,
+          right: left + shape.size,
+          top:
+            shape.band === "top"
+              ? anchor - shape.offset - shape.size
+              : cardBottom + GAP + shape.offset,
+          bottom:
+            shape.band === "top"
+              ? anchor - shape.offset
+              : cardBottom + GAP + shape.offset + shape.size,
+        };
+        expect(box.left, `${width}x${height} picture inside the page`).toBeGreaterThanOrEqual(0);
+        expect(box.right, `${width}x${height} picture inside the page`).toBeLessThanOrEqual(width);
+        expect(box.top, `${width}x${height} picture inside the page`).toBeGreaterThanOrEqual(0);
+        expect(box.bottom, `${width}x${height} picture inside the page`).toBeLessThanOrEqual(
+          height,
+        );
+        expect(intersect(box, cardBox), `${width}x${height} picture over the form`).toBe(false);
+        expect(intersect(box, primaryBox), `${width}x${height} picture over the ink action`).toBe(
+          false,
+        );
+        if (shape.band === "top") {
+          expect(box.bottom, `${width}x${height} picture over the mark`).toBeLessThanOrEqual(
+            introTop,
+          );
+        }
+      }
+    }
+
     // A short phone keeps the form's room: the decoration steps aside.
     expect(
       declaration(
-        media(styles, "(max-width: 900px) and (max-height: 760px)", ".auth__decor"),
+        media(styles, "(max-width: 900px) and (max-height: 820px)", ".auth__decor"),
         "display",
       ),
     ).toBe("none");
-    // The component draws the shapes as hidden decoration holding no control.
-    expect(auth).toContain('class="auth__decor" aria-hidden="true"');
-    const decorBlock = auth.slice(
-      auth.indexOf('class="auth__decor"'),
-      auth.indexOf("</div>", auth.indexOf('class="auth__decor"')),
+
+    // The component draws the shapes as two hidden bands holding no control.
+    const authBody = auth.slice(auth.indexOf("return ("), auth.indexOf("function messageFor"));
+    expect(authBody.match(/class="auth__decor auth__decor--top" aria-hidden="true"/g)).toHaveLength(
+      1,
     );
-    expect(decorBlock).not.toContain("<button");
-    expect(decorBlock.match(/<BotAvatar /g)?.length).toBe(6);
+    expect(
+      authBody.match(/class="auth__decor auth__decor--bottom" aria-hidden="true"/g),
+    ).toHaveLength(1);
+    expect(authBody).not.toMatch(/auth__decor[^>]*>[^<]*<button/);
+    expect(authBody.match(/<BotAvatar /g)).toHaveLength(6);
+    expect(authBody.indexOf("auth__decor--top")).toBeLessThan(
+      authBody.indexOf('class="auth__intro"'),
+    );
+    expect(authBody.indexOf("auth__decor--bottom")).toBeGreaterThan(
+      authBody.indexOf('class="auth__card-wrap"'),
+    );
     // Reduced motion stops the float with every other animation.
     expect(styles).toContain("@media (prefers-reduced-motion: reduce)");
   });

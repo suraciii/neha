@@ -44,10 +44,24 @@ describe("AuthView", () => {
     expect(view.container.querySelector(".auth__copy h1")?.textContent).toBe(
       "Put work in the hands of a team you can see.",
     );
-    const decor = view.container.querySelector(".auth__decor");
-    expect(decor?.getAttribute("aria-hidden")).toBe("true");
-    expect(decor?.querySelectorAll(".bav")).toHaveLength(6);
-    expect(decor?.querySelector("button")).toBeNull();
+    const decor = view.container.querySelectorAll(".auth__decor");
+    expect(decor).toHaveLength(2);
+    for (const band of decor) {
+      expect(band.getAttribute("aria-hidden")).toBe("true");
+      expect(band.querySelectorAll(".bav")).toHaveLength(3);
+      expect(band.querySelector("button")).toBeNull();
+    }
+    // The top band hangs above the mark and the bottom band drops below the
+    // form: both sit outside the card, so no picture can cover its action.
+    const auth = view.container.querySelector(".auth");
+    const children = [...(auth?.children ?? [])];
+    const top = children.indexOf(view.container.querySelector(".auth__decor--top")!);
+    const intro = children.indexOf(view.container.querySelector(".auth__intro")!);
+    const card = children.indexOf(view.container.querySelector(".auth__card-wrap")!);
+    const bottom = children.indexOf(view.container.querySelector(".auth__decor--bottom")!);
+    expect(top).toBeGreaterThanOrEqual(0);
+    expect(top).toBeLessThan(intro);
+    expect(bottom).toBeGreaterThan(card);
     // The form keeps one ink primary action, the pill the stylesheet draws.
     const primary = view.container.querySelector(".auth__card .btn--primary.btn--wide");
     expect(primary?.textContent).toBe("Sign in");

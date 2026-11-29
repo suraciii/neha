@@ -104,6 +104,13 @@
     transform 140ms var(--ease-soft);
 }
 
+/* The words sit in their own span so the phone can clamp them; above the
+   breakpoint the span generates no box, and the wide name draws the one text
+   run it always drew. */
+.chat__name-text {
+  display: contents;
+}
+
 .chat__name:hover {
   color: var(--accent-2);
 }
@@ -682,8 +689,11 @@
 
   .chat__back {
     display: grid;
+    flex: none;
     width: 44px;
+    min-width: 44px;
     height: 44px;
+    min-height: 44px;
     place-items: center;
     border: 1px solid var(--line);
     border-radius: 50%;
@@ -695,6 +705,7 @@
      The pill hugs its content, and the first control that follows it takes the
      rest of the line, so the pill never stretches across a tablet. */
   .chat__identity {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -708,6 +719,17 @@
     background: var(--raised);
   }
 
+  /* The name's button covers the whole visible pill, picture included: one
+     44px-tall target instead of a separate picture and name. Its words still
+     truncate inside the pill, and Back and the state controls keep their own
+     width. */
+  .chat__name::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+  }
+
   .chat__identity + * {
     margin-left: auto;
   }
@@ -717,7 +739,22 @@
   }
 
   .chat__titles {
-    flex: 0 1 auto;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  /* The words carry their own ellipsis and the button itself no longer clips,
+     so its overlay can cover the whole pill. */
+  .chat__name {
+    overflow: visible;
+    white-space: normal;
+  }
+
+  .chat__name-text {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .chat__titles h1 {
@@ -744,6 +781,7 @@
   .chat__attention,
   .chat__state,
   .chat__stop {
+    flex: none;
     height: 40px;
     padding: 0 12px;
     border: 1px solid var(--line);

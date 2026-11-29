@@ -45,14 +45,14 @@ export default function AuthView(props: AuthViewProps) {
     <div class="auth">
       {/* The reference fills the sign-in page's white ground with a few Bot
           pictures around the centred mark. They are decoration: no reader
-          hears them, they hold no control, and they show on a phone only. */}
-      <div class="auth__decor" aria-hidden="true">
+          hears them, they hold no control, and they show on a phone only.
+          Two zero-height bands anchor them: the top band hangs its pictures
+          above the mark, and the bottom band drops its pictures below the
+          form, so neither can reach the form between them. */}
+      <div class="auth__decor auth__decor--top" aria-hidden="true">
         <BotAvatar name="Dune" class="auth__shape auth__shape--1" />
         <BotAvatar name="Lark" class="auth__shape auth__shape--2" />
         <BotAvatar name="Nimbus" class="auth__shape auth__shape--3" />
-        <BotAvatar name="Halo" class="auth__shape auth__shape--4" />
-        <BotAvatar name="Kai" class="auth__shape auth__shape--5" />
-        <BotAvatar name="Echo" class="auth__shape auth__shape--6" />
       </div>
       <section class="auth__intro">
         <Brand />
@@ -142,6 +142,12 @@ export default function AuthView(props: AuthViewProps) {
           <p class="auth__fine">{t("auth.fine")}</p>
         </div>
       </section>
+
+      <div class="auth__decor auth__decor--bottom" aria-hidden="true">
+        <BotAvatar name="Halo" class="auth__shape auth__shape--4" />
+        <BotAvatar name="Kai" class="auth__shape auth__shape--5" />
+        <BotAvatar name="Echo" class="auth__shape auth__shape--6" />
+      </div>
     </div>
   );
 }

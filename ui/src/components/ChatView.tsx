@@ -546,7 +546,7 @@ export default function ChatView(props: ChatViewProps) {
             <h1>
               <Show when={props.bot} fallback={title()}>
                 <button class="chat__name" type="button" onClick={props.onBot}>
-                  {title()}
+                  <span class="chat__name-text">{title()}</span>
                 </button>
               </Show>
             </h1>
