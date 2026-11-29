@@ -705,7 +705,7 @@ describe("App run activity", () => {
 
     const view = await openChat();
     await waitFor(() =>
-      expect(states(view)).toEqual(["Waiting for you: shell · printf hi > a.txt"]),
+      expect(states(view)).toEqual(["Waiting on you: shell · printf hi > a.txt"]),
     );
 
     // Another device approves the Run: the page hears the Run work again, but

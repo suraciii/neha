@@ -111,7 +111,7 @@ describe("App with credential requests", () => {
     // so no row names the request and the header loses its waiting pill.
     await waitFor(() =>
       expect(view.container.querySelector(".roster__state")?.textContent).not.toContain(
-        "Waiting for you:",
+        "Waiting on you:",
       ),
     );
     expect(view.container.querySelector(".chat__attention")).toBeNull();
@@ -167,7 +167,7 @@ describe("App with credential requests", () => {
     );
     await waitFor(() =>
       expect(view.container.querySelector(".roster__state")?.textContent).toBe(
-        "Waiting for you: Site API key",
+        "Waiting on you: Site API key",
       ),
     );
   });

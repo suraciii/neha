@@ -10,7 +10,7 @@ Owned by client. The design system applies to the browser client and the shells 
 
 ### Direction
 
-Neutral monochrome: a near-white ground, black ink, and a neutral grotesk. The client reads as a quiet instrument with one hierarchy, one ink, and no decorative chrome; saturated color belongs to a Bot's picture and the semantic marks alone.
+Warm neutral monochrome: the product app's warm off-white ground, black ink, and a neutral grotesk. The client reads as a quiet instrument with one hierarchy, one ink, and no decorative chrome; saturated color belongs to a Bot's picture and the semantic marks alone.
 
 ### Principles
 
@@ -36,9 +36,33 @@ Neutral monochrome: a near-white ground, black ink, and a neutral grotesk. The c
 
 #### Color
 
-The client draws one palette of neutral roles in two themes. The light theme is a near-white ground with black ink, white raised surfaces, and neutral hairlines; the dark theme turns the same roles over into a near-black ground, light ink, and hairlines raised just enough to see.
+The client draws one palette of neutral roles in two themes. The light ground is the warm off-white the product app paints its window background, and its surfaces, lines, and ink all derive from it. The dark theme keeps the product's near-black ground and turns the same roles over into light ink and hairlines raised just enough to see.
 
-The chrome carries no hue. Every neutral surface, line, and text role keeps the same value in its three channels; the danger and success marks and a Bot's picture are the only saturated colors. The accent and the attention state are the ink itself, so a focus ring, a selected row, and a waiting mark stay neutral.
+The exact role values live in [styles.css](../../ui/src/styles.css).
+
+The light chrome is one warm-neutral family: every surface, line, and text role runs red, then green, then blue, within a small tint, and the dark chrome stays neutral. Only a Bot's picture and the danger and success marks spend real saturation; the accent and the attention state are the ink itself.
+
+The roles the two themes share:
+
+| Role | Use |
+| --- | --- |
+| Ground | App and Chat ground |
+| Raised | Panels, dialog, composer |
+| Sunken | Search and field fill |
+| Sidebar | Roster ground |
+| Selected fill | Selected row, chosen pill |
+| Hairline | Column and row rules |
+| Strong line | Quiet control edges |
+| Field boundary | Field and pill edge |
+
+The floors hold in both themes:
+
+| Pair | Floor |
+| --- | --- |
+| Body, secondary, and placeholder text | 4.5:1 |
+| A form-field boundary on its surface | 3:1 |
+| A picture color on the ground | 3:1 |
+| The eyes on every picture color | 3.2:1 |
 
 Components use semantic tokens, not raw colors, and carry no theme-specific rule: one token list decides both themes. The client names the resolved theme on the document root as `data-theme`, and the stylesheet sets `color-scheme` from it, so native controls, scrollbars, and the caret draw in the same theme.
 
@@ -49,6 +73,8 @@ A Bot's picture carries its color; the eleven picture colors each keep 3:1 again
 #### Typography
 
 Inter carries the interface; Noto Sans SC carries Chinese. Geist Mono is limited to code, commands, URLs, and machine data.
+
+The product's type family is Chirp, X's proprietary brand sans, bundled in the Android app as light, regular, medium, bold, and heavy. Neha ships Inter, the closest open OFL grotesk, as a deliberate substitute, because Chirp's license does not allow bundling it. Neha keeps its own scale and weights; only the letterforms stand in for the product's.
 
 Functional text keeps a 13px floor, and body text is 14px. A details row draws its label and value on the body step, at medium and regular weight; a roster name is body-step medium. A Chat author uses the functional step at semibold, and the roster's state, preview, and time use it at medium and regular.
 
@@ -88,7 +114,7 @@ The conversation keeps one reading column of at most 720 CSS pixels, centred wit
 
 The product owns the narrow breakpoint and the Computer panel's breakpoint; the visual breakpoints and shell sizes live in the client ([styles.css](../../ui/src/styles.css), [ComputerPanel.css](../../ui/src/components/ComputerPanel.css), [ComputerPanel.tsx](../../ui/src/components/ComputerPanel.tsx)). The setup steps fill the main area on a narrow viewport; the roster and Chat share that viewport after setup.
 
-On a viewport 900 CSS pixels or narrower, the composition is the reference's iOS app: floating controls over the white ground instead of a bar. The Chat header floats a Back circle and the Bot's name pill, the composer floats the `+` circle beside the pill field, and the roster is the white home surface.
+On a viewport 900 CSS pixels or narrower, the composition is the reference's iOS app: floating controls over the warm off-white ground instead of a bar. The Chat header floats a Back circle and the Bot's name pill, the composer floats the `+` circle beside the pill field, and the roster is the white raised home surface.
 
 Sheets rise with rounded top corners, and every surface keeps its content out of the device's safe areas. The phone composition keeps the same DOM and behavior as the wide one, so each control stays reachable at every width.
 
@@ -109,7 +135,7 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Chat header | Bot picture and name, Computer kind, online state, state marks, Stop | Online, offline, working, waiting, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Attention pill | Button, waiting label, compact icon | Waiting | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Chat empty | Bot picture, heading, body, prompt chips | No Messages | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
-| Bot picture | Solid shape, the same pair of eyes, state mark | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/components/BotAvatar.tsx) |
+| Bot picture | Solid product shape (one of twenty-six), the same pair of eyes, state mark | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/components/BotAvatar.tsx) |
 | Message | Grey Bot bubble at the start, ink User bubble at the end, File card, hidden author label | Text, File, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Time group | Centred time above a span of Messages; a five-minute lull or the day's first span opens one, and the day's label carries that span's time | First span of a day, later span | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Activity | Card shell, Bot picture, 14px medium title, state, plan progress or step, tools | Working, failed, stopped, expanded | [ActivityCard.tsx](../../ui/src/components/ActivityCard.tsx) |
@@ -170,7 +196,7 @@ The reference's roster values the client applies:
 | Part | Value |
 | --- | --- |
 | Roster row | 48px tall, 6px 10px padding, 10px corner, 10px between the picture and the text; a soft filled pill when selected; no rules between rows; 44px minimum touch height at 900px and narrower (45–47px measured) |
-| Roster picture | A solid saturated shape carrying the same pair of eyes: 32px in a row, 26px in a Chat header, 42px in the Bot details panel |
+| Roster picture | A solid saturated product shape carrying the same pair of eyes: 32px in a row, 26px in a Chat header, 42px in the Bot details panel |
 | Roster type | A 14px medium name over one 13px line: the state at medium, or the preview in tertiary grey; the time in quaternary grey |
 | Search entry | A field-shaped pill, 34px tall (44px at 900px and narrower), 8px corner, `--sunken` fill, magnifier and placeholder in quaternary grey |
 | Roster top | One line with the brand mark and the `+` New Bot action (44px at 900px and narrower); New Bot keeps the name for a reader |
@@ -187,7 +213,7 @@ The reference's phone composition values the client applies at 900px and narrowe
 | Phone inline card | 16px corner on the raised white shell the wide card carries; the takeover Card keeps the Approval Card's shell and its two 40px actions |
 | Phone screen | The Bot's screen as an inline card on the stream's 14px gutter with a 16px corner and a 44px head; its view is capped at 42vh or 360px, its type keeps the 13px floor, and Close and Retry keep 40px targets |
 | Phone roster | White ground without the sidebar fill or a column rule; 44px search pill; 56px rows with 8px 12px padding, a 12px corner, and 12px between picture and text |
-| Phone sign-in | Centred mark and one-line tagline on the white ground, with the Bot pictures as hidden decoration on two anchored bands above the mark and below the form, clear of the ink action; one ink pill action at 50px; 48px pill fields |
+| Phone sign-in | Centred mark and one-line tagline on the warm off-white ground, with the Bot pictures as hidden decoration on two anchored bands above the mark and below the form, clear of the ink action; one ink pill action at 50px; 48px pill fields |
 | Phone sheet | Rounded 20px top corners over the scrim, a floating 44px title pill, and a 44px close circle; the Bot details pane takes the same sheet and floating header |
 | Safe areas | Every phone surface carries the top and bottom insets; the roster clears the notch and the home indicator, and the composer sits above them |
 
@@ -235,13 +261,13 @@ These patterns state composition; behavior is in [product.md](product.md).
 
 | Group | Contract | Source |
 | --- | --- | --- |
-| Color | Neutral near-white or near-black ground, black or light ink, one semantic role list per theme; no hue in the neutral roles; 4.5:1 body, placeholder, and selected-row text contrast; 3:1 form-field boundary. | `--ground`, `--ink`, `--accent`, `--control-line` in [styles.css](../../ui/src/styles.css) |
+| Color | Warm near-white or near-black ground, black or light ink, one semantic role list per theme; the light roles are one warm-neutral family and the dark roles stay neutral; 4.5:1 body, placeholder, and selected-row text contrast; 3:1 form-field boundary. | `--ground`, `--ink`, `--accent`, `--control-line` in [styles.css](../../ui/src/styles.css) |
 | Theme | System follows the device; Light and Dark pin the client; both themes stand behind one token list, and no component carries a theme-specific rule. | `data-theme` in [styles.css](../../ui/src/styles.css), the pre-paint script in [theme-boot.js](../../ui/public/theme-boot.js) |
-| Type | 13px functional floor; 14px body; role-named scale. | `--font-*`, `--text-*` in [styles.css](../../ui/src/styles.css) |
+| Type | 13px functional floor; 14px body; role-named scale; Inter substitutes the product's Chirp under the OFL. | `--font-*`, `--text-*` in [styles.css](../../ui/src/styles.css) |
 | Space | 4px scale; the shared steps are tokens. | `--sp-*` in [styles.css](../../ui/src/styles.css) |
 | Radius | Chat bubbles 18px, and 24px on a phone; the composer is a full-round pill; raised cards and panels 12–14px, and 16px for phone inline cards; fields and File cards 10px; controls 8–10px; pills for small controls. | `--r-*` in [styles.css](../../ui/src/styles.css) |
 | Elevation | Border or shadow, not both; no default card shadow. | `--line`, `--line-strong`, `--control-line` in [styles.css](../../ui/src/styles.css) |
-| Picture | Eleven colors, each 3:1 on the ground (not on a selected fill); the shape and the color come from the name and every picture carries the same eyes. The eyes take `--raised` — the light theme's white or the dark theme's raised near-black — so they stay at least 3.2:1 on every picture color in light and 3.5:1 in dark. | `--bav-c-*` in [styles.css](../../ui/src/styles.css) |
+| Picture | The product's twenty-six shapes and eleven colors, each color 3:1 on the ground (not on a selected fill); the shape and the color come from the name and every picture carries the same eyes. The eyes take `--raised` — the light theme's white or the dark theme's raised near-black — so they keep the 3.2:1 eye floor on every picture color in both themes. | `--bav-c-*` in [styles.css](../../ui/src/styles.css) |
 | Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [styles.css](../../ui/src/styles.css) |
 | Touch | 40px primary controls; 44px navigation and attachment circles on a phone; 36px compact language switch. | [styles.css](../../ui/src/styles.css) |
 | Breakpoints | 900px product boundary; 1280px Computer panel boundary; 1080, 560, and 360px visual breakpoints. | [product.md](product.md), [ComputerPanel.tsx](../../ui/src/components/ComputerPanel.tsx), [styles.css](../../ui/src/styles.css) |

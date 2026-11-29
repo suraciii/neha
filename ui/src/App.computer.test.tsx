@@ -201,7 +201,7 @@ describe("the Chat's Computer panel", () => {
     desktop();
     space.statuses.h1 = "waiting";
     const waiting = await openChat();
-    expect(stateText(waiting)).toBe("Waiting for you");
+    expect(stateText(waiting)).toBe("Waiting on you");
     cleanup();
 
     space.statuses.h1 = "failed";

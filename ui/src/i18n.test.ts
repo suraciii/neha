@@ -93,9 +93,9 @@ describe("i18n", () => {
   });
 
   it("names the state a roster row shows, in the reader's language", () => {
-    expect(t("roster.waiting")).toBe("Waiting for you");
+    expect(t("roster.waiting")).toBe("Waiting on you");
     expect(t("roster.waiting.reason", { reason: "shell · printf hi" })).toBe(
-      "Waiting for you: shell · printf hi",
+      "Waiting on you: shell · printf hi",
     );
     expect(t("roster.unread")).toBe("Unread activity");
     expect(t("chat.working")).toBe("Working");

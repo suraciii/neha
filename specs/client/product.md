@@ -24,7 +24,7 @@ When the Space already has an account, the client asks for the display name and 
 
 A client without a valid session shows the sign-in page. A client with a valid session opens the Chats view. An invitation page is the one exception: it opens whether or not the client is signed in, because it joins a new User rather than the signed-in one.
 
-On a viewport 900 CSS pixels or narrower, the sign-in page is the reference's centred composition: the mark and one tagline over the white ground, then the form's one ink action.
+On a viewport 900 CSS pixels or narrower, the sign-in page is the reference's centred composition: the mark and one tagline over the warm off-white ground, then the form's one ink action.
 
 Bot pictures float above the mark and below the form as decoration hidden from assistive technology, and reduced motion stops them. A viewport too short to hold them drops the pictures, so the form keeps its room. The join and missing-invitation pages keep their words and states.
 
@@ -81,7 +81,7 @@ The Chat header names the Bot and shows its picture. Selecting the name or the p
 
 On a viewport 900 CSS pixels or narrower, the client shows the roster until a User opens a Chat or a surface, then shows that surface alone with a Back action. The Settings dialog is a full-screen sheet there.
 
-On that viewport the Chat floats its controls over the white ground: a Back circle, the Bot's name pill, and its state controls. The composer floats the `+` circle beside the pill field and the ink send circle at its end. The roster is the phone's home surface: a white ground, one search pill, and taller rows.
+On that viewport the Chat floats its controls over the ground: a Back circle, the Bot's name pill, and its state controls. The composer floats the `+` circle beside the pill field and the ink send circle at its end. The roster is the phone's home surface: a white ground, one search pill, and taller rows.
 
 When the User has no Bots, the roster shows its empty state. When the roster lists a Bot and none of its Chats is open, the main area asks the User to select one.
 
@@ -128,7 +128,7 @@ A Chat that works on a Run with a [Plan](../bot/product.md#plan) shows the done 
 
 Unread is the client's own memory of a Message that landed while the User was not looking at the Chat. The record holds no such state, and the state clears when the User opens the Chat.
 
-A waiting row names the reason the Bot waits: `Waiting for you: {reason}`.
+A waiting row names the reason the Bot waits: `Waiting on you: {reason}`.
 
 ## Search
 
@@ -403,6 +403,8 @@ The Space Owner changes a role and transfers the Space there. [Identity](../iden
 ## Computers
 
 The Computers section lists every Computer the User owns, Local and Hosted, with its name, kind, sharing, and whether it is online. Each Computer says what a Bot's shell runs as on it, and one that has not answered the Space yet says it waits. [Computer](../computer/product.md) owns what a Computer is.
+
+The product names five Computer states: Offline, Asleep, Awake, Setting up, and Take control. Neha reaches Offline and Online (the product's Awake), waits as Setting up until a Computer answers, and offers Take control and I'm done on a live screen. Asleep needs a sleep capability Neha does not have, so the client never shows it.
 
 The owner creates a Hosted Computer from that list, choosing a name and whether it is shared or exclusive. The owner makes an exclusive Computer shared there.
 

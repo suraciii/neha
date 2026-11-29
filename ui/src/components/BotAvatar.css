@@ -1,11 +1,12 @@
 /* The Bot's picture.
  *
  * One solid saturated shape carrying the same pair of white eyes, drawn at
- * 32 units and scaled to the size the place asks for. The shape and the colour
- * come from the name; the eyes are the family signature and do not vary. The
- * state is carried on the picture itself: a dot for a wait the User has to
- * answer, a breathing shape while the Bot works, a ring around the finished or
- * blocked picture.
+ * 32 units and scaled to the size the place asks for. The shape is one of the
+ * product's twenty-six and the colour one of its eleven; both come from the
+ * name, and the eyes are the family signature and do not vary. The state is
+ * carried on the picture itself: a dot for a wait the User has to answer, a
+ * breathing shape while the Bot works, a ring around the finished or blocked
+ * picture.
  *
  * The palette values live in the `--bav-c-*` tokens in styles.css, so this file
  * names no palette colour of its own. The eye takes the raised surface token:
@@ -47,17 +48,13 @@
   overflow: visible;
 }
 
-/* The shape's fill. The cloud is a group, and fill is inherited, so one rule
- * paints every shape. */
+/* The shape's fill. Every shape is one path in the 32-unit box, so one rule
+ * paints every one of them. */
 .bav__shape {
   fill: var(--bav-fill, var(--ink-4));
 }
 
-/* The eleven colours. */
-.bav-c--amber {
-  --bav-fill: var(--bav-c-amber, var(--attention));
-}
-
+/* The product's eleven colours. */
 .bav-c--black {
   --bav-fill: var(--bav-c-black, var(--ink));
 }
@@ -68,6 +65,10 @@
 
 .bav-c--brown {
   --bav-fill: var(--bav-c-brown, var(--attention));
+}
+
+.bav-c--cyan {
+  --bav-fill: var(--bav-c-cyan, var(--accent-2));
 }
 
 .bav-c--gray {
@@ -90,12 +91,12 @@
   --bav-fill: var(--bav-c-red, var(--danger));
 }
 
-.bav-c--teal {
-  --bav-fill: var(--bav-c-teal, var(--accent-2));
-}
-
 .bav-c--violet {
   --bav-fill: var(--bav-c-violet, var(--accent));
+}
+
+.bav-c--yellow {
+  --bav-fill: var(--bav-c-yellow, var(--attention));
 }
 
 /* The eyes sit above the shape in their own layer, so a clipping or rounded
@@ -116,8 +117,8 @@
 }
 
 /* The state dot. It says that the Bot is waiting for the User or that it
- * finished something the User has not read. It sits on the picture's top
- * corner, on the colour, where a clipped shape cannot cut it. */
+ * finished something the User has not read. It sits at the picture's top
+ * corner, ringed by the ground it stands on, so it reads on every shape. */
 .bav__dot {
   position: absolute;
   top: 0;

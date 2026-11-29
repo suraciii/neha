@@ -22,7 +22,7 @@ A Bot works once the Space has a Provider.
 
 ## The Bot's picture
 
-A Bot's picture is drawn from its name: one shape of eight and one color of eleven. Every picture carries the same pair of eyes, so the Bots read as one family while the shape and the color tell them apart. The same name always draws the same picture.
+A Bot's picture is drawn from its name: one of the product's twenty-six shapes and one of its eleven named colors. Every picture carries the same pair of eyes, so the Bots read as one family while the shape and the color tell them apart. The same name always draws the same picture.
 
 A User cannot replace the picture. [Client](../client/design-system.md) owns the shapes, the colors, and how the client draws them.
 

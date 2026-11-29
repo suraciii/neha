@@ -35,35 +35,41 @@
     "Inter", "Neha Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-mono: "Geist Mono", "SFMono-Regular", "Cascadia Code", Consolas, monospace;
 
-  --ground: #fcfcfc;
-  --bg: #fcfcfc;
+  /* The light ground is the product app's measured window background
+     (`#f8f7f5`, Android `Theme.Grok` / `color/appBackground`), not the neutral
+     white the design article's mockups draw. Black ink and the white raised
+     surfaces stay; the sunken, sidebar, selected, and line roles are derived
+     from the same warm off-white, so the chrome reads as one warm-neutral
+     family rather than a paper palette with an accent. */
+  --ground: #f8f7f5;
+  --bg: #f8f7f5;
   --raised: #ffffff;
-  --sunken: #ebebeb;
-  --sidebar: #f7f7f7;
+  --sunken: #ece9e2;
+  --sidebar: #f3f1ec;
 
   --ink: #0a0a0a;
   --ink-2: #3c3c3c;
   --ink-3: #525252;
   --ink-4: #606060;
 
-  --line: #e8e8e8;
-  --line-soft: #efefef;
-  --line-strong: #d4d4d4;
-  --control-line: #8a8a8a;
+  --line: #e8e5df;
+  --line-soft: #efede8;
+  --line-strong: #d5d2cb;
+  --control-line: #8b8880;
 
   --ink-hover: rgba(10, 10, 10, 0.06);
   --ink-hover-soft: rgba(10, 10, 10, 0.045);
 
   --accent: #0a0a0a;
   --accent-2: #1f1f1f;
-  --accent-soft: #e1e1e1;
-  --accent-line: #d4d4d4;
-  --accent-wash: #f2f2f2;
+  --accent-soft: #e5e1d9;
+  --accent-line: #d5d2cb;
+  --accent-wash: #f1efea;
 
   --attention: #0a0a0a;
-  --attention-soft: #e8e8e8;
-  --attention-line: #cfcfcf;
-  --attention-ink: #fcfcfc;
+  --attention-soft: #eae6de;
+  --attention-line: #d2cec6;
+  --attention-ink: #f8f7f5;
 
   --danger: #b42318;
   --danger-soft: #fbe9e7;
@@ -76,19 +82,20 @@
   --shadow-pop: 0 8px 24px rgb(0 0 0 / 8%);
   --dialog-shadow: 0 24px 64px rgb(0 0 0 / 16%);
 
-  /* A Bot's picture: eleven colours sampled from the visual reference, each
-     darkened where needed to keep 3:1 on the ground it stands on. */
+  /* A Bot's picture: the product's eleven colour names, sampled from the
+     reference and darkened where the light ground needs it to keep 3:1 (the
+     eyes are white, so they keep 3:1 on every one of them too). */
   --bav-c-black: #0a0a0a;
   --bav-c-blue: #1080f8;
   --bav-c-brown: #906838;
-  --bav-c-teal: #00a28d;
-  --bav-c-gray: #8e8e93;
-  --bav-c-green: #00a45c;
+  --bav-c-cyan: #009d8a;
+  --bav-c-gray: #8b8b90;
+  --bav-c-green: #009552;
   --bav-c-magenta: #f83098;
-  --bav-c-orange: #f65f00;
+  --bav-c-orange: #e85800;
   --bav-c-red: #f82038;
   --bav-c-violet: #9058f8;
-  --bav-c-amber: #cb7d00;
+  --bav-c-yellow: #b08000;
 
   --text-sm: 13px;
   --text-md: 14px;
@@ -175,18 +182,19 @@
   --danger-line: #5b2a24;
   --success: #3fb950;
 
-  /* The eleven picture colours, each at least 3:1 on the dark ground. */
+  /* The product's eleven picture colours, each at least 3:1 on the dark ground;
+     the light theme's darker steps lift here instead. */
   --bav-c-black: #c7c7c7;
   --bav-c-blue: #1080f8;
   --bav-c-brown: #906838;
-  --bav-c-teal: #00b8a0;
+  --bav-c-cyan: #00b8a0;
   --bav-c-gray: #8e8e93;
   --bav-c-green: #00c870;
   --bav-c-magenta: #f83098;
   --bav-c-orange: #f86000;
   --bav-c-red: #f82038;
   --bav-c-violet: #9058f8;
-  --bav-c-amber: #f89800;
+  --bav-c-yellow: #f89800;
 
   --scrim: rgba(0, 0, 0, 0.6);
   --shadow-pop: 0 8px 24px rgb(0 0 0 / 40%);
@@ -4017,13 +4025,16 @@ html[lang="zh-CN"] .library__name h3 {
   border-radius: 999px;
   background: var(--sunken);
   color: var(--ink-2);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
 }
 
 .screen__state--live {
   background: var(--accent);
-  color: var(--screen-ink);
+  /* The badge sits on the app's accent, not on the screen picture: the ground
+     colour keeps it legible in both themes, where the screen's white ink would
+     vanish on the dark theme's light accent. */
+  color: var(--bg);
 }
 
 .screen__close {
@@ -4097,7 +4108,7 @@ html[lang="zh-CN"] .library__name h3 {
 
 .screen__control {
   color: var(--ink-3);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
 }
 
@@ -4108,7 +4119,7 @@ html[lang="zh-CN"] .library__name h3 {
 
 .screen__action {
   padding: 0 12px;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 /* A claim the Space refused reads as the error it is, on the dark picture. */
