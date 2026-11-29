@@ -17,7 +17,7 @@ use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
     ActionStatus, ApprovalReason, ApprovalScope, Author, CardData, Caution, ComputerSharing, Event,
     EventData, FULL_ACCESS_CONSENT_VERSION, McpScope, McpTransport, PlanEntry, PlanState,
-    RuleEffect, RunReply, SkillLibrary,
+    RuleEffect, RunReply, RunResumeReason, RunWaitReason, SkillLibrary, TakeoverAnswer,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -561,6 +561,13 @@ pub struct ChatView {
     /// only the run's state.
     #[serde(default)]
     pub plan: Option<PlanProgress>,
+    /// Why the followed run stands aside, when it does: its screen is held by
+    /// a User, or it asked the User to take control.
+    ///
+    /// A run waiting for an approval names none: the approval list carries
+    /// its card. A ChatView from an older Space has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<RunWaitView>,
 }
 
 /// The runs one Chat follows, for the state the projection shows.
@@ -679,6 +686,13 @@ pub struct StepView {
     pub usage: Option<Usage>,
     /// How many tool calls the step requested.
     pub tool_calls: u32,
+    /// The calls the step did not run, with what the Model read in place of
+    /// their results.
+    ///
+    /// A resumed step records a call it no longer runs this way, so a replay
+    /// keeps the same conversation. It is not part of the wire view.
+    #[serde(skip)]
+    pub skipped: Vec<neha::record::SkippedCall>,
 }
 
 /// One action of a run.
@@ -720,6 +734,9 @@ pub struct ActionView {
     pub omitted_bytes: u64,
     /// The failure, when it failed.
     pub error: Option<String>,
+    /// The SHA-256 of the picture the action made, when it made one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
 }
 
 /// The access a run's actions carry, fixed when it starts.
@@ -737,6 +754,39 @@ pub struct AccessView {
     #[serde(default)]
     pub cwd_writable: bool,
 }
+
+/// Why a run stands aside, as a client reads it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct RunWaitView {
+    /// Why it stands aside.
+    pub reason: RunWaitReason,
+    /// For a takeover request: what the User should do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// What the User answered a takeover request, when they answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<TakeoverAnswer>,
+    /// For a takeover request: its identity, which an answer names.
+    ///
+    /// A request keeps one identity until it is answered or the Space
+    /// restarts the wait; a record written before requests had one has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<Id>,
+}
+
+/// The sentence a run reads on its first request after a User gave the screen
+/// back.
+///
+/// It asks the Bot to observe the screen again, because the User changed what
+/// is on it while holding the keyboard and mouse.
+pub const AFTER_CONTROL_NOTE: &str =
+    "The User has finished using the screen; take a fresh screenshot before continuing.";
+
+/// The sentence a run reads on its first request after its acting User could
+/// not take over.
+pub const TAKEOVER_DECLINED_NOTE: &str =
+    "The User cannot take over now; continue without them and try another way if you can.";
 
 /// A run.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -807,6 +857,12 @@ pub struct RunView {
     /// or cleared it.
     #[serde(default)]
     pub plan: Vec<PlanEntry>,
+    /// Why the run stands aside, when it does.
+    ///
+    /// It is a wait of the live state rather than authority: a run with no
+    /// wait reads as absent, and a later wait replaces it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<RunWaitView>,
 }
 
 /// An action a run waits to run until its acting User answers.
@@ -864,6 +920,12 @@ pub struct ApprovalView {
     pub cautions: Vec<Caution>,
     /// The answer, once the acting User gave one.
     pub decided: Option<bool>,
+    /// Whether the waiting reply was made before a User held the screen.
+    ///
+    /// The resumed step does not run the Computer calls such a reply asked
+    /// for; this is live state rebuilt from the card's event.
+    #[serde(skip)]
+    pub handoff: bool,
     /// The cursor of `approval.requested`.
     pub seq: Seq,
 }
@@ -895,6 +957,12 @@ pub struct RuleView {
     /// The script a matching `run_skill_script` action runs, within that skill.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<String>,
+    /// Whether the answer to a first screen use wrote this rule.
+    ///
+    /// Only such a rule covers a screen action, and the record rebuilds it on
+    /// every start, so a rule from before the tag asks again.
+    #[serde(default)]
+    pub screen: bool,
     /// The cursor of `rule.added`.
     pub seq: Seq,
 }
@@ -1154,6 +1222,10 @@ pub struct State {
     /// The (Bot, acting User, server, tool) that already called a server's
     /// tool; the first call of each asks.
     pub mcp_calls: HashSet<(Id, Id, Id, String)>,
+    /// The runs in which a User allowed a screen action. A non-lasting allow
+    /// covers every later screen action of that run, so the record's decision
+    /// is enough and no second card appears.
+    pub screen_runs: HashSet<Id>,
     /// The Model's replies per run, in the order the record holds them.
     pub replies: HashMap<Id, Vec<RunReply>>,
     /// Runs a Space start found interrupted and may recover. It is not part of
@@ -1162,6 +1234,33 @@ pub struct State {
     /// Recovered runs whose final answer is already in the record, so they
     /// need no Computer to finish.
     pub final_recovered_runs: HashSet<Id>,
+    /// The sentence each resumed run reads on its first request, when it
+    /// stood aside for a User. It is live state: a restart rebuilds it from
+    /// the wait it finds in the record.
+    pub resume_notes: HashMap<Id, String>,
+    /// Runs that resumed from a wait for the User's screen and have not
+    /// completed the step in which they observed it.
+    ///
+    /// A handoff changes what is on the screen, so the run's next Computer
+    /// action must be a fresh screenshot. The guard lasts the whole step the
+    /// resumed reply makes: the picture clears it only when that step
+    /// completes, so a restart between the screenshot and the step keeps
+    /// refusing the calls the reply made without it. It is live state rebuilt
+    /// from the record's resume and step events.
+    pub handoff_runs: HashSet<Id>,
+    /// The cursor of the resume that started each run's handoff guard, so a
+    /// recovery can tell a reply made before the handoff from one made after.
+    handoff_since: HashMap<Id, Seq>,
+    /// The runs whose guarded step recorded a successful built-in screenshot
+    /// with its picture. The step's own record clears the guard.
+    handoff_observed: HashSet<Id>,
+    /// The cursor of each recorded reply, by run and step, so a recovery can
+    /// place a reply before or after the handoff it must respect.
+    reply_seqs: HashMap<(Id, u32), Seq>,
+    /// The calls of each run's in-flight step that a wait already recorded as
+    /// skipped, by run. A completed step's own record replaces the entry, so
+    /// this holds only the skips a resume has to read before its step ends.
+    pub wait_skips: HashMap<Id, Vec<neha::record::SkippedCall>>,
     /// The address this Space answers at, once it is bound.
     pub url: Option<String>,
     /// Short-lived credentials a Bot's shell uses to reach this Space. They
@@ -1191,6 +1290,12 @@ impl State {
     #[must_use]
     pub fn first_use_allowed(&self, bot: Id, acting: Id, computer: Id) -> bool {
         self.first_use_allowed.contains(&(bot, acting, computer))
+    }
+
+    /// Returns whether a run's User already allowed a screen action in it.
+    #[must_use]
+    pub fn screen_run_allowed(&self, run: Id) -> bool {
+        self.screen_runs.contains(&run)
     }
 
     /// Returns an approval by identifier.
@@ -1627,9 +1732,16 @@ impl State {
         run.status == RunStatus::Running && self.recovered_runs.contains(&run.id)
     }
 
-    /// Returns whether a run may resume: its approval was allowed and the
-    /// approved action has not started, or its credential request was saved
-    /// and the record does not hold the answer yet.
+    /// Returns whether a run may resume: its approval was allowed, the
+    /// approved action has not started, and the step it waits in has not
+    /// completed; or its credential request was saved and the record does not
+    /// hold the answer yet.
+    ///
+    /// An answer the run stood aside under no longer selects the approval
+    /// path: the wait recorded its call as skipped, and the step's own record
+    /// keeps that skip once `RunStep` removed the wait's interim list. The run
+    /// then continues through the handoff recovery like any other resume of
+    /// that wait, and a later start never dispatches the approved action.
     #[must_use]
     pub fn is_resumable(&self, run: &RunView) -> bool {
         run.status == RunStatus::Running
@@ -1640,7 +1752,120 @@ impl State {
                             .actions
                             .iter()
                             .any(|action| action.id == approval.action)
+                        && !run.steps.iter().any(|step| step.index == approval.step)
+                        && !self.wait_skips.get(&run.id).is_some_and(|skipped| {
+                            skipped
+                                .iter()
+                                .any(|skip| skip.answers(approval.index, &approval.call))
+                        })
                 }))
+    }
+
+    /// Returns the runs of one Bot that wait for the screen of one Computer,
+    /// oldest first.
+    ///
+    /// A release wakes only the runs whose wait is for control: an unanswered
+    /// takeover request is not woken, and a run that started on another
+    /// Computer is not on this screen. A control wait an accepted takeover
+    /// became is one of them.
+    #[must_use]
+    pub fn runs_waiting_for_control(&self, computer: Id, bot: Id) -> Vec<RunView> {
+        let mut runs: Vec<&RunView> = self
+            .runs
+            .values()
+            .filter(|run| {
+                run.bot == bot
+                    && run.computer == Some(computer)
+                    && run
+                        .waiting
+                        .as_ref()
+                        .is_some_and(|wait| wait.reason == RunWaitReason::Control)
+            })
+            .collect();
+        runs.sort_by_key(|run| run.seq);
+
+        runs.into_iter().cloned().collect()
+    }
+
+    /// Returns the runs of one Bot whose takeover request the User accepted on
+    /// one Computer and whose claim has not taken the screen, oldest first.
+    #[must_use]
+    pub fn accepted_takeovers(&self, computer: Id, bot: Id, user: Id) -> Vec<RunView> {
+        let mut runs: Vec<&RunView> = self
+            .runs
+            .values()
+            .filter(|run| {
+                run.bot == bot
+                    && run.acting == user
+                    && run.computer == Some(computer)
+                    && run.waiting.as_ref().is_some_and(|wait| {
+                        wait.reason == RunWaitReason::Takeover
+                            && wait.answer == Some(TakeoverAnswer::TakeControl)
+                    })
+            })
+            .collect();
+        runs.sort_by_key(|run| run.seq);
+
+        runs.into_iter().cloned().collect()
+    }
+
+    /// Returns the run of one Bot whose accepted takeover request the User is
+    /// withdrawing from one Computer, when there is one.
+    #[must_use]
+    pub fn accepted_takeover_of(&self, computer: Id, bot: Id, user: Id) -> Option<RunView> {
+        self.accepted_takeovers(computer, bot, user)
+            .into_iter()
+            .next()
+    }
+
+    /// Returns whether a run resumed after a User held its screen and has not
+    /// completed the step that observed it since.
+    #[must_use]
+    pub fn is_handoff_resume(&self, run: Id) -> bool {
+        self.handoff_runs.contains(&run)
+    }
+
+    /// Returns whether the run recorded the observation a handoff resume
+    /// needs: a successful built-in screenshot whose picture was recorded
+    /// after the latest handoff resume.
+    ///
+    /// A resume clears the flag, so a picture taken before it never counts as
+    /// the fresh look the User's work on the screen requires.
+    #[must_use]
+    pub fn observed_after_handoff(&self, run: Id) -> bool {
+        self.handoff_observed.contains(&run)
+    }
+
+    /// Returns whether one step's reply was recorded before the handoff its
+    /// run resumed from.
+    ///
+    /// Such a reply's Computer calls were chosen before the User changed the
+    /// screen, so a resume of that step does not run them. A reply recorded
+    /// after the handoff is the Model's post-handoff decision: the observation
+    /// guard, not the handoff, decides what it may run.
+    #[must_use]
+    pub fn is_pre_handoff_reply(&self, run: Id, step: u32) -> bool {
+        if !self.handoff_runs.contains(&run) {
+            return false;
+        }
+        let Some(since) = self.handoff_since.get(&run) else {
+            return true;
+        };
+        self.reply_seqs
+            .get(&(run, step))
+            .is_none_or(|seq| seq < since)
+    }
+
+    /// Returns the sentence a resumed run reads on its first request, without
+    /// consuming it.
+    #[must_use]
+    pub fn resume_note(&self, run: Id) -> Option<&str> {
+        self.resume_notes.get(&run).map(String::as_str)
+    }
+
+    /// Takes the sentence a resumed run reads on its first request.
+    pub fn take_resume_note(&mut self, run: Id) -> Option<String> {
+        self.resume_notes.remove(&run)
     }
 
     /// Returns a run of one Bot whose approved action has not started yet.
@@ -1806,12 +2031,18 @@ impl State {
                     total,
                 })
             });
+        // Why the run the Chat follows stands aside, when it does: the wait
+        // is live state, so a Chat whose run waits for an approval names none.
+        let waiting = active_run
+            .and_then(|run| self.runs.get(&run))
+            .and_then(|run| run.waiting.clone());
         let Some(view) = self.chats.get_mut(&chat) else {
             return;
         };
         view.status = status;
         view.active_run = active_run;
         view.plan = plan;
+        view.waiting = waiting;
     }
 
     /// Follows a run that just began; a new run clears the Chat's failure.
@@ -2259,6 +2490,7 @@ impl Projection for State {
                         status: ChatStatus::Idle,
                         active_run: None,
                         plan: None,
+                        waiting: None,
                     },
                 );
                 self.chat_runs.insert(data.chat, ChatRuns::default());
@@ -2343,6 +2575,7 @@ impl Projection for State {
                         steps: Vec::new(),
                         actions: Vec::new(),
                         plan: Vec::new(),
+                        waiting: None,
                     },
                 );
                 self.begin_run(data.run);
@@ -2382,6 +2615,7 @@ impl Projection for State {
                             steps: Vec::new(),
                             actions: Vec::new(),
                             plan: Vec::new(),
+                            waiting: None,
                         });
                     }
                 }
@@ -2434,6 +2668,13 @@ impl Projection for State {
                 run.error = data.error;
                 run.approval = None;
                 run.vault_request = None;
+                run.waiting = None;
+                self.resume_notes.remove(&data.run);
+                self.handoff_runs.remove(&data.run);
+                self.handoff_since.remove(&data.run);
+                self.handoff_observed.remove(&data.run);
+                self.wait_skips.remove(&data.run);
+                self.reply_seqs.retain(|(run, _), _| *run != data.run);
                 self.follow_run(data.run);
             }
             EventData::RunStep(data) => {
@@ -2445,7 +2686,19 @@ impl Projection for State {
                     index: data.step,
                     usage: data.usage,
                     tool_calls: data.tool_calls,
+                    skipped: data.skipped,
                 });
+                // The step's own record now holds every skipped call, so the
+                // interim list a wait recorded is no longer needed.
+                self.wait_skips.remove(&data.run);
+                // A guarded step that recorded the screenshot it needed is
+                // the one step the guard covers: the next Model decision may
+                // act on what it sees.
+                if self.handoff_runs.contains(&data.run) && self.handoff_observed.remove(&data.run)
+                {
+                    self.handoff_runs.remove(&data.run);
+                    self.handoff_since.remove(&data.run);
+                }
             }
             EventData::ActionStarted(data) => {
                 // A script action carries the identity the Space dispatched,
@@ -2458,6 +2711,13 @@ impl Projection for State {
                     .get_mut(&data.run)
                     .ok_or("an action must belong to a started run")?;
                 run.once_grant = None;
+                // The action start checkpoints the calls the step already
+                // skipped before it: a restart before the step completes reads
+                // them at their positions instead of matching their tools
+                // against later actions.
+                if !data.skipped.is_empty() {
+                    self.wait_skips.insert(data.run, data.skipped.clone());
+                }
                 if let (Some(skill), Some(script), Some(acting)) =
                     (data.skill, data.script.clone(), acting)
                 {
@@ -2482,6 +2742,7 @@ impl Projection for State {
                     truncated: false,
                     omitted_bytes: 0,
                     error: None,
+                    image: None,
                 });
             }
             EventData::ActionFinished(data) => {
@@ -2500,11 +2761,30 @@ impl Projection for State {
                 action.truncated = data.truncated;
                 action.omitted_bytes = data.omitted_bytes;
                 action.error = data.error;
+                let recorded_image = data.image.is_some();
+                action.image = data.image;
+                // A fresh screenshot of the built-in tool, with the picture
+                // the record keeps, is the observation a handoff resume asked
+                // for: after it the run may act on what it sees. A failed
+                // screenshot, and a server's tool that merely shares the name,
+                // leave the guard on.
+                if data.server.is_none()
+                    && data.tool == tools::SCREENSHOT
+                    && data.status == neha::record::ActionStatus::Succeeded
+                    && recorded_image
+                    && self.handoff_runs.contains(&data.run)
+                {
+                    // The observation is recorded, but the reply that asked
+                    // the input without it is still running: the guard clears
+                    // when the step completes.
+                    self.handoff_observed.insert(data.run);
+                }
             }
             EventData::RunReply(data) => {
                 if !self.runs.contains_key(&data.run) {
                     return Err("a reply must belong to a started run".to_owned());
                 }
+                self.reply_seqs.insert((data.run, data.step), event.seq);
                 self.replies.entry(data.run).or_default().push(data);
             }
             EventData::ApprovalRequested(data) => {
@@ -2578,8 +2858,14 @@ impl Projection for State {
                     cwd,
                     cautions: data.cautions,
                     decided: None,
+                    handoff: data.handoff,
                     seq: event.seq,
                 });
+                // The card records the calls its step skipped before it, so
+                // the allowed resume reads them at their positions.
+                if !data.skipped.is_empty() {
+                    self.wait_skips.insert(data.run, data.skipped.clone());
+                }
                 self.follow_run(data.run);
             }
             EventData::ApprovalDecided(data) => {
@@ -2625,6 +2911,13 @@ impl Projection for State {
                     if reason == ApprovalReason::FirstUseLocal {
                         self.first_use_allowed.insert((bot, acting, computer));
                     }
+                    if reason == ApprovalReason::FirstScreenUse {
+                        // The answer covers every later screen action of the
+                        // run it was given in, whether or not it also lasts.
+                        // A lasting answer's rules carry the consent for
+                        // later runs.
+                        self.screen_runs.insert(data.run);
+                    }
                     if reason == ApprovalReason::Grant {
                         // The owner answered a grant card, which names the
                         // Bot, the folder, and the machine: that also answers
@@ -2662,6 +2955,7 @@ impl Projection for State {
                     server: data.server,
                     skill: data.skill,
                     script: data.script,
+                    screen: data.screen,
                     seq: event.seq,
                 });
             }
@@ -3125,6 +3419,163 @@ impl Projection for State {
                     },
                 );
             }
+            EventData::RunWaiting(data) => {
+                let (author, acting) = (event.author, event.acting);
+                let run = self
+                    .runs
+                    .get_mut(&data.run)
+                    .ok_or("a wait must belong to a started run")?;
+                let answering = data.answer.is_some();
+                // The Bot writes the wait it stood aside with; the acting
+                // User writes the answer.
+                match (author, acting, answering) {
+                    (Author::Bot(bot), Some(user), false)
+                        if bot == run.bot && user == run.acting => {}
+                    (Author::User(answerer), Some(user), true)
+                        if answerer == user && user == run.acting => {}
+                    _ => {
+                        return Err(
+                            "a wait is written by the run's Bot or answered by its User".to_owned()
+                        );
+                    }
+                }
+                match data.answer {
+                    None => {
+                        if run.status != RunStatus::Running || run.waiting.is_some() {
+                            return Err("a working run stands aside once".to_owned());
+                        }
+                        run.waiting = Some(RunWaitView {
+                            reason: data.reason,
+                            text: data.text,
+                            answer: None,
+                            request: data.request,
+                        });
+                        run.status = RunStatus::Waiting;
+                    }
+                    Some(TakeoverAnswer::NotNow) => {
+                        // The User declined, or withdrew an acceptance. The
+                        // request is answered, and the resume event that
+                        // follows clears the wait.
+                        let Some(waiting) = run.waiting.as_mut() else {
+                            return Err("a declined takeover answers a request".to_owned());
+                        };
+                        if waiting.reason != RunWaitReason::Takeover
+                            || waiting.answer == Some(TakeoverAnswer::NotNow)
+                        {
+                            return Err("only an answered takeover request is declined".to_owned());
+                        }
+                        if waiting.request != data.request {
+                            return Err("a decline answers the request it names".to_owned());
+                        }
+                        waiting.answer = Some(TakeoverAnswer::NotNow);
+                        run.status = RunStatus::Running;
+                    }
+                    Some(TakeoverAnswer::TakeControl) => {
+                        if data.reason == RunWaitReason::Control {
+                            // The User's claim took the screen: the accepted
+                            // request becomes a wait for that screen. An old
+                            // record converted the wait at the answer itself,
+                            // with no request and no second event.
+                            let Some(waiting) = run.waiting.as_mut() else {
+                                return Err("an accepted takeover answers a request".to_owned());
+                            };
+                            if waiting.reason != RunWaitReason::Takeover
+                                || waiting.answer == Some(TakeoverAnswer::NotNow)
+                            {
+                                return Err("only an accepted takeover becomes a wait for control"
+                                    .to_owned());
+                            }
+                            if waiting.request != data.request {
+                                return Err("a claim names the request it answers".to_owned());
+                            }
+                            waiting.reason = RunWaitReason::Control;
+                            waiting.text = None;
+                            waiting.answer = Some(TakeoverAnswer::TakeControl);
+                            run.status = RunStatus::Waiting;
+                        } else {
+                            // The User accepted: the request stays answerable
+                            // and visible until a claim for that User takes
+                            // the screen.
+                            let Some(waiting) = run.waiting.as_mut() else {
+                                return Err("an accepted takeover answers a request".to_owned());
+                            };
+                            if waiting.reason != RunWaitReason::Takeover || waiting.answer.is_some()
+                            {
+                                return Err(
+                                    "only an unanswered takeover request is accepted".to_owned()
+                                );
+                            }
+                            if waiting.request != data.request {
+                                return Err("an answer names the request it answers".to_owned());
+                            }
+                            waiting.answer = Some(TakeoverAnswer::TakeControl);
+                            run.status = RunStatus::Waiting;
+                        }
+                    }
+                }
+                // The wait records the calls its step skipped before it, so
+                // the resume reads them at their positions.
+                if !data.skipped.is_empty() {
+                    self.wait_skips.insert(data.run, data.skipped.clone());
+                }
+                self.follow_run(data.run);
+            }
+            EventData::RunResumed(data) => {
+                let run = self
+                    .runs
+                    .get_mut(&data.run)
+                    .ok_or("a resume must belong to a started run")?;
+                if !matches!(event.author, Author::Bot(bot) if bot == run.bot)
+                    || event.acting != Some(run.acting)
+                {
+                    return Err(
+                        "a resume is written by the run's Bot acting for its User".to_owned()
+                    );
+                }
+                let Some(waiting) = run.waiting.clone() else {
+                    return Err("a resumed run stood aside".to_owned());
+                };
+                let fits = match data.reason {
+                    RunResumeReason::Control => {
+                        waiting.reason == RunWaitReason::Control && waiting.answer.is_none()
+                    }
+                    RunResumeReason::TakeoverAccepted => {
+                        waiting.reason == RunWaitReason::Control
+                            && waiting.answer == Some(TakeoverAnswer::TakeControl)
+                    }
+                    RunResumeReason::TakeoverDeclined => {
+                        waiting.reason == RunWaitReason::Takeover
+                            && waiting.answer == Some(TakeoverAnswer::NotNow)
+                    }
+                };
+                if !fits {
+                    return Err("a resume names the wait it ends".to_owned());
+                }
+                run.waiting = None;
+                run.status = RunStatus::Running;
+                // The resumed run continues through the interrupted-run path:
+                // the pump must pick it up, and its first request reads the
+                // sentence the resume recorded.
+                self.recovered_runs.insert(data.run);
+                self.resume_notes.insert(data.run, data.instruction);
+                // A User gave a screen back: the run must look again before
+                // it acts on what it sees.
+                if matches!(
+                    data.reason,
+                    RunResumeReason::Control | RunResumeReason::TakeoverAccepted
+                ) {
+                    self.handoff_runs.insert(data.run);
+                    self.handoff_since.insert(data.run, event.seq);
+                    self.handoff_observed.remove(&data.run);
+                }
+                self.follow_run(data.run);
+            }
+            EventData::ScreenControl(_) => {
+                // Who holds a screen's keyboard and mouse is the live state of
+                // the screens, which the Space keeps while a viewer is
+                // connected; the record replay reads on. The event is
+                // recorded for the record's readers, not projected.
+            }
             EventData::RunPlanned(data) => {
                 // Every check runs before anything changes: a refused event
                 // leaves the projection exactly as it was.
@@ -3491,15 +3942,15 @@ mod tests {
     use neha::memory::MemoryKind;
     use neha::record::{
         ActionStatus, Author, ComputerSharing, Event, EventKind, KIND_VERSION, McpScope,
-        McpTransport,
+        McpTransport, RunWaitReason, TakeoverAnswer,
     };
     use neha::seq::Seq;
     use neha::time::Timestamp;
     use neha::vault::{VaultBots, VaultKind};
 
     use super::{
-        AccessView, ChatStatus, ChatView, FULL_ACCESS_CONSENT_VERSION, PlanProgress, RunStatus,
-        State,
+        AFTER_CONTROL_NOTE, AccessView, ChatStatus, ChatView, FULL_ACCESS_CONSENT_VERSION,
+        PlanProgress, RunStatus, State, TAKEOVER_DECLINED_NOTE,
     };
     use crate::store::Projection as _;
 
@@ -3680,6 +4131,185 @@ mod tests {
         assert!(
             state.script_runs.is_empty(),
             "a call that never runs marks no first run"
+        );
+    }
+
+    #[test]
+    fn a_screen_consent_is_rebuilt_from_its_decision() {
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let approval = Id::new();
+        let mut record = Vec::new();
+        let mut state = State::default();
+        apply_recorded(
+            &mut state,
+            &mut record,
+            event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/workspace",
+                }),
+                1,
+            ),
+        );
+        apply_recorded(
+            &mut state,
+            &mut record,
+            event(
+                EventKind::BotCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": chat,
+                }),
+                2,
+            ),
+        );
+        apply_recorded(
+            &mut state,
+            &mut record,
+            event(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+                3,
+            ),
+        );
+        apply_recorded(
+            &mut state,
+            &mut record,
+            acted_event(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                owner,
+                run_data(chat, bot, run),
+                4,
+            ),
+        );
+        apply_recorded(
+            &mut state,
+            &mut record,
+            acted_event(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                owner,
+                run_data(chat, bot, run),
+                5,
+            ),
+        );
+        let mut asked = approval_requested(chat, bot, computer, owner, run, approval);
+        asked["reason"] = serde_json::json!("first_screen_use");
+        asked["tool"] = serde_json::json!("screenshot");
+        asked["lasting_scope"] = serde_json::json!("every action on this Bot's screen");
+        apply_recorded(
+            &mut state,
+            &mut record,
+            acted_event(
+                EventKind::ApprovalRequested,
+                Author::Bot(bot),
+                owner,
+                asked,
+                6,
+            ),
+        );
+        let mut decided = approval_decided(run, approval, true, owner);
+        decided["lasting"] = serde_json::json!(true);
+        apply_recorded(
+            &mut state,
+            &mut record,
+            acted_event(
+                EventKind::ApprovalDecided,
+                Author::User(owner),
+                owner,
+                decided,
+                7,
+            ),
+        );
+        let screen_rule = Id::new();
+        apply_recorded(
+            &mut state,
+            &mut record,
+            acted_event(
+                EventKind::RuleAdded,
+                Author::User(owner),
+                owner,
+                serde_json::json!({
+                    "rule": screen_rule,
+                    "bot": bot,
+                    "user": owner,
+                    "effect": "allow",
+                    "tool": "screenshot",
+                    "screen": true,
+                }),
+                8,
+            ),
+        );
+        let plain_rule = Id::new();
+        apply_recorded(
+            &mut state,
+            &mut record,
+            acted_event(
+                EventKind::RuleAdded,
+                Author::User(owner),
+                owner,
+                serde_json::json!({
+                    "rule": plain_rule,
+                    "bot": bot,
+                    "user": owner,
+                    "effect": "allow",
+                    "tool": "screenshot",
+                }),
+                9,
+            ),
+        );
+
+        assert!(
+            state.screen_run_allowed(run),
+            "the answer to the first screen use covers its run"
+        );
+        let tagged = state
+            .rules
+            .iter()
+            .find(|rule| rule.rule == screen_rule)
+            .unwrap();
+        assert!(tagged.screen, "the consent's rule is tagged");
+        let plain = state
+            .rules
+            .iter()
+            .find(|rule| rule.rule == plain_rule)
+            .unwrap();
+        assert!(
+            !plain.screen,
+            "a rule that merely shares the tool name is no screen rule"
+        );
+
+        // A restart replays the same events into the same decisions.
+        let mut rebuilt = State::default();
+        for event in &record {
+            rebuilt.apply(event).unwrap();
+        }
+        assert!(rebuilt.screen_run_allowed(run));
+        assert_eq!(
+            rebuilt
+                .rules
+                .iter()
+                .map(|rule| (rule.rule, rule.screen))
+                .collect::<Vec<_>>(),
+            state
+                .rules
+                .iter()
+                .map(|rule| (rule.rule, rule.screen))
+                .collect::<Vec<_>>()
         );
     }
 
@@ -5026,6 +5656,205 @@ mod tests {
     }
 
     #[test]
+    fn a_run_that_stands_aside_waits_and_resumes_from_the_record() {
+        let owner = Id::new();
+        let (computer, bot, chat) = (Id::new(), Id::new(), Id::new());
+        let run = Id::new();
+        let mut state = State::default();
+        bot_chat(&mut state, owner, bot, chat, computer);
+        state
+            .apply(&event(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "message": Id::new(),
+                    "chat": chat,
+                    "text": "look at the screen",
+                }),
+                4,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                owner,
+                run_data(chat, bot, run),
+                5,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                owner,
+                run_data(chat, bot, run),
+                6,
+            ))
+            .unwrap();
+
+        // The screen belongs to a User: the run stands aside with no action.
+        state
+            .apply(&acted_event(
+                EventKind::RunWaiting,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"run": run, "reason": "control"}),
+                7,
+            ))
+            .unwrap();
+        let view = &state.runs[&run];
+        assert_eq!(view.status, RunStatus::Waiting);
+        assert_eq!(
+            view.waiting.as_ref().map(|wait| wait.reason),
+            Some(neha::record::RunWaitReason::Control)
+        );
+        assert_eq!(
+            chat_projection(&state, chat),
+            (ChatStatus::Waiting, Some(run))
+        );
+        assert_eq!(
+            state.chats[&chat].waiting.as_ref().map(|wait| wait.reason),
+            Some(neha::record::RunWaitReason::Control),
+            "the Chat view says why its run waits"
+        );
+
+        // Control was given back: the record ends the wait, and the run is
+        // ready and carries the sentence its first request reads.
+        state
+            .apply(&acted_event(
+                EventKind::RunResumed,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "reason": "control",
+                    "instruction": AFTER_CONTROL_NOTE,
+                }),
+                8,
+            ))
+            .unwrap();
+        assert_eq!(state.runs[&run].status, RunStatus::Running);
+        assert!(state.runs[&run].waiting.is_none());
+        assert!(state.is_recovering(&state.runs[&run]));
+        assert!(state.is_handoff_resume(run));
+        assert_eq!(
+            state.take_resume_note(run),
+            Some(AFTER_CONTROL_NOTE.to_owned())
+        );
+        assert_eq!(state.take_resume_note(run), None, "the note is read once");
+        assert_eq!(
+            chat_projection(&state, chat),
+            (ChatStatus::Working, Some(run))
+        );
+
+        // A takeover request waits with its sentence and its identity, and a
+        // decline ends the wait and leaves the run ready to continue.
+        let request = Id::new();
+        state
+            .apply(&acted_event(
+                EventKind::RunWaiting,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "reason": "takeover",
+                    "text": "Sign in to the bank, then tell me.",
+                    "request": request,
+                }),
+                9,
+            ))
+            .unwrap();
+        let view = &state.runs[&run];
+        assert_eq!(view.status, RunStatus::Waiting);
+        assert_eq!(
+            view.waiting.as_ref().and_then(|wait| wait.text.as_deref()),
+            Some("Sign in to the bank, then tell me.")
+        );
+        assert_eq!(
+            view.waiting.as_ref().and_then(|wait| wait.request),
+            Some(request)
+        );
+        // An answer to another request of the run changes nothing.
+        let error = state
+            .apply(&acted_event(
+                EventKind::RunWaiting,
+                Author::User(owner),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "reason": "takeover",
+                    "text": "Sign in to the bank, then tell me.",
+                    "answer": "not_now",
+                    "request": Id::new(),
+                }),
+                10,
+            ))
+            .unwrap_err();
+        assert_eq!(error, "a decline answers the request it names");
+        state
+            .apply(&acted_event(
+                EventKind::RunWaiting,
+                Author::User(owner),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "reason": "takeover",
+                    "text": "Sign in to the bank, then tell me.",
+                    "answer": "not_now",
+                    "request": request,
+                }),
+                11,
+            ))
+            .unwrap();
+        let view = &state.runs[&run];
+        assert_eq!(view.status, RunStatus::Running);
+        assert_eq!(
+            view.waiting.as_ref().and_then(|wait| wait.answer),
+            Some(neha::record::TakeoverAnswer::NotNow)
+        );
+        state
+            .apply(&acted_event(
+                EventKind::RunResumed,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "reason": "takeover_declined",
+                    "instruction": TAKEOVER_DECLINED_NOTE,
+                }),
+                12,
+            ))
+            .unwrap();
+        assert!(state.runs[&run].waiting.is_none());
+        assert_eq!(
+            state.take_resume_note(run),
+            Some(TAKEOVER_DECLINED_NOTE.to_owned())
+        );
+
+        // A wait cannot be recorded twice, and only the run's acting User
+        // answers one.
+        let second = state.runs[&run].clone();
+        assert!(second.waiting.is_none());
+        let error = state
+            .apply(&acted_event(
+                EventKind::RunWaiting,
+                Author::User(owner),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "reason": "takeover",
+                    "text": "Sign in.",
+                    "answer": "not_now",
+                    "request": request,
+                }),
+                13,
+            ))
+            .unwrap_err();
+        assert_eq!(error, "a declined takeover answers a request");
+    }
+
+    #[test]
     fn a_waiting_chat_follows_its_oldest_approval() {
         let owner = Id::new();
         let bot_id = Id::new();
@@ -5211,6 +6040,7 @@ mod tests {
             status: ChatStatus::Working,
             active_run: Some(run),
             plan: Some(PlanProgress { done: 2, total: 5 }),
+            waiting: None,
         };
         let value = serde_json::to_value(&view).unwrap();
         assert_eq!(value["id"], serde_json::json!(id));
@@ -8483,5 +9313,1037 @@ mod tests {
             );
         }
         assert_eq!(state.vault_entry(entry).unwrap(), &before);
+    }
+
+    /// Queues and starts one run of an existing Bot, returning the next seq.
+    fn start_run(state: &mut State, bot: Id, owner: Id, chat: Id, run: Id, seq: i64) -> i64 {
+        apply_run(
+            state,
+            EventKind::RunQueued,
+            bot,
+            owner,
+            run_data(chat, bot, run),
+            seq,
+        );
+        apply_run(
+            state,
+            EventKind::RunStarted,
+            bot,
+            owner,
+            run_data(chat, bot, run),
+            seq + 1,
+        );
+        seq + 2
+    }
+
+    /// Applies the Computer, Bot, and Chat a run needs, and records them.
+    fn bot_chat_recorded(
+        state: &mut State,
+        record: &mut Vec<Event>,
+        owner: Id,
+        bot: Id,
+        chat: Id,
+        computer: Id,
+    ) {
+        let user = Author::User(owner);
+        apply_recorded(
+            state,
+            record,
+            event(
+                EventKind::ComputerCreated,
+                user,
+                serde_json::json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "managed",
+                    "workspace": "/tmp/workspace",
+                }),
+                1,
+            ),
+        );
+        apply_recorded(
+            state,
+            record,
+            event(
+                EventKind::BotCreated,
+                user,
+                serde_json::json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": chat,
+                }),
+                2,
+            ),
+        );
+        apply_recorded(
+            state,
+            record,
+            event(
+                EventKind::ChatCreated,
+                user,
+                serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+                3,
+            ),
+        );
+    }
+
+    #[test]
+    fn a_resumed_run_takes_a_later_approval_and_a_later_wait_when_it_replays() {
+        let owner = Id::new();
+        let (computer, bot, chat, run) = (Id::new(), Id::new(), Id::new(), Id::new());
+        let mut record = Vec::new();
+        let mut state = State::default();
+        bot_chat_recorded(&mut state, &mut record, owner, bot, chat, computer);
+        apply_recorded(
+            &mut state,
+            &mut record,
+            acted_event(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                owner,
+                run_data(chat, bot, run),
+                4,
+            ),
+        );
+        apply_recorded(
+            &mut state,
+            &mut record,
+            acted_event(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                owner,
+                run_data(chat, bot, run),
+                5,
+            ),
+        );
+        apply_recorded(
+            &mut state,
+            &mut record,
+            acted_event(
+                EventKind::RunWaiting,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"run": run, "reason": "control"}),
+                6,
+            ),
+        );
+        apply_recorded(
+            &mut state,
+            &mut record,
+            acted_event(
+                EventKind::RunResumed,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "reason": "control",
+                    "instruction": AFTER_CONTROL_NOTE,
+                }),
+                7,
+            ),
+        );
+        let approval = Id::new();
+        apply_recorded(
+            &mut state,
+            &mut record,
+            acted_event(
+                EventKind::ApprovalRequested,
+                Author::Bot(bot),
+                owner,
+                approval_requested(chat, bot, computer, owner, run, approval),
+                8,
+            ),
+        );
+        assert_eq!(
+            state.runs[&run].status,
+            RunStatus::Waiting,
+            "a resumed run takes a later approval"
+        );
+        assert_eq!(state.runs[&run].approval, Some(approval));
+        apply_recorded(
+            &mut state,
+            &mut record,
+            acted_event(
+                EventKind::ApprovalDecided,
+                Author::User(owner),
+                owner,
+                approval_decided(run, approval, true, owner),
+                9,
+            ),
+        );
+        // A second wait later in the same run replays too.
+        apply_recorded(
+            &mut state,
+            &mut record,
+            acted_event(
+                EventKind::RunWaiting,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"run": run, "reason": "control"}),
+                10,
+            ),
+        );
+        assert_eq!(state.runs[&run].status, RunStatus::Waiting);
+
+        let mut replayed = State::default();
+        for stored in &record {
+            replayed.apply(stored).expect("the resumed run replays");
+        }
+        assert_eq!(replayed.runs[&run].status, RunStatus::Waiting);
+        assert_eq!(
+            replayed.runs[&run].waiting.as_ref().map(|wait| wait.reason),
+            Some(RunWaitReason::Control)
+        );
+        assert_eq!(replayed.runs[&run].approval, None);
+    }
+
+    #[test]
+    fn a_release_resumes_only_the_control_waits_of_its_own_screen() {
+        let owner = Id::new();
+        let (computer, bot, chat) = (Id::new(), Id::new(), Id::new());
+        let (other_computer, other_bot, other_chat) = (Id::new(), Id::new(), Id::new());
+        let (first, second, third) = (Id::new(), Id::new(), Id::new());
+        let mut state = State::default();
+        bot_chat(&mut state, owner, bot, chat, computer);
+        state
+            .apply(&event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": other_computer,
+                    "owner": owner,
+                    "kind": "managed",
+                    "workspace": "/tmp/other",
+                }),
+                4,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::BotCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "bot": other_bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": other_computer,
+                    "chat": other_chat,
+                }),
+                5,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                serde_json::json!({"chat": other_chat, "owner": owner, "bot": other_bot}),
+                6,
+            ))
+            .unwrap();
+        let mut next = start_run(&mut state, bot, owner, chat, first, 7);
+        apply_run(
+            &mut state,
+            EventKind::RunWaiting,
+            bot,
+            owner,
+            serde_json::json!({"run": first, "reason": "control"}),
+            next,
+        );
+        next = start_run(&mut state, bot, owner, chat, second, next + 1);
+        let request = Id::new();
+        apply_run(
+            &mut state,
+            EventKind::RunWaiting,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": second,
+                "reason": "takeover",
+                "text": "Sign in.",
+                "request": request,
+            }),
+            next,
+        );
+        next = start_run(&mut state, other_bot, owner, other_chat, third, next + 1);
+        apply_run(
+            &mut state,
+            EventKind::RunWaiting,
+            other_bot,
+            owner,
+            serde_json::json!({"run": third, "reason": "control"}),
+            next,
+        );
+
+        // A release of one Bot's screen resumes only that screen's waits for
+        // control: an unanswered takeover and another Computer's run stay.
+        let waiting = state.runs_waiting_for_control(computer, bot);
+        assert_eq!(
+            waiting.iter().map(|run| run.id).collect::<Vec<_>>(),
+            vec![first]
+        );
+        assert!(state.accepted_takeovers(computer, bot, owner).is_empty());
+        assert_eq!(
+            state
+                .runs_waiting_for_control(other_computer, other_bot)
+                .iter()
+                .map(|run| run.id)
+                .collect::<Vec<_>>(),
+            vec![third]
+        );
+        assert!(
+            state
+                .runs_waiting_for_control(computer, other_bot)
+                .is_empty(),
+            "a Bot's run on another Computer is not on this screen"
+        );
+    }
+
+    #[test]
+    fn an_accepted_takeover_waits_for_the_claim_and_then_for_the_screen() {
+        let owner = Id::new();
+        let (computer, bot, chat, run) = (Id::new(), Id::new(), Id::new(), Id::new());
+        let request = Id::new();
+        let mut record = Vec::new();
+        let mut state = State::default();
+        bot_chat_recorded(&mut state, &mut record, owner, bot, chat, computer);
+        apply_recorded(
+            &mut state,
+            &mut record,
+            acted_event(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                owner,
+                run_data(chat, bot, run),
+                4,
+            ),
+        );
+        apply_recorded(
+            &mut state,
+            &mut record,
+            acted_event(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                owner,
+                run_data(chat, bot, run),
+                5,
+            ),
+        );
+        apply_recorded(
+            &mut state,
+            &mut record,
+            acted_event(
+                EventKind::RunWaiting,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "reason": "takeover",
+                    "text": "Sign in to the bank, then tell me.",
+                    "request": request,
+                }),
+                6,
+            ),
+        );
+        // Accepting records the answer and keeps the request answerable.
+        apply_recorded(
+            &mut state,
+            &mut record,
+            acted_event(
+                EventKind::RunWaiting,
+                Author::User(owner),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "reason": "takeover",
+                    "text": "Sign in to the bank, then tell me.",
+                    "answer": "take_control",
+                    "request": request,
+                }),
+                7,
+            ),
+        );
+        let wait = state.runs[&run].waiting.clone().unwrap();
+        assert_eq!(wait.reason, RunWaitReason::Takeover);
+        assert_eq!(wait.answer, Some(TakeoverAnswer::TakeControl));
+        assert_eq!(wait.request, Some(request));
+        assert_eq!(state.runs[&run].status, RunStatus::Waiting);
+        assert_eq!(
+            state
+                .accepted_takeovers(computer, bot, owner)
+                .iter()
+                .map(|waiting| waiting.id)
+                .collect::<Vec<_>>(),
+            vec![run]
+        );
+        // The claim takes the screen: the request becomes a wait for control.
+        apply_recorded(
+            &mut state,
+            &mut record,
+            acted_event(
+                EventKind::RunWaiting,
+                Author::User(owner),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "reason": "control",
+                    "answer": "take_control",
+                    "request": request,
+                }),
+                8,
+            ),
+        );
+        let wait = state.runs[&run].waiting.clone().unwrap();
+        assert_eq!(wait.reason, RunWaitReason::Control);
+        assert_eq!(wait.answer, Some(TakeoverAnswer::TakeControl));
+        assert_eq!(state.runs[&run].status, RunStatus::Waiting);
+        assert!(state.accepted_takeovers(computer, bot, owner).is_empty());
+        assert_eq!(
+            state
+                .runs_waiting_for_control(computer, bot)
+                .iter()
+                .map(|waiting| waiting.id)
+                .collect::<Vec<_>>(),
+            vec![run]
+        );
+        // The release resumes the run as the accepted takeover it was.
+        apply_recorded(
+            &mut state,
+            &mut record,
+            acted_event(
+                EventKind::RunResumed,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "reason": "takeover_accepted",
+                    "instruction": AFTER_CONTROL_NOTE,
+                }),
+                9,
+            ),
+        );
+        let view = &state.runs[&run];
+        assert_eq!(view.status, RunStatus::Running);
+        assert!(view.waiting.is_none());
+        assert!(state.is_recovering(view));
+        assert!(state.is_handoff_resume(run));
+        assert!(state.runs_waiting_for_control(computer, bot).is_empty());
+        // Every one of those events replays: a restart reads the same state.
+        let mut replayed = State::default();
+        for stored in &record {
+            replayed.apply(stored).expect("the waits replay");
+        }
+        assert_eq!(replayed.runs[&run].status, RunStatus::Running);
+        assert!(replayed.runs[&run].waiting.is_none());
+        assert!(replayed.is_handoff_resume(run));
+    }
+
+    #[test]
+    fn only_a_recorded_screenshot_of_the_built_in_tool_clears_the_handoff_guard() {
+        let owner = Id::new();
+        let (computer, bot, chat) = (Id::new(), Id::new(), Id::new());
+        let run = Id::new();
+        let mut state = State::default();
+        bot_chat(&mut state, owner, bot, chat, computer);
+        state
+            .apply(&acted_event(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                owner,
+                run_data(chat, bot, run),
+                4,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                owner,
+                run_data(chat, bot, run),
+                5,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::RunWaiting,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"run": run, "reason": "control"}),
+                6,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::RunResumed,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "reason": "control",
+                    "instruction": AFTER_CONTROL_NOTE,
+                }),
+                7,
+            ))
+            .unwrap();
+        assert!(state.is_handoff_resume(run));
+
+        // A screenshot that only started does not clear the guard.
+        let action = Id::new();
+        let started = |action: Id, tool: &str, server: Option<Id>| {
+            acted_event(
+                EventKind::ActionStarted,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "action": action,
+                    "tool": tool,
+                    "server": server,
+                    "arguments": {},
+                    "skill": null,
+                    "script": null,
+                    "script_sha256": null,
+                }),
+                8,
+            )
+        };
+        state.apply(&started(action, "screenshot", None)).unwrap();
+        assert!(
+            state.is_handoff_resume(run),
+            "a started action is not an observation"
+        );
+
+        // A failed screenshot does not clear it, even beside a picture.
+        let finished = |action: Id, tool: &str, status: &str, image: Option<&str>| {
+            acted_event(
+                EventKind::ActionFinished,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "action": action,
+                    "tool": tool,
+                    "server": null,
+                    "status": status,
+                    "output": "",
+                    "truncated": false,
+                    "omitted_bytes": 0,
+                    "error": null,
+                    "image": image,
+                }),
+                9,
+            )
+        };
+        state
+            .apply(&finished(action, "screenshot", "failed", Some("digest")))
+            .unwrap();
+        assert!(
+            state.is_handoff_resume(run),
+            "a failed screenshot is no observation"
+        );
+
+        // A screenshot of the built-in tool with its picture is the
+        // observation, but the reply that made it is still running: the guard
+        // lasts the whole step.
+        assert!(
+            !state.observed_after_handoff(run),
+            "the failed screenshot is no observation either"
+        );
+        state
+            .apply(&finished(action, "screenshot", "succeeded", Some("digest")))
+            .unwrap();
+        assert!(
+            state.is_handoff_resume(run),
+            "the observation does not end the step's guard"
+        );
+        assert!(
+            state.observed_after_handoff(run),
+            "the picture recorded after the resume is the observation"
+        );
+        state
+            .apply(&acted_event(
+                EventKind::RunStep,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"run": run, "step": 1, "tool_calls": 1}),
+                10,
+            ))
+            .unwrap();
+        assert!(
+            !state.is_handoff_resume(run),
+            "the completed step clears the guard"
+        );
+        assert!(
+            !state.observed_after_handoff(run),
+            "the step's own record clears the observation too"
+        );
+    }
+
+    #[test]
+    fn a_reply_recorded_before_the_handoff_is_the_one_the_resume_skips() {
+        let owner = Id::new();
+        let (computer, bot, chat) = (Id::new(), Id::new(), Id::new());
+        let run = Id::new();
+        let mut state = State::default();
+        bot_chat(&mut state, owner, bot, chat, computer);
+        for (seq, kind, data) in [
+            (4, EventKind::RunQueued, run_data(chat, bot, run)),
+            (5, EventKind::RunStarted, run_data(chat, bot, run)),
+            (
+                6,
+                EventKind::RunReply,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "content": null,
+                    "calls": [{"call": "call-1", "tool": "shell", "arguments": {"command": "a"}}],
+                    "usage": null,
+                }),
+            ),
+            (
+                7,
+                EventKind::RunWaiting,
+                serde_json::json!({"run": run, "reason": "control"}),
+            ),
+            (
+                8,
+                EventKind::RunResumed,
+                serde_json::json!({
+                    "run": run,
+                    "reason": "control",
+                    "instruction": AFTER_CONTROL_NOTE,
+                }),
+            ),
+        ] {
+            state
+                .apply(&acted_event(kind, Author::Bot(bot), owner, data, seq))
+                .unwrap();
+        }
+        assert!(
+            state.is_pre_handoff_reply(run, 1),
+            "the reply the run stood aside in was made before the handoff"
+        );
+
+        // The Model's next decision is made after the handoff: its reply is
+        // not skipped wholesale, and the observation guard decides what it
+        // may run.
+        state
+            .apply(&acted_event(
+                EventKind::RunReply,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 2,
+                    "content": null,
+                    "calls": [{"call": "call-2", "tool": "shell", "arguments": {"command": "b"}}],
+                    "usage": null,
+                }),
+                9,
+            ))
+            .unwrap();
+        assert!(!state.is_pre_handoff_reply(run, 2));
+        // A run with no guard has no pre-handoff reply either.
+        state
+            .apply(&acted_event(
+                EventKind::RunStep,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"run": run, "step": 1, "tool_calls": 1, "skipped": []}),
+                10,
+            ))
+            .unwrap();
+        assert!(state.is_handoff_resume(run), "no observation yet");
+    }
+
+    #[test]
+    fn a_skipped_approval_call_is_no_longer_resumable() {
+        let owner = Id::new();
+        let (computer, bot, chat) = (Id::new(), Id::new(), Id::new());
+        let run = Id::new();
+        let approval = Id::new();
+        let mut state = State::default();
+        bot_chat(&mut state, owner, bot, chat, computer);
+        for (seq, kind, author, data) in [
+            (
+                4,
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                run_data(chat, bot, run),
+            ),
+            (
+                5,
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                run_data(chat, bot, run),
+            ),
+            (
+                6,
+                EventKind::RunReply,
+                Author::Bot(bot),
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "content": null,
+                    "calls": [{"call": "call-1", "tool": "shell", "arguments": {"command": "a"}}],
+                    "usage": null,
+                }),
+            ),
+            (
+                7,
+                EventKind::ApprovalRequested,
+                Author::Bot(bot),
+                approval_requested(chat, bot, computer, owner, run, approval),
+            ),
+            (
+                8,
+                EventKind::ApprovalDecided,
+                Author::User(owner),
+                serde_json::json!({
+                    "approval": approval,
+                    "run": run,
+                    "allow": true,
+                    "lasting": false,
+                    "user": owner,
+                }),
+            ),
+        ] {
+            state
+                .apply(&acted_event(kind, author, owner, data, seq))
+                .unwrap();
+        }
+        assert!(
+            state.is_resumable(&state.runs[&run]),
+            "the answer resumes it"
+        );
+
+        // The User took the screen before the approved call started: the wait
+        // records the call as skipped, and the answer no longer selects the
+        // approval path.
+        state
+            .apply(&acted_event(
+                EventKind::RunWaiting,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "reason": "control",
+                    "skipped": [{
+                        "call": "call-1",
+                        "text": "the screen was handed to the User, so it did not run",
+                        "index": 0,
+                    }],
+                }),
+                9,
+            ))
+            .unwrap();
+        assert!(state.runs[&run].actions.is_empty());
+        assert!(
+            !state.is_resumable(&state.runs[&run]),
+            "an answer the run stood aside under is consumed"
+        );
+
+        // The release resumes the run through the handoff: the wait's interim
+        // list still keeps the answer consumed.
+        state
+            .apply(&acted_event(
+                EventKind::RunResumed,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "reason": "control",
+                    "instruction": AFTER_CONTROL_NOTE,
+                }),
+                10,
+            ))
+            .unwrap();
+        assert_eq!(state.runs[&run].status, RunStatus::Running);
+        assert!(!state.is_resumable(&state.runs[&run]));
+
+        // The step then completes with the skip in its own record: a later
+        // start reads the answer as consumed from the step, not the wait.
+        state
+            .apply(&acted_event(
+                EventKind::RunStep,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "tool_calls": 1,
+                    "skipped": [{
+                        "call": "call-1",
+                        "text": "the screen was handed to the User, so it did not run",
+                        "index": 0,
+                    }],
+                }),
+                11,
+            ))
+            .unwrap();
+        assert!(
+            state.wait_skips.is_empty(),
+            "the step replaced the interim list"
+        );
+        assert!(
+            !state.is_resumable(&state.runs[&run]),
+            "the completed step keeps the approval consumed"
+        );
+
+        // A new approval in the next step is still eligible: the consumed one
+        // does not cover a decision the run makes after its step completed.
+        let next_approval = Id::new();
+        let next_action = Id::new();
+        state
+            .apply(&acted_event(
+                EventKind::RunReply,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 2,
+                    "content": null,
+                    "calls": [{"call": "call-2", "tool": "shell", "arguments": {"command": "b"}}],
+                    "usage": null,
+                }),
+                12,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::ApprovalRequested,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "approval": next_approval,
+                    "run": run,
+                    "bot": bot,
+                    "computer": computer,
+                    "chat": chat,
+                    "acting": owner,
+                    "action": next_action,
+                    "index": 0,
+                    "step": 2,
+                    "call": "call-2",
+                    "tool": "shell",
+                    "arguments": {"command": "b"},
+                    "summary": "shell: b",
+                    "reason": "rule",
+                    "rule": null,
+                    "lasting_scope": null,
+                    "undoable": "no",
+                }),
+                13,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::ApprovalDecided,
+                Author::User(owner),
+                owner,
+                approval_decided(run, next_approval, true, owner),
+                14,
+            ))
+            .unwrap();
+        assert!(
+            state.is_resumable(&state.runs[&run]),
+            "a genuinely new approval resumes the run"
+        );
+    }
+
+    #[test]
+    fn a_screenshot_without_a_picture_or_from_a_server_leaves_the_guard_on() {
+        let owner = Id::new();
+        let (computer, bot, chat) = (Id::new(), Id::new(), Id::new());
+        let run = Id::new();
+        let mut state = State::default();
+        bot_chat(&mut state, owner, bot, chat, computer);
+        for (seq, kind, data) in [
+            (4, EventKind::RunQueued, run_data(chat, bot, run)),
+            (5, EventKind::RunStarted, run_data(chat, bot, run)),
+            (
+                6,
+                EventKind::RunWaiting,
+                serde_json::json!({"run": run, "reason": "control"}),
+            ),
+            (
+                7,
+                EventKind::RunResumed,
+                serde_json::json!({
+                    "run": run,
+                    "reason": "control",
+                    "instruction": AFTER_CONTROL_NOTE,
+                }),
+            ),
+        ] {
+            state
+                .apply(&acted_event(kind, Author::Bot(bot), owner, data, seq))
+                .unwrap();
+        }
+        let action = Id::new();
+        state
+            .apply(&acted_event(
+                EventKind::ActionStarted,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "action": action,
+                    "tool": "screenshot",
+                    "server": null,
+                    "arguments": {},
+                    "skill": null,
+                    "script": null,
+                    "script_sha256": null,
+                }),
+                8,
+            ))
+            .unwrap();
+        // A succeeded screenshot whose picture never reached the record is no
+        // observation.
+        state
+            .apply(&acted_event(
+                EventKind::ActionFinished,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "action": action,
+                    "tool": "screenshot",
+                    "server": null,
+                    "status": "succeeded",
+                    "output": "",
+                    "truncated": false,
+                    "omitted_bytes": 0,
+                    "error": null,
+                    "image": null,
+                }),
+                9,
+            ))
+            .unwrap();
+        assert!(state.is_handoff_resume(run), "no picture, no observation");
+
+        // A server's tool that shares the built-in name clears nothing.
+        let server_action = Id::new();
+        let server = Id::new();
+        state
+            .apply(&acted_event(
+                EventKind::ActionStarted,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "action": server_action,
+                    "tool": "screenshot",
+                    "server": server,
+                    "arguments": {},
+                    "skill": null,
+                    "script": null,
+                    "script_sha256": null,
+                }),
+                10,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::ActionFinished,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "action": server_action,
+                    "tool": "screenshot",
+                    "server": server,
+                    "status": "succeeded",
+                    "output": "",
+                    "truncated": false,
+                    "omitted_bytes": 0,
+                    "error": null,
+                    "image": "digest",
+                }),
+                11,
+            ))
+            .unwrap();
+        assert!(
+            state.is_handoff_resume(run),
+            "only the built-in screenshot is an observation"
+        );
+
+        // A step that completed without one keeps the guard for the next step.
+        state
+            .apply(&acted_event(
+                EventKind::RunStep,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"run": run, "step": 1, "tool_calls": 2}),
+                12,
+            ))
+            .unwrap();
+        assert!(
+            state.is_handoff_resume(run),
+            "a step with no observation does not clear the guard"
+        );
+
+        // A later step's successful screenshot clears it once that step
+        // completes.
+        let observing = Id::new();
+        state
+            .apply(&acted_event(
+                EventKind::ActionStarted,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 2,
+                    "action": observing,
+                    "tool": "screenshot",
+                    "server": null,
+                    "arguments": {},
+                    "skill": null,
+                    "script": null,
+                    "script_sha256": null,
+                }),
+                13,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::ActionFinished,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 2,
+                    "action": observing,
+                    "tool": "screenshot",
+                    "server": null,
+                    "status": "succeeded",
+                    "output": "",
+                    "truncated": false,
+                    "omitted_bytes": 0,
+                    "error": null,
+                    "image": "digest",
+                }),
+                14,
+            ))
+            .unwrap();
+        assert!(state.is_handoff_resume(run));
+        state
+            .apply(&acted_event(
+                EventKind::RunStep,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"run": run, "step": 2, "tool_calls": 1}),
+                15,
+            ))
+            .unwrap();
+        assert!(!state.is_handoff_resume(run));
     }
 }

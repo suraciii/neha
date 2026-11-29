@@ -25,6 +25,8 @@ import type {
   PlanEntry,
   PlanState,
   RunStatus,
+  RunWaitReason,
+  TakeoverAnswer,
   VaultBots,
   VaultKind,
   ApprovalReason as WireApprovalReason,
@@ -43,6 +45,7 @@ import type {
   ModelView,
   ProviderView,
   RuleView,
+  RunWaitView,
   SessionView,
   StepView,
   UserView,
@@ -98,6 +101,8 @@ export type {
   ProviderView as Provider,
   Role,
   RunStatus,
+  RunWaitReason,
+  RunWaitView as RunWait,
   Search,
   SearchGroup,
   SearchKind,
@@ -106,6 +111,7 @@ export type {
   ServerFrame,
   SessionView as Session,
   StepView as RunStepView,
+  TakeoverAnswer,
   ThinkingLevel,
   Usage,
   UserView as User,
@@ -124,6 +130,18 @@ export type {
 // answer as JSON, so the addition is stated here.
 export type CreatedInvitation = WireCreatedInvitation & { user: string };
 
+// What `takeover_decide` answers. The pressed answer may have been stale, so
+// the client follows the state this carries instead of the button it pressed.
+export interface TakeoverDecision {
+  run: string;
+  request?: string;
+  status: "taking_control" | "declined" | "stale_request" | "already_resolved";
+  run_status?: RunStatus;
+  // The wait the Run has after the answer; `null` when it continues.
+  waiting?: RunWaitView | null;
+  message?: string;
+  text?: string;
+}
 // One lasting rule as `rule_list` answers it. The generated view carries the
 // identifiers a rule stores; the read adds the names behind them — the skill's
 // and the MCP server's — so a reader shows the name it can check against the
@@ -372,9 +390,9 @@ export interface VaultReplaceResult {
   user: string;
 }
 
-// One item that waits for the User in the attention list: a pending Approval or
-// a pending credential request. Each is its own entry, so a Chat with two of
-// them needs two answers.
+// One item that waits for the User in the attention list: a pending Approval, a
+// pending credential request, or a takeover request. Each is its own entry, so a
+// Chat with two of them needs two answers.
 export type AttentionEntry =
   | {
       kind: "approval";
@@ -390,6 +408,16 @@ export type AttentionEntry =
       chat: ChatView;
       botName: string;
       // What the request asks for, in the User's words.
+      detail: string;
+    }
+  | {
+      kind: "takeover";
+      // The Run that stands aside, and the wait that says why.
+      run: string;
+      wait: RunWaitView;
+      chat: ChatView;
+      botName: string;
+      // What the request needs, in the User's words.
       detail: string;
     };
 
@@ -520,6 +548,9 @@ export interface ToolAction {
   status: ToolStatus;
   // Why it failed, when it did.
   error: string | null;
+  // The picture the action made, as the digest of its Blob; null when it made
+  // none.
+  image: string | null;
 }
 
 // The Run the page follows: its steps, its tool actions, its plan, and the

@@ -72,17 +72,27 @@ A run that already started keeps the Computer it started on; [design](design.md#
 
 ## The panel
 
-A Chat with a Bot shows its Computer's screen as a panel. The panel shows the screen live, what the Bot is doing, and whether the user has control. On a Hosted Computer, the screen is the browser's.
+A Chat with a Bot shows its screen as a panel. The panel shows the screen live, what the Bot is doing, and who has control.
+
+A Hosted Computer gives each Bot a screen of its own, with a browser on it and that Bot's browser profile. A Local Computer has one screen, the machine's, and the Bots on it share that screen.
 
 | Action | What happens |
 | --- | --- |
 | Watch | The user sees the screen; the Bots on it keep working |
-| Take control | The user gets the keyboard and mouse; every Bot on that screen pauses, and their other work continues |
+| Take control | The user gets the keyboard and mouse; the Bots on that screen pause, and their other work continues |
 | I'm done | The Bots on that screen resume |
 
-On a Local Computer, the User who touches its own keyboard or mouse takes control as well. The panel shows it, and I'm done gives the screen back.
+One User holds a screen's control at a time. Another User watches the screen, and its input changes nothing.
 
-A Bot can ask the User to take control, for example to sign in.
+While a User holds a Bot's screen, that Bot yields before its next action: the action does not run, and the run waits. When I'm done gives the screen back, the run resumes, looks at the screen again, and continues.
+
+Control belongs to the User rather than to one client: a client that reconnects keeps it, and a screen returns to its Bots once no client has watched it for a while. Control is live: a restart of the Space gives every screen back at once.
+
+A Bot can ask the User to take control, for example to sign in. The card offers Take control and Not now. Take control waits for the User to hold the screen, and Not now continues the run without them.
+
+A User who already holds the screen takes the request by accepting it, and I'm done resumes the run.
+
+On a Local Computer, the User who touches its own keyboard or mouse takes control as well. The panel shows it, and I'm done gives the screen back.
 
 The browser client shows this panel as the third column of a wide Chat. This section states the target above; the column is its current stand-in.
 
@@ -153,6 +163,10 @@ The Computer record stays. It is shown offline, its Bots stay assigned and wait,
 - Deleting a Hosted Computer is not yet specified.
 - Removing the last Bot from a Hosted Computer does not remove its worker or Workspace root.
 - Saving a Workspace and restoring one are not yet specified.
-- A Hosted Computer has no screen, browser, or Take control yet.
-- A Local Computer's screen control and its permission report are not yet available.
+- A Local Computer has no screen yet: its panel, Take control, and the machine's own input arriving as control come with the work on a real desktop.
+- A Local Computer's permission report is not yet available.
+- A Hosted Computer the Space runs inside its own process has no screen.
+- A Hosted Computer has no Vault credential yet.
+- A screen shows one display. Multiple displays are not specified.
+- The Computer is the security boundary. Bots on one Computer share its machine user, files, processes, and display access; a Bot's screen is separate for attention and control, not for security.
 - Revoking a Hosted Computer's credential is not yet specified.

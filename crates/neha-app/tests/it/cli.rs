@@ -8550,3 +8550,417 @@ async fn the_cli_shows_a_vault_entry_never_used_then_its_last_use() {
     drop(server);
     provider_task.abort();
 }
+
+// The screen's control paths on the terminal: releasing a screen a User holds,
+// and answering a Bot's takeover request. These tests serve a fake Space over
+// the command socket, so they need no worker or desktop.
+
+/// What a fake Space answers one command with.
+type FakeAnswer = Result<serde_json::Value, (neha::error::ErrorCode, String)>;
+
+/// Starts a fake Space that serves the CLI's command socket from `answer`.
+///
+/// Returns its origin, the commands it received in order, and its task.
+fn fake_space(
+    answer: impl Fn(neha::surface::CommandCall) -> FakeAnswer + Send + Sync + 'static,
+) -> (
+    String,
+    Arc<Mutex<Vec<neha::surface::CommandCall>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    use futures_util::{SinkExt as _, StreamExt as _};
+    use neha::surface::{ClientFrame, PROTOCOL_VERSION, ServerFrame};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let answer = Arc::new(answer);
+    let commands = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&commands);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let answer = Arc::clone(&answer);
+            let recorded = Arc::clone(&recorded);
+            tokio::spawn(async move {
+                let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else {
+                    return;
+                };
+                while let Some(Ok(message)) = socket.next().await {
+                    let Message::Text(text) = message else {
+                        continue;
+                    };
+                    let Ok(frame) = serde_json::from_str::<ClientFrame>(&text) else {
+                        continue;
+                    };
+                    match frame {
+                        ClientFrame::Hello { .. } => {
+                            let greeting = ServerFrame::Hello {
+                                version: PROTOCOL_VERSION,
+                                capabilities: Vec::new(),
+                            };
+                            let text = serde_json::to_string(&greeting).unwrap();
+                            let _ = socket.send(Message::Text(text.into())).await;
+                        }
+                        ClientFrame::Command { id, command } => {
+                            recorded.lock().unwrap().push(command.clone());
+                            let reply = match answer(command) {
+                                Ok(result) => ServerFrame::Confirmed { id, result },
+                                Err((code, message)) => ServerFrame::Error {
+                                    id: Some(id),
+                                    code,
+                                    message,
+                                },
+                            };
+                            let text = serde_json::to_string(&reply).unwrap();
+                            if socket.send(Message::Text(text.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        ClientFrame::Subscribe { .. } => {}
+                    }
+                }
+            });
+        }
+    });
+
+    (format!("http://{address}"), commands, task)
+}
+
+/// Writes the credential that points the CLI at one fake Space.
+fn fake_credential(directory: &Path, url: &str) -> PathBuf {
+    let path = directory.join("credential.json");
+    let credential = neha_app::client::Credential {
+        url: url.to_owned(),
+        token: "token".to_owned(),
+        account: neha_app::client::SignedIn {
+            id: neha::id::Id::new(),
+            display_name: "Ada".to_owned(),
+            is_admin: false,
+            role: None,
+        },
+    };
+    std::fs::write(&path, serde_json::to_vec(&credential).unwrap()).unwrap();
+
+    path
+}
+
+/// A run view a fake Space serves while the run stands aside.
+fn waiting_run_view(
+    run: neha::id::Id,
+    bot: neha::id::Id,
+    waiting: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": run,
+        "bot": bot,
+        "status": "waiting",
+        "approval": null,
+        "waiting": waiting,
+        "steps": [],
+        "actions": [],
+    })
+}
+
+/// A finished run view with its reply Message.
+fn finished_run_view(run: neha::id::Id, reply: neha::id::Id) -> serde_json::Value {
+    serde_json::json!({
+        "id": run,
+        "status": "succeeded",
+        "reply": reply,
+        "approval": null,
+        "waiting": null,
+        "steps": [],
+        "actions": [],
+    })
+}
+
+// A terminal answers a Bot's takeover request: the Card's sentence, then
+// `n`, which the CLI sends as a declined decision, and the run continues.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_takeover_request_is_answered_not_now_on_a_terminal() {
+    use neha::surface::CommandCall;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    if !tty_available() {
+        eprintln!("skipping the takeover terminal test: script(1) is not available");
+        return;
+    }
+    let run = neha::id::Id::new();
+    let bot = neha::id::Id::new();
+    let chat = neha::id::Id::new();
+    let reply = neha::id::Id::new();
+    let request = neha::id::Id::new();
+    let answered = Arc::new(AtomicBool::new(false));
+    let (url, commands, space) = fake_space({
+        let answered = Arc::clone(&answered);
+        move |command| match command {
+            CommandCall::MessageSend(_) => Ok(serde_json::json!({"run": run, "status": "running"})),
+            CommandCall::RunShow { .. } => {
+                if answered.load(Ordering::SeqCst) {
+                    Ok(finished_run_view(run, reply))
+                } else {
+                    Ok(waiting_run_view(
+                        run,
+                        bot,
+                        serde_json::json!({
+                            "reason": "takeover",
+                            "text": "Sign in to the bank, then tell me.",
+                            "request": request,
+                        }),
+                    ))
+                }
+            }
+            CommandCall::TakeoverDecide {
+                run: asked,
+                request: answered_request,
+                take_control,
+            } => {
+                assert_eq!(asked, run);
+                assert_eq!(answered_request, request);
+                assert!(!take_control, "the terminal only answers Not now");
+                answered.store(true, Ordering::SeqCst);
+                Ok(serde_json::json!({"run": run, "status": "declined"}))
+            }
+            CommandCall::ChatRead { .. } => Ok(serde_json::json!([{
+                "id": reply,
+                "text": "The Bot signed in another way.",
+            }])),
+            other => Err((
+                neha::error::ErrorCode::InvalidArgument,
+                format!("the fake Space did not expect {other:?}"),
+            )),
+        }
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+    let mut tty = TtyCli::spawn(
+        &home,
+        &credential,
+        &["chat", "send", "--chat", &chat.to_string(), "sign in"],
+    );
+
+    let sentence = tty.expect_containing("Sign in to the bank");
+    assert!(
+        sentence.contains("The Bot asks you to take control:"),
+        "{sentence}"
+    );
+    tty.answer("n");
+    let (ok, output) = tty.finish();
+    assert!(ok, "the answered send must finish:\n{output}");
+    assert!(
+        output.contains("Take control in the web app, or type `n` for Not now:"),
+        "{output}"
+    );
+    assert!(
+        output.contains("The Bot signed in another way."),
+        "{output}"
+    );
+    assert!(output.contains("(succeeded)"), "{output}");
+    let commands = commands.lock().unwrap();
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            CommandCall::TakeoverDecide {
+                take_control: false,
+                ..
+            }
+        )),
+        "the terminal sends a declined takeover: {commands:?}"
+    );
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            CommandCall::TakeoverDecide {
+                take_control: true,
+                ..
+            }
+        )),
+        "the terminal never takes control: {commands:?}"
+    );
+    space.abort();
+}
+
+// A run waiting for a User to give its screen back keeps following: the
+// terminal says so and prints the reply when the run ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_waiting_for_control_keeps_following() {
+    use neha::surface::CommandCall;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let run = neha::id::Id::new();
+    let bot = neha::id::Id::new();
+    let chat = neha::id::Id::new();
+    let reply = neha::id::Id::new();
+    let polls = Arc::new(AtomicUsize::new(0));
+    let (url, commands, space) = fake_space({
+        let polls = Arc::clone(&polls);
+        move |command| match command {
+            CommandCall::MessageSend(_) => Ok(serde_json::json!({"run": run, "status": "running"})),
+            CommandCall::RunShow { .. } => {
+                if polls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Ok(waiting_run_view(
+                        run,
+                        bot,
+                        serde_json::json!({"reason": "control"}),
+                    ))
+                } else {
+                    Ok(finished_run_view(run, reply))
+                }
+            }
+            CommandCall::ChatRead { .. } => Ok(serde_json::json!([{
+                "id": reply,
+                "text": "The Bot continued after the User finished.",
+            }])),
+            other => Err((
+                neha::error::ErrorCode::InvalidArgument,
+                format!("the fake Space did not expect {other:?}"),
+            )),
+        }
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+    let output = cli(
+        &home,
+        &credential,
+        &["chat", "send", "--chat", &chat.to_string(), "look again"],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "a wait for control is no failure:\nstdout: {stdout}\nstderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.contains("The User is using the Bot's screen"),
+        "{stdout}"
+    );
+    // A terminal that cannot answer the wait still tells the User how to end
+    // it from another one, naming the Bot whose screen it is.
+    assert!(
+        stdout.contains(&format!("neha computer control release {bot}")),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("The Bot continued after the User finished."),
+        "{stdout}"
+    );
+    let commands = commands.lock().unwrap();
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, CommandCall::ApprovalDecide { .. })),
+        "a wait for control asks no approval: {commands:?}"
+    );
+    space.abort();
+}
+
+// `neha computer control release` sends one command and prints its answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn computer_control_release_prints_the_space_answer() {
+    use neha::surface::CommandCall;
+
+    let bot = neha::id::Id::new();
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::ControlRelease { bot: asked } => {
+            Ok(serde_json::json!({"bot": asked, "action": "released"}))
+        }
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+    let output = cli(
+        &home,
+        &credential,
+        &["computer", "control", "release", &bot.to_string()],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "stdout: {stdout}\nstderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(stdout.trim(), format!("Released the screen of Bot {bot}."));
+    let commands = commands.lock().unwrap();
+    assert_eq!(
+        commands.as_slice(),
+        [CommandCall::ControlRelease { bot }],
+        "the command names the Bot whose screen is released"
+    );
+    space.abort();
+}
+
+// A release the Space answers with a withdrawal says the request was
+// withdrawn, not that a screen was given back.
+#[tokio::test(flavor = "multi_thread")]
+async fn computer_control_release_prints_a_withdrawn_takeover() {
+    use neha::surface::CommandCall;
+
+    let bot = neha::id::Id::new();
+    let (url, _commands, space) = fake_space(move |command| match command {
+        CommandCall::ControlRelease { bot: asked } => {
+            Ok(serde_json::json!({"bot": asked, "action": "withdrawn", "session": null}))
+        }
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+    let output = cli(
+        &home,
+        &credential,
+        &["computer", "control", "release", &bot.to_string()],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "stdout: {stdout}\nstderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        stdout.trim(),
+        format!("Withdrew the takeover request for Bot {bot}.")
+    );
+    space.abort();
+}
+
+// A Space that controls no screen for the Bot refuses the release, and the
+// terminal prints the refusal.
+#[tokio::test(flavor = "multi_thread")]
+async fn computer_control_release_prints_the_refusal() {
+    let bot = neha::id::Id::new();
+    let (url, _commands, space) = fake_space(|_| {
+        Err((
+            neha::error::ErrorCode::Conflict,
+            "you are not controlling this screen".to_owned(),
+        ))
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+    let output = cli(
+        &home,
+        &credential,
+        &["computer", "control", "release", &bot.to_string()],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains("you are not controlling this screen"),
+        "{stderr}"
+    );
+    space.abort();
+}

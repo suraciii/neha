@@ -212,7 +212,28 @@ allow: boolean,
 /**
  * Whether the answer also makes a lasting rule.
  */
-lasting: boolean, } } | { "name": "rule_list", "args": { 
+lasting: boolean, } } | { "name": "takeover_decide", "args": { 
+/**
+ * The run that asked.
+ */
+run: string, 
+/**
+ * The request the answer is for.
+ *
+ * A run may ask more than once, so an answer names the request it
+ * answers: a delayed answer to an earlier request changes nothing.
+ */
+request: string, 
+/**
+ * Whether the User takes control of the Bot's screen. A false answer
+ * continues the run without them; after an acceptance it withdraws
+ * the request and continues the run the same way.
+ */
+take_control: boolean, } } | { "name": "control_release", "args": { 
+/**
+ * The Bot whose screen the caller controls.
+ */
+bot: string, } } | { "name": "rule_list", "args": { 
 /**
  * Only this Bot's rules, when named.
  */

@@ -153,6 +153,25 @@ impl Blobs {
             .map(|buffer| buffer.to_vec())
             .map_err(BlobsError::Backend)
     }
+
+    /// Stores bytes under a digest they need not hash to.
+    ///
+    /// A test uses this to stand in for a Blob store that answered with the
+    /// wrong bytes under a recorded digest. Production writes always name the
+    /// bytes by their own digest.
+    #[cfg(test)]
+    pub(crate) async fn put_unchecked(&self, sha256: &str, bytes: &[u8]) -> Result<(), BlobsError> {
+        let key = key(sha256)?;
+        match &self.backend {
+            Backend::Local { root, scratch } => local_put(root, scratch, &key, bytes).await,
+            Backend::Remote => self
+                .operator
+                .write(&key, bytes.to_vec())
+                .await
+                .map(|_| ())
+                .map_err(BlobsError::Backend),
+        }
+    }
 }
 
 /// Opens the local directory that holds the bytes.

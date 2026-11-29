@@ -33,13 +33,19 @@ The Bot's Computer can change, and a move changes only where its actions run.
 
 The record holds a run: its requests, its steps, the actions the Bot took, and what the Bot saw. A demonstration holds what the User did and saw while in control, and never holds a credential.
 
+A picture an action makes is a Blob in the record, named by the action that made it. The loop sends that picture to the Model as an image beside the action's result.
+
 ## Steps and actions
 
 A step holds one Model call and the actions that call requests. A completed step never runs again; the record gives its result back to the context. A step interrupted before it completes runs again from its start.
 
-The resumed step replays the results of the actions it already recorded, then continues from the first action it did not record.
+The resumed step replays the results of the actions it already recorded, then continues from the first action it did not record. A replayed result carries the picture its action recorded.
 
 An action is recorded before it runs and after it returns. A started action never runs twice.
+
+A step names a call's result by its position: the position is the record's ordinal, never an identifier the Model chose.
+
+A step that skips a call before it runs a later call records the skip with that call's start, so a restart before the step completes reads every call's result at its position.
 
 An action whose result never returns is unknown. The loop checks its effect on the Computer, or asks the User, and does not run that started action again. A stopped Run records the end of an action still in flight as unknown before its stopped end, so no started action is left without one.
 
@@ -73,6 +79,29 @@ A run stops between two actions when it waits for an Approval or an answer, when
 
 A run resumes after the User submits a Credential request, replaying recorded answers and never running an action twice.
 
+A run that yields to a User's control records `neha.run.waiting` with reason `control`. A takeover request records it with reason `takeover`, the sentence the User reads, and a request identity. Neither records a start for the action the run stood before, so the resumed step meets that action as new work.
+
+The end of a wait is recorded as `neha.run.resumed` with reason `control`, `takeover_accepted`, or `takeover_declined`, and the sentence its first request reads. A run whose wait has a resume after it is not waiting: a later approval or a later wait replays as the run's own event.
+
+A resumed run reads one sentence in its first request: the User has finished using the screen and it takes a fresh screenshot, or the User cannot take over and it continues another way. The sentence is read once, and a later request keeps only the rebuilt prompt.
+
+A run that resumes after a User held its screen does not run the Computer calls its reply made before the handoff, a skill's script included. The step completes with those calls recorded as not run, and the Model reads that result. The run's first input action then waits for a fresh screenshot.
+
+An answer the User gave while holding the screen is no approval to run: the wait records the approved call as not run, and a restart reads the same.
+
+A wait names the Computer the run pinned, so the release of that screen resumes the run after the Bot moved away.
+
+A copy the record holds of the step: a step that skips a call before it waits records the skip with the wait, and the resumed step reads every call's result at its position.
+
+A screenshot clears that wait for the Model's next decision, and only once the built-in screenshot succeeded and its picture is recorded. A failed screenshot, and a server's tool that shares the name, clear nothing, and input the same reply asks for is refused.
+
+The wait lasts the whole step: a restart after the picture and before the step's own record keeps refusing the calls the reply made without it.
+
+The built-in loop offers `request_takeover` with one required `reason` of at most 1000 bytes. Its call is served by the Space and recorded as an answered action, in one append with the wait it makes; the run stands aside after it, and a replay returns the recorded answer instead of asking the User twice.
+
+An answer names the request it answers. An accepted request stays answerable and visible until a claim for that User takes the screen; the claim records a wait for control, and a release resumes the run. Not now answers the request, before or after an acceptance, and continues the run without the User.
+
+The record keeps each change of a screen's control as `neha.computer.control`, and the Chat shows who holds it.
 Resetting a Hosted Computer runs only when its Bot has no queued, running, or waiting run.
 
 A run records the access it starts with, so a resumed run keeps the access it began with even after the owner changes the Bot's access.
@@ -103,6 +132,8 @@ Before an action, the loop asks whether to proceed. A File action asks like any 
 
 The Space allows by default. It waits when the action is the first one on a Local Computer for the Bot and acting User on that machine, or when a lasting Ask rule matches without a more specific Allow rule.
 
+It also waits before a screen action of a Bot on a Hosted Computer unless this run's consent or a lasting screen rule covers it. The consent covers every later screen action of that run, and a lasting answer writes an Allow rule for every screen tool.
+
 The Space also waits before the first call of a tool an MCP server gives the Bot and the acting User, and before the first run of a skill's script for them. An Always allow there writes a rule for that tool or that script alone.
 
 A `write_file` that would write outside the Bot's write range also waits for the owner. [Computer](../computer/design.md#isolation) states that range, and the run's own working directory is part of it.
@@ -118,6 +149,10 @@ An Always allow on that approval grants the action's folder for later runs. The 
 A card whose folder no grant can store — a `..` climb, a relative form, or a NUL — also shows no Always allow, and the Space refuses `--always` for it; the action itself still runs once when allowed.
 
 An Ask or Allow rule names one tool. On a Computer it names `shell`, `read_file`, `write_file`, or `list_files`, with a command prefix for a shell and a path prefix for a file tool. A command prefix matches a command when its text, after leading whitespace, starts with the prefix.
+
+A rule for a screen tool names that tool and carries no prefix. A lasting screen consent writes an Allow rule for every screen tool, and only such a rule covers a screen action.
+
+A rule that merely shares a screen tool's name, such as a server's tool rule, covers no screen action.
 
 A rule for `run_skill_script` names a skill and a script, and a rule for a server's tool names the server and the tool; neither carries a prefix.
 

@@ -971,6 +971,23 @@ pub async fn wait_for_run(
     wait_for_run_within(credential, run, RUN_TIMEOUT, on_view).await
 }
 
+/// Polls one run until it ends, or until the caller takes one of its waits.
+///
+/// `on_waiting` sees each waiting view and returns whether the caller handles
+/// that wait itself. A wait it leaves to another client keeps polling on the
+/// same connection, and the deadline starts again from there, so a run waiting
+/// for its screen needs no connection per poll and no User is too slow. The
+/// wait lasts until the User gives the screen back or answers, so a
+/// non-interactive `chat send` can keep running while a User holds the screen.
+pub async fn wait_for_run_until(
+    credential: &Credential,
+    run: Id,
+    on_view: impl FnMut(&Value),
+    on_waiting: impl FnMut(&Value) -> bool,
+) -> Result<Value> {
+    wait_for_run_by(credential, run, RUN_TIMEOUT, on_view, on_waiting).await
+}
+
 /// Polls one run for at most `timeout`, and reports each view on the way.
 ///
 /// The whole wait has one deadline: the connection, every frame, and every
@@ -979,9 +996,25 @@ async fn wait_for_run_within(
     credential: &Credential,
     run: Id,
     timeout: Duration,
-    mut on_view: impl FnMut(&Value),
+    on_view: impl FnMut(&Value),
 ) -> Result<Value> {
-    let deadline = tokio::time::Instant::now() + timeout;
+    wait_for_run_by(credential, run, timeout, on_view, |_| true).await
+}
+
+/// Polls one run until it ends or the caller takes a wait.
+///
+/// The initial connection and every poll share the deadline that `timeout`
+/// sets; a wait the caller leaves to another client is polled again where it
+/// stands, and starts the deadline again, because how long a User takes is not
+/// a run that outlasted its wait.
+async fn wait_for_run_by(
+    credential: &Credential,
+    run: Id,
+    timeout: Duration,
+    mut on_view: impl FnMut(&Value),
+    mut on_waiting: impl FnMut(&Value) -> bool,
+) -> Result<Value> {
+    let mut deadline = tokio::time::Instant::now() + timeout;
     let mut socket = tokio::time::timeout(left(deadline, timeout)?, connect(credential))
         .await
         .map_err(|_| run_timeout(timeout))??;
@@ -993,14 +1026,20 @@ async fn wait_for_run_within(
         .await
         .map_err(|_| run_timeout(timeout))??;
         on_view(&view);
-        // A waiting run has not ended; the caller answers the approval and
-        // asks again. It is reported like a terminal view so the wait does
-        // not turn a decision into a timeout.
         if matches!(
             view["status"].as_str(),
-            Some("succeeded" | "failed" | "cancelled" | "waiting")
+            Some("succeeded" | "failed" | "cancelled")
         ) {
             return Ok(view);
+        }
+        if view["status"].as_str() == Some("waiting") {
+            // A waiting run has not ended; the caller answers the wait it
+            // takes, and asks again. It is reported like a terminal view so
+            // the wait does not turn a decision into a timeout.
+            if on_waiting(&view) {
+                return Ok(view);
+            }
+            deadline = tokio::time::Instant::now() + timeout;
         }
         tokio::time::sleep(RUN_POLL.min(left(deadline, timeout)?)).await;
     }

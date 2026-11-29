@@ -118,7 +118,7 @@ A worker that has stopped starts again on the next Message. A run already in fli
 
 The worker's shell starts in the Bot's own directory under `/workspace`, and the whole Computer Workspace is readable and writable, so Bots on one Computer share files. A worker's `/tmp` is temporary and disappears when the container stops.
 
-A Hosted Computer has no screen, browser, or Take control yet.
+A worker-backed Hosted Computer has a screen and a browser of its own; [screen](screen.md) covers what a Bot does on it and how its User watches and takes control. A worker has no Vault credential yet.
 
 ## Worker egress
 
@@ -248,6 +248,6 @@ The lifecycle manager can then create a fresh worker for each recorded Computer.
 
 - Deleting a Hosted Computer, or removing the last Bot from one, does not remove its worker or Workspace root yet.
 - There is no client control to start, stop, or wake a Hosted Computer; the lifecycle manager does that from work.
-- A worker has no screen, browser, or Take control.
+- A worker has no Vault credential yet; its User can watch and take control of its screen ([screen](screen.md)).
 - Worker egress has no per-destination firewall.
 - Kubernetes, multi-host scheduling, and remote Local Computers are out of scope.

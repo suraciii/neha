@@ -84,6 +84,7 @@ function scopeText(scope: ApprovalScope | string): string {
     });
   if ("server" in scope)
     return t("approval.scope.server", { server: escapeControls(scope.server.server) });
+  if ("screen" in scope) return t("approval.scope.screen");
   return t("approval.scope.grant", { folder: escapeControls(scope.grant.folder) });
 }
 
@@ -137,15 +138,17 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   const reason = () =>
     props.approval.reason === "first_use_local"
       ? t("chat.approval.reason.firstUse", { name: props.botName })
-      : props.approval.reason === "first_script_run"
-        ? t("chat.approval.reason.firstScript")
-        : props.approval.reason === "first_mcp_call"
-          ? t("chat.approval.reason.firstMcp")
-          : props.approval.reason === "grant"
-            ? t("chat.approval.reason.grant")
-            : props.approval.ambiguous
-              ? t("chat.approval.reason.ambiguous")
-              : t("chat.approval.reason.rule");
+      : props.approval.reason === "first_screen_use"
+        ? t("chat.approval.reason.firstScreen", { name: props.botName })
+        : props.approval.reason === "first_script_run"
+          ? t("chat.approval.reason.firstScript")
+          : props.approval.reason === "first_mcp_call"
+            ? t("chat.approval.reason.firstMcp")
+            : props.approval.reason === "grant"
+              ? t("chat.approval.reason.grant")
+              : props.approval.ambiguous
+                ? t("chat.approval.reason.ambiguous")
+                : t("chat.approval.reason.rule");
 
   // What an Always allow would cover. A null scope is the Space saying that
   // no lasting rule can come from this action; a missing one is a Space that
@@ -153,10 +156,12 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   const scope = () => {
     const approval = props.approval;
     if (
-      approval.reason !== "rule" &&
-      approval.reason !== "grant" &&
-      approval.reason !== "first_script_run" &&
-      approval.reason !== "first_mcp_call"
+      (approval.reason !== "rule" &&
+        approval.reason !== "grant" &&
+        approval.reason !== "first_script_run" &&
+        approval.reason !== "first_mcp_call" &&
+        approval.reason !== "first_screen_use") ||
+      approval.lasting_scope === null
     )
       return null;
     if (approval.lasting_scope !== undefined) {

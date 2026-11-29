@@ -15,10 +15,23 @@ use serde::{Deserialize, Serialize};
 use crate::action::{Action, ActionStatus, ToolOutput};
 
 /// The protocol version both ends speak.
-pub const CHANNEL_VERSION: u32 = 4;
+///
+/// Version 6 is the first version with screen actions. Version 7 is the first
+/// with a viewer's control of a screen: the Space tells the Computer which
+/// session holds the keyboard and mouse, and forwards that session's input.
+/// Version 8 adds the screen's held lease: a screen inside its reconnect grace
+/// keeps its desktop up and its Bot's screen actions paused. The Space and the
+/// Computer ship together, so a mismatch is an upgrade.
+pub const CHANNEL_VERSION: u32 = 8;
 
 /// The largest frame either end accepts, 64 MiB.
 pub const MAX_CHANNEL_FRAME_BYTES: usize = 64 * 1024 * 1024;
+
+/// The largest message one screen connection carries, 8 MiB.
+///
+/// A screen message is a piece of a compressed picture, never a File: a viewer
+/// that falls behind gets more, smaller updates rather than one huge message.
+pub const MAX_SCREEN_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
 /// The file access a Bot has on its Computer.
 ///
@@ -106,8 +119,112 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "AccessFrame::is_default")]
         access: AccessFrame,
     },
+    /// Asks this Computer to serve one Bot's screen to one viewer.
+    ///
+    /// The Computer answers on its own screen connection, not on this channel:
+    /// the frame only names the session and the Bot whose desktop it serves.
+    ScreenOpen {
+        /// The Space's name for this viewer's session.
+        session: String,
+        /// The Bot whose screen the session shows.
+        bot: String,
+    },
+    /// Ends one screen session.
+    ScreenClose {
+        /// The session to end.
+        session: String,
+    },
+    /// Tells this Computer that a session holds, or no longer holds, the
+    /// keyboard and mouse of the screen it shows.
+    ///
+    /// The Space is the authority on control. This Computer injects a viewer's
+    /// input only for a session the Space named as controlled. A screen is
+    /// held from the claim until the release or the end of the reconnect
+    /// grace: while held, the screen belongs to its User, so a Bot's screen
+    /// actions are refused and its desktop is kept up even after the viewer
+    /// left.
+    ControlMode {
+        /// The Space's name for the viewer's session.
+        session: String,
+        /// The Bot whose screen the session shows.
+        bot: String,
+        /// Whether the session holds control.
+        controlled: bool,
+        /// Whether the screen is held for a User, including the reconnect
+        /// grace after their viewer left. A screen with a live lease counts as
+        /// activity: its desktop must not stop, and the Bot's screen actions
+        /// stay paused.
+        #[serde(default)]
+        held: bool,
+    },
+    /// Injects one input event a viewer sent while holding control.
+    ///
+    /// Only a controlled session's events reach this frame; the Space drops
+    /// another viewer's input, so a Computer never has to tell them apart.
+    Control {
+        /// The session whose viewer sent the event.
+        session: String,
+        /// The Bot whose screen the session shows.
+        bot: String,
+        /// The event to inject.
+        event: ControlEvent,
+    },
     /// Keeps the connection alive.
     Ping,
+}
+
+/// One keyboard or mouse event a viewer sends while holding control.
+///
+/// Coordinates are the display's own, not a picture's: a viewer maps its
+/// canvas to the display before it sends the point, so the Computer injects
+/// exactly the point it is told. The Space forwards these event by event and
+/// never changes one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ControlEvent {
+    /// Moves the pointer to a point on the display.
+    Pointer {
+        /// The display's x coordinate.
+        x: u16,
+        /// The display's y coordinate.
+        y: u16,
+    },
+    /// Presses or releases a pointer button.
+    Button {
+        /// Which button: 1 is the left one, 3 the right one.
+        button: u8,
+        /// Whether the button goes down.
+        pressed: bool,
+    },
+    /// Turns the wheel.
+    Wheel {
+        /// How far up (negative) or down (positive).
+        delta: i32,
+    },
+    /// Presses or releases a key named by its X keysym.
+    Key {
+        /// The keysym of the key.
+        keysym: u32,
+        /// Whether the key goes down.
+        pressed: bool,
+    },
+}
+
+/// One picture a screenshot result carries.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WirePicture {
+    /// The media type, such as `image/jpeg`.
+    pub media_type: String,
+    /// The bytes, as URL-safe base64 without padding.
+    pub bytes: String,
+    /// The picture's width.
+    pub width: u32,
+    /// The picture's height.
+    pub height: u32,
+    /// The display width this picture was scaled from.
+    pub display_width: u32,
+    /// The display height this picture was scaled from.
+    pub display_height: u32,
 }
 
 /// A frame a Computer sends to the Space.
@@ -152,6 +269,14 @@ pub enum DeviceFrame {
         status: ActionStatus,
         /// What the action produced.
         output: ToolOutput,
+        /// The picture a screenshot produced, carried by the same result.
+        ///
+        /// Only a screenshot result may carry one. The picture travels inside
+        /// its result so the Space can never receive a succeeded screenshot
+        /// whose picture was dropped: a Computer that could not send the
+        /// picture says the action failed instead.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        picture: Option<WirePicture>,
     },
     /// Returns a file's bytes (a File take response).
     Bytes {
@@ -166,6 +291,18 @@ pub enum DeviceFrame {
         id: u64,
         /// Why the request failed.
         message: String,
+    },
+    /// Reports that a screen session could not be served.
+    ScreenFailed {
+        /// The session that failed.
+        session: String,
+        /// Why it failed, in words a User can act on.
+        reason: String,
+    },
+    /// Reports that a screen session ended.
+    ScreenStopped {
+        /// The session that ended.
+        session: String,
     },
     /// Answers [`HostFrame::Ping`].
     Pong,
@@ -197,6 +334,11 @@ pub enum WireAction {
         /// The path, relative to the Bot's folder or absolute.
         path: String,
     },
+    /// Reads the Bot's screen, or touches it.
+    Screen {
+        /// What to do on the screen.
+        command: crate::screen_driver::ScreenCommand,
+    },
     /// Runs a script the Space delivered.
     ///
     /// A fenced Computer mounts the exact bytes read-only inside its sandbox
@@ -218,6 +360,7 @@ impl From<Action> for WireAction {
             Action::ReadFile { path } => Self::ReadFile { path },
             Action::WriteFile { path, content } => Self::WriteFile { path, content },
             Action::ListFiles { path } => Self::ListFiles { path },
+            Action::Screen { command } => Self::Screen { command },
             Action::RunScript {
                 name,
                 content,
@@ -238,6 +381,7 @@ impl From<WireAction> for Action {
             WireAction::ReadFile { path } => Self::ReadFile { path },
             WireAction::WriteFile { path, content } => Self::WriteFile { path, content },
             WireAction::ListFiles { path } => Self::ListFiles { path },
+            WireAction::Screen { command } => Self::Screen { command },
             WireAction::RunScript {
                 name,
                 content,
@@ -255,7 +399,10 @@ impl From<WireAction> for Action {
 mod tests {
     use serde_json::json;
 
-    use super::{CHANNEL_VERSION, DeviceFrame, HostFrame, MAX_CHANNEL_FRAME_BYTES, WireAction};
+    use super::{
+        CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame, MAX_CHANNEL_FRAME_BYTES, WireAction,
+        WirePicture,
+    };
     use crate::action::{Action, ActionResult, ActionStatus, ToolOutput};
 
     fn output() -> ToolOutput {
@@ -263,8 +410,8 @@ mod tests {
     }
 
     #[test]
-    fn both_ends_are_pinned_to_version_four_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 4);
+    fn both_ends_are_pinned_to_version_seven_and_a_64_mib_frame() {
+        assert_eq!(CHANNEL_VERSION, 8);
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
     }
 
@@ -445,6 +592,171 @@ mod tests {
                     "access": { "full_access": false, "write_roots": ["/data/shared"] },
                 }),
             ),
+            (
+                HostFrame::ScreenOpen {
+                    session: "session-1".to_owned(),
+                    bot: "bot-1".to_owned(),
+                },
+                json!({ "type": "screen_open", "session": "session-1", "bot": "bot-1" }),
+            ),
+            (
+                HostFrame::ScreenClose {
+                    session: "session-1".to_owned(),
+                },
+                json!({ "type": "screen_close", "session": "session-1" }),
+            ),
+            (
+                HostFrame::ControlMode {
+                    session: "session-1".to_owned(),
+                    bot: "bot-1".to_owned(),
+                    controlled: true,
+                    held: true,
+                },
+                json!({
+                    "type": "control_mode",
+                    "session": "session-1",
+                    "bot": "bot-1",
+                    "controlled": true,
+                    "held": true,
+                }),
+            ),
+            (
+                HostFrame::ControlMode {
+                    session: "session-1".to_owned(),
+                    bot: "bot-1".to_owned(),
+                    controlled: false,
+                    held: true,
+                },
+                json!({
+                    "type": "control_mode",
+                    "session": "session-1",
+                    "bot": "bot-1",
+                    "controlled": false,
+                    "held": true,
+                }),
+            ),
+            (
+                // A frame written before the lease field decodes as not held.
+                serde_json::from_value::<HostFrame>(json!({
+                    "type": "control_mode",
+                    "session": "session-1",
+                    "bot": "bot-1",
+                    "controlled": false,
+                }))
+                .unwrap(),
+                json!({
+                    "type": "control_mode",
+                    "session": "session-1",
+                    "bot": "bot-1",
+                    "controlled": false,
+                    "held": false,
+                }),
+            ),
+            (
+                HostFrame::ControlMode {
+                    session: "session-1".to_owned(),
+                    bot: "bot-1".to_owned(),
+                    controlled: false,
+                    held: false,
+                },
+                json!({
+                    "type": "control_mode",
+                    "session": "session-1",
+                    "bot": "bot-1",
+                    "controlled": false,
+                    "held": false,
+                }),
+            ),
+            (
+                HostFrame::Control {
+                    session: "session-1".to_owned(),
+                    bot: "bot-1".to_owned(),
+                    event: ControlEvent::Pointer { x: 100, y: 50 },
+                },
+                json!({
+                    "type": "control",
+                    "session": "session-1",
+                    "bot": "bot-1",
+                    "event": { "kind": "pointer", "x": 100, "y": 50 },
+                }),
+            ),
+            (
+                HostFrame::Control {
+                    session: "session-1".to_owned(),
+                    bot: "bot-1".to_owned(),
+                    event: ControlEvent::Button {
+                        button: 1,
+                        pressed: true,
+                    },
+                },
+                json!({
+                    "type": "control",
+                    "session": "session-1",
+                    "bot": "bot-1",
+                    "event": { "kind": "button", "button": 1, "pressed": true },
+                }),
+            ),
+            (
+                HostFrame::Control {
+                    session: "session-1".to_owned(),
+                    bot: "bot-1".to_owned(),
+                    event: ControlEvent::Wheel { delta: -3 },
+                },
+                json!({
+                    "type": "control",
+                    "session": "session-1",
+                    "bot": "bot-1",
+                    "event": { "kind": "wheel", "delta": -3 },
+                }),
+            ),
+            (
+                HostFrame::Control {
+                    session: "session-1".to_owned(),
+                    bot: "bot-1".to_owned(),
+                    event: ControlEvent::Key {
+                        keysym: 0x48,
+                        pressed: true,
+                    },
+                },
+                json!({
+                    "type": "control",
+                    "session": "session-1",
+                    "bot": "bot-1",
+                    "event": { "kind": "key", "keysym": 72, "pressed": true },
+                }),
+            ),
+            (
+                HostFrame::Action {
+                    id: 21,
+                    bot: "bot-1".to_owned(),
+                    action: WireAction::Screen {
+                        command: crate::screen_driver::ScreenCommand::Pointer {
+                            pointer: crate::screen_driver::Pointer::Click {
+                                x: 100,
+                                y: 50,
+                                button: 1,
+                                count: 1,
+                            },
+                        },
+                    },
+                    working_dir: None,
+                    access: super::AccessFrame::default(),
+                    env: Vec::new(),
+                    traceparent: None,
+                },
+                json!({
+                    "type": "action",
+                    "id": 21,
+                    "bot": "bot-1",
+                    "action": {
+                        "kind": "screen",
+                        "command": {
+                            "kind": "pointer",
+                            "pointer": { "kind": "click", "x": 100, "y": 50, "button": 1, "count": 1 },
+                        },
+                    },
+                }),
+            ),
             (HostFrame::Ping, json!({ "type": "ping" })),
         ];
 
@@ -485,12 +797,42 @@ mod tests {
                     id: 7,
                     status: ActionStatus::Succeeded,
                     output: output(),
+                    picture: None,
                 },
                 json!({
                     "type": "result",
                     "id": 7,
                     "status": "succeeded",
                     "output": { "text": "done", "truncated": false, "omitted_bytes": 0 },
+                }),
+            ),
+            (
+                DeviceFrame::Result {
+                    id: 11,
+                    status: ActionStatus::Succeeded,
+                    output: ToolOutput::full("screenshot 1280x800 (4 bytes)"),
+                    picture: Some(WirePicture {
+                        media_type: "image/jpeg".to_owned(),
+                        bytes: "AAEC/w".to_owned(),
+                        width: 1280,
+                        height: 800,
+                        display_width: 1280,
+                        display_height: 800,
+                    }),
+                },
+                json!({
+                    "type": "result",
+                    "id": 11,
+                    "status": "succeeded",
+                    "output": { "text": "screenshot 1280x800 (4 bytes)", "truncated": false, "omitted_bytes": 0 },
+                    "picture": {
+                        "media_type": "image/jpeg",
+                        "bytes": "AAEC/w",
+                        "width": 1280,
+                        "height": 800,
+                        "display_width": 1280,
+                        "display_height": 800,
+                    },
                 }),
             ),
             (
@@ -510,6 +852,23 @@ mod tests {
                     "id": 9,
                     "message": "the Computer went offline",
                 }),
+            ),
+            (
+                DeviceFrame::ScreenFailed {
+                    session: "session-1".to_owned(),
+                    reason: "the screen did not start".to_owned(),
+                },
+                json!({
+                    "type": "screen_failed",
+                    "session": "session-1",
+                    "reason": "the screen did not start",
+                }),
+            ),
+            (
+                DeviceFrame::ScreenStopped {
+                    session: "session-1".to_owned(),
+                },
+                json!({ "type": "screen_stopped", "session": "session-1" }),
             ),
             (DeviceFrame::Pong, json!({ "type": "pong" })),
         ];
@@ -608,11 +967,29 @@ mod tests {
     #[test]
     fn a_frame_with_an_unknown_type_or_kind_is_refused() {
         assert!(serde_json::from_value::<HostFrame>(json!({ "type": "reboot" })).is_err());
+        // A picture is not a frame of its own: it travels inside its result.
+        assert!(
+            serde_json::from_value::<DeviceFrame>(json!({
+                "type": "picture",
+                "id": 1,
+                "media_type": "image/jpeg",
+                "bytes": "AAEC/w",
+                "width": 1,
+                "height": 1,
+                "display_width": 1,
+                "display_height": 1,
+            }))
+            .is_err()
+        );
         assert!(
             serde_json::from_value::<WireAction>(
                 json!({ "kind": "delete_everything", "path": "x" })
             )
             .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ControlEvent>(json!({ "kind": "tap" })).is_err(),
+            "a control event is one of the four a viewer sends"
         );
     }
 

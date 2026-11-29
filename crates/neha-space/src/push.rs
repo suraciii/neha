@@ -971,6 +971,7 @@ mod tests {
                 status: crate::state::ChatStatus::Idle,
                 active_run: None,
                 plan: None,
+                waiting: None,
             },
         );
         state.runs.insert(
@@ -998,6 +999,7 @@ mod tests {
                 steps: Vec::new(),
                 actions: Vec::new(),
                 plan: Vec::new(),
+                waiting: None,
             },
         );
         (state, user, bot, chat, run)

@@ -68,6 +68,9 @@ async fn a_resumed_step_loads_only_its_own_continuation() {
         approved_action: None,
         usage: neha::usage::Usage::default(),
         recovered: false,
+        handoff: false,
+        skipped: Vec::new(),
+        observation_recorded: false,
         continuation: None,
     });
 
@@ -85,6 +88,9 @@ async fn a_resumed_step_loads_only_its_own_continuation() {
         approved_action: None,
         usage: neha::usage::Usage::default(),
         recovered: false,
+        handoff: false,
+        skipped: Vec::new(),
+        observation_recorded: false,
         continuation: Some(neha_loop::Continuation {
             protocol: "openai_responses".to_owned(),
             provider: "provider".to_owned(),
@@ -143,6 +149,7 @@ async fn a_recovered_write_is_checked_from_its_effect() {
         truncated: false,
         omitted_bytes: 0,
         error: None,
+        image: None,
     };
     assert!(
         verify_recovered_action(&runtime, &action).await.is_ok(),

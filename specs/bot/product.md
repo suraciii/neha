@@ -98,6 +98,20 @@ The Bot then writes a draft skill: when to use it, what it needs, its steps, how
 
 After a task with several steps, a User can ask the Bot to save the process as a skill; it becomes a draft the same way. On a Bot shared with other Users, a draft caused by one of them waits for the owner.
 
+## The screen
+
+A Bot on a Hosted Computer has a screen of its own. It looks at the screen as a picture and names coordinates in that picture. It moves the pointer, clicks, double-clicks, triple-clicks, presses and releases a button, drags, and scrolls.
+
+It types text, including text its keyboard map cannot produce, and presses one key or a chord. A screenshot is an action result the record keeps like any other.
+
+The Bot asks before its first screen action of each run. That answer permits every later screen action of the run, and an Always allow covers every screen tool for that Bot. A denial or a removed rule makes the next run ask again.
+
+A Bot can ask its acting User to take control with `request_takeover`, naming the User's task in one sentence. The run waits for them: Take control gives the User the keyboard and mouse until I'm done, and Not now continues the run without them.
+
+A Bot's screen belongs to its Computer, not to the User: another Bot on the same Computer shares its machine user and can reach its display. The Computer is the security boundary; the screen card governs the actions the record shows, not the machine user's reach.
+
+A Local Computer offers the Bot no screen tool. [Computer](../computer/product.md#what-a-bot-can-do) covers the screen a Bot operates.
+
 ## Access
 
 The owner sets who else can use the Bot. The Space lists the Bots a User owns and the Bots they are allowed to use.
@@ -111,6 +125,8 @@ A User who is not allowed sees the Bot's name and picture in shared Groups and n
 A Bot's work is in progress, waiting, or done. While it is in progress, a User redirects it by sending a Message, and stops it by saying so.
 
 A Bot works on one request at a time. A new Message stops the request in progress and becomes the Bot's next work. A Message that arrives while earlier requests wait in the queue joins that queue, and the Chat shows how many requests are ahead of it.
+
+A run that waits for a User's screen control or takeover answer is waiting, and the Chat says why. It resumes from the record when the screen is given back or the User cannot take over. An accepted takeover request stays on its Card until the User holds the screen, and Not now withdraws it.
 
 When work fails, the Bot says so as a Message, and the work is done.
 
@@ -132,9 +148,11 @@ A Bot does what it was asked without asking. It asks before an action that goes 
 
 It also asks before the first action it runs on a Local Computer, once for each Bot, acting User, and Local Computer, and before an action a lasting Ask rule names.
 
+It also asks before a screen action of a Bot on a Hosted Computer, unless this run's consent or a lasting screen rule covers it. An Allow covers every later screen action of that run, and an Always allow covers every screen tool for that Bot.
+
 It also asks before the first call of a tool an MCP server gives the Bot and the acting User, and before the first run of a skill's script for them. An Always allow there covers that tool or that script.
 
-Only the User the Bot acts for answers the approval. An Allow runs the action once, and an Always allow also covers later actions of that kind.
+Only the User the Bot acts for answers the approval. An Allow lets the waiting action run, and an Always allow also covers later actions of that kind.
 
 On a Computer, an Always allow covers the same tool and either a shell command that starts with the approved command's first word or a file path from the approved action's directory, including files below it. For a tool with no command or path, other than `run_skill_script`, it covers every action of that tool.
 
@@ -146,7 +164,7 @@ An Always allow that would grant a folder is refused when the Bot's Computer ser
 
 An Ask rule makes the Bot ask before a kind of action, and an Allow rule lets it proceed without asking. Which rule wins, which forms a rule cannot judge, and what an Always allow writes follow [design](design.md#approvals).
 
-An Ask or Allow rule covers an action or a call the Space answers, never a memory write. A rule for an action the Bot's Computer runs belongs to a Bot on a Local Computer: a Hosted Computer does not ask before such an action yet, so the Space refuses that rule rather than record it.
+An Ask or Allow rule covers an action or a call the Space answers, never a memory write. A lasting rule a User adds about an action the Bot's Computer runs belongs to a Bot on a Local Computer; a Hosted Computer holds only the Allow rules its screen consent writes.
 
 A rule for a call the Space answers itself — a skill's script or an MCP server's tool — belongs to a Bot on either Computer, because that call asks on both.
 
@@ -217,8 +235,8 @@ The owner shares a Bot as a template: a link that admits any User of the Space t
 ## Gaps
 
 - A Question, an unattended approval's expiry, a Group approval, and cancelling an approval are not yet available.
-- The built-in approval triggers other than the first use of a Local Computer are not yet available.
-- A Hosted Computer does not ask before an action yet.
+- The built-in approval triggers other than the first use of a Local Computer and the first use of a screen are not yet available.
+- A Hosted Computer asks before the first use of its screen and no other action it runs.
 - The Bot's details panel does not show approvals yet.
 - An independent reviewer of approvals is not yet specified.
 - Group memory, its suggestions, and their approval are not yet available.

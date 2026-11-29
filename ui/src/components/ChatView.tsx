@@ -16,6 +16,7 @@ import type {
   Message,
   RunActivity,
   RunProgress,
+  RunWait,
   SendOutcome,
   VaultRequest,
 } from "../types";
@@ -28,6 +29,8 @@ import CredentialCard from "./CredentialCard";
 import FileCard from "./FileCard";
 import Icon from "./Icon";
 import "./ChatView.css";
+import ScreenPanel from "./ScreenPanel";
+import TakeoverCard from "./TakeoverCard";
 
 interface ChatViewProps {
   account: Account;
@@ -71,6 +74,22 @@ interface ChatViewProps {
   // The Message a notification named, so the Chat scrolls to it.
   focusMessage: string | null;
   onFocused: () => void;
+  // Whether the reader has the Bot's screen open beside the Messages.
+  screenOpen: boolean;
+  onScreenToggle: () => void;
+  // Why the followed Run waits for the User's screen: its screen is held, or
+  // its Bot asked the User to take control.
+  waiting: RunWait | null;
+  // The Run the Space names as the Chat's, which is the Run to answer.
+  waitingRun: string | null;
+  // The User accepted a takeover request: the panel claims the screen when its
+  // picture is live.
+  claim: boolean;
+  // The panel holds the screen, so the page may clear the request.
+  onClaimed: () => void;
+  // The User answered a takeover request; the page sends it.
+  takeoverPending: boolean;
+  onTakeover: (run: string, takeControl: boolean) => void;
   // The approval whose answer is on its way to the Space.
   deciding: string | null;
   // The credential request whose answer is on its way to the Space.
@@ -447,9 +466,32 @@ export default function ChatView(props: ChatViewProps) {
     setCurrentId(waiting()[at]?.approval ?? null);
   }
 
+  // What the wait is for: an Approval names no screen wait, so only a Run
+  // waiting for its screen carries one.
+  const waitingReason = () => (waitingForAnswer() && props.waiting ? props.waiting.reason : null);
+  // The attention pill and the composer name the wait in the reader's words.
+  const attention = () => {
+    if (waitingReason() === "takeover") {
+      return { long: t("chat.waiting.takeover"), short: t("chat.waiting.takeover.short") };
+    }
+    if (waitingReason() === "control") {
+      return { long: t("chat.waiting.control"), short: t("chat.waiting.control.short") };
+    }
+    return { long: waitingLabel(), short: t("chat.waiting.short") };
+  };
+  // The Card the User answers: a takeover request, including one the User
+  // accepted and has not claimed the screen for. A request answered Not now
+  // is over.
+  const takeover = () => {
+    const run = props.waitingRun;
+    const wait = props.waiting;
+    if (!run || !wait || wait.reason !== "takeover" || wait.answer === "not_now") return null;
+    return { run, text: wait.text ?? null, accepted: wait.answer === "take_control" };
+  };
+
   const title = () => props.bot?.name ?? t("chat.title");
   const botName = () => props.bot?.name ?? "Bot";
-  // What the Chat waits for: an approval or a credential request, or the Bot's
+  // What the Chat waits for: an approval, a credential request, or the Bot's
   // work. The cards themselves wait in their own memo above.
   const waitingForAnswer = () => props.status === "waiting";
   const failed = () => props.status === "failed";
@@ -461,11 +503,17 @@ export default function ChatView(props: ChatViewProps) {
   // request the page has not read yet still reads as the approval wait the
   // header has always named.
   const waitingLabel = () =>
-    credentialWaiting() && !approvalWaiting() ? t("chat.waiting.credential") : t("chat.waiting");
+    waitingForAnswer() && !approvalWaiting() && credentialWaiting()
+      ? t("chat.waiting.credential")
+      : t("chat.waiting");
 
-  // What a Message sent now does while the Bot works or waits: it redirects the
-  // Run instead of joining a closed composer's queue.
-  const redirectReason = () => t("chat.composer.redirect", { name: title() });
+  // What the composer says while the Run works or waits: a screen wait names the
+  // screen, and every other send redirects the Run instead of joining a queue.
+  const redirectReason = () => {
+    if (waitingReason() === "control") return t("chat.composer.control", { name: title() });
+    if (waitingReason() === "takeover") return t("chat.composer.takeover", { name: title() });
+    return t("chat.composer.redirect", { name: title() });
+  };
   // The field's hint is visually hidden, so the field names it: a stable id per
   // mounted ChatView keeps the two tied together across a read.
   const hintId = createUniqueId();
@@ -512,13 +560,25 @@ export default function ChatView(props: ChatViewProps) {
           <button
             class="chat__attention"
             type="button"
-            aria-label={waitingLabel()}
-            title={waitingLabel()}
+            aria-label={attention().long}
+            title={attention().long}
             onClick={jumpToWait}
           >
             <Icon name="alert" size="sm" />
-            <span class="chat__attention-long">{waitingLabel()}</span>
-            <span class="chat__attention-short">{t("chat.waiting.short")}</span>
+            <span class="chat__attention-long">{attention().long}</span>
+            <span class="chat__attention-short">{attention().short}</span>
+          </button>
+        </Show>
+        <Show when={props.bot && props.computer?.kind === "hosted"}>
+          <button
+            class={props.screenOpen ? "chat__screen chat__screen--open" : "chat__screen"}
+            type="button"
+            onClick={props.onScreenToggle}
+            aria-label={props.screenOpen ? t("chat.screen.hide") : t("chat.screen")}
+            title={props.screenOpen ? t("chat.screen.hide") : t("chat.screen")}
+          >
+            <Icon name="monitor" size="sm" />
+            <span class="chat__screen-long">{t("chat.screen")}</span>
           </button>
         </Show>
         <Show when={props.busy && !waitingForAnswer() && !failed()}>
@@ -569,11 +629,27 @@ export default function ChatView(props: ChatViewProps) {
         </div>
       </Show>
 
+      <Show when={props.screenOpen && props.bot}>
+        {(bot) => (
+          <ScreenPanel
+            bot={bot().id}
+            onClose={props.onScreenToggle}
+            claim={props.claim}
+            onClaimed={props.onClaimed}
+          />
+        )}
+      </Show>
+
       <div class="chat__stream" ref={stream}>
         <Show
           // A retired Card's hidden row is still a row: the stream stays while
           // the app answers the host's teardown request.
-          when={rows().length > 0 || props.approvals.length > 0 || props.credentials.length > 0}
+          when={
+            rows().length > 0 ||
+            props.approvals.length > 0 ||
+            props.credentials.length > 0 ||
+            takeover() !== null
+          }
           fallback={
             <div class="chat__empty">
               <Show when={props.bot}>
@@ -729,6 +805,18 @@ export default function ChatView(props: ChatViewProps) {
               />
             )}
           </For>
+
+          <Show when={takeover()}>
+            {(card) => (
+              <TakeoverCard
+                botName={botName()}
+                text={card().text}
+                accepted={card().accepted}
+                pending={props.takeoverPending}
+                onDecide={(takeControl) => props.onTakeover(card().run, takeControl)}
+              />
+            )}
+          </Show>
 
           <For each={props.credentials}>
             {(request) => (

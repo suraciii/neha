@@ -1,0 +1,217 @@
+import RFB from "@novnc/novnc";
+
+import type { ControlEvent } from "./input";
+
+// What the panel shows about one screen.
+export type ScreenState = "starting" | "live" | "failed" | "closed";
+
+// What the panel needs from a remote frame buffer client. The panel's tests
+// stand in a fake, so the states it shows are checked without a browser.
+export interface ScreenViewer {
+  viewOnly: boolean;
+  addEventListener(
+    name: "connect" | "disconnect" | "securityfailure",
+    listener: (event: Event) => void,
+  ): void;
+  disconnect(): void;
+}
+
+// What one screen's text frames say: the viewer claims or gives back the
+// screen's keyboard and mouse, or sends one input event the Computer injects.
+export type ScreenFrame =
+  | { type: "control"; action: "claim" | "release" }
+  | { type: "input"; event: ControlEvent };
+
+// One connection to a screen: the picture and the control protocol share it.
+// The transport keeps the text frames to itself, so the frame buffer client
+// only ever sees the picture it asked for.
+export interface ScreenTransport {
+  // The raw channel the frame buffer client attaches to.
+  readonly channel: unknown;
+  // Sends one text frame once the connection is open.
+  send(frame: ScreenFrame): void;
+  // Ends the connection.
+  close(): void;
+}
+
+export type ScreenTransportFactory = (
+  url: string,
+  onText: (text: string) => void,
+) => ScreenTransport;
+
+export type ScreenViewerFactory = (target: HTMLElement, channel: unknown) => ScreenViewer;
+
+// What opening a screen reports besides its picture.
+export interface ScreenCallbacks {
+  // The picture's connection state.
+  onState: (state: ScreenState, detail: string | null) => void;
+  // The Space's answer to a claim or release: who holds the screen now. The
+  // Space states it, so a reload or a reconnect learns the control it kept.
+  onControl: (controlled: boolean) => void;
+  // The Space refused the screen, or ended it with a reason.
+  onError: (message: string) => void;
+}
+
+// The clients a test stands in; the browser uses the real ones.
+export interface ScreenFactories {
+  create?: ScreenViewerFactory;
+  connect?: ScreenTransportFactory;
+}
+
+// One screen, as the panel opens, controls, and closes it.
+export interface Screen {
+  claim(): void;
+  release(): void;
+  send(event: ControlEvent): void;
+  close(): void;
+}
+
+// Returns the WebSocket address of one Bot's screen.
+//
+// The picture travels on its own connection: the Chat's command surface never
+// carries it.
+export function screenUrl(bot: string, origin = location): string {
+  const scheme = origin.protocol === "https:" ? "wss" : "ws";
+  return `${scheme}://${origin.host}/api/screens/${bot}`;
+}
+
+// The raw channel noVNC's own buffering layer attaches to. noVNC installs its
+// handlers on these properties and sends the handshake through `send`, so the
+// object forwards both to the socket and keeps `readyState` live.
+interface Channel {
+  readonly readyState: number;
+  readonly protocol: string;
+  binaryType: string;
+  onopen: ((event: Event) => void) | null;
+  onclose: ((event: CloseEvent) => void) | null;
+  onerror: ((event: Event) => void) | null;
+  onmessage: ((event: MessageEvent) => void) | null;
+  send(data: Parameters<WebSocket["send"]>[0]): void;
+  close(): void;
+}
+
+// Opens the real connection and routes its text frames to the control
+// protocol; everything binary is the picture, which noVNC reads.
+function connectScreen(url: string, onText: (text: string) => void): ScreenTransport {
+  const socket = new WebSocket(url);
+  socket.binaryType = "arraybuffer";
+  const channel: Channel = {
+    get readyState() {
+      return socket.readyState;
+    },
+    get protocol() {
+      return socket.protocol;
+    },
+    binaryType: "arraybuffer",
+    onopen: null,
+    onclose: null,
+    onerror: null,
+    onmessage: null,
+    send: (data) => socket.send(data),
+    close: () => socket.close(),
+  };
+  socket.addEventListener("open", (event) => channel.onopen?.(event));
+  socket.addEventListener("close", (event) => channel.onclose?.(event));
+  socket.addEventListener("error", (event) => channel.onerror?.(event));
+  socket.addEventListener("message", (event) => {
+    if (typeof event.data === "string") {
+      onText(event.data);
+      return;
+    }
+    channel.onmessage?.(event);
+  });
+  return {
+    channel,
+    send: (frame) => {
+      if (socket.readyState !== WebSocket.OPEN) return;
+      socket.send(JSON.stringify(frame));
+    },
+    close: () => socket.close(),
+  };
+}
+
+const defaultViewer: ScreenViewerFactory = (target, channel) =>
+  // The frame buffer speaks plain binary WebSocket messages, so no subprotocol
+  // is requested or negotiated; the channel is already open or opening.
+  new RFB(target, channel as object, { shared: true }) as unknown as ScreenViewer;
+
+// One text frame from the Space, when it belongs to the control protocol.
+function spaceReply(text: string): { controlled: boolean } | { error: string } | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof value !== "object" || value === null) return null;
+  const frame = value as Record<string, unknown>;
+  if (frame.type === "control" && typeof frame.controlled === "boolean") {
+    return { controlled: frame.controlled };
+  }
+  if (typeof frame.error === "string") return { error: frame.error };
+  return null;
+}
+
+// Opens one Bot's screen in a container and reports what it is doing.
+//
+// A screen the Space cannot serve closes before its handshake finishes, so the
+// panel offers a retry rather than a blank picture. The panel holds the screen
+// only through the returned calls: claiming names the User, releasing gives
+// the screen back, and the Space states who holds it after either one.
+export function openScreen(
+  target: HTMLElement,
+  bot: string,
+  callbacks: ScreenCallbacks,
+  factories: ScreenFactories = {},
+): Screen {
+  const create = factories.create ?? defaultViewer;
+  const connect = factories.connect ?? connectScreen;
+  let viewer: ScreenViewer | null = null;
+  let transport: ScreenTransport | null = null;
+  let closed = false;
+  const report = (state: ScreenState, detail: string | null = null) => {
+    if (!closed) callbacks.onState(state, detail);
+  };
+  report("starting");
+  try {
+    transport = connect(screenUrl(bot), (text) => {
+      if (closed) return;
+      const reply = spaceReply(text);
+      if (!reply) return;
+      if ("error" in reply) callbacks.onError(reply.error);
+      else callbacks.onControl(reply.controlled);
+    });
+    viewer = create(target, transport.channel);
+    // The picture is the Space's to send; this panel sends input only through
+    // its own adapter while the Space says the User holds the screen.
+    viewer.viewOnly = true;
+  } catch (error) {
+    transport?.close();
+    report("failed", error instanceof Error ? error.message : String(error));
+    closed = true;
+    return { claim: () => {}, release: () => {}, send: () => {}, close: () => {} };
+  }
+  viewer.addEventListener("connect", () => report("live"));
+  viewer.addEventListener("disconnect", (event) => {
+    const clean = (event as CustomEvent<{ clean?: boolean }>).detail?.clean ?? false;
+    report(clean ? "closed" : "failed", clean ? null : "disconnected");
+  });
+  viewer.addEventListener("securityfailure", () => report("failed", "refused"));
+  return {
+    claim: () => {
+      if (!closed) transport?.send({ type: "control", action: "claim" });
+    },
+    release: () => {
+      if (!closed) transport?.send({ type: "control", action: "release" });
+    },
+    send: (event) => {
+      if (!closed) transport?.send({ type: "input", event });
+    },
+    close: () => {
+      if (closed) return;
+      closed = true;
+      viewer?.disconnect();
+      transport?.close();
+    },
+  };
+}

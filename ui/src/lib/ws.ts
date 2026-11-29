@@ -107,6 +107,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "run_stop",
   "approval_list",
   "approval_decide",
+  "takeover_decide",
   "model_default",
   "model_thinking_set",
   "rule_list",

@@ -7,6 +7,10 @@
 //! ends with [`RunOutcome::Waiting`] and resumes from the record. A Bot asks
 //! the acting User for a credential through a Vault tool; that run waits for
 //! the User's answer and resumes the same way.
+//! The loop also stops when the Bot stands aside: a User holds its screen, or
+//! a served call asked the User to take control. That run records no start for
+//! the action it stood before, ends with [`RunOutcome::StandingAside`], and
+//! resumes the same step from the record.
 //! The loop stops with a final Message, a failure, or a step limit.
 
 use std::collections::HashSet;
@@ -14,7 +18,7 @@ use std::future::Future;
 
 use neha::id::Id;
 use neha::usage::Usage;
-use neha_computer::{ActionResult, ActionStatus, ComputerRuntime, ToolOutput};
+use neha_computer::{ActionResult, ActionStatus, ComputerRuntime, Picture, ToolOutput};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -25,6 +29,20 @@ use crate::tools::{self, SpaceCall};
 
 /// The largest raw tool-call arguments string a step event keeps whole.
 const MAX_RECORDED_ARGUMENTS: usize = 128 * 1024;
+
+/// What the Model reads for a call the run did not execute because a User
+/// held the screen when it was about to run.
+///
+/// The call belonged to the reply the Model made before the handoff; the User
+/// changed the screen while holding it, so the run observes again and decides
+/// anew instead of acting on what the old reply assumed.
+const HANDOFF_SKIPPED: &str = "The screen was handed to the User before this action ran, so it did not run. \
+     Take a fresh screenshot before you decide again.";
+
+/// What the Model reads when it asks for input before the run observed the
+/// screen a User gave back.
+const HANDOFF_INPUT_REFUSED: &str = "The screen was handed to the User, so this input action did not run. \
+     Take a screenshot first, then decide again.";
 
 /// What one run needs to start.
 pub struct RunRequest {
@@ -52,6 +70,10 @@ pub struct RunRequest {
     /// The tools the Model may call; the built-in tools unless the Space
     /// names others.
     pub tools: Vec<ToolSpec>,
+    /// Whether the run resumes after a User held its screen: the first
+    /// Computer action it takes must observe the screen before any input
+    /// action.
+    pub observe_before_input: bool,
 }
 
 impl RunRequest {
@@ -69,6 +91,7 @@ impl RunRequest {
             resume: None,
             start_step: 1,
             tools: tools::specs(),
+            observe_before_input: false,
         }
     }
 
@@ -105,6 +128,14 @@ impl RunRequest {
     #[must_use]
     pub fn with_start_step(mut self, step: u32) -> Self {
         self.start_step = step;
+        self
+    }
+
+    /// Makes the run observe the screen before its first input action, for a
+    /// run that resumes after a User held it.
+    #[must_use]
+    pub fn with_observe_before_input(mut self, observe: bool) -> Self {
+        self.observe_before_input = observe;
         self
     }
 
@@ -146,6 +177,22 @@ pub struct Resume {
     /// Whether every call of this step already has a recorded result. The
     /// loop then records the step and moves on without running an action.
     pub recovered: bool,
+    /// Whether the step resumes after a User held the screen: the calls the
+    /// reply made before the handoff did not run, and the step records their
+    /// results as calls the run skipped.
+    pub handoff: bool,
+    /// The calls of this step an earlier wait already recorded as skipped.
+    ///
+    /// A step that waits after skipping a call keeps the skips it already
+    /// recorded, so its final step record holds every call's result.
+    pub skipped: Vec<neha::record::SkippedCall>,
+    /// Whether the record already keeps the observation a handoff resume
+    /// needs: a successful built-in screenshot whose picture was recorded
+    /// after the latest handoff resume.
+    ///
+    /// A screenshot replayed from before that resume shows the screen as the
+    /// User left it, so it is no fresh look and does not clear the guard.
+    pub observation_recorded: bool,
     /// Provider-native state the reply produced.
     pub continuation: Option<Continuation>,
 }
@@ -200,6 +247,15 @@ pub enum RunOutcome {
     /// The acting User stopped the run. Nothing more may run, and the Space
     /// records the end the stop command did not: this end carries no Message.
     Cancelled,
+    /// The run stood aside before an action, for a User's screen control or
+    /// a takeover request. No action is recorded for the one it stood before.
+    StandingAside {
+        /// Why the Bot stands aside.
+        reason: Yield,
+        /// The calls of the step already recorded as skipped, when the wait
+        /// is not recorded with an action of its own.
+        skipped: Vec<neha::record::SkippedCall>,
+    },
 }
 
 /// What a waiting run waits for.
@@ -209,6 +265,18 @@ pub enum Waiting {
     Approval(WaitingApproval),
     /// A credential request waits for the User to save or decline it.
     Credential(WaitingCredential),
+}
+
+/// Why a Bot stands aside from its work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Yield {
+    /// A User holds the Bot's screen's keyboard and mouse.
+    Control,
+    /// The Bot asked the User to take control, and says what they should do.
+    Takeover {
+        /// The request's sentence, which a User reads.
+        reason: String,
+    },
 }
 
 /// The action a run waits for.
@@ -255,11 +323,15 @@ pub enum VaultAnswer {
 /// The record seam the loop writes through.
 pub trait Recorder {
     /// Records one completed step.
+    ///
+    /// `skipped` names the calls whose results the step recorded without
+    /// running them, after a handoff changed the screen under them.
     fn step(
         &mut self,
         step: u32,
         usage: Usage,
         tool_calls: u32,
+        skipped: Vec<neha::record::SkippedCall>,
     ) -> impl Future<Output = Result<(), LoopError>> + Send;
 
     /// Records a Model reply before any of its calls runs.
@@ -281,6 +353,8 @@ pub trait Recorder {
         step: u32,
         call: &RecordedCall,
         action: Id,
+        skipped: &[neha::record::SkippedCall],
+        handoff: bool,
     ) -> impl Future<Output = Result<Authorization, LoopError>> + Send;
 
     /// Returns what an action the User already answered may do.
@@ -296,6 +370,11 @@ pub trait Recorder {
 
     /// Records an action before it runs, with the identities the Space
     /// resolved for it.
+    ///
+    /// `skipped` names the calls of the step already recorded as skipped
+    /// before this one: the start checkpoints them, so a restart between this
+    /// action and the step's completion replays every call's result at its
+    /// position.
     fn action_started(
         &mut self,
         step: u32,
@@ -303,9 +382,15 @@ pub trait Recorder {
         tool: String,
         arguments: Value,
         dispatched: &Dispatched,
+        skipped: &[neha::record::SkippedCall],
     ) -> impl Future<Output = Result<(), LoopError>> + Send;
 
     /// Records an action's result.
+    ///
+    /// A picture the action made reaches the record with its result: the
+    /// recorder stores the picture and records the identity it stores it
+    /// under, so a later reader finds the picture without the Computer.
+    #[allow(clippy::too_many_arguments)]
     fn action_finished(
         &mut self,
         step: u32,
@@ -314,6 +399,8 @@ pub trait Recorder {
         status: ActionStatus,
         output: ToolOutput,
         error: Option<String>,
+        picture: Option<Picture>,
+        skipped: &[neha::record::SkippedCall],
     ) -> impl Future<Output = Result<(), LoopError>> + Send;
 
     /// Runs one memory tool call and returns the answer the Model reads.
@@ -467,6 +554,47 @@ pub trait Runtime: ComputerRuntime {
         action: Id,
         call: SpaceCall,
     ) -> impl Future<Output = Result<ActionResult, LoopError>> + Send;
+
+    /// Takes the picture the action just run made, when it made one.
+    ///
+    /// A Computer that shows a picture of its screen hands it back beside the
+    /// action's result; a Computer without a screen returns `None`. The
+    /// caller takes the picture once, right after the action returns.
+    fn take_picture(&self) -> Option<Picture> {
+        None
+    }
+
+    /// Returns why the Bot must stand aside before its next Computer action,
+    /// when it must.
+    ///
+    /// The loop asks right before an action would start: a run whose screen a
+    /// User holds ends without running or recording that action, and resumes
+    /// from the record once the User is done.
+    fn yield_point(&self) -> impl Future<Output = Option<Yield>> + Send {
+        std::future::ready(None)
+    }
+
+    /// Returns why a call the Space just served wants the run to wait.
+    ///
+    /// A served call can ask the User to take control: the run stands aside
+    /// with the call's own answer recorded, and the resume continues after it.
+    fn standing_aside(&self) -> Option<Yield> {
+        None
+    }
+}
+
+/// Whether one parsed call runs on the Computer.
+///
+/// A plain action does, and so does a skill's script: the Space delivers the
+/// script to the Computer as an action, so it must stand aside for a User who
+/// holds the screen exactly like one. A skill's body, a takeover request, an
+/// MCP call, a memory write, and a plan write are served by the Space and run
+/// nothing on the Computer.
+fn runs_on_computer(call: &Result<tools::Call, String>) -> bool {
+    matches!(
+        call,
+        Ok(tools::Call::Computer(_) | tools::Call::Space(tools::SpaceCall::Script { .. }))
+    )
 }
 
 /// Runs one Bot run to its end, or until an action waits for an approval.
@@ -492,6 +620,7 @@ where
         resume,
         start_step,
         tools,
+        observe_before_input,
     } = request;
     let mut messages = Vec::with_capacity(history.len() + 8);
     messages.push(Message::system(system));
@@ -514,13 +643,26 @@ where
     let mut anchor: Option<Anchor> = None;
     // A run compacts at most once, whichever path asks for it.
     let mut compacted = false;
+    // A run that resumes after a User held its screen observes the screen
+    // before its first input action: the coordinates the old reply assumed
+    // changed with the User's own work.
+    let mut observe_before_input = observe_before_input;
 
     for step in first_step..=max_steps {
         // A stop that landed before this step starts runs none of it.
         if recorder.cancelled().await {
             return Ok(RunOutcome::Cancelled);
         }
-        let (calls, reply_usage, from, approved, all_done) = match resume.take() {
+        let (
+            calls,
+            reply_usage,
+            from,
+            approved,
+            all_done,
+            handoff,
+            resumed_skips,
+            replayed_observed,
+        ) = match resume.take() {
             // The reply was recorded before the run waited, so it is not
             // recorded again; its finished calls already have their results.
             Some(resume) => {
@@ -531,6 +673,9 @@ where
                     approved_action,
                     usage,
                     recovered,
+                    handoff,
+                    skipped,
+                    observation_recorded,
                     continuation: step_continuation,
                     ..
                 } = resume;
@@ -547,14 +692,35 @@ where
                 }
                 let mut rebuilt = messages.split_off(messages.len() - from).into_iter();
                 messages.push(Message::assistant_with_calls(content, model_calls(&calls)));
-                for _ in calls.iter().take(from) {
+                // A replayed successful screenshot of the built-in tool
+                // carries the picture it recorded: it is the observation the
+                // reply was waiting on only when the record says the picture
+                // was taken after the latest handoff resume. A picture from
+                // before that resume shows the screen the User changed, so the
+                // step may not refuse the Model's next decision as if it never
+                // looked.
+                let mut replayed_observed = false;
+                for call in calls.iter().take(from) {
                     let result = rebuilt.next().ok_or_else(|| {
                         LoopError::Resume("the record lost a replayed call's result".to_owned())
                     })?;
+                    replayed_observed |= observation_recorded
+                        && call.recorded.server.is_none()
+                        && call.recorded.tool == tools::SCREENSHOT
+                        && result.picture.is_some();
                     messages.push(result);
                 }
                 let all_done = recovered && from >= calls.len();
-                (calls, usage, from, approved_action, all_done)
+                (
+                    calls,
+                    usage,
+                    from,
+                    approved_action,
+                    all_done,
+                    handoff,
+                    skipped,
+                    replayed_observed,
+                )
             }
             None => {
                 // The instruction is rebuilt for every request: a record
@@ -637,7 +803,7 @@ where
                             reply.continuation.clone(),
                         )
                         .await?;
-                    recorder.step(step, reply.usage, 0).await?;
+                    recorder.step(step, reply.usage, 0, Vec::new()).await?;
                     return Ok(final_reply(reply.content, usage));
                 }
                 let calls = step_calls(step, &reply.tool_calls, &tools)?;
@@ -665,10 +831,22 @@ where
                     reply.content,
                     model_calls(&calls),
                 ));
-                (calls, reply.usage, 0, None, false)
+                (calls, reply.usage, 0, None, false, false, Vec::new(), false)
             }
         };
         let tool_calls = calls.len() as u32;
+        // The calls the step did not run, and the text the Model read instead.
+        // The record keeps them with the completed step so a replay reads the
+        // same conversation without an action that never ran. A resume keeps
+        // the skips an earlier wait of the same step already recorded.
+        let mut skipped: Vec<neha::record::SkippedCall> = resumed_skips;
+        // The observation a handoff resume needs covers this whole reply: the
+        // Model decided before it could see the picture, so an input action it
+        // asks for in the same reply is refused even after the screenshot. The
+        // guard clears for the next Model decision only, and only once the
+        // built-in screenshot succeeded and its picture reached the record.
+        let observing = observe_before_input;
+        let mut observed = replayed_observed;
         // A recovered step whose calls all have their recorded results has no
         // action left to run; record the step and continue with the next one.
         if !(all_done && from >= calls.len()) {
@@ -728,6 +906,68 @@ where
                 };
                 let approved_here = action.is_some();
                 let action = action.unwrap_or_else(Id::new);
+                // A step resumed after a handoff does not run the Computer
+                // calls its reply made before the User took the screen: the
+                // User changed what is on it, so the run reads the screen
+                // again and decides anew. The call is recorded as skipped,
+                // never as an action that ran.
+                if handoff && call.recorded.refused.is_none() && runs_on_computer(&call.parsed) {
+                    skipped.push(neha::record::SkippedCall {
+                        call: call.recorded.call.clone(),
+                        text: HANDOFF_SKIPPED.to_owned(),
+                        index: Some(index as u32),
+                    });
+                    messages.push(Message::tool_result(
+                        call.recorded.call,
+                        HANDOFF_SKIPPED.to_owned(),
+                    ));
+                    continue;
+                }
+                // The first Computer action after a handoff observes the
+                // screen: an input action cannot run on what the User left
+                // behind. It is skipped the same way, and the next request
+                // can take the screenshot the run needs.
+                if observing
+                    && call.recorded.refused.is_none()
+                    && matches!(&call.parsed, Ok(tools::Call::Computer(_)))
+                    && tools::is_screen_input(&call.recorded.tool)
+                {
+                    skipped.push(neha::record::SkippedCall {
+                        call: call.recorded.call.clone(),
+                        text: HANDOFF_INPUT_REFUSED.to_owned(),
+                        index: Some(index as u32),
+                    });
+                    messages.push(Message::tool_result(
+                        call.recorded.call,
+                        HANDOFF_INPUT_REFUSED.to_owned(),
+                    ));
+                    continue;
+                }
+                // A run stands aside before its next Computer action: the
+                // action runs nothing and is recorded neither as started nor
+                // as finished, so the resumed run meets it as new work. The
+                // check comes before the approval, because an action the Bot
+                // will not run needs no card. A skill script is a Computer
+                // action too, even though the Space delivers it: it waits for
+                // a held screen like every other action on the Computer.
+                if call.recorded.refused.is_none()
+                    && runs_on_computer(&call.parsed)
+                    && let Some(reason) = runtime.yield_point().await
+                {
+                    // The User answered while the screen was held, so the
+                    // reply the approved call belongs to was made before the
+                    // handoff: the call never runs. The wait records it as
+                    // skipped, so the resume takes the handoff path and the
+                    // approval cannot select the old action again.
+                    if approved_here {
+                        skipped.push(neha::record::SkippedCall {
+                            call: call.recorded.call.clone(),
+                            text: HANDOFF_SKIPPED.to_owned(),
+                            index: Some(index as u32),
+                        });
+                    }
+                    return Ok(RunOutcome::StandingAside { reason, skipped });
+                }
                 // A refused call runs nothing and asks nobody; every call that
                 // can run asks, a File move included. An action the User
                 // already answered runs under its identifier without a second
@@ -758,7 +998,10 @@ where
                         ));
                     }
                 } else if call.parsed.is_ok() {
-                    match recorder.approve(step, &call.recorded, action).await? {
+                    match recorder
+                        .approve(step, &call.recorded, action, &skipped, handoff)
+                        .await?
+                    {
                         Authorization::Wait(_) => {
                             let recorded = call.recorded;
                             return Ok(RunOutcome::Waiting {
@@ -783,6 +1026,7 @@ where
                         call.recorded.tool.clone(),
                         call.recorded.arguments.clone(),
                         &dispatched,
+                        &skipped,
                     )
                     .await?;
                 // An answer names one kind of action. If the record's call is
@@ -799,16 +1043,26 @@ where
                     ),
                     (false, false) => false,
                 };
+                // A picture the action made reaches the record beside its
+                // result and the next request beside the same result.
+                let mut picture = None;
+                // A call the Space served may ask the run to wait: its result
+                // is recorded like any action's, and the run ends after it.
+                let mut aside = None;
                 let result = match (refused, mismatch, call.parsed) {
                     (Some(reason), _, _) => ActionResult::failed(reason),
                     (None, true, _) => ActionResult::failed(
                         "the recorded action is not the one the answer names, so it did not run",
                     ),
                     (None, false, Ok(tools::Call::Computer(computer_action))) => {
-                        runtime.execute(computer_action).await
+                        let result = runtime.execute(computer_action).await;
+                        picture = runtime.take_picture();
+                        result
                     }
                     (None, false, Ok(tools::Call::Space(space_call))) => {
-                        runtime.serve(action, space_call).await?
+                        let result = runtime.serve(action, space_call).await?;
+                        aside = runtime.standing_aside();
+                        result
                     }
                     (None, false, Ok(tools::Call::Memory(_))) => {
                         ActionResult::failed("a memory tool is not a Computer action")
@@ -821,6 +1075,7 @@ where
                     }
                     (None, false, Err(error)) => ActionResult::failed(error),
                 };
+                let screenshot = call.recorded.tool == tools::SCREENSHOT;
                 recorder
                     .action_finished(
                         step,
@@ -829,12 +1084,32 @@ where
                         result.status,
                         result.output.clone(),
                         result.error.clone(),
+                        picture.clone(),
+                        &skipped,
                     )
                     .await?;
-                messages.push(Message::tool_result(
+                // A successful screenshot of the built-in tool, with the
+                // picture the record keeps, is the observation the handoff
+                // resume asked for. It clears the guard for the next Model
+                // decision, not for this reply's remaining calls.
+                let recorded_picture = picture.is_some();
+                messages.push(Message::tool_result_with_picture(
                     call.recorded.call,
                     tool_result_text(&result),
+                    picture,
                 ));
+                if screenshot
+                    && call.recorded.server.is_none()
+                    && result.status == ActionStatus::Succeeded
+                    && recorded_picture
+                {
+                    observed = true;
+                }
+                // The answered call is in the record; the run ends before it
+                // runs anything after it, and the resume replays its answer.
+                if let Some(reason) = aside {
+                    return Ok(RunOutcome::StandingAside { reason, skipped });
+                }
                 if result.status == ActionStatus::Unknown {
                     // The action's result never returned. The record says unknown,
                     // and the run ends here instead of resuming it blindly.
@@ -846,8 +1121,16 @@ where
                 }
             }
         }
+        // The guard clears now, for the Model's next decision: the picture
+        // the reply was made without is in the record, and that decision can
+        // act on it.
+        if observing && observed {
+            observe_before_input = false;
+        }
         // A step completes only after all of its actions were recorded.
-        recorder.step(step, reply_usage, tool_calls).await?;
+        recorder
+            .step(step, reply_usage, tool_calls, skipped)
+            .await?;
     }
 
     Ok(RunOutcome::Reply {
@@ -1101,6 +1384,9 @@ fn project(
     for &index in &results[..removable] {
         let call = projection[index].tool_call_id.clone().unwrap_or_default();
         projection[index].content = Some(format!("{PRUNED_TOOL_RESULT}{call}]"));
+        // A picture is part of the result's body: a pruned result drops it
+        // with the text, so an old screenshot costs nothing in the request.
+        projection[index].picture = None;
         // A replacement after the anchored prefix keeps the Provider's count;
         // one inside it invalidates the anchor, and the candidate is counted
         // from zero again.
@@ -1388,14 +1674,14 @@ mod tests {
     use neha::id::Id;
     use neha::usage::Usage;
     use neha_computer::{
-        Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, ToolOutput,
+        Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, Picture, ToolOutput,
     };
     use serde_json::{Value, json};
 
     use super::{
         Anchor, Authorization, Compaction, Dispatched, LoopError, RecordedCall, Recorder, Resume,
         RunOutcome, RunRequest, Runtime, VaultAnswer, Waiting, WaitingApproval, WaitingCredential,
-        call_id, chars_of, context_threshold, estimate_tokens, fingerprinted, message_chars,
+        Yield, call_id, chars_of, context_threshold, estimate_tokens, fingerprinted, message_chars,
         project, run,
     };
     use crate::model::{
@@ -1437,6 +1723,15 @@ mod tests {
         actions: Mutex<Vec<Action>>,
         files: Mutex<Vec<(String, Vec<u8>)>>,
         served: Mutex<Vec<SpaceCall>>,
+        /// The reasons each `yield_point` answers with, in order; `None` once
+        /// they run out.
+        yields: Mutex<VecDeque<Option<Yield>>>,
+        /// The reason a served call stands the run aside with, once.
+        aside_after_serve: Mutex<Option<Yield>>,
+        /// The picture every action hands back after it runs.
+        picture: Option<Picture>,
+        /// How many screenshots fail before the rest succeed.
+        fail_screenshots: Mutex<usize>,
         fail_writes: bool,
         lost: bool,
         slow_writes: bool,
@@ -1455,8 +1750,22 @@ mod tests {
     impl ComputerRuntime for FakeRuntime {
         #[allow(clippy::manual_async_fn)]
         fn execute(&self, action: Action) -> impl Future<Output = ActionResult> + Send {
-            self.actions.lock().unwrap().push(action);
+            self.actions.lock().unwrap().push(action.clone());
             let lost = self.lost;
+            let fail_screenshot = matches!(
+                action,
+                Action::Screen {
+                    command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+                }
+            ) && {
+                let mut left = self.fail_screenshots.lock().unwrap();
+                if *left > 0 {
+                    *left -= 1;
+                    true
+                } else {
+                    false
+                }
+            };
             async move {
                 if lost {
                     return ActionResult {
@@ -1464,6 +1773,9 @@ mod tests {
                         output: ToolOutput::full("the Computer went offline"),
                         error: Some("the Computer went offline".to_owned()),
                     };
+                }
+                if fail_screenshot {
+                    return ActionResult::failed("the screen could not be captured");
                 }
                 ActionResult::succeeded(ToolOutput::full("42"))
             }
@@ -1522,18 +1834,37 @@ mod tests {
             self.served.lock().unwrap().push(call);
             async move { Ok(ActionResult::succeeded(ToolOutput::full("the skill body"))) }
         }
+
+        fn take_picture(&self) -> Option<Picture> {
+            self.picture.clone()
+        }
+
+        #[allow(clippy::manual_async_fn)]
+        fn yield_point(&self) -> impl Future<Output = Option<Yield>> + Send {
+            let reason = self.yields.lock().unwrap().pop_front().flatten();
+            async move { reason }
+        }
+
+        fn standing_aside(&self) -> Option<Yield> {
+            self.aside_after_serve.lock().unwrap().take()
+        }
     }
 
     /// The record, in the order the loop wrote it.
     #[derive(Default)]
     struct TestRecorder {
         steps: Vec<(u32, Usage, u32)>,
+        skipped: Vec<(u32, Vec<neha::record::SkippedCall>)>,
         replies: Vec<(u32, Option<String>, Vec<RecordedCall>, Usage)>,
         approvals: Vec<(u32, String, Id)>,
         /// The answers `approve` returns in order; Allow once it runs out.
         decisions: VecDeque<Authorization>,
         started: Vec<(u32, String, Id)>,
+        /// The calls each action start checkpointed, in order.
+        start_skips: Vec<(u32, Vec<neha::record::SkippedCall>)>,
         finished: Vec<(u32, ActionStatus)>,
+        /// The picture each finished action handed the record, in order.
+        pictures: Vec<Option<Picture>>,
         memories: Vec<(u32, tools::MemoryCall)>,
         plans: Vec<(u32, tools::PlanCall)>,
         /// The Vault calls the loop asked about, in order.
@@ -1582,9 +1913,16 @@ mod tests {
             Ok(self.instructions.pop_front().flatten())
         }
 
-        async fn step(&mut self, step: u32, usage: Usage, calls: u32) -> Result<(), LoopError> {
+        async fn step(
+            &mut self,
+            step: u32,
+            usage: Usage,
+            calls: u32,
+            skipped: Vec<neha::record::SkippedCall>,
+        ) -> Result<(), LoopError> {
             self.record("step")?;
             self.steps.push((step, usage, calls));
+            self.skipped.push((step, skipped));
             Ok(())
         }
 
@@ -1606,6 +1944,8 @@ mod tests {
             step: u32,
             call: &RecordedCall,
             action: Id,
+            _skipped: &[neha::record::SkippedCall],
+            _handoff: bool,
         ) -> Result<Authorization, LoopError> {
             self.record("approve")?;
             self.approvals.push((step, call.tool.clone(), action));
@@ -1630,12 +1970,15 @@ mod tests {
             tool: String,
             _arguments: Value,
             _dispatched: &Dispatched,
+            skipped: &[neha::record::SkippedCall],
         ) -> Result<(), LoopError> {
             self.record("action_started")?;
             self.started.push((step, tool, action));
+            self.start_skips.push((step, skipped.to_vec()));
             Ok(())
         }
 
+        #[allow(clippy::too_many_arguments)]
         async fn action_finished(
             &mut self,
             step: u32,
@@ -1644,9 +1987,12 @@ mod tests {
             status: ActionStatus,
             _output: ToolOutput,
             _error: Option<String>,
+            picture: Option<Picture>,
+            _skipped: &[neha::record::SkippedCall],
         ) -> Result<(), LoopError> {
             self.record("action_finished")?;
             self.finished.push((step, status));
+            self.pictures.push(picture);
             Ok(())
         }
 
@@ -1724,6 +2070,17 @@ mod tests {
             } => (text, usage, succeeded),
             RunOutcome::Waiting { waiting } => panic!("the run waited for {waiting:?}"),
             RunOutcome::Cancelled => panic!("the run was stopped"),
+            RunOutcome::StandingAside { reason, .. } => {
+                panic!("the run stood aside for {reason:?}")
+            }
+        }
+    }
+
+    /// Why a run stood aside.
+    fn stood_aside(outcome: Result<RunOutcome, LoopError>) -> Yield {
+        match outcome.unwrap() {
+            RunOutcome::StandingAside { reason, .. } => reason,
+            other => panic!("the run did not stand aside: {other:?}"),
         }
     }
 
@@ -1738,6 +2095,9 @@ mod tests {
             } => panic!("the run waited for a credential: {credential:?}"),
             RunOutcome::Reply { text, .. } => panic!("the run replied {text:?}"),
             RunOutcome::Cancelled => panic!("the run was stopped"),
+            RunOutcome::StandingAside { reason, .. } => {
+                panic!("the run stood aside for {reason:?}")
+            }
         }
     }
 
@@ -1752,6 +2112,9 @@ mod tests {
             } => panic!("the run waited for an approval: {approval:?}"),
             RunOutcome::Reply { text, .. } => panic!("the run replied {text:?}"),
             RunOutcome::Cancelled => panic!("the run was stopped"),
+            RunOutcome::StandingAside { reason, .. } => {
+                panic!("the run stood aside for {reason:?}")
+            }
         }
     }
 
@@ -1814,6 +2177,9 @@ mod tests {
                 ..Usage::default()
             },
             recovered: false,
+            handoff: false,
+            skipped: Vec::new(),
+            observation_recorded: false,
             continuation: None,
         }
     }
@@ -1980,6 +2346,53 @@ mod tests {
         let second = requests[1].messages.last().unwrap();
         assert_eq!(second.role, crate::model::Role::Tool);
         assert_eq!(second.content.as_deref(), Some("42"));
+    }
+
+    #[tokio::test]
+    async fn a_picture_an_action_made_reaches_the_record_and_the_model() {
+        let picture = Picture {
+            media_type: "image/jpeg",
+            bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+            width: 1280,
+            height: 800,
+            display_width: 1280,
+            display_height: 800,
+        };
+        let model = FakeModel::with(vec![
+            call_reply("shell", json!({"command": "true"})),
+            reply("done"),
+        ]);
+        let runtime = FakeRuntime {
+            picture: Some(picture.clone()),
+            ..FakeRuntime::default()
+        };
+        let mut recorder = TestRecorder::default();
+
+        let (text, _, succeeded) = reply_outcome(
+            run(
+                &runtime,
+                &model,
+                &mut recorder,
+                RunRequest::new("system", Vec::new(), 100),
+            )
+            .await,
+        );
+
+        assert_eq!(text, "done");
+        assert!(succeeded);
+        assert_eq!(
+            recorder.pictures,
+            [Some(picture.clone())],
+            "the record receives the picture with the action's result"
+        );
+        let requests = model.requests.lock().unwrap();
+        let result = requests[1].messages.last().unwrap();
+        assert_eq!(result.role, crate::model::Role::Tool);
+        assert_eq!(
+            result.picture,
+            Some(picture),
+            "the next request carries the picture beside the same result"
+        );
     }
 
     #[tokio::test]
@@ -2656,6 +3069,9 @@ mod tests {
                     approved_action: None,
                     usage: usage_for_resume,
                     recovered: true,
+                    handoff: false,
+                    skipped: Vec::new(),
+                    observation_recorded: false,
                     continuation: None,
                 }),
             )
@@ -3613,7 +4029,18 @@ mod tests {
     async fn the_projection_keeps_the_three_newest_tool_results_raw() {
         let history = vec![
             Message::user("go"),
-            Message::tool_result("old", "a".repeat(4_000)),
+            Message::tool_result_with_picture(
+                "old",
+                "a".repeat(4_000),
+                Some(Picture {
+                    media_type: "image/jpeg",
+                    bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+                    width: 1280,
+                    height: 800,
+                    display_width: 1280,
+                    display_height: 800,
+                }),
+            ),
             Message::tool_result("older", "b".repeat(4_000)),
             Message::tool_result("newest", "c".repeat(4_000)),
             Message::tool_result("newer", "d".repeat(4_000)),
@@ -3642,6 +4069,15 @@ mod tests {
             results[0].1.contains("call old"),
             "the oldest result becomes a placeholder naming its call: {}",
             results[0].1
+        );
+        let pruned = requests[0]
+            .messages
+            .iter()
+            .find(|message| message.tool_call_id.as_deref() == Some("old"))
+            .expect("the pruned result still answers its call");
+        assert!(
+            pruned.picture.is_none(),
+            "a pruned result drops the picture with its text"
         );
         for expected in ["b".repeat(4_000), "c".repeat(4_000), "d".repeat(4_000)] {
             assert!(
@@ -4159,5 +4595,975 @@ mod tests {
             requests[0].messages[1].content.as_deref(),
             Some("x".repeat(40_000).as_str())
         );
+    }
+
+    /// The tools a run offers when its Bot can ask the User to take over.
+    fn takeover_tools() -> Vec<ToolSpec> {
+        let mut tools = tools::specs();
+        tools.push(tools::takeover_spec());
+
+        tools
+    }
+
+    /// A reply whose Model answer stands a run aside for a takeover request.
+    fn takeover_reply() -> ModelReply {
+        ModelReply {
+            content: Some("I need you for this".to_owned()),
+            tool_calls: vec![call(
+                "call-1",
+                "request_takeover",
+                json!({"reason": "Sign in to the bank, then tell me."}),
+            )],
+            usage: Usage {
+                output: 4,
+                ..Usage::default()
+            },
+            continuation: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_yield_before_an_action_leaves_it_unrun_and_unrecorded() {
+        // The step asks for two actions; the run stands aside before the
+        // second one.
+        let model = FakeModel::with(vec![Ok(ModelReply {
+            content: Some("look".to_owned()),
+            tool_calls: vec![
+                call("call-1", "read_file", json!({"path": "a.txt"})),
+                call(
+                    "call-2",
+                    "write_file",
+                    json!({"path": "b.txt", "content": "b"}),
+                ),
+            ],
+            usage: Usage {
+                output: 2,
+                ..Usage::default()
+            },
+            continuation: None,
+        })]);
+        let runtime = FakeRuntime {
+            yields: Mutex::new(VecDeque::from([None, Some(Yield::Control)])),
+            ..FakeRuntime::default()
+        };
+        let mut recorder = TestRecorder::default();
+
+        let reason = stood_aside(
+            run(
+                &runtime,
+                &model,
+                &mut recorder,
+                RunRequest::new("system", Vec::new(), 100),
+            )
+            .await,
+        );
+
+        assert_eq!(reason, Yield::Control);
+        // Only the first action ran and was recorded; the one the run stood
+        // before runs nothing and is recorded neither as started nor finished.
+        assert_eq!(
+            *runtime.actions.lock().unwrap(),
+            [Action::ReadFile {
+                path: "a.txt".to_owned(),
+            }]
+        );
+        assert_eq!(recorder.started.len(), 1);
+        assert_eq!(recorder.finished.len(), 1);
+        assert!(
+            recorder.steps.is_empty(),
+            "a step that stood aside does not complete"
+        );
+        // The Model's request for the step is recorded, so the record can
+        // resume it.
+        assert_eq!(recorder.replies.len(), 1);
+        assert_eq!(recorder.replies[0].2.len(), 2);
+        assert_eq!(model.requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_yield_before_a_skill_script_leaves_it_unapproved_and_unrun() {
+        // A skill script runs on the Computer, so a User who holds the screen
+        // stands the run aside before the Space asks for an approval or
+        // delivers the script.
+        let model = FakeModel::with(vec![call_reply(
+            "run_skill_script",
+            json!({"skill": "weekly-report", "script": "collect.sh", "arguments": []}),
+        )]);
+        let runtime = FakeRuntime {
+            yields: Mutex::new(VecDeque::from([Some(Yield::Control)])),
+            ..FakeRuntime::default()
+        };
+        let mut recorder = TestRecorder::default();
+
+        let reason = stood_aside(
+            run(
+                &runtime,
+                &model,
+                &mut recorder,
+                RunRequest::new("system", Vec::new(), 100),
+            )
+            .await,
+        );
+
+        assert_eq!(reason, Yield::Control);
+        assert!(
+            recorder.approvals.is_empty(),
+            "a script the run will not start asks for no approval"
+        );
+        assert!(
+            recorder.started.is_empty(),
+            "the script is recorded neither as started nor as finished"
+        );
+        assert!(
+            runtime.served.lock().unwrap().is_empty(),
+            "the Space never delivered the script to the Computer"
+        );
+        assert_eq!(
+            recorder.replies.len(),
+            1,
+            "the reply is recorded, so the record can resume the step"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_resumed_run_executes_the_action_it_stood_before_exactly_once() {
+        // The Space rebuilds the step from the record: call 1 finished, call 2
+        // is the one the run stood before.
+        let calls = vec![
+            recorded("call-1", "read_file", json!({"path": "a.txt"})),
+            recorded(
+                "call-2",
+                "write_file",
+                json!({"path": "b.txt", "content": "b"}),
+            ),
+        ];
+        let history = vec![Message::tool_result("call-1", "42")];
+        let model = FakeModel::with(vec![reply("done")]);
+        let runtime = FakeRuntime::default();
+        let mut recorder = TestRecorder::default();
+        let resume = Resume {
+            step: 1,
+            content: Some("look".to_owned()),
+            calls,
+            from: 1,
+            approved_action: None,
+            usage: Usage::default(),
+            recovered: false,
+            handoff: false,
+            skipped: Vec::new(),
+            observation_recorded: false,
+            continuation: None,
+        };
+
+        let (text, _, succeeded) = reply_outcome(
+            run(
+                &runtime,
+                &model,
+                &mut recorder,
+                RunRequest::new("system", history, 100).with_resume(resume),
+            )
+            .await,
+        );
+
+        assert_eq!(text, "done");
+        assert!(succeeded);
+        assert_eq!(
+            *runtime.actions.lock().unwrap(),
+            [Action::WriteFile {
+                path: "b.txt".to_owned(),
+                content: "b".to_owned(),
+            }],
+            "the stood-aside action runs exactly once"
+        );
+        assert_eq!(recorder.started.len(), 1);
+        assert_eq!(recorder.steps[0].0, 1, "the resumed step completes");
+        // A runtime that yields nothing keeps today's behavior: the run goes
+        // on to the next step.
+        assert_eq!(model.requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_served_takeover_request_stands_the_run_aside_and_is_not_served_again() {
+        let model = FakeModel::with(vec![Ok(takeover_reply()), reply("done")]);
+        let runtime = FakeRuntime::default();
+        *runtime.aside_after_serve.lock().unwrap() = Some(Yield::Takeover {
+            reason: "Sign in to the bank, then tell me.".to_owned(),
+        });
+        let mut recorder = TestRecorder::default();
+
+        let reason = stood_aside(
+            run(
+                &runtime,
+                &model,
+                &mut recorder,
+                RunRequest::new("system", Vec::new(), 100).with_tools(takeover_tools()),
+            )
+            .await,
+        );
+
+        assert_eq!(
+            reason,
+            Yield::Takeover {
+                reason: "Sign in to the bank, then tell me.".to_owned(),
+            }
+        );
+        assert_eq!(
+            *runtime.served.lock().unwrap(),
+            [SpaceCall::Takeover {
+                reason: "Sign in to the bank, then tell me.".to_owned(),
+            }]
+        );
+        // The call is recorded as the answered action it is, so the resume
+        // replays its result instead of asking the User twice.
+        assert_eq!(recorder.started.len(), 1);
+        assert_eq!(recorder.started[0].1, "request_takeover");
+        assert_eq!(recorder.finished.len(), 1);
+        assert_eq!(model.requests.lock().unwrap().len(), 1);
+
+        // A run resumed after the record replays the answered call and asks
+        // the Model for the next step.
+        let calls = vec![recorded(
+            "call-1",
+            "request_takeover",
+            json!({"reason": "Sign in to the bank, then tell me."}),
+        )];
+        let history = vec![Message::tool_result(
+            "call-1",
+            "I asked the User to take control of the screen.",
+        )];
+        let resume_model = FakeModel::with(vec![reply("done")]);
+        let mut resumed = TestRecorder::default();
+        let resume = Resume {
+            step: 1,
+            content: Some("I need you for this".to_owned()),
+            calls,
+            from: 1,
+            approved_action: None,
+            usage: Usage::default(),
+            recovered: true,
+            handoff: false,
+            skipped: Vec::new(),
+            observation_recorded: false,
+            continuation: None,
+        };
+        let (text, _, succeeded) = reply_outcome(
+            run(
+                &runtime,
+                &resume_model,
+                &mut resumed,
+                RunRequest::new("system", history, 100).with_resume(resume),
+            )
+            .await,
+        );
+
+        assert_eq!(text, "done");
+        assert!(succeeded);
+        assert_eq!(
+            runtime.served.lock().unwrap().len(),
+            1,
+            "the resume replays the recorded answer instead of asking again"
+        );
+        assert!(
+            resumed.started.is_empty(),
+            "the answered call does not run again"
+        );
+        assert_eq!(resumed.steps[0].0, 1);
+        assert_eq!(resume_model.requests.lock().unwrap().len(), 1);
+    }
+
+    /// The calls of a reply made just before a User took the screen.
+    fn pre_handoff_calls() -> Vec<RecordedCall> {
+        vec![
+            recorded("call-1", "screenshot", json!({})),
+            recorded("call-2", "left_click", json!({"x": 10, "y": 20})),
+            recorded("call-3", "type", json!({"text": "hello"})),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_handoff_resume_records_the_actions_it_no_longer_runs_as_not_run() {
+        // The User took the screen after the reply's screenshot ran: the
+        // click and the typing it asked for were never made, and the screen
+        // changed under them.
+        let calls = pre_handoff_calls();
+        let history = vec![Message::tool_result("call-1", "the old picture")];
+        let model = FakeModel::with(vec![reply("looked again")]);
+        let runtime = FakeRuntime::default();
+        let mut recorder = TestRecorder::default();
+        recorder
+            .instructions
+            .push_back(Some("take a fresh screenshot".to_owned()));
+        let resume = Resume {
+            step: 1,
+            content: Some("I will click and type".to_owned()),
+            calls,
+            from: 1,
+            approved_action: None,
+            usage: Usage::default(),
+            recovered: false,
+            handoff: true,
+            skipped: Vec::new(),
+            observation_recorded: false,
+            continuation: None,
+        };
+
+        let (text, _, succeeded) = reply_outcome(
+            run(
+                &runtime,
+                &model,
+                &mut recorder,
+                RunRequest::new("system", history, 100)
+                    .with_tools(tools::screen_specs())
+                    .with_resume(resume),
+            )
+            .await,
+        );
+
+        assert_eq!(text, "looked again");
+        assert!(succeeded);
+        assert!(
+            runtime.actions.lock().unwrap().is_empty(),
+            "no click or type runs against the coordinates the reply assumed"
+        );
+        assert!(
+            recorder.started.is_empty() && recorder.finished.is_empty(),
+            "a call that never ran records no action"
+        );
+        assert_eq!(recorder.steps[0], (1, Usage::default(), 3));
+        let skipped = &recorder.skipped[0].1;
+        assert_eq!(skipped.len(), 2, "the click and the typing: {skipped:?}");
+        assert_eq!(skipped[0].call, "call-2");
+        assert_eq!(skipped[1].call, "call-3");
+        for skip in skipped {
+            assert!(
+                skip.text.contains("did not run"),
+                "the Model reads that the call never ran: {skip:?}"
+            );
+            assert!(skip.text.contains("screenshot"), "{skip:?}");
+        }
+        // The Model's next request carries the fresh-screenshot instruction
+        // and one result per call of the reply, the skipped ones included.
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].messages[0].content.as_deref(),
+            Some("take a fresh screenshot")
+        );
+        let results = tool_messages(&requests[0]);
+        assert_eq!(results.len(), 3);
+        assert_eq!(
+            results[0],
+            ("call-1".to_owned(), "the old picture".to_owned())
+        );
+        assert!(results[1].1.contains("did not run"));
+        assert!(results[2].1.contains("did not run"));
+    }
+
+    #[tokio::test]
+    async fn a_replayed_screenshot_after_the_handoff_counts_as_the_observation() {
+        // A restart after the screenshot's result and before the step's made
+        // the resumed reply replay that picture. The record says it was taken
+        // after the handoff resume, so it is the look the guard needs: the
+        // click of the same reply is still refused, and the next decision may
+        // act.
+        let picture = screenshot_picture();
+        let calls = vec![
+            recorded("call-1", "screenshot", json!({})),
+            recorded("call-2", "left_click", json!({"x": 10, "y": 20})),
+        ];
+        let history = vec![Message::tool_result_with_picture(
+            "call-1",
+            "the picture the reply was made without",
+            Some(picture),
+        )];
+        let model = FakeModel::with(vec![
+            call_reply("left_click", json!({"x": 10, "y": 20})),
+            reply("done"),
+        ]);
+        let runtime = FakeRuntime::default();
+        let mut recorder = TestRecorder::default();
+        let resume = Resume {
+            step: 1,
+            content: None,
+            calls,
+            from: 1,
+            approved_action: None,
+            usage: Usage::default(),
+            recovered: false,
+            handoff: false,
+            skipped: Vec::new(),
+            observation_recorded: true,
+            continuation: None,
+        };
+
+        let (text, _, succeeded) = reply_outcome(
+            run(
+                &runtime,
+                &model,
+                &mut recorder,
+                RunRequest::new("system", history, 100)
+                    .with_tools(tools::screen_specs())
+                    .with_observe_before_input(true)
+                    .with_resume(resume),
+            )
+            .await,
+        );
+
+        assert_eq!(text, "done");
+        assert!(succeeded);
+        assert_eq!(
+            *runtime.actions.lock().unwrap(),
+            [Action::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Pointer {
+                    pointer: neha_computer::screen_driver::Pointer::Click {
+                        x: 10,
+                        y: 20,
+                        button: 1,
+                        count: 1,
+                    }
+                }
+            }],
+            "only the next decision's click runs"
+        );
+        let skipped = &recorder.skipped[0].1;
+        assert_eq!(skipped.len(), 1, "the reply's own click is refused");
+        assert!(
+            skipped[0].text.contains("Take a screenshot first"),
+            "{skipped:?}"
+        );
+        assert_eq!(recorder.started.len(), 1, "one action starts, in step 2");
+        assert_eq!(recorder.started[0].0, 2);
+    }
+
+    #[tokio::test]
+    async fn a_screenshot_taken_before_the_handoff_is_no_observation() {
+        // The reply ran its screenshot and then asked the User to take over.
+        // The User changed the screen and gave it back: the replay of that
+        // reply must not count the old picture as the fresh look, so the
+        // Model's next click is refused and a new screenshot is required.
+        let picture = screenshot_picture();
+        let calls = vec![
+            recorded("call-1", "screenshot", json!({})),
+            recorded(
+                "call-2",
+                "request_takeover",
+                json!({"reason": "Sign in to the bank, then tell me."}),
+            ),
+        ];
+        let history = vec![
+            Message::tool_result_with_picture("call-1", "the old picture", Some(picture)),
+            Message::tool_result("call-2", "I asked the User to take control of the screen."),
+        ];
+        let model = FakeModel::with(vec![
+            // The decision made after the picture: it clicks on coordinates the
+            // old picture showed.
+            call_reply("left_click", json!({"x": 10, "y": 20})),
+            call_reply("screenshot", json!({})),
+            reply("done"),
+        ]);
+        let runtime = FakeRuntime {
+            picture: Some(screenshot_picture()),
+            ..FakeRuntime::default()
+        };
+        let mut recorder = TestRecorder::default();
+        let resume = Resume {
+            step: 1,
+            content: None,
+            calls,
+            from: 2,
+            approved_action: None,
+            usage: Usage::default(),
+            recovered: true,
+            handoff: true,
+            skipped: Vec::new(),
+            // The screenshot's result is in the record, but it predates the
+            // handoff resume: the picture shows the screen the User changed.
+            observation_recorded: false,
+            continuation: None,
+        };
+
+        let (text, _, succeeded) = reply_outcome(
+            run(
+                &runtime,
+                &model,
+                &mut recorder,
+                RunRequest::new("system", history, 100)
+                    .with_tools(tools::screen_specs())
+                    .with_observe_before_input(true)
+                    .with_resume(resume),
+            )
+            .await,
+        );
+
+        assert_eq!(text, "done");
+        assert!(succeeded);
+        assert_eq!(
+            *runtime.actions.lock().unwrap(),
+            [Action::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Screenshot
+            }],
+            "the click on the old picture never runs; only the fresh screenshot does"
+        );
+        let skipped = &recorder.skipped;
+        assert!(
+            skipped[0].1.is_empty(),
+            "the replayed reply ran both calls before the handoff: {skipped:?}"
+        );
+        assert_eq!(recorder.steps[0].2, 2);
+        assert_eq!(skipped[1].0, 2);
+        assert_eq!(skipped[1].1.len(), 1, "{skipped:?}");
+        assert!(
+            skipped[1].1[0].text.contains("Take a screenshot first"),
+            "the Model is told to look again: {:?}",
+            skipped[1].1
+        );
+        assert!(
+            recorder
+                .started
+                .iter()
+                .all(|(_, tool, _)| tool == "screenshot"),
+            "no input action ever starts: {:?}",
+            recorder.started
+        );
+        let requests = model.requests.lock().unwrap();
+        assert!(
+            tool_messages(&requests[1])
+                .iter()
+                .any(|(_, text)| text.contains("Take a screenshot first")),
+            "the refusal reaches the Model: {:?}",
+            tool_messages(&requests[1])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_control_wait_resume_does_not_count_an_older_screenshot() {
+        // A reply after a handoff ran its screenshot and was then interrupted
+        // by a User's control: the resume of that reply replays the picture,
+        // but it predates this handoff resume too. The next decision's click
+        // is refused until the Model takes a fresh picture.
+        let picture = screenshot_picture();
+        let calls = vec![
+            recorded("call-1", "screenshot", json!({})),
+            recorded("call-2", "left_click", json!({"x": 10, "y": 20})),
+        ];
+        let history = vec![Message::tool_result_with_picture(
+            "call-1",
+            "the picture taken before the User took the screen",
+            Some(picture),
+        )];
+        let model = FakeModel::with(vec![
+            call_reply("left_click", json!({"x": 10, "y": 20})),
+            call_reply("screenshot", json!({})),
+            reply("done"),
+        ]);
+        let runtime = FakeRuntime {
+            picture: Some(screenshot_picture()),
+            ..FakeRuntime::default()
+        };
+        let mut recorder = TestRecorder::default();
+        let resume = Resume {
+            step: 1,
+            content: None,
+            calls,
+            from: 1,
+            approved_action: None,
+            usage: Usage::default(),
+            recovered: false,
+            handoff: true,
+            skipped: Vec::new(),
+            observation_recorded: false,
+            continuation: None,
+        };
+
+        let (text, _, succeeded) = reply_outcome(
+            run(
+                &runtime,
+                &model,
+                &mut recorder,
+                RunRequest::new("system", history, 100)
+                    .with_tools(tools::screen_specs())
+                    .with_observe_before_input(true)
+                    .with_resume(resume),
+            )
+            .await,
+        );
+
+        assert_eq!(text, "done");
+        assert!(succeeded);
+        assert_eq!(
+            *runtime.actions.lock().unwrap(),
+            [Action::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Screenshot
+            }],
+            "the click on the old picture never runs; only the fresh screenshot does"
+        );
+        let skipped = &recorder.skipped;
+        assert_eq!(skipped[0].0, 1, "the pending click is skipped: {skipped:?}");
+        assert_eq!(skipped[0].1.len(), 1);
+        assert_eq!(skipped[1].0, 2);
+        assert!(
+            skipped[1].1[0].text.contains("Take a screenshot first"),
+            "the next decision's click is refused too: {:?}",
+            skipped[1].1
+        );
+        assert!(
+            recorder
+                .started
+                .iter()
+                .all(|(_, tool, _)| tool == "screenshot"),
+            "no input action ever starts: {:?}",
+            recorder.started
+        );
+    }
+
+    #[tokio::test]
+    async fn a_handoff_resume_reads_the_skips_a_wait_recorded() {
+        // A wait recorded the call the run stood aside under: the resumed
+        // step reads its result at its position and skips the rest of the
+        // pre-handoff reply, so no call runs twice or goes missing.
+        let skip_text = "the approved call did not run";
+        let calls = vec![
+            recorded("call-1", "shell", json!({"command": "a"})),
+            recorded("call-2", "shell", json!({"command": "b"})),
+        ];
+        // The replayed result is the skip the wait recorded for call zero.
+        let history = vec![Message::tool_result("call-1", skip_text)];
+        let model = FakeModel::with(vec![reply("done")]);
+        let runtime = FakeRuntime::default();
+        let mut recorder = TestRecorder::default();
+        let resume = Resume {
+            step: 1,
+            content: None,
+            calls,
+            from: 1,
+            approved_action: None,
+            usage: Usage::default(),
+            recovered: false,
+            handoff: true,
+            skipped: vec![neha::record::SkippedCall {
+                call: "call-1".to_owned(),
+                text: skip_text.to_owned(),
+                index: Some(0),
+            }],
+            observation_recorded: false,
+            continuation: None,
+        };
+
+        let (text, _, succeeded) = reply_outcome(
+            run(
+                &runtime,
+                &model,
+                &mut recorder,
+                RunRequest::new("system", history, 100)
+                    .with_tools(tools::specs())
+                    .with_resume(resume),
+            )
+            .await,
+        );
+
+        assert_eq!(text, "done");
+        assert!(succeeded);
+        assert!(
+            runtime.actions.lock().unwrap().is_empty(),
+            "the pre-handoff reply runs nothing"
+        );
+        assert_eq!(recorder.steps[0].2, 2);
+        let skipped = &recorder.skipped[0].1;
+        assert_eq!(skipped.len(), 2, "{skipped:?}");
+        assert_eq!(skipped[0].index, Some(0));
+        assert_eq!(skipped[1].index, Some(1));
+        let requests = model.requests.lock().unwrap();
+        let results = tool_messages(&requests[0]);
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].1, skip_text);
+        assert!(
+            results[1].1.contains("did not run"),
+            "the second call is skipped too: {:?}",
+            results[1]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_handoff_resume_refuses_input_before_the_screen_was_observed() {
+        // The resumed step met a click it no longer runs, and the Model then
+        // asked for typing without looking: the loop refuses it and takes the
+        // screenshot the run needs.
+        let calls = vec![recorded("call-2", "left_click", json!({"x": 1, "y": 2}))];
+        let model = FakeModel::with(vec![
+            calls_reply(vec![call("call-9", "type", json!({"text": "hi"}))]),
+            call_reply("screenshot", json!({})),
+            reply("done"),
+        ]);
+        let runtime = FakeRuntime::default();
+        let mut recorder = TestRecorder::default();
+        let resume = Resume {
+            step: 1,
+            content: None,
+            calls,
+            from: 0,
+            approved_action: None,
+            usage: Usage::default(),
+            recovered: false,
+            handoff: true,
+            skipped: Vec::new(),
+            observation_recorded: false,
+            continuation: None,
+        };
+
+        let (text, _, succeeded) = reply_outcome(
+            run(
+                &runtime,
+                &model,
+                &mut recorder,
+                RunRequest::new("system", Vec::new(), 100)
+                    .with_tools(tools::screen_specs())
+                    .with_observe_before_input(true)
+                    .with_resume(resume),
+            )
+            .await,
+        );
+
+        assert_eq!(text, "done");
+        assert!(succeeded);
+        assert_eq!(
+            *runtime.actions.lock().unwrap(),
+            [Action::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Screenshot
+            }],
+            "the screen is observed before anything acts on it"
+        );
+        // The click of the pre-handoff reply and the typing of the next one
+        // are both recorded as calls that did not run.
+        let skipped: Vec<&neha::record::SkippedCall> = recorder
+            .skipped
+            .iter()
+            .flat_map(|(_, calls)| calls.iter())
+            .collect();
+        assert_eq!(skipped.len(), 2, "{skipped:?}");
+        assert!(skipped[0].text.contains("did not run"));
+        assert!(
+            skipped[1].text.contains("Take a screenshot first"),
+            "the refusal tells the Model what to do: {:?}",
+            skipped[1]
+        );
+        assert!(
+            recorder
+                .started
+                .iter()
+                .all(|(_, tool, _)| tool == "screenshot"),
+            "no input action ever started: {:?}",
+            recorder.started
+        );
+        // The Model's second request reads the refusal, and the third carries
+        // the screenshot's result.
+        let requests = model.requests.lock().unwrap();
+        assert!(
+            tool_messages(&requests[1])
+                .iter()
+                .any(|(_, text)| text.contains("Take a screenshot first")),
+            "the refusal reaches the Model: {:?}",
+            tool_messages(&requests[1])
+        );
+        assert_eq!(
+            tool_messages(&requests[2])
+                .last()
+                .map(|(_, text)| text.as_str()),
+            Some("42"),
+            "the screenshot's result reaches the next request"
+        );
+    }
+
+    /// The picture a successful screenshot hands the record.
+    fn screenshot_picture() -> Picture {
+        Picture {
+            media_type: "image/jpeg",
+            bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+            width: 1280,
+            height: 800,
+            display_width: 1280,
+            display_height: 800,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_post_handoff_reply_acts_only_after_the_model_decides_again() {
+        // One reply asks for the screenshot and a click made without seeing
+        // its picture: the screenshot runs, the click is refused, and the
+        // Model decides again from the picture before any input runs.
+        let model = FakeModel::with(vec![
+            calls_reply(vec![
+                call("call-1", "screenshot", json!({})),
+                call("call-2", "left_click", json!({"x": 10, "y": 20})),
+            ]),
+            call_reply("left_click", json!({"x": 10, "y": 20})),
+            reply("done"),
+        ]);
+        let runtime = FakeRuntime {
+            picture: Some(screenshot_picture()),
+            ..FakeRuntime::default()
+        };
+        let mut recorder = TestRecorder::default();
+
+        let (text, _, succeeded) = reply_outcome(
+            run(
+                &runtime,
+                &model,
+                &mut recorder,
+                RunRequest::new("system", Vec::new(), 100)
+                    .with_tools(tools::screen_specs())
+                    .with_observe_before_input(true),
+            )
+            .await,
+        );
+
+        assert_eq!(text, "done");
+        assert!(succeeded);
+        let actions = runtime.actions.lock().unwrap();
+        assert_eq!(
+            actions.len(),
+            2,
+            "the click of the screenshot's own reply never runs; the next decision's does: {actions:?}"
+        );
+        assert_eq!(
+            actions[0],
+            Action::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Screenshot
+            }
+        );
+        assert!(
+            matches!(
+                &actions[1],
+                Action::Screen {
+                    command: neha_computer::screen_driver::ScreenCommand::Pointer {
+                        pointer: neha_computer::screen_driver::Pointer::Click { x: 10, y: 20, .. }
+                    }
+                }
+            ),
+            "the next decision's click runs: {:?}",
+            actions[1]
+        );
+        drop(actions);
+        let skipped: Vec<&neha::record::SkippedCall> = recorder
+            .skipped
+            .iter()
+            .flat_map(|(_, calls)| calls.iter())
+            .collect();
+        assert_eq!(skipped.len(), 1, "{skipped:?}");
+        assert_eq!(skipped[0].call, "call-2");
+        assert!(
+            skipped[0].text.contains("Take a screenshot first"),
+            "{skipped:?}"
+        );
+        // The next request reads the refusal, so the Model knows to look.
+        let requests = model.requests.lock().unwrap();
+        assert!(
+            tool_messages(&requests[1])
+                .iter()
+                .any(|(_, text)| text.contains("Take a screenshot first")),
+            "the refusal reaches the Model: {:?}",
+            tool_messages(&requests[1])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_screenshot_does_not_clear_the_handoff_guard() {
+        let model = FakeModel::with(vec![
+            call_reply("screenshot", json!({})),
+            call_reply("left_click", json!({"x": 1, "y": 2})),
+            reply("done"),
+        ]);
+        let runtime = FakeRuntime {
+            picture: Some(screenshot_picture()),
+            fail_screenshots: std::sync::Mutex::new(1),
+            ..FakeRuntime::default()
+        };
+        let mut recorder = TestRecorder::default();
+
+        let (text, _, succeeded) = reply_outcome(
+            run(
+                &runtime,
+                &model,
+                &mut recorder,
+                RunRequest::new("system", Vec::new(), 100)
+                    .with_tools(tools::screen_specs())
+                    .with_observe_before_input(true),
+            )
+            .await,
+        );
+
+        assert_eq!(text, "done");
+        assert!(succeeded);
+        assert_eq!(
+            *runtime.actions.lock().unwrap(),
+            [Action::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Screenshot
+            }],
+            "the click after a failed screenshot is refused"
+        );
+        let skipped: Vec<&neha::record::SkippedCall> = recorder
+            .skipped
+            .iter()
+            .flat_map(|(_, calls)| calls.iter())
+            .collect();
+        assert!(
+            skipped.iter().any(|skip| skip.call == "call-1"),
+            "the refused click is recorded: {skipped:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_handoff_resume_skips_a_script_that_runs_on_the_computer() {
+        // The reply made before the handoff asked for a skill's script. The
+        // script is delivered to the Computer, so it is skipped like a shell
+        // command: it asks nobody and runs nothing.
+        let calls = vec![recorded(
+            "call-1",
+            "run_skill_script",
+            json!({"skill": "weekly-report", "script": "collect.sh", "arguments": []}),
+        )];
+        let model = FakeModel::with(vec![reply("done")]);
+        let runtime = FakeRuntime::default();
+        let mut recorder = TestRecorder::default();
+        let resume = Resume {
+            step: 1,
+            content: None,
+            calls,
+            from: 0,
+            approved_action: None,
+            usage: Usage::default(),
+            recovered: false,
+            handoff: true,
+            skipped: Vec::new(),
+            observation_recorded: false,
+            continuation: None,
+        };
+
+        let (text, _, succeeded) = reply_outcome(
+            run(
+                &runtime,
+                &model,
+                &mut recorder,
+                RunRequest::new("system", Vec::new(), 100)
+                    .with_tools(tools::specs())
+                    .with_resume(resume),
+            )
+            .await,
+        );
+
+        assert_eq!(text, "done");
+        assert!(succeeded);
+        assert!(
+            runtime.served.lock().unwrap().is_empty(),
+            "the script never reaches the Space"
+        );
+        assert!(
+            recorder.approvals.is_empty(),
+            "the skipped script asks nobody"
+        );
+        assert_eq!(recorder.steps[0], (1, Usage::default(), 1));
+        let skipped = &recorder.skipped[0].1;
+        assert_eq!(skipped.len(), 1, "{skipped:?}");
+        assert_eq!(skipped[0].call, "call-1");
+        assert!(skipped[0].text.contains("did not run"), "{skipped:?}");
     }
 }

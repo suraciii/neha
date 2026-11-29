@@ -98,13 +98,16 @@ jobs:
           tool: just
 
       # Ubuntu 24.04 blocks unprivileged user namespaces, and this bubblewrap is
-      # not setuid.
-      - name: Prepare the fence sandbox
+      # not setuid. The X server, window manager, and terminal let the screen
+      # tests run a real desktop; a machine without them skips those tests.
+      - name: Prepare the fence sandbox and the test desktop
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo apt-get install -y --no-install-recommends \
+            bubblewrap tigervnc-standalone-server openbox xterm x11-utils
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --ro-bind / / --dev-bind /dev /dev --proc /proc -- /bin/true
+          command -v Xvnc && command -v openbox && command -v xterm
 
       - name: Start the S3 test store
         run: eng/s3.sh up

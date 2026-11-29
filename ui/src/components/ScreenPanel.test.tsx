@@ -1,0 +1,147 @@
+// The panel's controls: watching, taking the screen, giving it back, and the
+// Space's word about who holds it. The frame buffer client is stood in, so the
+// panel is checked without a picture or a browser.
+import { fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { ScreenCallbacks } from "../lib/screen";
+import ScreenPanel from "./ScreenPanel";
+
+const opened = vi.hoisted(() => ({
+  screens: [] as {
+    claim: ReturnType<typeof vi.fn>;
+    release: ReturnType<typeof vi.fn>;
+    send: ReturnType<typeof vi.fn>;
+    close: ReturnType<typeof vi.fn>;
+  }[],
+  callbacks: [] as ScreenCallbacks[],
+}));
+
+vi.mock("../lib/screen", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/screen")>();
+  return {
+    ...actual,
+    openScreen: (_target: HTMLElement, _bot: string, callbacks: ScreenCallbacks) => {
+      const screen = {
+        claim: vi.fn(),
+        release: vi.fn(),
+        send: vi.fn(),
+        close: vi.fn(),
+      };
+      opened.screens.push(screen);
+      opened.callbacks.push(callbacks);
+      return screen;
+    },
+  };
+});
+
+function current() {
+  const screen = opened.screens.at(-1);
+  const callbacks = opened.callbacks.at(-1);
+  if (!screen || !callbacks) throw new Error("the panel did not open a screen");
+  return { screen, callbacks };
+}
+
+function live() {
+  const { callbacks } = current();
+  flush(() => callbacks.onState("live", null));
+}
+
+function button(view: ReturnType<typeof render>, className: string): HTMLButtonElement {
+  const found = view.container.querySelector<HTMLButtonElement>(`.${className}`);
+  if (!found) throw new Error(`no ${className} in the panel`);
+  return found;
+}
+
+function control(view: ReturnType<typeof render>): HTMLButtonElement {
+  const found = view.container.querySelector<HTMLButtonElement>(".screen__action");
+  if (!found) throw new Error("no control button in the panel");
+  return found;
+}
+
+beforeEach(() => {
+  opened.screens.length = 0;
+  opened.callbacks.length = 0;
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("the screen panel's controls", () => {
+  it("takes the screen, shows who holds it, and gives it back", async () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    expect(control(view).textContent).toBe("Take control");
+    expect(view.container.querySelector(".screen__control")?.textContent).toBe("Watching");
+
+    fireEvent.click(control(view));
+    expect(current().screen.claim).toHaveBeenCalledTimes(1);
+
+    // The Space states the result; the panel does not assume its request won.
+    flush(() => current().callbacks.onControl(true));
+    expect(control(view).textContent).toBe("I'm done");
+    expect(view.container.querySelector(".screen__control")?.textContent).toBe(
+      "You have the screen",
+    );
+    expect(view.container.textContent).toContain("The Bot is paused until you are done.");
+
+    fireEvent.click(control(view));
+    expect(current().screen.release).toHaveBeenCalledTimes(1);
+    flush(() => current().callbacks.onControl(false));
+    expect(control(view).textContent).toBe("Take control");
+  });
+
+  it("shows a refused claim instead of claiming the screen", async () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    fireEvent.click(control(view));
+    flush(() => current().callbacks.onError("another viewer is using this screen"));
+    expect(view.container.querySelector(".screen__note--error")?.textContent).toContain(
+      "another viewer is using this screen",
+    );
+    // The reader asks again; nothing retries in the background.
+    expect(control(view).textContent).toBe("Take control");
+    expect(control(view).disabled).toBe(false);
+    await waitFor(() => expect(current().screen.claim).toHaveBeenCalledTimes(1));
+  });
+
+  it("claims as soon as the picture is live after a takeover was accepted", async () => {
+    const claimed = vi.fn();
+    const view = render(() => (
+      <ScreenPanel bot="b1" onClose={() => {}} claim onClaimed={claimed} />
+    ));
+    // Nothing is claimed before there is a picture to type on.
+    expect(current().screen.claim).not.toHaveBeenCalled();
+    live();
+    await waitFor(() => expect(current().screen.claim).toHaveBeenCalledTimes(1));
+    flush(() => current().callbacks.onControl(true));
+    expect(claimed).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives the screen back when it closes while holding it", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    flush(() => current().callbacks.onControl(true));
+    view.unmount();
+    expect(current().screen.release).toHaveBeenCalledTimes(1);
+    expect(current().screen.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a screen that failed to start", async () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    flush(() => current().callbacks.onState("failed", "the screen did not start"));
+    expect(view.container.textContent).toContain("The screen could not be shown.");
+    fireEvent.click(button(view, "screen__retry"));
+    await waitFor(() => expect(opened.screens).toHaveLength(2));
+    expect(current().screen.close).not.toHaveBeenCalled();
+  });
+
+  it("closes the panel with its own button", () => {
+    const onClose = vi.fn();
+    const view = render(() => <ScreenPanel bot="b1" onClose={onClose} />);
+    fireEvent.click(button(view, "screen__close"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});

@@ -270,7 +270,30 @@ fn snapshot(server: &SpaceServer) -> (Vec<(Id, String)>, HashSet<Id>) {
             )
         })
         .collect();
-    let active = state
+    let active = active_computers(&state, &server.screens);
+
+    (computers, active)
+}
+
+/// Returns the Computers with work or a User's screen.
+///
+/// A run that is queued, running, or waiting keeps its Computer awake. So does
+/// a screen a client watches, and a screen a User still holds inside the
+/// reconnect grace: stopping the container would take the desktop away from a
+/// User who is still using it, and the User's reconnect would find a fresh
+/// desktop.
+fn active_computers(state: &crate::state::State, screens: &crate::screens::Screens) -> HashSet<Id> {
+    let watched: HashSet<Id> = screens
+        .watched_bots()
+        .into_iter()
+        .map(|(computer, _)| computer)
+        .collect();
+    let held: HashSet<Id> = screens
+        .held()
+        .into_iter()
+        .map(|(computer, _)| computer)
+        .collect();
+    let runs = state
         .runs
         .values()
         .filter(|run| {
@@ -285,9 +308,9 @@ fn snapshot(server: &SpaceServer) -> (Vec<(Id, String)>, HashSet<Id>) {
             run.computer
                 .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer))
         })
-        .collect();
+        .collect::<HashSet<Id>>();
 
-    (computers, active)
+    runs.union(&watched).copied().chain(held).collect()
 }
 
 /// Reads or creates the one Computer token a worker keeps.
@@ -410,6 +433,48 @@ fn warn_once(warned: &mut HashSet<Id>, computer: Id, error: &str) {
             operation = "worker",
             error_message = scrub_error(error).as_str(),
             "a worker operation failed"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::id::Id;
+
+    use super::active_computers;
+    use crate::screens::Screens;
+    use crate::state::State;
+
+    #[test]
+    fn a_held_screen_keeps_its_computer_active_through_the_grace() {
+        let state = State::default();
+        let screens = Screens::default();
+        let (computer, bot, account) = (Id::new(), Id::new(), Id::new());
+
+        // A User takes the screen and their viewer leaves: no viewer and no
+        // run remain, but the screen still waits for its account.
+        let viewer = screens.open(computer, bot, account);
+        screens.claim(&viewer.session).expect("the screen is free");
+        screens.close(&viewer.session).expect("the session ends");
+        assert!(screens.watched_bots().is_empty(), "no viewer remains");
+        assert!(state.runs.is_empty(), "no run works on the Computer");
+        assert!(
+            active_computers(&state, &screens).contains(&computer),
+            "a screen held inside the grace is demand: its desktop must stay up"
+        );
+
+        // The grace runs out: the screen goes back to its Bots, and the
+        // Computer is no longer kept awake by it.
+        let deadline = screens
+            .grace_deadline(computer, bot)
+            .expect("the grace runs");
+        assert!(
+            screens.expire(computer, bot, account, deadline).is_some(),
+            "the grace expires"
+        );
+        assert!(
+            !active_computers(&state, &screens).contains(&computer),
+            "after the grace the Computer has no demand left"
         );
     }
 }

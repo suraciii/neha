@@ -114,6 +114,8 @@ The product owns the narrow breakpoint and the Computer panel's breakpoint; the 
 | Approval | Card shell, Bot picture, 14px semibold heading, tool, summary, directory, cautions, reason, scope, ink Allow once, quiet Always allow where a lasting rule applies, danger-outlined Deny, place | Waiting, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/components/ApprovalCard.tsx) |
 | Credential request | Card shell, Bot picture, entry title, purpose, entry name, warning, hidden field, Save and Not now | Waiting, saved, declined | [CredentialCard.tsx](../../ui/src/components/CredentialCard.tsx) |
 | Composer | Pill, attach control, field, circular send control, status caption, attachment chip | Empty, attached, disabled, redirect, queued | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
+| Screen | Picture of a Bot's desktop, who holds it, Take control or I'm done, Retry | Starting, live, watching, controlling, failed, closed | [ScreenPanel.tsx](../../ui/src/components/ScreenPanel.tsx) |
+| Takeover Card | Bot's reason, Take control and Not now | Waiting, answered | [TakeoverCard.tsx](../../ui/src/components/TakeoverCard.tsx) |
 | Attachment | File icon, name, size, remove | Attached | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | App Card | Raised card shell around a framed Card document | Loading, ready, failed | [AppCard.tsx](../../ui/src/components/AppCard.tsx) |
 | File card | Download link, name, size, download icon; a 10px row inside the Message bubble, with no shell or answers of its own | Ready, metadata pending | [FileCard.tsx](../../ui/src/components/FileCard.tsx) |
@@ -176,12 +178,12 @@ These patterns state composition; behavior is in [product.md](product.md).
 
 - First run: a quiet shell and raised setup panels.
 - Empty: the roster and no-selection empty states are text-only; a Chat with no Messages uses the Bot's picture and prompt chips.
-- Waiting: the roster row names the wait, the followed Run uses one header attention pill, and the stream shows one waiting Approval Card at a time.
+- Waiting: the roster row names the wait, the followed Run uses one header attention pill, and the stream shows one waiting Approval Card at a time; each takeover request has one raised Card in the stream. The pill names what waits: an Approval, a takeover request, or the User's screen.
 - Failure: one inline recovery line; no modal.
 - Narrow Chat: one surface at a time, with Back at the top and the composer at the foot.
 - Search: one field over the grouped matches, with the narrowings under it; the field and the narrowings stay in place while the matches scroll.
 - Management: the Bot's details panel is surface of the main area with one tab at a time; the Settings dialog is modal and holds the keyboard until it closes.
-- Mobile: 40px primary controls, a 44px attachment row, and safe-area padding.
+- Mobile: 40px primary controls, including the screen's Take control and I'm done and the takeover Card's actions, a 44px attachment row, and safe-area padding.
 - Mobile fields: form fields use at least 16px text so the browser does not zoom on focus.
 - Installed: the client fills the dynamic viewport and keeps the composer above the keyboard.
 - Localization: Latin product terms keep the display voice.
@@ -192,6 +194,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 - Focus shows a visible indicator with at least 3:1 contrast.
 - A control answers a press with a pressed state.
 - Primary touch controls meet the 40px target; the compact language switch uses its 36px target.
+- A controlled screen takes the keyboard focus, so keys reach the desktop without first clicking it.
 - Reduced motion is honored.
 
 ### Do's and Don'ts

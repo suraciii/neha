@@ -33,6 +33,7 @@ import type {
   RecordEvent,
   Rule,
   RunView,
+  RunWait,
   SearchResults,
   Session,
   Skill,
@@ -504,10 +505,12 @@ function project(known: Chat): Chat {
   const status = space.statuses[known.id];
   const active = space.activeRuns[known.id];
   const plan = active == null ? undefined : space.runs[active]?.plan;
+  const waiting = active == null ? undefined : space.waiting[active];
   return {
     ...known,
     ...(status === undefined ? {} : { status }),
     ...(active === undefined ? {} : { active_run: active }),
+    ...(waiting === undefined ? {} : { waiting }),
     ...(plan === undefined || plan.length === 0
       ? {}
       : {
@@ -742,6 +745,17 @@ export const space = {
   // The Run each Chat works on, as the Space projects it: the waiting Run while
   // it waits, else the oldest queued or running Run, else none.
   activeRuns: {} as Record<string, string | null>,
+  // Why a Run waits for the User's screen, by Run, as the Space projects it.
+  waiting: {} as Record<string, RunWait | undefined>,
+  // The takeover answers the client sent, in order.
+  takeovers: [] as { run: string; request: string; take_control: boolean }[],
+  // What the next takeover answer returns instead of the state the fake Space
+  // would derive, so a test can stand a stale or already-resolved answer in.
+  takeoverReply: null as null | {
+    status: "taking_control" | "declined" | "stale_request";
+    run_status?: string;
+    waiting?: RunWait | null;
+  },
   chatDelay: null as null | ((chatId: string) => Promise<void>),
   handlers: null as SubscriptionHandlers | null,
   // What the record says about each Run. A Run this map omits has succeeded.
@@ -754,7 +768,14 @@ export const space = {
       position?: number;
       approval?: string;
       steps?: { index: number; tool_calls: number }[];
-      actions?: { id: string; step: number; tool: string; status: string; error?: string | null }[];
+      actions?: {
+        id: string;
+        step: number;
+        tool: string;
+        status: string;
+        error?: string | null;
+        image?: string | null;
+      }[];
       // The plan the record holds for the Run, when it wrote one.
       plan?: PlanEntry[];
       // Why the Run failed, when it did before any step or action.
@@ -953,6 +974,9 @@ export const space = {
     space.thirdBot.skills = [];
     space.statuses = {};
     space.activeRuns = {};
+    space.waiting = {};
+    space.takeovers = [];
+    space.takeoverReply = null;
     space.chatDelay = null;
     space.handlers = null;
     space.runs = {};
@@ -1648,6 +1672,7 @@ export class FakeCommands {
           tool: asked.tool,
           command_prefix: (asked.command_prefix as string | null) ?? null,
           path_prefix: (asked.path_prefix as string | null) ?? null,
+          screen: false,
         };
         space.rules = [...space.rules, rule];
         emit("neha.rule.added", { rule: rule.rule, bot: rule.bot });
@@ -2067,6 +2092,42 @@ export class FakeCommands {
         });
         return { run: stopped.run, status: "cancelled" } as T;
       }
+      case "takeover_decide": {
+        const decided = args as { run: string; request: string; take_control: boolean };
+        space.takeovers.push(decided);
+        const override = space.takeoverReply;
+        if (override) {
+          return { run: decided.run, user: "u1", ...override } as T;
+        }
+        const current = space.waiting[decided.run];
+        if (decided.take_control) {
+          // Accepting records the answer and keeps the request apparent; the
+          // claim, which this fake Space does not model, would convert it.
+          const waiting: RunWait = {
+            reason: "takeover",
+            text: current?.text ?? null,
+            answer: "take_control",
+            request: current?.request ?? decided.request,
+          };
+          space.waiting[decided.run] = waiting;
+          return {
+            run: decided.run,
+            user: "u1",
+            status: "taking_control",
+            run_status: "waiting",
+            waiting,
+          } as T;
+        }
+        // Not now (or a withdrawal) ends the request and the Run continues.
+        delete space.waiting[decided.run];
+        return {
+          run: decided.run,
+          user: "u1",
+          status: "declined",
+          run_status: "running",
+          waiting: null,
+        } as T;
+      }
       case "run_show": {
         const requested = (args as { run: string }).run;
         space.runShows.push(requested);
@@ -2090,6 +2151,7 @@ export class FakeCommands {
           steps: known.steps ?? [],
           actions: known.actions ?? [],
           plan: known.plan ?? [],
+          waiting: space.waiting[requested] ?? null,
         } as T;
       }
       case "mcp_list": {

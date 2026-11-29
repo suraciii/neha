@@ -82,6 +82,7 @@ import type {
   RunProgress,
   RunStopResult,
   RunView,
+  RunWait,
   SearchKind,
   SearchResult,
   SearchResults,
@@ -89,6 +90,7 @@ import type {
   SendResult,
   Session,
   Skill,
+  TakeoverDecision,
   ThinkingLevel,
   ToolAction,
   User,
@@ -311,6 +313,12 @@ interface State {
   deciding: string | null;
   // The credential request whose answer is on its way to the Space.
   answering: string | null;
+  // Why a Run waits for the User's screen, by Run: its screen is held, or it
+  // asked the User to take control. The record names each wait, so the page
+  // can say why a Chat waits without reading it again.
+  waits: Record<string, RunWait>;
+  // The takeover request whose answer is on its way to the Space.
+  takeover: string | null;
   busy: boolean;
   error: unknown | null;
   // The Bot details panel: the Bot on screen, the Computer it works on, the
@@ -369,6 +377,8 @@ function emptyState(): State {
     requests: {},
     deciding: null,
     answering: null,
+    waits: {},
+    takeover: null,
     busy: false,
     error: null,
     pageBot: null,
@@ -412,6 +422,9 @@ interface FrozenChat {
   deciding: string | null;
   answering: string | null;
   expired: Record<string, boolean>;
+  waiting: RunWait | null;
+  waitingRun: string | null;
+  takeoverPending: boolean;
   error: string | null;
 }
 
@@ -615,6 +628,22 @@ export default function App() {
   const [expiryClock, setExpiryClock] = createSignal(Date.now());
   const expiryTimer = window.setInterval(() => setExpiryClock(Date.now()), EXPIRY_TICK_MS);
   onCleanup(() => window.clearInterval(expiryTimer));
+
+  // The Bot's screen, open beside the Messages of the Chat on screen.
+  const [screenOpen, setScreenOpen] = createSignal(false);
+  // The User accepted a takeover request: the panel claims the screen once its
+  // picture is live, and the page forgets the request once it holds it.
+  const [takeoverClaim, setTakeoverClaim] = createSignal(false);
+  // A screen belongs to one Bot on one Computer: another Chat, or the same Chat
+  // moved to another Computer, closes the panel rather than showing a desktop
+  // the Bot no longer works on.
+  createEffect(
+    () => `${state.activeChat?.id ?? ""}/${state.activeComputer?.id ?? ""}`,
+    () => {
+      setScreenOpen(false);
+      setTakeoverClaim(false);
+    },
+  );
   // The Message a notification named, in the Chat it opened.
   const [focusMessage, setFocusMessage] = createSignal<string | null>(null);
   // What the Integrations and Skills views list. Each list is read when its
@@ -793,6 +822,9 @@ export default function App() {
       deciding: state.deciding,
       answering: state.answering,
       expired: expiredApprovals(),
+      waiting: waitingOf(),
+      waitingRun: waitingRunOf(),
+      takeoverPending: state.takeover !== null,
       error: errorText(),
     };
   }
@@ -1059,7 +1091,10 @@ export default function App() {
       return {
         ...current,
         step: Math.max(current.step, step),
-        actions: [...current.actions, { action, step, tool, status: "running", error: null }],
+        actions: [
+          ...current.actions,
+          { action, step, tool, status: "running", error: null, image: null },
+        ],
       };
     });
   }
@@ -1072,14 +1107,16 @@ export default function App() {
     action: string,
     status: ToolAction["status"],
     error: string | null,
+    image: string | null,
   ) {
     setActivity((current) => {
       if (!current || current.run !== run) return current;
       const known = current.actions.find((entry) => entry.action === action);
       const done = {
-        ...(known ?? { action, step, tool: "", status: "running", error: null }),
+        ...(known ?? { action, step, tool: "", status: "running", error: null, image: null }),
         status,
         error: status === "failed" ? error : null,
+        image: image ?? known?.image ?? null,
       };
       const actions = known
         ? current.actions.map((entry) => (entry.action === action ? done : entry))
@@ -1116,10 +1153,56 @@ export default function App() {
     });
   }
 
+  // Remembers why a Run waits for the User's screen, or forgets the wait once
+  // it is over. Every wait is recorded, so the page reads one rather than
+  // guessing one from a Run's state.
+  function setWait(run: string, waiting: RunWait | null) {
+    setState((draft) => {
+      if (waiting === null) delete draft.waits[run];
+      else draft.waits[run] = waiting;
+    });
+  }
+
+  // The Bot that owns the Chat a Run belongs to, when the page knows the Chat.
+  function botOfChat(chat: string): string | null {
+    if (state.activeChat?.id === chat && state.activeBot) return state.activeBot.id;
+    return state.chats.find((known) => known.id === chat)?.bot ?? null;
+  }
+
+  // A Run that stood aside for a User's screen works again: the wait is over
+  // and the Run holds its place in the Chat's projection while it works.
+  function resumeScreenWait(run: string) {
+    setWait(run, null);
+    const owner = runChats.get(run) ?? state.activeChat?.id ?? null;
+    if (owner === null) return;
+    if (isFollowing(run)) {
+      resumeRun(run);
+      return;
+    }
+    holdRun(owner, run, "running");
+  }
+
+  // A Run the record shows working has no wait. A control release can land
+  // between the Bot's yield check and the record of its wait, and the Space
+  // resumes the Run without writing another wait event; the next word about
+  // the Run settles what the page kept.
+  function settleRacedWait(run: string) {
+    if (state.waits[run] === undefined) return;
+    setWait(run, null);
+    const owner = runChats.get(run) ?? null;
+    if (owner === null) return;
+    if (followed?.run === run && followed.step === "waiting") {
+      resumeRun(run);
+      return;
+    }
+    holdRun(owner, run, "running");
+  }
+
   // A Run the page heard about ended. The Chat keeps whatever else holds it:
   // a Run still waiting or working outranks one that ended.
   function endRun(chat: string | undefined, run: string, outcome: RunOutcome) {
     if (!chat) return;
+    setWait(run, null);
     setState((draft) => {
       const runs = draft.runs[chat] ?? { active: {}, last: null };
       draft.runs[chat] = runs;
@@ -1352,6 +1435,7 @@ export default function App() {
       tool: action.tool,
       status: actionStatusOf(action.status),
       error: action.error ?? null,
+      image: action.image ?? null,
     }));
     // An unfinished Run's plan also fills the Chat list badge, so its read
     // adopts the list unless a newer word or read landed in the meantime. A
@@ -1554,8 +1638,12 @@ export default function App() {
       for (const chat of chats) {
         const run = chat.active_run;
         if (!run || settledRuns.has(run)) continue;
-        if (chat.status !== "working" && chat.status !== "waiting") continue;
         noteRun(run, chat.id);
+        // The Space's answer about a screen wait is the authority for a Chat
+        // the page has not read: it names the Run and why it waits, and a Run
+        // it no longer says waits keeps none.
+        setWait(run, chat.waiting ?? null);
+        if (chat.status !== "working" && chat.status !== "waiting") continue;
         seedRun(chat.id, run, chat.status === "waiting" ? "waiting" : "running");
         seeded.add(chat.id);
       }
@@ -1800,6 +1888,7 @@ export default function App() {
     if (event.kind === "neha.run.started") {
       if (!run || !chat) return;
       noteRun(run, chat);
+      setWait(run, null);
       holdRun(chat, run, "running");
       if (state.activeChat?.id !== chat) return;
       if (isFollowing(run)) {
@@ -1812,6 +1901,16 @@ export default function App() {
         followRun(run, "running");
       }
       return;
+    }
+    // A word about a Run's work means it is not waiting: a wait that raced a
+    // released screen was settled by the Space without another event.
+    if (
+      run &&
+      (event.kind === "neha.run.step" ||
+        event.kind === "neha.run.planned" ||
+        event.kind === "neha.action.started")
+    ) {
+      settleRacedWait(run);
     }
     if (event.kind === "neha.run.step" && run && isFollowing(run)) {
       noteStep(run, typeof data.step === "number" ? data.step : 0);
@@ -1830,7 +1929,8 @@ export default function App() {
     }
     if (event.kind === "neha.action.finished" && run && isFollowing(run)) {
       const error = typeof data.error === "string" ? data.error : null;
-      finishAction(run, stepOf(data), actionOf(data), actionStatusOf(data.status), error);
+      const image = typeof data.image === "string" ? data.image : null;
+      finishAction(run, stepOf(data), actionOf(data), actionStatusOf(data.status), error, image);
     }
     if (event.kind === "neha.run.finished") {
       // RunFinished carries no Chat, so the page looks up the Chat it remembered
@@ -1880,6 +1980,71 @@ export default function App() {
       forgetAttention(approval);
       return;
     }
+    // A wait ended and its Run works again: a User gave the screen back, or
+    // answered the takeover request. The record names why, and the page does
+    // not need the screen's own event to clear the Card.
+    if (event.kind === "neha.run.resumed") {
+      if (!run) return;
+      resumeScreenWait(run);
+      return;
+    }
+    // A Run stood aside for the User's screen, or its User answered the wait:
+    // the page keeps the wait the record names and moves the Run's place with
+    // it, so the Chat's mark and the takeover Card follow without a read.
+    if (event.kind === "neha.run.waiting") {
+      if (!run) return;
+      // The wait names no Chat, so only a Run the page already places, or the
+      // Run it follows, has a Chat to show the wait in.
+      const owner = runChats.get(run) ?? (isFollowing(run) ? (state.activeChat?.id ?? null) : null);
+      if (owner === null) return;
+      noteRun(run, owner);
+      const reason =
+        data.reason === "control" ? "control" : data.reason === "takeover" ? "takeover" : null;
+      if (reason === null) return;
+      if (data.answer === "not_now") {
+        // The User declined: the Run continues without them.
+        resumeScreenWait(run);
+        return;
+      }
+      const text = typeof data.text === "string" ? data.text : null;
+      const request = typeof data.request === "string" ? data.request : null;
+      const answer = data.answer === "take_control" ? "take_control" : null;
+      // A wait for control that an accepted takeover became carries its
+      // answer; a takeover request stays shown until its claim succeeds.
+      const wait: RunWait =
+        reason === "control"
+          ? { reason: "control", text: null, answer, request }
+          : { reason: "takeover", text, answer, request };
+      setWait(run, wait);
+      holdRun(owner, run, "waiting");
+      if (state.activeChat?.id === owner) {
+        const current = state.activeChat;
+        if (current.active_run !== run) update({ activeChat: { ...current, active_run: run } });
+        // A followed Run that stands aside moves to its wait; a page that
+        // followed nothing starts following the Run that stopped.
+        if (followed?.run === run) advanceRun(run, "waiting");
+        else if (!followed) followRun(run, "waiting");
+      }
+      return;
+    }
+
+    // A screen changed hands. When its User is done, every Run of that Bot
+    // that stood aside for the screen works again; a wait for an Approval
+    // names no screen and keeps its Card.
+    if (event.kind === "neha.computer.control") {
+      const action = typeof data.action === "string" ? data.action : "";
+      const bot = typeof data.bot === "string" ? data.bot : null;
+      if (action === "released" || action === "expired" || action === "moved") {
+        for (const [waitingRun, wait] of Object.entries(state.waits)) {
+          if (wait.reason !== "control") continue;
+          const owner = runChats.get(waitingRun) ?? null;
+          if (owner === null || (bot !== null && botOfChat(owner) !== bot)) continue;
+          resumeScreenWait(waitingRun);
+        }
+      }
+      return;
+    }
+
     if (event.kind === "neha.vault.requested") {
       const request = vaultRequested(event);
       if (!request) return;
@@ -2246,6 +2411,60 @@ export default function App() {
   // sends one decision at a time, and each card takes its own outcome.
   async function allowAllApprovals(cards: Approval[]) {
     for (const approval of cards) await decideApproval(approval, true, false);
+  }
+
+  // Applies the state a takeover answer leaves. The answer may have been
+  // stale, so the page reads the wait the Space returns instead of applying
+  // the button the User pressed.
+  function applyTakeoverState(run: string, decision: TakeoverDecision) {
+    const waiting = decision.waiting ?? null;
+    if (waiting === null) {
+      // The request is over and the Run works again.
+      resumeScreenWait(run);
+      return;
+    }
+    setWait(run, waiting);
+    const owner = runChats.get(run) ?? state.activeChat?.id ?? null;
+    if (owner !== null) holdRun(owner, run, "waiting");
+  }
+
+  // Answers one takeover request. The answer names the request it answers, so
+  // a delayed press cannot answer a later Card. Take control also opens the
+  // Bot's screen and claims it once its picture is live, so the User can start
+  // on it; the Run resumes when the screen is given back.
+  async function decideTakeover(run: string, takeControl: boolean) {
+    if (state.takeover) return;
+    const request = state.waits[run]?.request ?? null;
+    if (!request) {
+      // A record written before a request had an identity cannot be answered
+      // from this page; reloading the Chat reads a request it can name.
+      update({ error: new Error(t("chat.takeover.stale")) });
+      return;
+    }
+    const generation = runGeneration;
+    const chat = state.activeChat;
+    update({ takeover: run, error: null });
+    try {
+      const decision = await commands.command<TakeoverDecision>("takeover_decide", {
+        run,
+        request,
+        take_control: takeControl,
+      });
+      if (generation !== runGeneration) return;
+      applyTakeoverState(run, decision);
+      // Claim the screen only for the answer the User pressed on a request
+      // that is still taking control.
+      if (takeControl && decision.status === "taking_control") {
+        if (chat && state.activeChat?.id === chat.id) {
+          setTakeoverClaim(true);
+          setScreenOpen(true);
+        }
+      }
+    } catch (reason) {
+      if (generation === runGeneration) update({ error: reason });
+    } finally {
+      if (generation === runGeneration) update({ takeover: null });
+    }
   }
 
   // Reads the place of the Run this page follows, once, from the record.
@@ -3250,6 +3469,13 @@ export default function App() {
         setFocus(null);
         setFocus(focus);
       }
+      // The Space's word about why this Chat waits for its screen, when it
+      // names a Run and a wait: the page renders the Card from the record and
+      // answers it against that Run. A Chat that no longer waits forgets one.
+      if (answered.active_run !== null) {
+        noteRun(answered.active_run, answered.id);
+        setWait(answered.active_run, answered.waiting ?? null);
+      }
       mergeFiles(files);
       await restoreRun(answered, shown, generation);
     } catch (reason) {
@@ -3729,6 +3955,17 @@ export default function App() {
     try {
       const bots = await commands.command<Bot[]>("bot_list");
       update({ bots: [...bots].sort((left, right) => left.id.localeCompare(right.id)) });
+      // Another client may have moved the Bot whose Chat is open: the Chat's
+      // Computer follows the Bot, so its screen panel ends instead of showing
+      // the desktop the Bot left. The panel closes on the Computer's id, so a
+      // Computer this page has not read yet still ends the old watch.
+      const open = state.activeChat?.bot ?? null;
+      const moved = open === null ? null : (bots.find((bot) => bot.id === open) ?? null);
+      if (moved !== null && moved.computer !== state.activeComputer?.id) {
+        setScreenOpen(false);
+        const computer = state.computers.find((known) => known.id === moved.computer) ?? null;
+        if (computer !== null) update({ activeComputer: computer });
+      }
     } catch {
       // A failed read keeps the list the page already shows.
     }
@@ -4838,12 +5075,14 @@ export default function App() {
     return progress;
   });
 
-  // Every approval and credential request that waits for the User, one entry
-  // each. Opening its Chat does not answer it, so a Chat the User is reading
-  // stays listed until its answer is sent.
-  const attentionEntries = createMemo<AttentionEntry[]>(() =>
-    [
-      ...Object.values(state.pending).flatMap((approval): AttentionEntry[] => {
+  // Every approval, credential request, and takeover request that waits for the
+  // User, one entry each. Opening its Chat does not answer it, so a Chat the
+  // User is reading stays listed until its answer is sent; a takeover leaves
+  // when it is answered or the claim takes the screen.
+  const attentionEntries = createMemo<AttentionEntry[]>(() => {
+    const approvals: AttentionEntry[] = Object.values(state.pending)
+      .sort((left, right) => left.approval.localeCompare(right.approval))
+      .flatMap((approval): AttentionEntry[] => {
         const chat = state.chats.find((known) => known.id === approval.chat);
         if (!chat) return [];
         return [
@@ -4855,30 +5094,60 @@ export default function App() {
             detail: `${approval.tool} · ${approval.summary}`,
           },
         ];
-      }),
-      ...Object.values(state.requests)
-        .filter((request) => !isRequestAnswered(request))
-        .flatMap((request): AttentionEntry[] => {
-          const chat = state.chats.find((known) => known.id === request.chat);
-          if (!chat) return [];
-          return [
-            {
-              kind: "credential",
-              request,
-              chat,
-              botName: state.bots.find((bot) => bot.id === chat.bot)?.name ?? "Bot",
-              detail: request.label,
-            },
-          ];
-        }),
-    ].sort((left, right) => attentionId(left).localeCompare(attentionId(right))),
-  );
+      });
+    const requests: AttentionEntry[] = Object.values(state.requests)
+      .filter((request) => !isRequestAnswered(request))
+      .flatMap((request): AttentionEntry[] => {
+        const chat = state.chats.find((known) => known.id === request.chat);
+        if (!chat) return [];
+        return [
+          {
+            kind: "credential",
+            request,
+            chat,
+            botName: state.bots.find((bot) => bot.id === chat.bot)?.name ?? "Bot",
+            detail: request.label,
+          },
+        ];
+      });
+    // A takeover request in a Chat the User is not reading is still theirs to
+    // answer: the roster names it by the request's identity, so it leaves only
+    // when the User answers or the claim takes the screen. A claim turns the
+    // wait into a wait for control, which is no request to answer.
+    const takeovers: AttentionEntry[] = Object.entries(state.waits)
+      .filter(([, wait]) => wait.reason === "takeover" && wait.answer !== "not_now")
+      .sort(([left], [right]) => left.localeCompare(right))
+      .flatMap(([run, wait]) => {
+        const chat = state.chats.find((known) => known.id === runChats.get(run));
+        if (!chat) return [];
+        return [
+          {
+            kind: "takeover" as const,
+            run,
+            wait,
+            chat,
+            botName: state.bots.find((bot) => bot.id === chat.bot)?.name ?? "Bot",
+            detail: t("attention.takeover.detail"),
+          },
+        ];
+      });
+    return [...approvals, ...requests, ...takeovers].sort((left, right) =>
+      attentionId(left).localeCompare(attentionId(right)),
+    );
+  });
 
   // What the Chat on screen is doing, from the merged projection of its Runs.
   // Every mark the Chat shows, and its composer, read this one word: a Run the
   // page does not follow still shows in the Chat.
   const chatStatus = (): ChatStatus => (state.activeChat ? statusOf(state.activeChat) : "idle");
   const holdsChat = (status: ChatStatus) => status === "working" || status === "waiting";
+  // The Run the Chat on screen waits for its screen in: the one the Space names
+  // as the Chat's, and whose wait the record named.
+  const waitingRunOf = (): string | null => state.activeChat?.active_run ?? null;
+  const waitingOf = (): RunWait | null => {
+    const run = waitingRunOf();
+    return run === null ? null : (state.waits[run] ?? null);
+  };
 
   // What the activity card shows: the followed Run's activity while it works,
   // and one line with the reason once it failed. A Run waiting in the queue has
@@ -5233,6 +5502,18 @@ export default function App() {
                         () => expiredApprovals(),
                         (values) => values.expired,
                       );
+                      const waiting = shown(
+                        () => waitingOf(),
+                        (values) => values.waiting,
+                      );
+                      const waitingRun = shown(
+                        () => waitingRunOf(),
+                        (values) => values.waitingRun,
+                      );
+                      const takeoverPending = shown(
+                        () => state.takeover !== null,
+                        (values) => values.takeoverPending,
+                      );
                       const error = shown(
                         () => errorText(),
                         (values) => values.error,
@@ -5298,6 +5579,19 @@ export default function App() {
                             }}
                             onAllowAll={(cards) => {
                               if (!retiring()) void allowAllApprovals(cards);
+                            }}
+                            waiting={waiting()}
+                            waitingRun={waitingRun()}
+                            takeoverPending={takeoverPending()}
+                            onTakeover={(run, takeControl) => {
+                              if (!retiring()) decideTakeover(run, takeControl);
+                            }}
+                            screenOpen={screenOpen()}
+                            claim={takeoverClaim()}
+                            onClaimed={() => setTakeoverClaim(false)}
+                            onScreenToggle={() => {
+                              setScreenOpen(!screenOpen());
+                              setTakeoverClaim(false);
                             }}
                             onBack={() => {
                               if (!retiring()) closeChat();
@@ -5554,6 +5848,7 @@ function approvalRequested(event: RecordEvent): Approval | null {
   if (!approval || !run || !bot || !chat || !action || !tool || !summary) return null;
   if (
     reason !== "first_use_local" &&
+    reason !== "first_screen_use" &&
     reason !== "first_script_run" &&
     reason !== "first_mcp_call" &&
     reason !== "rule" &&

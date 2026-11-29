@@ -1,0 +1,225 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  openScreen,
+  type ScreenFrame,
+  type ScreenState,
+  type ScreenTransport,
+  type ScreenViewer,
+  screenUrl,
+} from "./screen";
+
+// A viewer that records what the panel asked of it, so the panel's states are
+// checked without a browser or a Space.
+class FakeViewer implements ScreenViewer {
+  viewOnly = false;
+  disconnected = false;
+  private listeners = new Map<string, ((event: Event) => void)[]>();
+
+  addEventListener(name: string, listener: (event: Event) => void) {
+    const listeners = this.listeners.get(name) ?? [];
+    listeners.push(listener);
+    this.listeners.set(name, listeners);
+  }
+
+  disconnect() {
+    this.disconnected = true;
+  }
+
+  emit(name: string, detail?: unknown) {
+    for (const listener of this.listeners.get(name) ?? []) {
+      listener({ detail } as unknown as Event);
+    }
+  }
+}
+
+// One screen connection: the picture's bytes and the control protocol's text
+// frames share it, as they do against the real Space.
+class FakeTransport implements ScreenTransport {
+  readonly channel = {};
+  readonly sent: string[] = [];
+  closed = false;
+  private readonly onText: (text: string) => void;
+
+  constructor(onText: (text: string) => void) {
+    this.onText = onText;
+  }
+
+  send(frame: ScreenFrame) {
+    this.sent.push(JSON.stringify(frame));
+  }
+
+  close() {
+    this.closed = true;
+  }
+
+  receive(text: string) {
+    this.onText(text);
+  }
+}
+
+function open() {
+  const states: ScreenState[] = [];
+  const details: (string | null)[] = [];
+  const controls: boolean[] = [];
+  const errors: string[] = [];
+  let viewer: FakeViewer | null = null;
+  let transport: FakeTransport | null = null;
+  const screen = openScreen(
+    document.createElement("div"),
+    "bot-1",
+    {
+      onState: (state, detail) => {
+        states.push(state);
+        details.push(detail);
+      },
+      onControl: (controlled) => controls.push(controlled),
+      onError: (message) => errors.push(message),
+    },
+    {
+      create: (_target, channel) => {
+        viewer = new FakeViewer();
+        // The viewer gets the raw channel of the one transport.
+        expect(channel).toBe(transport?.channel);
+        return viewer;
+      },
+      connect: (_url, onText) => {
+        transport = new FakeTransport(onText);
+        return transport;
+      },
+    },
+  );
+  return {
+    states,
+    details,
+    controls,
+    errors,
+    screen,
+    viewer: () => viewer!,
+    transport: () => transport!,
+  };
+}
+
+describe("one Bot's screen", () => {
+  it("starts, goes live, and closes without a retry", () => {
+    const { states, details, viewer } = open();
+    expect(states).toEqual(["starting"]);
+    // The wrapper is what makes the picture watch-only: the panel sends input
+    // through its own adapter, never through the frame buffer's input path.
+    expect(viewer().viewOnly).toBe(true);
+
+    viewer().emit("connect");
+    expect(states.at(-1)).toBe("live");
+
+    viewer().emit("disconnect", { clean: true });
+    expect(states.at(-1)).toBe("closed");
+    expect(details.at(-1)).toBeNull();
+  });
+
+  it("reports a screen that ends without saying it is done", () => {
+    const { states, details, viewer } = open();
+    viewer().emit("disconnect", { clean: false });
+    expect(states.at(-1)).toBe("failed");
+    expect(details.at(-1)).toBe("disconnected");
+  });
+
+  it("reports a refused sign-in as a failure", () => {
+    const { states, details, viewer } = open();
+    viewer().emit("securityfailure");
+    expect(states.at(-1)).toBe("failed");
+    expect(details.at(-1)).toBe("refused");
+  });
+
+  it("claims, sends input, and releases on the picture's own connection", () => {
+    const { screen, transport } = open();
+    screen.claim();
+    screen.send({ kind: "pointer", x: 100, y: 50 });
+    screen.send({ kind: "key", keysym: 0xffe1, pressed: true });
+    screen.release();
+    expect(transport().sent).toEqual([
+      '{"type":"control","action":"claim"}',
+      '{"type":"input","event":{"kind":"pointer","x":100,"y":50}}',
+      '{"type":"input","event":{"kind":"key","keysym":65505,"pressed":true}}',
+      '{"type":"control","action":"release"}',
+    ]);
+  });
+
+  it("takes the Space's word for who holds the screen", () => {
+    const { controls, errors, transport } = open();
+    // A reconnected viewer inherits its account's control, and the Space says
+    // so before the picture arrives.
+    transport().receive('{"type":"control","controlled":true}');
+    transport().receive('{"type":"control","controlled":false}');
+    transport().receive('{"error":"another viewer is using this screen"}');
+    // A text frame outside the control protocol is not the panel's.
+    transport().receive("not json");
+    transport().receive('{"type":"heartbeat"}');
+    expect(controls).toEqual([true, false]);
+    expect(errors).toEqual(["another viewer is using this screen"]);
+  });
+
+  it("closing the panel disconnects and reports nothing more", () => {
+    const { states, screen, viewer, transport } = open();
+    screen.close();
+    expect(viewer().disconnected).toBe(true);
+    expect(transport().closed).toBe(true);
+    // Nothing the panel asked for leaves a closed screen.
+    screen.claim();
+    expect(transport().sent).toEqual([]);
+    viewer().emit("connect");
+    expect(states).toEqual(["starting"]);
+  });
+
+  it("says so when the viewer cannot be created at all", () => {
+    const states: ScreenState[] = [];
+    const details: (string | null)[] = [];
+    const errors: string[] = [];
+    openScreen(
+      document.createElement("div"),
+      "bot-1",
+      {
+        onState: (state, detail) => {
+          states.push(state);
+          details.push(detail);
+        },
+        onControl: () => {},
+        onError: (message) => errors.push(message),
+      },
+      {
+        create: () => {
+          throw new Error("no frame buffer client");
+        },
+        connect: () => new FakeTransport(() => {}),
+      },
+    );
+    expect(states).toEqual(["starting", "failed"]);
+    expect(details.at(-1)).toBe("no frame buffer client");
+    expect(errors).toEqual([]);
+  });
+
+  it("addresses the screen of one Bot on the Space's own origin", () => {
+    expect(screenUrl("bot-9", { protocol: "http:", host: "neha.local:8080" } as Location)).toBe(
+      "ws://neha.local:8080/api/screens/bot-9",
+    );
+    expect(screenUrl("bot-9", { protocol: "https:", host: "neha.example" } as Location)).toBe(
+      "wss://neha.example/api/screens/bot-9",
+    );
+  });
+
+  it("reports the address it was asked to open", () => {
+    const urls: string[] = [];
+    openScreen(
+      document.createElement("div"),
+      "bot-7",
+      { onState: () => {}, onControl: () => {}, onError: () => {} },
+      {
+        create: () => new FakeViewer(),
+        connect: (url, onText) => {
+          urls.push(url);
+          return new FakeTransport(onText);
+        },
+      },
+    );
+    expect(urls).toEqual(["ws://localhost:3000/api/screens/bot-7"]);
+  });
+});

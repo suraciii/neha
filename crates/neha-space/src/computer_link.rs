@@ -19,7 +19,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
-use neha_computer::channel::{DeviceFrame, HostFrame};
+use neha_computer::channel::{DeviceFrame, HostFrame, WirePicture};
 use neha_computer::{Action, ActionResult, ActionStatus};
 #[cfg(feature = "test-support")]
 use tokio::sync::Notify;
@@ -167,8 +167,13 @@ impl AccessCapabilities {
 /// What a request waits for.
 #[derive(Debug)]
 pub enum Answer {
-    /// An action finished.
-    ActionResult(ActionResult),
+    /// An action finished, with the picture its result carried, if any.
+    ActionResult {
+        /// What the action returned.
+        result: ActionResult,
+        /// The picture a screenshot result carried, if it carried one.
+        picture: Option<PictureBytes>,
+    },
     /// A File's bytes arrived.
     Bytes(Vec<u8>),
     /// The Computer refused the request.
@@ -198,6 +203,38 @@ pub struct ComputerLink {
     writer_abort: Mutex<Option<tokio::task::AbortHandle>>,
 }
 
+/// One picture a Computer sent back for an action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PictureBytes {
+    /// The media type, such as `image/jpeg`.
+    pub media_type: String,
+    /// The picture's bytes.
+    pub bytes: Vec<u8>,
+    /// The picture's width.
+    pub width: u32,
+    /// The picture's height.
+    pub height: u32,
+    /// The display width the picture was scaled from.
+    pub display_width: u32,
+    /// The display height the picture was scaled from.
+    pub display_height: u32,
+}
+
+impl PictureBytes {
+    /// The picture as the loop reads it, when its media type is one this build
+    /// makes and its bytes decode as a bounded JPEG.
+    pub fn into_picture(self) -> Option<neha_computer::Picture> {
+        neha_computer::Picture::from_encoded(
+            &self.media_type,
+            self.bytes,
+            self.width,
+            self.height,
+            self.display_width,
+            self.display_height,
+        )
+    }
+}
+
 impl ComputerLink {
     /// Builds a link over a frame writer.
     fn new(computer: Id, frames: mpsc::Sender<HostFrame>) -> Self {
@@ -223,6 +260,30 @@ impl ComputerLink {
     #[must_use]
     pub fn closed_signal(&self) -> watch::Receiver<bool> {
         self.closer.subscribe()
+    }
+
+    /// Sends a frame that answers no request.
+    ///
+    /// A screen's open and close frames are notices: the Computer answers on
+    /// the screen's own connection, so nothing waits here.
+    pub fn notify(&self, frame: HostFrame) -> bool {
+        !self.closed.load(std::sync::atomic::Ordering::SeqCst)
+            && self.frames.try_send(frame).is_ok()
+    }
+
+    /// Sends one control notice that must not be lost, or closes the channel.
+    ///
+    /// The writer's queue is bounded, so a Computer that stopped reading can
+    /// refuse the frame. A control notice the Computer never heard would leave
+    /// the Space and the machine disagreeing about a screen; a closed channel
+    /// is better, because the reconnect restates the Space's control state
+    /// before the machine does any work on it.
+    pub fn notify_control(&self, frame: HostFrame) -> bool {
+        if self.notify(frame) {
+            return true;
+        }
+        self.close();
+        false
     }
 
     /// Runs one action on the Computer and waits for its result.
@@ -402,12 +463,18 @@ impl ComputerLink {
 
 /// Returns the request id and answer a Computer frame carries.
 ///
-/// `Pong` and `Hello` answer no request, so they return `None`; the caller
-/// uses `Pong` for the heartbeat and refuses a repeated `Hello`.
+/// `Pong`, `Hello`, and a screen's outcome answer no request, so they return
+/// `None`; the caller uses `Pong` for the heartbeat, refuses a repeated
+/// `Hello`, and hands a screen's outcome to the viewer waiting on it.
 #[must_use]
 pub fn answer(frame: DeviceFrame) -> Option<(u64, Answer)> {
     match frame {
-        DeviceFrame::Result { id, status, output } => {
+        DeviceFrame::Result {
+            id,
+            status,
+            output,
+            picture,
+        } => {
             let error = match status {
                 ActionStatus::Succeeded => None,
                 // The wire result carries no separate failure text; the output
@@ -419,11 +486,14 @@ pub fn answer(frame: DeviceFrame) -> Option<(u64, Answer)> {
             };
             Some((
                 id,
-                Answer::ActionResult(ActionResult {
-                    status,
-                    output,
-                    error,
-                }),
+                Answer::ActionResult {
+                    result: ActionResult {
+                        status,
+                        output,
+                        error,
+                    },
+                    picture: picture.and_then(decode_picture),
+                },
             ))
         }
         DeviceFrame::Bytes { id, bytes } => Some((
@@ -434,8 +504,30 @@ pub fn answer(frame: DeviceFrame) -> Option<(u64, Answer)> {
             },
         )),
         DeviceFrame::Failed { id, message } => Some((id, Answer::Failed(message))),
-        DeviceFrame::Hello { .. } | DeviceFrame::Pong => None,
+        // A screen's outcome belongs to its own connection: the Space reads
+        // these frames to tell a waiting viewer what happened.
+        DeviceFrame::ScreenFailed { .. }
+        | DeviceFrame::ScreenStopped { .. }
+        | DeviceFrame::Hello { .. }
+        | DeviceFrame::Pong => None,
     }
+}
+
+/// Decodes the picture one result carried.
+///
+/// The bytes are ignored when they are not the wire's base64 alphabet: a
+/// picture is optional, and not even a malformed one may lose the action's
+/// result.
+fn decode_picture(picture: WirePicture) -> Option<PictureBytes> {
+    let bytes = URL_SAFE_NO_PAD.decode(picture.bytes).ok()?;
+    Some(PictureBytes {
+        media_type: picture.media_type,
+        bytes,
+        width: picture.width,
+        height: picture.height,
+        display_width: picture.display_width,
+        display_height: picture.display_height,
+    })
 }
 
 /// Every Computer channel a Space has, by Computer.
@@ -704,7 +796,7 @@ mod tests {
     use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use neha::id::Id;
-    use neha_computer::channel::{DeviceFrame, HostFrame};
+    use neha_computer::channel::{DeviceFrame, HostFrame, WirePicture};
     use neha_computer::{Action, ActionStatus, ToolOutput};
     use tokio::sync::mpsc;
 
@@ -730,14 +822,43 @@ mod tests {
             id: 7,
             status: ActionStatus::Succeeded,
             output: ToolOutput::full("done"),
+            picture: None,
         })
         .unwrap();
         assert_eq!(id, 7);
         match result {
-            Answer::ActionResult(result) => {
+            Answer::ActionResult { result, picture } => {
                 assert_eq!(result.status, ActionStatus::Succeeded);
                 assert_eq!(result.output.text, "done");
                 assert!(result.error.is_none());
+                assert!(picture.is_none());
+            }
+            other => panic!("expected an action result, got {other:?}"),
+        }
+
+        // A picture travels with the result that carried it, decoded from the
+        // wire's base64 into the bytes the loop reads.
+        let (_, with_picture) = answer(DeviceFrame::Result {
+            id: 11,
+            status: ActionStatus::Succeeded,
+            output: ToolOutput::full("screenshot 1280x800 (4 bytes)"),
+            picture: Some(WirePicture {
+                media_type: "image/jpeg".to_owned(),
+                bytes: URL_SAFE_NO_PAD.encode([0xff, 0xd8, 0xff, 0xd9]),
+                width: 1280,
+                height: 800,
+                display_width: 1280,
+                display_height: 800,
+            }),
+        })
+        .unwrap();
+        match with_picture {
+            Answer::ActionResult { result, picture } => {
+                assert_eq!(result.status, ActionStatus::Succeeded);
+                let picture = picture.expect("the result carried a picture");
+                assert_eq!(picture.media_type, "image/jpeg");
+                assert_eq!(picture.bytes, [0xff, 0xd8, 0xff, 0xd9]);
+                assert_eq!(picture.width, 1280);
             }
             other => panic!("expected an action result, got {other:?}"),
         }
@@ -746,10 +867,11 @@ mod tests {
             id: 8,
             status: ActionStatus::Failed,
             output: ToolOutput::full("the Computer refused"),
+            picture: None,
         })
         .unwrap();
         assert!(
-            matches!(failed, Answer::ActionResult(result) if result.error.as_deref() == Some("the Computer refused"))
+            matches!(failed, Answer::ActionResult { result, .. } if result.error.as_deref() == Some("the Computer refused"))
         );
 
         let bytes = URL_SAFE_NO_PAD.encode([0_u8, 1, 2, 255]);
@@ -806,13 +928,14 @@ mod tests {
 
         link.deliver(
             1,
-            Answer::ActionResult(neha_computer::ActionResult::succeeded(ToolOutput::full(
-                "/bot",
-            ))),
+            Answer::ActionResult {
+                result: neha_computer::ActionResult::succeeded(ToolOutput::full("/bot")),
+                picture: None,
+            },
         );
         assert!(matches!(
             sent.await.unwrap(),
-            Answer::ActionResult(result) if result.output.text == "/bot"
+            Answer::ActionResult { result, .. } if result.output.text == "/bot"
         ));
     }
 
@@ -956,6 +1079,23 @@ mod tests {
             links.access_capabilities(computer),
             Some(super::AccessCapabilities::SUPPORTED),
             "an offline Computer still answers for its runtime"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_control_notice_a_full_queue_cannot_take_closes_the_channel() {
+        let (_links, _computer, link, _outgoing) = connected();
+        // Nobody reads the queue, so it fills at its capacity.
+        for _ in 0..FRAME_QUEUE {
+            assert!(link.notify(super::HostFrame::Ping), "the queue has room");
+        }
+        assert!(
+            !link.notify_control(super::HostFrame::Ping),
+            "a notice the queue cannot take is not reported as sent"
+        );
+        assert!(
+            link.is_closed(),
+            "the channel closes so the reconnect restates the control state"
         );
     }
 

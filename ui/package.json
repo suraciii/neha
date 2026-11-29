@@ -11,6 +11,7 @@
     "check": "biome check . && tsc --noEmit && vitest run"
   },
   "dependencies": {
+    "@novnc/novnc": "1.7.0",
     "@solidjs/web": "2.0.4",
     "qrcode-generator": "^2.0.4",
     "solid-js": "2.0.4"

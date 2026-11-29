@@ -1421,6 +1421,32 @@ mod tests {
                     "value_replaced": false,
                 }),
             ),
+            EventKind::ScreenControl => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({
+                    "session": "session-1",
+                    "bot": Id::new(),
+                    "controller": user,
+                    "action": "claimed",
+                }),
+            ),
+            EventKind::RunWaiting => EventDraft::new(
+                kind,
+                Author::Bot(Id::new()),
+                serde_json::json!({"run": Id::new(), "reason": "control"}),
+            )
+            .acting(user),
+            EventKind::RunResumed => EventDraft::new(
+                kind,
+                Author::Bot(Id::new()),
+                serde_json::json!({
+                    "run": Id::new(),
+                    "reason": "control",
+                    "instruction": "look again",
+                }),
+            )
+            .acting(user),
         }
     }
 

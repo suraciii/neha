@@ -409,6 +409,7 @@ async fn work(
                         &server.events,
                         server.tool_timeout,
                         &server.links,
+                        &server.screens,
                         &server.approvals,
                         &run,
                         &server.runs,
@@ -422,8 +423,11 @@ async fn work(
                                 let _ = server.events.send(event);
                             }
                         }
-                        // The run may wait again on a later action.
+                        // The run may wait again on a later action. A screen
+                        // that was given back while the wait was recorded
+                        // resumes the run instead of stranding it.
                         Ok(commands::Finished::Waiting) => {
+                            crate::server::resume_control_if_free(&server, run.id).await;
                             log_run_finish(&server, &run, started_at, &run_span);
                         }
                         // The stop command already recorded the end.
@@ -555,6 +559,7 @@ async fn work(
                         &server.events,
                         server.tool_timeout,
                         &server.links,
+                        &server.screens,
                         &server.approvals,
                         pending,
                         &server.runs,
@@ -569,6 +574,7 @@ async fn work(
                             }
                         }
                         Ok(commands::Finished::Waiting) => {
+                            crate::server::resume_control_if_free(&server, run.id).await;
                             log_run_finish(&server, &run, started_at, &run_span);
                         }
                         // The stop command already recorded the end.

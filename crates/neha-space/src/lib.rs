@@ -23,6 +23,7 @@ mod push;
 pub mod remote;
 pub mod runs;
 pub mod schema;
+pub mod screens;
 pub mod secrets;
 pub mod server;
 pub mod skills;

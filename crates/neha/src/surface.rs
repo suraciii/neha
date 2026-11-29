@@ -49,12 +49,17 @@ pub const VAULT_CAPABILITY: &str = "vault";
 /// the six `vault` kinds and skips an update it does not know.
 pub const VAULT_UPDATE_CAPABILITY: &str = "vault_update";
 
+/// The capability a caller names to receive the screen control event kinds:
+/// who holds a screen, why a run stands aside for it, and when it works again.
+pub const SCREEN_CAPABILITY: &str = "screen";
+
 /// Returns the capability a caller must name to read one event kind the
 /// protocol version does not already carry.
 ///
 /// A kind this function does not name is one every caller of the current
 /// protocol version reads; the memory, compaction, plan, package-report, vault,
-/// and vault-update kinds are the later Presentation kinds a capability admits.
+/// vault-update, and screen kinds are the later Presentation kinds a capability
+/// admits.
 #[must_use]
 pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static str> {
     match kind {
@@ -71,6 +76,9 @@ pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static
         | crate::record::EventKind::VaultRemoved
         | crate::record::EventKind::VaultUsed => Some(VAULT_CAPABILITY),
         crate::record::EventKind::VaultUpdated => Some(VAULT_UPDATE_CAPABILITY),
+        crate::record::EventKind::ScreenControl
+        | crate::record::EventKind::RunWaiting
+        | crate::record::EventKind::RunResumed => Some(SCREEN_CAPABILITY),
         _ => None,
     }
 }
@@ -244,6 +252,28 @@ pub enum CommandCall {
         allow: bool,
         /// Whether the answer also makes a lasting rule.
         lasting: bool,
+    },
+    /// Answers a run's takeover request.
+    TakeoverDecide {
+        /// The run that asked.
+        run: Id,
+        /// The request the answer is for.
+        ///
+        /// A run may ask more than once, so an answer names the request it
+        /// answers: a delayed answer to an earlier request changes nothing.
+        request: Id,
+        /// Whether the User takes control of the Bot's screen. A false answer
+        /// continues the run without them; after an acceptance it withdraws
+        /// the request and continues the run the same way.
+        take_control: bool,
+    },
+    /// Gives back control of one Bot's screen.
+    ///
+    /// A terminal client releases the screen its account holds without a
+    /// viewer's connection; the run that stood aside for the screen resumes.
+    ControlRelease {
+        /// The Bot whose screen the caller controls.
+        bot: Id,
     },
     /// Lists lasting rules the caller made or can manage.
     RuleList {
@@ -1323,9 +1353,9 @@ mod tests {
         BotComputer, BotCreate, BotUpdate, COMPACTION_CAPABILITY, ClientFrame, CommandCall,
         MEMORY_CAPABILITY, McpSignInStart, MessageSend, ModelSpec, PACKAGE_REPORT_CAPABILITY,
         PLAN_CAPABILITY, PROTOCOL_VERSION, ProviderAdd, ProviderConnect, ProviderProtocol,
-        ServerFrame, Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption,
-        VAULT_CAPABILITY, VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultUpdate,
-        event_capability,
+        SCREEN_CAPABILITY, ServerFrame, Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput,
+        ThinkingOption, VAULT_CAPABILITY, VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet,
+        VaultUpdate, event_capability,
     };
     use crate::error::ErrorCode;
     use crate::id::Id;
@@ -1464,6 +1494,16 @@ mod tests {
         let command = CommandCall::ComputerRevoke { computer };
         let text = serde_json::to_string(&command).unwrap();
         assert!(text.contains("\"computer_revoke\""));
+        assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
+    }
+
+    #[test]
+    fn a_control_release_round_trips() {
+        let bot = Id::new();
+        let command = CommandCall::ControlRelease { bot };
+        let text = serde_json::to_string(&command).unwrap();
+        assert!(text.contains("\"name\":\"control_release\""), "{text}");
+        assert!(text.contains(&format!("\"bot\":\"{bot}\"")), "{text}");
         assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
     }
 
@@ -2385,6 +2425,13 @@ mod tests {
             event_capability(crate::record::EventKind::PluginReported),
             Some(PACKAGE_REPORT_CAPABILITY)
         );
+        for kind in [
+            crate::record::EventKind::ScreenControl,
+            crate::record::EventKind::RunWaiting,
+            crate::record::EventKind::RunResumed,
+        ] {
+            assert_eq!(event_capability(kind), Some(SCREEN_CAPABILITY));
+        }
         for kind in [
             crate::record::EventKind::MessageAdded,
             crate::record::EventKind::RunReply,

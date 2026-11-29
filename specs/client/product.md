@@ -220,8 +220,17 @@ The panel states the Chat's current work: its state, the Run's step and tool or 
 
 The panel is the reference's right column: one compact head line, the screen placed in a rounded frame, a centred caption under it, and then quiet section labels over hairline rows. It states the Computer's record on the functional step, and no row is a card.
 
-The panel shows no live screen and offers no Watch, Take control, or I'm done control. It states that the live screen is not available, and that those controls arrive with screen streaming.
+### The screen
 
+A Chat with a Bot on a Hosted Computer offers its screen beside the Messages: the Chat's header opens and hides it, and the Computer panel says where it opens. The screen is a picture of the desktop and carries no input while nobody controls it.
+
+The panel names whether the Bot or the User has the screen. It offers Take control while a Bot has it, and I'm done while the User does. A claim on a screen another User holds is refused, and the panel says the screen is in use.
+
+A screen that is starting, running, or failed says so in the panel, and a failed one offers Retry.
+
+A controlled screen receives the keys and clicks a desktop expects: letters, digits, punctuation, named keys, arrows, and modifier keys. The panel ignores a key while an input method composes it; composed text does not reach the screen yet.
+
+A Run that waits for the User to take over the screen shows a Takeover Card in the Chat: the Bot's reason, and two actions. Take control opens the panel and claims the screen; Not now lets the Run continue another way. The Card stays until the User holds the screen, and Not now withdraws an accepted request.
 ## Tool activity
 
 While a Run works, the Chat shows one collapsible activity row for that Run. The row starts collapsed, and it opens in place. A stopped Run's row says that it stopped and shows the work the record holds: an action still in flight reads `unknown`, so the row MAY expand to show it.
@@ -424,6 +433,7 @@ A failed command keeps the record the client already shows. The client retries n
 
 - Changing who else can use a Bot is not yet available; the Bot's details panel shows that access read-only.
 - The Space's unattended-approval expiry is not yet available ([Bot product](../bot/product.md#gaps)); the page's 30-minute offer ends only the card's offer, a reload starts a new one, and the header keeps reading Waiting.
-- The Chat's Computer panel does not show a live screen yet; [A Chat](#the-computer-panel) states what the panel shows and what arrives with screen streaming.
+- The Chat's Computer panel shows the live screen of a Hosted Computer; a Local Computer's screen remains unavailable.
+- Typing Chinese or another composed script into a controlled screen is not yet available. The panel sends the keys a keyboard sends and ignores a key while an input method composes it.
 - An installed client's launch screen uses the web app manifest's one light background, because the browser draws it before the client runs and reads the stored theme. A reader who chose Dark MAY see a light launch frame before the first paint.
 - A preference chosen in one tab of the client does not repaint another tab that is already open; the other tab takes the choice the next time it opens.

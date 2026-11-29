@@ -6,7 +6,11 @@ This guide shows when a Bot asks before an action, how to answer, and how to mak
 
 A Bot runs a Computer action without asking by default. It asks before the first action it runs on a Local Computer, once for each Bot, acting User, and Local Computer, and before an action that a lasting Ask rule names. A Bot moved to another Local Computer asks again on its first action there.
 
+A Bot on a Hosted Computer also asks before a screen action unless the run already allowed one or a lasting screen rule covers it. The answer covers the rest of that run; Always allow covers the whole screen tool family, and a removed rule makes the next run ask again.
+
 A Bot also asks before the first run of a skill's script, on a Hosted or a Local Computer, once for each Bot, acting User, skill, and script. [Skills](skills.md#scripts) covers that action.
+
+A Bot can also ask you to take over its screen. That request is not an Approval: it shows as a Card in the Chat with its two answers. A terminal answers Not now with `neha chat send`, while Take control needs the browser panel. [Watch and control a Bot's screen](screen.md#take-control) covers it.
 
 Files move through the Bot's shell (`neha file get` and `neha chat send --file`), so they wait on the shell action's approval; there is no separate File action.
 
@@ -22,7 +26,7 @@ Run `neha chat send` as usual. When the run waits, a terminal shows the approval
 [a]llow / [A]lways allow / [d]eny / [q]uit
 ```
 
-The first use of a Local Computer offers no Always allow. `q` leaves the run waiting, and the command prints the run and approval ids.
+The first use of a Local Computer offers no Always allow; a screen consent offers one, and its rule covers every screen tool. `q` leaves the run waiting, and the command prints the run and approval ids.
 
 Without a terminal, the command prints the ids and stops instead of waiting:
 
@@ -45,7 +49,7 @@ APPROVAL_ID="<the approval you mean>"
 target/debug/neha approval show "$APPROVAL_ID"
 ```
 
-`neha approval show <approval-id>` prints where the action sits, the directory its run works in when the run named one, and its full arguments. The directory its run works in is read exactly as the run recorded it, so a name that ends in a space keeps it and a relative path is matched against that same directory. `neha approval allow <approval-id> --always` also makes the action's kind a lasting Allow rule, and it is refused for a first use. On an approval for a folder the owner has not granted, `--always` grants that folder instead, and `neha bot access <bot-id>` shows it among the Bot's grants. On a Computer that cannot serve granted folders, `--always` is refused instead and the approval still waits.
+`neha approval show <approval-id>` prints where the action sits, the directory its run works in when the run named one, and its full arguments. The directory its run works in is read exactly as the run recorded it, so a name that ends in a space keeps it and a relative path is matched against that same directory. `neha approval allow <approval-id> --always` also makes the action's kind a lasting Allow rule. It is refused for the first use of a Local Computer, while a screen consent may last. On an approval for a folder the owner has not granted, `--always` grants that folder instead, and `neha bot access <bot-id>` shows it among the Bot's grants. On a Computer that cannot serve granted folders, `--always` is refused instead and the approval still waits.
 
 Answer it one way or the other, never both:
 
@@ -66,13 +70,14 @@ An Always allow covers the same tool and one of these:
 - every shell command whose text starts with the approved command's first word: `printf` covers `printf 'hello'` and `printfx`;
 - every path at or below the approved action's directory;
 - the same skill and script for a `run_skill_script` action;
+- every screen tool, for the answer that consents to a screen;
 - every action of a tool with no command or path.
 
 An Always allow derives its rule from the action itself: a command gives its first word, a path gives its parent directory, a skill's script gives its skill and script, an MCP server's tool gives that server and the tool, and only a Computer action with neither gives a tool-only rule.
 
 A rule-triggered approval offers no Always allow, and `--always` is refused, when the action cannot make a lasting rule: a path with a `..` or all-whitespace component, a shell command with no first word, or a file action with no usable path. A folder approval offers no Always allow when the folder no grant can store — a `..` climb, a relative form, or a NUL — and `--always` is refused for it; Allow still runs that one action. An ambiguous form that can still make a lasting rule does offer Always allow, and that answer removes no rule.
 
-For a file at the Workspace root, the covered directory is the Workspace root: relative paths are covered and absolute ones are not. When a rule asks, the card names the scope: `shell commands starting with "printf"`, `files under "logs"`, `files in the Workspace root`, or `all <tool> actions`. The first use of a Local Computer never offers Always allow, and no lasting rule covers it.
+For a file at the Workspace root, the covered directory is the Workspace root: relative paths are covered and absolute ones are not. When a rule asks, the card names the scope: `shell commands starting with "printf"`, `files under "logs"`, `files in the Workspace root`, or `all <tool> actions`. The first use of a Local Computer never offers Always allow, and no lasting rule covers it; a screen consent is the exception and its rule covers every screen tool.
 
 ## Lasting rules
 
@@ -96,7 +101,7 @@ target/debug/neha rule remove "$RULE_ID"
 
 An Ask rule makes the Bot ask before that kind of action, and an Allow rule lets it proceed without asking. A `run_skill_script` rule names a skill and a script instead of a prefix, so `--skill` and `--script` go with `--tool run_skill_script`. A rule for an MCP server's tool names the server and the tool's original name, so `--server` goes with `--tool <tool>` and no prefix; without `--server`, an MCP tool's name matches every enabled server that offers that tool, and a name no enabled server that the acting User can reach lists is refused as unknown. `neha rule list` shows a rule's server by name, and a script rule's skill and script, so two servers that offer the same tool are told apart and a script rule never reads as covering every script.
 
-A rule about a Computer action belongs to a Bot on a Local Computer; a Hosted Computer never asks, so it refuses one. A rule about a Space-served call — a skill's script or an MCP server's tool — is recorded for a Bot on either Computer, because the Space asks for those calls whatever the Computer.
+A rule about a Computer action belongs to a Bot on a Local Computer, and a Hosted Computer refuses one. Its only asking action is a screen action no lasting screen rule covers, and a lasting answer writes the screen rules. A rule with a shared tool name is no screen rule. A rule about a Space-served call — a skill's script or an MCP server's tool — is recorded for a Bot on either Computer, because the Space asks for those calls whatever the Computer.
 
 When both match, the more specific rule wins: a rule with a command or path prefix beats one with only the tool, a longer prefix beats a shorter one, and a skill and script beat both. If they are equally specific, the Ask rule wins.
 
@@ -140,6 +145,6 @@ The waiting run resumes after its last recorded action when allowed, and no acti
 - An approval of a run no User is with does not expire yet.
 - The other actions that always ask, such as paying or filling a saved credential, are not available.
 - A Group approval, cancelling an approval, and undoing a decision are not available.
-- A Hosted Computer does not ask before the actions it runs yet, except before the first run of a skill's script and the first call of an MCP server's tool.
+- A Hosted Computer asks only before a screen action, the first run of a skill's script, and the first call of an MCP server's tool.
 - The Bot's details panel does not show approvals yet.
 - An independent reviewer of approvals is not available.

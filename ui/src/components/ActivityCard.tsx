@@ -160,6 +160,18 @@ export default function ActivityCard(props: ActivityCardProps) {
                 </span>
                 <span class="activity__tool">{action.tool}</span>
                 <span class="activity__status">{statusOf(action)}</span>
+                <Show when={action.image}>
+                  {(image) => (
+                    <img
+                      class="activity__image"
+                      src={`/api/runs/${props.activity.run}/actions/${action.action}/image`}
+                      alt={t("chat.activity.screenshot")}
+                      loading="lazy"
+                      width="48"
+                      height="30"
+                    />
+                  )}
+                </Show>
                 <Show when={action.status !== "failed" && action.error}>
                   {(note) => <span class="activity__note">{note()}</span>}
                 </Show>

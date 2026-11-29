@@ -63,11 +63,17 @@ A caller that does not name a later kind receives no frame for it, and its curso
 
 A caller that names the `thinking` capability reads a Model's thinking mapping in Provider event payloads and the `off` thinking level. A caller that does not receives the shape written before those existed: Provider Model events carry no mapping, and a Bot set to `off` arrives as a level clear.
 
-A caller declares the Presentation event kinds it reads as a capability, and the command surface defines the capability names and the fixed set of kinds each one admits.
+A caller declares the Presentation event kinds it reads as a capability. The command surface defines the capability names and the fixed set of kinds each one admits.
 
-`memory` admits `neha.memory.added`, `neha.memory.removed`, and `neha.memory.answered`; `compaction` admits `neha.chat.compacted`; `plan` admits `neha.run.planned`; `package_report` admits `neha.plugin.reported`; `vault` admits `neha.vault.requested`, `neha.vault.saved`, `neha.vault.answered`, `neha.vault.declined`, `neha.vault.removed`, and `neha.vault.used`; `vault_update` admits `neha.vault.updated`.
-
-A capability admits no kind added after it was published; a later kind needs a new capability name.
+| Capability | Kinds it admits |
+| --- | --- |
+| `memory` | `neha.memory.added`, `neha.memory.removed`, `neha.memory.answered` |
+| `compaction` | `neha.chat.compacted` |
+| `plan` | `neha.run.planned` |
+| `package_report` | `neha.plugin.reported` |
+| `vault` | `neha.vault.requested`, `neha.vault.saved`, `neha.vault.answered`, `neha.vault.declined`, `neha.vault.removed`, and `neha.vault.used` |
+| `vault_update` | `neha.vault.updated` |
+| `screen` | `neha.computer.control`, `neha.run.waiting`, `neha.run.resumed` |
 
 Turning full access on needs the consent version the Space states. An older caller that sends none is refused, and nothing is recorded.
 
