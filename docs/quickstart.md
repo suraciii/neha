@@ -152,9 +152,7 @@ A Bot can also write files, read them back, and run shell commands in its own di
 
 ## A Bot does one thing at a time
 
-A Bot works on one request at a time. A request that arrives while the Bot works waits in a queue.
-
-The browser client shows the waiting request and how many requests are ahead of it. The run in progress holds the first place in the queue, so the CLI prints `queued (position 2)` for the request behind it. If the CLI observes the run in progress, it prints `running`; it prints the Bot's reply when the run ends.
+A Bot works on one request at a time. A Message that arrives while the Bot works, or while it waits for your approval or answer, redirects the work: the request in progress stops and the new Message becomes the Bot's work. The earlier request ends stopped, not failed.
 
 Send a request that keeps the Bot busy, such as a shell command that waits:
 
@@ -162,16 +160,13 @@ Send a request that keeps the Bot busy, such as a shell command that waits:
 target/debug/neha chat send "Run 'sleep 5' in the shell, then tell me the exit code."
 ```
 
-Wait until the first terminal prints `running`, then send a second request from another terminal while the first command runs. Keep the run id the reply prints:
+Wait until that terminal prints `running`, then send another request from a second terminal. The second send redirects the first: the first terminal prints that the run was stopped and exits normally, and the second terminal prints the new run and the Bot's reply.
 
-```bash
-target/debug/neha chat send "Then list the open questions." | tee reply.txt
-RUN_ID=$(awk '/^  run / {print $2; exit}' reply.txt)
-```
+A Message that arrives while earlier requests wait in the queue joins that queue instead. A request waits in the queue when the Bot cannot start it yet, such as a Local Computer that is offline, or another client's request already queued ahead. The browser client shows the waiting request and how many requests are ahead of it, and the CLI prints its place, such as `queued (position 2)`.
 
-If the second command prints `queued (position 1)`, the first run had already ended; send the request sooner to see it wait at position 2.
+A Run can be stopped without sending a Message. In the browser, choose Stop in the Chat header while the Bot works or waits: the Chat shows a quiet row that says the run stopped, and a new Run may start beside it. Stopping ends the run without a reply, and a run that only waits in the queue has nothing to stop.
 
-The second command prints `queued (position 2)` and later the Bot's reply. Its last line names the run:
+A script that keeps a run id can stop the run from the CLI; the id is the last line the CLI prints for a finished request, or the id another client shows:
 
 ```text
   run <run-id> (succeeded)
@@ -183,7 +178,11 @@ Read that run from the record:
 target/debug/neha run show "$RUN_ID"
 ```
 
-`neha run show` prints `position N` while the run waits in the queue, and no position once it starts.
+`neha run show` prints `position N` while the run waits in the queue, and no position once it starts. A stopped run prints `cancelled` as its status, and `neha run stop <run>` records that stopped end:
+
+```bash
+target/debug/neha run stop "$RUN_ID"
+```
 
 A Run can keep a plan of the work the Bot means to do for the request. Print it with:
 

@@ -83,6 +83,16 @@ A run whose record names a working directory the Space never marked writable doe
 
 A failed run does not resume; the Bot says so as a Message. A run never resumes a Model stream; [Model](../model/design.md) covers that.
 
+## Stopping
+
+A User's Message that arrives while a run works or waits redirects the run: the Space records the run's stopped end and queues the Message's run. A stop command records the same end.
+
+The stopped end is one event, and the command that started the run settles with it. The loop checks for a stop before each step and before each Model request. A Model request already in flight MAY answer, but the loop records no reply, step, or action after the end, and a write for the ended run is refused.
+
+A stopped run's Approval or Credential request stops waiting: a client listing requests omits it, and a client answering it is refused. The record keeps the request and any answer it already carries.
+
+A run that only waits in the queue has no work to stop, so a Message sent to the Chat joins the queue and the Stop control does nothing. A stop for a run that already ended is refused. Sending the same stop again answers the run's stopped end, so the command runs once.
+
 ## Approvals
 
 Before an action, the loop asks whether to proceed. A File action asks like any other. The first use of a Local Computer is never covered by a lasting rule.

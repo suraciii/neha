@@ -156,13 +156,19 @@ A draft is the client's own state, and the Space record holds none. A File picke
 
 A Message the Space refused, or that never left the composer, leaves its draft in the composer. The composer puts the sent text back only while the User has written none since. A Message whose delivery the client cannot confirm is not put back.
 
-While a Run is active, the Chat shows that the Bot is working and does not accept another Message from the same User.
+While a Run is active, the Chat shows that the Bot is working; its composer stays live, and it says that sending a Message redirects the Bot's work.
+
+Sending a Message while the Bot works, or while it waits for an approval or an answer, redirects it: the request in progress stops and the new Message becomes the Bot's work. Sending while earlier requests wait in the queue joins that queue instead, and the composer shows how many requests are ahead, such as `Waiting behind 2 requests`.
+
+A Chat shows a Stop control in its header while the Bot works or waits for the User. Choosing it stops the current request; the control says when the stop is on its way. The Stop control answers no Approval or Credential request for the User.
+
+A stopped Run does no more work and leaves no Bot Message. The Chat shows one quiet row that says the User stopped it, and a Run that starts beside it shows its own row.
 
 A failed Run leaves a Bot Message that states the failure. The Chat keeps the Message in its place.
 
 ## Tool activity
 
-While a Run works, the Chat shows one collapsible activity row for that Run. The row starts collapsed, and it opens in place.
+While a Run works, the Chat shows one collapsible activity row for that Run. The row starts collapsed, and it opens in place. A stopped Run's row says that it stopped and has no work to expand.
 
 A Run with a [Plan](../bot/product.md#plan) shows its state in the title row, with a progress bar and the count of done lines, such as `3 / 7`. A Run with no Plan shows the state, the step, and the tools in use in its title row, and no progress bar.
 

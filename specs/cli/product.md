@@ -173,7 +173,9 @@ The directory MUST exist and be a folder. In granted mode a directory inside a h
 
 ## Runs
 
-`neha run show <run>` prints a Run's status, its steps, and its actions.
+`neha run show <run>` prints a Run's status, its steps, and its actions. A stopped Run prints `cancelled` as its status.
+
+`neha run stop <run>` stops a Run that works or waits for the User, and prints the Run and that it stopped. It refuses a Run that already ended, and a Run that only waits in the queue. Sending the same stop again answers the stopped Run, so the command runs once.
 
 `neha run plan <run>` prints the Run's [Plan](../bot/product.md#plan) and changes nothing.
 
@@ -193,6 +195,10 @@ Each entry prints its state in brackets before its title, and a line break or a 
 ## Chat
 
 `neha chat read <chat>` prints the Chat's Messages oldest first. Where a compacted span ends, it marks that earlier Messages were compacted and prints no summary.
+
+A `neha chat send` while the Bot works or waits redirects the work: the Run in progress ends stopped, and the new Message becomes the Bot's Run. The command prints the new Run.
+
+When the send stopped a Run, the command also prints `The run was stopped before it finished.` A send that finds earlier requests queued joins the queue behind them and prints its place.
 
 A `neha chat send` that meets a waiting Credential request asks for the value with a prompt that hides it and submits it.
 
