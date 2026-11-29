@@ -26,7 +26,7 @@ A Bot's picture is drawn from its name: one shape of twenty-six and one color of
 
 A User cannot replace the picture. [Client](../client/design-system.md) owns the shapes, the colors, and how the client draws them.
 
-## The Bot's page
+## The Bot's details panel
 
 A Bot has a details panel that the Chat header opens. The panel has four tabs: Activity, Computer, Info, and Library. The panel shows the Bot's name, picture, Computer, access, Model, skills, MCP servers, rules, memory, and current work, and [Client](../client/product.md#bots) owns how the panel shows them.
 

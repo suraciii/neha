@@ -544,6 +544,10 @@ let ruleGate: { bot: string; gate: Promise<void>; open: () => void } | null = nu
 // chooses. Each read answers with the entries it held when it was asked, so an
 // answer that leaves later speaks about a newer record.
 let holdingMemories = false;
+// One Bot's details read can be held open, so a test can see the panel before
+// the Space answers it.
+let botShowGate: Promise<void> | null = null;
+let openBotShow: (() => void) | null = null;
 let listGate: Promise<void> | null = null;
 let openList: (() => void) | null = null;
 // One package's own page can be held open, so a test can leave the view while
@@ -978,6 +982,9 @@ export const space = {
     space.refuse = {};
     space.seq = 100;
     ruleGate = null;
+    openBotShow?.();
+    openBotShow = null;
+    botShowGate = null;
     sendAckLost = null;
   },
   holdSends() {
@@ -994,6 +1001,18 @@ export const space = {
   // as a Space that took the Message and never answered does.
   loseSendAnswer(error: unknown) {
     sendAckLost = error;
+  },
+  // Holds one Bot's details read open, so a test can see the panel before the
+  // Space has answered it.
+  holdBotShow() {
+    botShowGate = new Promise<void>((resolve) => {
+      openBotShow = resolve;
+    });
+  },
+  releaseBotShow() {
+    openBotShow?.();
+    openBotShow = null;
+    botShowGate = null;
   },
   // Holds a create open, so a test can act while the Space has not answered it.
   holdCreates() {
@@ -1386,6 +1405,7 @@ export class FakeCommands {
       }
       case "bot_show": {
         const asked = args as { bot: string };
+        if (botShowGate) await botShowGate;
         const known = botFor(asked.bot);
         const own = space.chats.find((entry) => entry.bot === known.id);
         // A Bot whose Chat this page has not read still names that Chat: the

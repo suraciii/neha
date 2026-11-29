@@ -70,7 +70,6 @@ const en = {
 
   "library.loading": "Loading…",
 
-  "roster.title": "Bots",
   "roster.list": "Bots",
   "roster.nav": "Primary navigation",
   "roster.startChat": "Start a Chat with {name}",
@@ -777,7 +776,6 @@ const zh: Record<MessageKey, string> = {
 
   "library.loading": "正在加载…",
 
-  "roster.title": "Bot",
   "roster.list": "Bot",
   "roster.nav": "主导航",
   "roster.startChat": "和 {name} 打个招呼",

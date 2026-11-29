@@ -75,6 +75,32 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(document.activeElement).toBe(element(view, ".roster__account")));
   });
 
+  it("keeps the keyboard when a press lands on the dialog's words", async () => {
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSurface(view);
+    // A press on the title takes a browser's focus to the page body; the
+    // dialog's keys must still be the dialog's.
+    (document.activeElement as HTMLElement).blur();
+    expect(document.activeElement).toBe(document.body);
+    flush(() => fireEvent.keyDown(document, { key: "Tab" }));
+    expect(document.activeElement).toBe(element(view, ".dialog__close"));
+    (document.activeElement as HTMLElement).blur();
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(element(view, ".roster__account")));
+  });
+
+  it("pulls a focus that lands outside the dialog back inside it", async () => {
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSurface(view);
+    element<HTMLElement>(view, ".roster__new").focus();
+    await waitFor(() => expect(document.activeElement).toBe(element(view, ".dialog__close")));
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+  });
+
   it("closes from its Close control and remembers the section", async () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
@@ -94,6 +120,23 @@ describe("the Settings dialog", () => {
     expect(settingsSection(view, "People").getAttribute("aria-current")).toBe("page");
     // The pane shows one section, and it is the remembered one.
     expect(view.container.querySelectorAll(".settings__pane .settings-section")).toHaveLength(1);
+  });
+
+  it("keeps the keyboard when the phone's list leaves the screen", async () => {
+    mobile();
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSurface(view);
+    flush(() => fireEvent.click(settingsSection(view, "People")));
+    await waitFor(() => expect(panelText(view, "People")).toContain("Ada"));
+    // The pane's Back holds the keyboard once it opens.
+    await waitFor(() => expect(document.activeElement).toBe(element(view, ".settings__back")));
+    (document.activeElement as HTMLElement).blur();
+    flush(() => fireEvent.keyDown(document, { key: "Tab" }));
+    expect(element(view, ".settings").contains(document.activeElement)).toBe(true);
+    (document.activeElement as HTMLElement).blur();
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
   });
 
   it("gives the account menu its focus back when the sheet closes on a phone", async () => {

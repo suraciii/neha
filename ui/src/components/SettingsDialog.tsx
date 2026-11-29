@@ -1,5 +1,5 @@
 import qrcode from "qrcode-generator";
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 
 import { locale, type MessageKey, t } from "../i18n";
 import { dayLabel, timeOfDay } from "../lib/format";
@@ -683,7 +683,10 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       ),
     );
   };
-  function trapKey(event: KeyboardEvent) {
+  // The keyboard listener sits on the document, in the capture phase. A press
+  // on the dialog's words, or on the pane that replaced the phone's list, can
+  // leave the focus on the page body; the keys must still be the dialog's.
+  function holdKey(event: KeyboardEvent) {
     if (event.key === "Escape") {
       event.preventDefault();
       props.onClose();
@@ -693,15 +696,40 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     const items = focusable();
     const first = items[0];
     const last = items[items.length - 1];
-    if (first === undefined || last === undefined) return;
-    if (event.shiftKey && document.activeElement === first) {
+    if (first === undefined || last === undefined) {
+      // The dialog is open but its controls are not rendered yet: a Tab that
+      // reached the client behind it belongs to the dialog all the same.
+      event.preventDefault();
+      return;
+    }
+    const active = document.activeElement;
+    const inside = panel !== undefined && active instanceof Node && panel.contains(active);
+    if (!inside) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+      return;
+    }
+    if (event.shiftKey && active === first) {
       event.preventDefault();
       last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
+    } else if (!event.shiftKey && active === last) {
       event.preventDefault();
       first.focus();
     }
   }
+  // A focus that lands outside the open dialog comes back to it, so the client
+  // behind it can never hold the keyboard.
+  function holdFocus(event: FocusEvent) {
+    const target = event.target;
+    if (!panel?.isConnected || !(target instanceof Node) || panel.contains(target)) return;
+    closeButton?.focus();
+  }
+  document.addEventListener("keydown", holdKey, true);
+  document.addEventListener("focusin", holdFocus, true);
+  onCleanup(() => {
+    document.removeEventListener("keydown", holdKey, true);
+    document.removeEventListener("focusin", holdFocus, true);
+  });
   onSettled(() => closeButton?.focus());
 
   // The Bots that work on one Computer, and what each of them may write. A
@@ -860,7 +888,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
         aria-modal="true"
         aria-labelledby="settings-title"
         ref={panel}
-        onKeyDown={trapKey}
       >
         <header class="dialog__head">
           <h1 class="dialog__title" id="settings-title">
@@ -898,7 +925,14 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                     class={`settings__item${active() === entry.section ? " is-active" : ""}`}
                     type="button"
                     aria-current={active() === entry.section ? "page" : undefined}
-                    onClick={() => props.onSection(entry.section)}
+                    onClick={() => {
+                      props.onSection(entry.section);
+                      if (props.mobile) {
+                        queueMicrotask(() =>
+                          panel?.querySelector<HTMLElement>(".settings__back")?.focus(),
+                        );
+                      }
+                    }}
                   >
                     <Icon name={entry.icon} size="sm" />
                     <span class="settings__item-name">
@@ -917,7 +951,12 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   class="settings__back"
                   type="button"
                   aria-label={t("settings.back")}
-                  onClick={() => props.onSection(null)}
+                  onClick={() => {
+                    props.onSection(null);
+                    queueMicrotask(() =>
+                      panel?.querySelector<HTMLElement>(".settings__item")?.focus(),
+                    );
+                  }}
                 >
                   <Icon name="chevron-left" size="sm" />
                   {t("common.back")}

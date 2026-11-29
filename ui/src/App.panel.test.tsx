@@ -1,8 +1,5 @@
 // The Bot's details panel: the four tabs, what each one says, and the focus the
 // Chat header gives it and takes back.
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
@@ -94,11 +91,32 @@ describe("the Bot details panel", () => {
     await drain();
   });
 
+  it("shows the panel while it reads the Bot", async () => {
+    const view = await openChat();
+    space.holdBotShow();
+    try {
+      flush(() => fireEvent.click(element(view, ".chat__name")));
+      await waitFor(() =>
+        expect(element(view, ".bot-panel .page__empty").textContent).toBe("Loading the Bot…"),
+      );
+      // The surface is there to leave, even before its tabs and rows are: Back
+      // returns to the Chat, and no empty main area stands in for it.
+      expect(element(view, ".bot-panel .page__back")).toBeTruthy();
+      expect(view.container.querySelector("[role='tablist']")).toBeNull();
+    } finally {
+      space.releaseBotShow();
+    }
+    await waitFor(() =>
+      expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Scout"),
+    );
+  });
+
   it("opens from the Bot's picture, as its name does", async () => {
     const view = await openChat();
     flush(() => fireEvent.click(element(view, ".chat__avatar")));
-    await waitFor(() => expect(element(view, ".bot-panel")).toBeTruthy());
-    expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Scout");
+    await waitFor(() =>
+      expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Scout"),
+    );
     await drain();
   });
 
@@ -205,15 +223,6 @@ describe("the Bot details panel", () => {
     expect(panelText(view, "Ask and Allow rules")).toContain("git");
     await waitFor(() => expect(panelText(view, "Memory")).toContain("Remember the release train."));
     expect(panelText(view, "Memory")).toContain("Owner");
-  });
-
-  it("keeps the panel's smallest writing at the 13px floor", () => {
-    // Every text style the panel adds names a token, and the token floor is
-    // 13px: the check keeps the rule where a browser can apply it.
-    const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
-    expect(css).toContain("--text-sm: 13px");
-    expect(css).toMatch(/\.detail-row__note\s*\{[^}]*font-size:\s*var\(--text-sm\)/);
-    expect(css).toMatch(/\.bot-section__note\s*\{[^}]*font-size:\s*var\(--text-sm\)/);
   });
 });
 

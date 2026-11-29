@@ -44,7 +44,9 @@ A Bot's picture carries its color; the eleven picture colors each keep 3:1 again
 
 Schibsted Grotesk carries the interface; Noto Sans SC carries Chinese. Geist Mono is limited to code, commands, URLs, and machine data.
 
-Functional text keeps a 13px floor, and body text is 15px. A management surface's title uses the display step, and its sections use the title step; they never repeat one another. The scale is role-named in [styles.css](../../ui/src/styles.css).
+Functional text keeps a 13px floor, and body text is 15px. A management surface's title uses the display step, and its sections use the title step; a full-screen sheet takes the title step for its title. A title never repeats the label under it.
+
+The scale is role-named in [styles.css](../../ui/src/styles.css).
 
 #### Space
 

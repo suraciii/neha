@@ -27,8 +27,24 @@ export function button(view: View, text: string): HTMLButtonElement {
 }
 
 // What one section says, found by its own heading: a Settings section, a Bot
-// details section, or one of the raised panels the library views still use.
+// details section, or one of the raised panels the library views still use. A
+// Bot's section counts only in the tab that is on screen, so an assertion is
+// about the tab the test chose rather than about a pane the panel keeps hidden.
 export function panelText(view: View, heading: string): string {
+  const panel = Array.from(
+    view.container.querySelectorAll<HTMLElement>(
+      ".panel, .settings-section, .bot-tabpanel:not([hidden]) .bot-section",
+    ),
+  ).find((known) => known.querySelector("h2")?.textContent === heading);
+  if (!panel) throw new Error(`no ${heading} panel in the view`);
+  return panel.textContent ?? "";
+}
+
+// What one section says anywhere in the view, including a Bot tab the panel
+// keeps hidden. A test that writes through one control and reads another still
+// names every pane the client holds; the tab switch itself is not part of what
+// it checks.
+export function anyPanelText(view: View, heading: string): string {
   const panel = Array.from(
     view.container.querySelectorAll<HTMLElement>(".panel, .settings-section, .bot-section"),
   ).find((known) => known.querySelector("h2")?.textContent === heading);
@@ -108,7 +124,9 @@ export async function openSettingsSection(view: View, section: string): Promise<
 export async function openBotPanel(view: View): Promise<void> {
   await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
   flush(() => fireEvent.click(element(view, ".chat__name")));
-  await waitFor(() => expect(element(view, ".bot-panel")).toBeTruthy());
+  // The panel is on screen while its read is in flight; a test that is not
+  // about that loading state waits for the tabs the answer brings.
+  await waitFor(() => expect(element(view, ".bot-panel [role='tablist']")).toBeTruthy());
 }
 
 // Opens one tab of the Bot details panel on screen and waits for its content.
@@ -118,6 +136,10 @@ export async function openBotTab(view: View, tab: string): Promise<void> {
   await waitFor(() =>
     expect(element(view, `.bot-panel__tab.is-active`).textContent?.trim().toLowerCase()).toBe(tab),
   );
+  const shown = Array.from(
+    view.container.querySelectorAll<HTMLElement>(".bot-panel [role='tabpanel']"),
+  ).filter((pane) => !pane.hasAttribute("hidden"));
+  expect(shown).toHaveLength(1);
 }
 
 // Opens the Plugins row, which is the Integrations library.

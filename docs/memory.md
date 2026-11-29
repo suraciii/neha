@@ -62,7 +62,7 @@ The Bot compacts when its conversation needs it, and you take no step for it.
 
 ### In the browser
 
-Open Bots and select the Bot. [Manage a Bot in the browser](quickstart.md#manage-a-bot-in-the-browser) covers the page.
+Open Bots and select the Bot. [Manage a Bot in the browser](quickstart.md#manage-a-bot-in-the-browser) covers the panel.
 
 The Library tab of the Bot's details panel lists the entries you read, grouped by kind and scope. Each entry names its author, its source, and its size, and shows its content.
 
@@ -122,4 +122,4 @@ To teach the Bot a lasting preference, ask it in a Chat to remember the preferen
 
 - Memory has no on or off switch.
 - Sharing a Bot as a template is not available. A template copy carries the Bot's `owner` rules that still apply, including its job, and no `note`, `user`, or `group` entry.
-- Deleting a Bot is not available. It takes its Chats, its memory, and its page with it.
+- Deleting a Bot is not available. It takes its Chats, its memory, and its details with it.

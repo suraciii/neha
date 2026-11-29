@@ -184,11 +184,11 @@ The client opens the new Bot's Chat. [Bot](../bot/product.md#creating-a-bot) own
 
 A roster with no Bot shows the same action.
 
-The Chat header names the Bot, and choosing the name or the picture opens its details panel with Back returning to the Chat. The panel shows the Bot's name, its picture, its Computer, its Model, its access, and its work. [Bot](../bot/product.md#the-bots-page) owns each field and who changes it.
+The Chat header names the Bot, and choosing the name or the picture opens its details panel with Back returning to the Chat. The panel shows the Bot's name, its picture, its Computer, its Model, its access, and its work. [Bot](../bot/product.md#the-bots-details-panel) owns each field and who changes it.
 
 The panel is a surface of the main area, so the roster and the Chat stay behind it.
 
-The panel has four tabs, and one shows at a time. The arrow keys move along the tabs, and Home and End go to either end. Every row states a label and one sentence of explanation, and a row shows its value or the control that changes it.
+The panel has four tabs, and one shows at a time. The arrow keys move along the tabs, and Home and End go to either end. A row states its label and its value, or the control that changes it; most rows add one sentence that says what the value means.
 
 | Tab | What it shows |
 | --- | --- |
@@ -251,13 +251,15 @@ The Skills view lists the skills the Space holds and the skills of the User's Bo
 
 The account menu opens the Space's settings in a dialog over the client. Every User reads them, and only an Admin changes them.
 
-The dialog shows one list of sections on the left and the chosen section on the right: Providers, Models, Computers, Vault, People, Devices, Catalog, and Account. It shows the section the User chose last while the page lives, and the first section when the page has none.
+The dialog shows one list of sections on the left and the chosen section on the right: Providers, Models, Computers, Vault, People, Devices, Catalog, and Account. On a wide viewport it shows the section the User chose last while the page lives, and the first section when the page has none; the narrow sheet opens on its list.
 
 The dialog is modal. It states its role as `dialog`, marks itself `aria-modal`, and holds the keyboard while it is open: Tab and Shift and Tab stay on its own controls, and Escape closes it. It opens on its Close control, and the account menu that opened it takes the focus back when it closes.
 
 On a viewport 900 CSS pixels or narrower, the dialog is a full-screen sheet with one pane at a time: the list of sections, then the chosen section with Back returning to the list.
 
-The Providers section lists the Space's Providers, each with its protocol and address, and the Models each Provider offers. An Admin connects a Provider and refreshes its Models there, and the connect action stays usable while it says what the form still needs. [Model](../model/product.md#providers) covers connecting one.
+The Providers section lists the Space's Providers, each with its protocol and address. An Admin connects a Provider there and refreshes its Models, and the connect action stays usable while it says what the form still needs.
+
+The Models section lists the Models each Provider offers. [Model](../model/product.md#providers) covers connecting one.
 
 The Catalog section shows the catalog's state: the snapshot or the cache in use, its age, and whether it is stale. An Admin refreshes the catalog there. [Model](../model/product.md#catalog) covers the catalog.
 

@@ -4401,7 +4401,9 @@ export default function App() {
   const showManage = () => view() === "bots";
   // The Bot details panel is a surface of its own; the Chat behind it is the
   // screen it was opened from.
-  const showPage = () => view() === "bots" && state.pageBot !== null;
+  // The panel is the surface while the view is the Bot's, its own read or not:
+  // a phone shows it alone, loading state included.
+  const showPage = () => view() === "bots";
   // The main area holds a surface of its own rather than the roster: on a narrow
   // viewport that is the one surface on screen and the roster is the one hidden.
   // Which of the two is on screen follows the view, not what is open behind it:
@@ -4729,37 +4731,35 @@ export default function App() {
                   />
                 </Show>
                 <Show when={showManage()}>
-                  <Show when={state.pageBot}>
-                    {(bot) => (
-                      <BotPanel
-                        account={account()}
-                        bot={bot()}
-                        computer={state.pageComputer}
-                        computers={state.computers}
-                        models={state.models}
-                        rules={state.rules}
-                        memories={state.memories}
-                        users={state.pageUsers}
-                        skills={state.pageSkills}
-                        mcps={state.pageMcps}
-                        status={state.activeChat?.bot === bot().id ? chatStatus() : "idle"}
-                        activity={state.activeChat?.bot === bot().id ? (activity() ?? null) : null}
-                        busy={state.managing}
-                        error={manageErrorText()}
-                        onClose={closeBotPanel}
-                        onRename={(name) => renameBot(name)}
-                        onModel={(model, thinking) => saveBotModel(model, thinking)}
-                        onGrantAdd={(path) => grantFolder(path)}
-                        onGrantRemove={(path) => dropGrant(path)}
-                        onFullAccess={(on) => setFullAccess(on)}
-                        onMove={(computer) => moveBotTo(computer)}
-                        onReset={() => resetWorkspace()}
-                        onRuleAdd={(rule) => addRule(rule)}
-                        onRuleRemove={(rule) => removeRule(rule)}
-                        onMemoryRemove={(memory) => removeMemory(memory)}
-                      />
-                    )}
-                  </Show>
+                  <BotPanel
+                    account={account()}
+                    bot={state.pageBot}
+                    computer={state.pageComputer}
+                    computers={state.computers}
+                    models={state.models}
+                    rules={state.rules}
+                    memories={state.memories}
+                    users={state.pageUsers}
+                    skills={state.pageSkills}
+                    mcps={state.pageMcps}
+                    status={state.activeChat?.bot === state.pageBot?.id ? chatStatus() : "idle"}
+                    activity={
+                      state.activeChat?.bot === state.pageBot?.id ? (activity() ?? null) : null
+                    }
+                    busy={state.managing}
+                    error={manageErrorText()}
+                    onClose={closeBotPanel}
+                    onRename={(name) => renameBot(name)}
+                    onModel={(model, thinking) => saveBotModel(model, thinking)}
+                    onGrantAdd={(path) => grantFolder(path)}
+                    onGrantRemove={(path) => dropGrant(path)}
+                    onFullAccess={(on) => setFullAccess(on)}
+                    onMove={(computer) => moveBotTo(computer)}
+                    onReset={() => resetWorkspace()}
+                    onRuleAdd={(rule) => addRule(rule)}
+                    onRuleRemove={(rule) => removeRule(rule)}
+                    onMemoryRemove={(memory) => removeMemory(memory)}
+                  />
                 </Show>
                 <Show when={!showManage() && !libraryView()}>
                   <For each={panes()}>
