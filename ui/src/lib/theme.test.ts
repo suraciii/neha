@@ -68,6 +68,7 @@ beforeEach(ensureThemeMeta);
 afterEach(() => {
   flush(() => setTheme("system"));
   localStorage.removeItem(THEME_STORAGE_KEY);
+  localStorage.removeItem(`${THEME_STORAGE_KEY}Choice`);
 });
 
 describe("the theme choice", () => {
@@ -139,6 +140,15 @@ describe("the theme choice", () => {
         value: original,
       });
     }
+  });
+
+  it("reads the one key the pre-paint script writes", async () => {
+    // A stored value under a different key is not this client's choice.
+    localStorage.setItem(`${THEME_STORAGE_KEY}Choice`, "dark");
+    vi.resetModules();
+    const fresh = await import("./theme");
+    expect(fresh.themePreference()).toBe("system");
+    expect(localStorage.getItem(`${THEME_STORAGE_KEY}Choice`)).toBe("dark");
   });
 
   it("opens on the theme the stored choice and the pre-paint script name", async () => {

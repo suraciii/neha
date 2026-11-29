@@ -117,9 +117,10 @@
    keeps one set of rules and the tokens decide the surface. The values keep the
    light palette's warm ground, forest accent, and amber attention; the pairs
    that carry text, boundaries, or a picture meet the contrast targets in
-   specs/client/design-system.md. The inline script in index.html names the
-   theme before the first paint, and `color-scheme` makes the browser draw
-   native controls, scrollbars, and the caret in the same theme. */
+   specs/client/design-system.md. The classic `/theme-boot.js` script the
+   pages load in the head names the theme before the first paint, and
+   `color-scheme` makes the browser draw native controls, scrollbars, and the
+   caret in the same theme. */
 :root[data-theme="dark"] {
   color-scheme: dark;
 
@@ -2825,6 +2826,10 @@ textarea.library__script__content {
   font: inherit;
   font-size: var(--text-base);
   outline: none;
+}
+
+.search__input::placeholder {
+  color: var(--ink-4);
 }
 
 .search__filters {

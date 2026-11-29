@@ -13,6 +13,7 @@ import {
   parseThemePreference,
   resolveTheme,
   THEME_MEDIA_QUERY,
+  THEME_STORAGE_KEY,
 } from "./lib/theme";
 
 const ui = process.cwd();
@@ -41,9 +42,11 @@ function tokenBlock(css: string, selector: string): Record<string, string> {
   return tokens;
 }
 
-const COLOR_VALUE = /^(#[0-9a-fA-F]{3,8}|rgba?\([^()]*\)|hsl[a]?\([^()]*\))$/;
+// A token carries a colour when its value holds any colour literal: a plain
+// colour, or one inside a shadow or overlay shorthand (`--shadow-pop`,
+// `--scrim`, `--ink-hover`). Every such token has a dark counterpart.
+const COLOR_VALUE = /#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsl[a]?\(/;
 
-// The tokens whose value is a colour. Every one of them has a dark counterpart.
 function colorTokens(tokens: Record<string, string>): Record<string, string> {
   return Object.fromEntries(Object.entries(tokens).filter(([, value]) => COLOR_VALUE.test(value)));
 }
@@ -193,9 +196,63 @@ describe("the theme's palette", () => {
       expect(css, `${name} spells a raw colour`).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
       expect(css, `${name} spells a raw colour`).not.toMatch(/\brgba?\(/);
       expect(css, `${name} spells a raw colour`).not.toMatch(/\bhsl[a]?\(/);
+      // A named colour is a raw colour too. `transparent`, `currentColor`, and
+      // `inherit` are roles, not values from a light-only palette.
+      for (const { property, value } of declarations(stripComments(css))) {
+        if (!COLOUR_PROPERTY.test(property)) continue;
+        expect(value, `${name}: ${property} names a colour`).not.toMatch(NAMED_COLOUR);
+      }
+    }
+  });
+
+  it("takes every placeholder colour from a token", () => {
+    // A UA default placeholder is a raw light-only colour the palette never
+    // sees. Every field that shows one asks the token list for its colour.
+    const sheets = readdirSync(uiFile("src"), { recursive: true })
+      .map(String)
+      .filter((name) => name.endsWith(".css"));
+    const rules = sheets.flatMap((name) =>
+      [
+        ...stripComments(read("src", name)).matchAll(/([^{}]*::placeholder[^{}]*)\{([^{}]*)\}/g),
+      ].map((match) => ({ name, selector: match[1]!.trim(), body: match[2]! })),
+    );
+    for (const field of [
+      ".input::placeholder",
+      ".composer__input::placeholder",
+      ".search__input::placeholder",
+    ]) {
+      const rule = rules.find((candidate) => candidate.selector === field);
+      expect(rule, `${field} asks a token for its colour`).toBeTruthy();
+      expect(rule!.body).toMatch(/color:\s*var\(--[a-z0-9-]+\)/);
     }
   });
 });
+
+// The declarations inside style rules: selector text is not a declaration.
+function declarations(css: string): { property: string; value: string }[] {
+  const found: { property: string; value: string }[] = [];
+  for (const block of css.matchAll(/\{([^{}]*)\}/g)) {
+    for (const declaration of (block[1] ?? "").split(";")) {
+      const colon = declaration.indexOf(":");
+      if (colon < 0) continue;
+      found.push({
+        property: declaration.slice(0, colon).trim(),
+        value: declaration.slice(colon + 1).trim(),
+      });
+    }
+  }
+  return found;
+}
+
+function stripComments(css: string): string {
+  return css.replace(/\/\*[\s\S]*?\*\//g, "");
+}
+
+const COLOUR_PROPERTY =
+  /^(color|background|background-color|border(-[a-z]+)*-color|outline-color|box-shadow|text-shadow|fill|stroke|caret-color|accent-color|scrollbar-color)$/;
+
+const NAMED_COLOUR =
+  /(?<![-\w])(?:white|black|red|blue|green|yellow|orange|purple|pink|brown|gray|grey|silver|gold|navy|teal|maroon|olive|lime|aqua|fuchsia|cyan|magenta|beige|ivory|khaki)(?![-\w])/i;
 
 // The source of the script the pages load before the module graph.
 const bootSource = read("public", "theme-boot.js");
@@ -216,9 +273,11 @@ function prePaint(stored: string | null, prefersDark: boolean, storageBlocked = 
       if (name === "data-theme") this.dataset.theme = value;
     },
   };
+  const readKeys: string[] = [];
   const window = {
     localStorage: {
-      getItem: () => {
+      getItem: (key: string) => {
+        readKeys.push(key);
         if (storageBlocked) throw new Error("storage is blocked");
         return stored;
       },
@@ -232,7 +291,7 @@ function prePaint(stored: string | null, prefersDark: boolean, storageBlocked = 
     querySelector: (selector: string) => (selector === 'meta[name="theme-color"]' ? meta : null),
   };
   new Function("window", "document", bootSource)(window, document);
-  return { theme: documentElement.dataset.theme, color: meta.content };
+  return { theme: documentElement.dataset.theme, color: meta.content, readKeys };
 }
 
 describe("the theme before the first paint", () => {
@@ -265,5 +324,18 @@ describe("the theme before the first paint", () => {
     // A browser that blocks storage follows the device, as System does.
     expect(prePaint("dark", true, true).theme).toBe("dark");
     expect(prePaint("dark", false, true).theme).toBe("light");
+  });
+
+  it("reads the one storage key the client module exports", () => {
+    // The script once may read a key the module never writes; the parity
+    // comparison above would still pass when that key happens to hold a valid
+    // value. This pins the key itself, and the fake above fails on any other.
+    const quoted = THEME_STORAGE_KEY.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    expect(bootSource).toMatch(new RegExp(`getItem\\(\\s*"${quoted}"\\s*\\)`));
+    for (const stored of [null, "light", "dark", "blue"]) {
+      expect(prePaint(stored, false).readKeys, `stored ${String(stored)}`).toEqual([
+        THEME_STORAGE_KEY,
+      ]);
+    }
   });
 });

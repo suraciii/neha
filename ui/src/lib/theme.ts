@@ -1,11 +1,12 @@
 // The reader's theme: System follows the device preference, and Light and Dark
 // pin it. The choice belongs to this browser and never reaches the record.
 //
-// The theme applies before the first paint. `index.html` carries a small inline
-// script that resolves the stored choice and names the theme on the document
-// before any module runs; this module reads the named theme and keeps it
-// current while the page lives. The two must agree: `theme.test.ts` runs the
-// inline script's source against every choice and device preference.
+// The theme applies before the first paint. `index.html` and `desktop.html`
+// load `theme-boot.js` as a classic script in the head: it resolves the stored
+// choice and names the theme on the document before any module runs. This
+// module reads the named theme and keeps it current while the page lives. The
+// two must agree: `theme.test.ts` runs the script's source against every
+// choice and device preference.
 import { createSignal } from "solid-js";
 
 // What the reader chose, and what the client draws. A pinned choice draws that
@@ -13,10 +14,10 @@ import { createSignal } from "solid-js";
 export type ThemePreference = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
 
-// Where the browser keeps the choice: the same key the inline script reads.
+// Where the browser keeps the choice: the same key the pre-paint script reads.
 export const THEME_STORAGE_KEY = "neha.theme";
 
-// The device's preference, as both the inline script and this module ask it.
+// The device's preference, as both the pre-paint script and this module ask it.
 export const THEME_MEDIA_QUERY = "(prefers-color-scheme: dark)";
 
 // The browser's address-bar colour for each theme: the ground the page paints
