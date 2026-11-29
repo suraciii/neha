@@ -625,6 +625,13 @@ code,
   color: var(--ink);
 }
 
+.roster__nav {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
 .roster__list {
   flex: 1;
   min-height: 0;
@@ -2298,10 +2305,6 @@ textarea.library__script__content {
   border-radius: 50%;
   background: var(--ink-4);
 }
-.dot--online {
-  background: var(--success);
-}
-
 /* The Settings surface's first screen: one row for each section. */
 .settings-home {
   display: grid;

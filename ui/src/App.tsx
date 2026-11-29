@@ -18,7 +18,7 @@ import IntegrationsView from "./components/IntegrationsView";
 import PackageDetailView from "./components/PackageDetailView";
 import PluginBrowseView from "./components/PluginBrowseView";
 import Roster, { type ShellView } from "./components/Roster";
-import SettingsPage, { SETTINGS_SECTIONS, type SettingsSection } from "./components/SettingsPage";
+import SettingsPage, { SettingsHome, type SettingsSection } from "./components/SettingsPage";
 import SetupView from "./components/SetupView";
 import SkillsView from "./components/SkillsView";
 import { type MessageKey, t } from "./i18n";
@@ -4267,9 +4267,6 @@ export default function App() {
     // the page's own Back does.
     remember({ chat: state.activeChat?.id ?? null, view: next, section: null, bot: null });
     if (next === "settings") void loadSettings();
-    // The Bots surface is where a Bot is made, so it reads the Computers a new
-    // one may work on.
-    if (next === "bots") void refreshComputers();
   }
 
   // Opens one Settings section: a step inside the surface, so the phone's
@@ -4308,7 +4305,11 @@ export default function App() {
     pageGen += 1;
     const trail = manageTrail();
     setManageTrail(trail.slice(0, -1));
-    const back = trail[trail.length - 1] ?? "chats";
+    const target = trail[trail.length - 1] ?? "chats";
+    // The Bots view is a Bot's page, never a list of Bots: a step that names it
+    // without a page to restore would leave the main area empty, so it lands on
+    // the Chats the page was opened from.
+    const back = target === "bots" ? "chats" : target;
     setView(back);
     // Coming back to the Settings surface keeps the section that was open, so a
     // Bot opened from a section returns to that section. Leaving it forgets the
@@ -4908,48 +4909,6 @@ export default function App() {
         </Show>
       </Show>
     </Show>
-  );
-}
-
-// The Settings surface's first screen: one row for each section it opens. A
-// section is a screen of its own, so the list is the way in and Back is the way
-// out.
-function SettingsHome(props: { onOpen: (section: SettingsSection) => void; onBack: () => void }) {
-  return (
-    <section class="page" aria-label={t("settings.title")}>
-      <header class="page__head">
-        <button
-          class="page__back"
-          type="button"
-          onClick={props.onBack}
-          aria-label={t("common.back")}
-        >
-          <Icon name="chevron-left" size="sm" />
-        </button>
-        <div class="page__titles">
-          <h1>{t("settings.title")}</h1>
-        </div>
-      </header>
-      <div class="page__body">
-        <div class="settings-home">
-          <For each={SETTINGS_SECTIONS}>
-            {(entry) => (
-              <button
-                class="settings-home__row"
-                type="button"
-                onClick={() => props.onOpen(entry.section)}
-              >
-                <span class="settings-home__icon">
-                  <Icon name={entry.icon} size="sm" />
-                </span>
-                <span class="settings-home__name">{t(`settings.section.${entry.section}`)}</span>
-                <Icon name="chevron-right" size="sm" class="settings-home__go" />
-              </button>
-            )}
-          </For>
-        </div>
-      </div>
-    </section>
   );
 }
 

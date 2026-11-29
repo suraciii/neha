@@ -1,4 +1,4 @@
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 
 import { computerLabel } from "../computer";
 import { t } from "../i18n";
@@ -242,7 +242,7 @@ export default function Roster(props: RosterProps) {
     return timeOfDay(recorded.at);
   }
 
-  function rowStateLabel(bot: Bot, chat: Chat | null, entry: AttentionEntry | undefined): string {
+  function rowStateLabel(chat: Chat | null, entry: AttentionEntry | undefined): string {
     const state = stateOf(chat, entry);
     if (state === "working" && chat !== null) return workingLabel(chat);
     return stateLabelOf(state, entry) ?? "";
@@ -264,8 +264,35 @@ export default function Roster(props: RosterProps) {
   }
 
   // The account menu closes on a press outside it, or on Escape: a menu that
-  // stayed open over the roster would hide the Bots it leads away from.
+  // stayed open over the roster would hide the Bots it leads away from. Opening
+  // it puts focus on its first item, Escape gives focus back to the button, and
+  // the arrow keys move between the items.
   let account: HTMLDivElement | undefined;
+  let accountButton: HTMLButtonElement | undefined;
+  let menu: HTMLDivElement | undefined;
+  createEffect(
+    () => menuOpen(),
+    (open) => {
+      if (open) menu?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+    },
+  );
+  function closeMenu() {
+    setMenuOpen(false);
+    accountButton?.focus();
+  }
+  function onMenuKeydown(event: KeyboardEvent) {
+    const items = [...(menu?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
+    if (items.length === 0) return;
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const next =
+        event.key === "ArrowDown"
+          ? (at + 1) % items.length
+          : (at - 1 + items.length) % items.length;
+      items[next]?.focus();
+    }
+  }
   onSettled(() => {
     const dismiss = (event: MouseEvent) => {
       if (
@@ -278,7 +305,7 @@ export default function Roster(props: RosterProps) {
       }
     };
     const onKeydown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMenuOpen(false);
+      if (event.key === "Escape" && menuOpen()) closeMenu();
     };
     document.addEventListener("mousedown", dismiss);
     document.addEventListener("keydown", onKeydown);
@@ -301,79 +328,81 @@ export default function Roster(props: RosterProps) {
         </button>
       </Show>
 
-      <div class="roster__list">
-        <Show
-          when={!naming()}
-          fallback={
-            <NewBotForm
-              computers={props.computers}
-              onCreate={(name, computer) => props.onCreateBot(name, computer)}
-              onCancel={() => setNaming(false)}
-            />
-          }
-        >
+      <nav class="roster__nav" aria-label={t("roster.nav")}>
+        <div class="roster__list">
           <Show
-            when={props.bots.length > 0}
+            when={!naming()}
             fallback={
-              <div class="side-empty">
-                <p class="side-empty__title">{t("roster.empty.title")}</p>
-                <p class="side-empty__text">{t("roster.empty.text")}</p>
-              </div>
+              <NewBotForm
+                computers={props.computers}
+                onCreate={(name, computer) => props.onCreateBot(name, computer)}
+                onCancel={() => setNaming(false)}
+              />
             }
           >
-            <For each={props.bots}>
-              {(bot) => {
-                const chat = () => chatOf(bot);
-                const entry = () => {
-                  const known = chat();
-                  return known
-                    ? props.attention.find((candidate) => candidate.chat.id === known.id)
-                    : undefined;
-                };
-                const state = () => stateOf(chat(), entry());
-                const stateLabel = () => rowStateLabel(bot, chat(), entry());
-                const active = () => chat() !== null && props.activeChat?.id === chat()?.id;
-                const preview = () => previewOf(bot, chat());
-                const time = () => timeOf(chat());
-                const avatarState = (): BotState =>
-                  state() === "waiting"
-                    ? "waiting"
-                    : state() === "working"
-                      ? "working"
-                      : state() === "unread"
-                        ? "unread"
-                        : "idle";
-                return (
-                  <button
-                    class={`roster__row${active() ? " is-active" : ""}`}
-                    type="button"
-                    aria-current={active() ? "page" : undefined}
-                    onClick={() => open(bot, chat())}
-                  >
-                    <span class="roster__avatar">
-                      <BotAvatar name={bot.name} state={avatarState()} />
-                    </span>
-                    <span class="roster__text">
-                      <span class="roster__top">
-                        <span class="roster__name">{bot.name}</span>
-                        <Show when={time()}>
-                          {(at) => <span class="roster__time">{at()}</span>}
-                        </Show>
+            <Show
+              when={props.bots.length > 0}
+              fallback={
+                <div class="side-empty">
+                  <p class="side-empty__title">{t("roster.empty.title")}</p>
+                  <p class="side-empty__text">{t("roster.empty.text")}</p>
+                </div>
+              }
+            >
+              <For each={props.bots}>
+                {(bot) => {
+                  const chat = () => chatOf(bot);
+                  const entry = () => {
+                    const known = chat();
+                    return known
+                      ? props.attention.find((candidate) => candidate.chat.id === known.id)
+                      : undefined;
+                  };
+                  const state = () => stateOf(chat(), entry());
+                  const stateLabel = () => rowStateLabel(chat(), entry());
+                  const active = () => chat() !== null && props.activeChat?.id === chat()?.id;
+                  const preview = () => previewOf(bot, chat());
+                  const time = () => timeOf(chat());
+                  const avatarState = (): BotState =>
+                    state() === "waiting"
+                      ? "waiting"
+                      : state() === "working"
+                        ? "working"
+                        : state() === "unread"
+                          ? "unread"
+                          : "idle";
+                  return (
+                    <button
+                      class={`roster__row${active() ? " is-active" : ""}`}
+                      type="button"
+                      aria-current={active() ? "page" : undefined}
+                      onClick={() => open(bot, chat())}
+                    >
+                      <span class="roster__avatar">
+                        <BotAvatar name={bot.name} state={avatarState()} />
                       </span>
-                      <Show when={state() !== null}>
-                        <span class={`roster__state roster__state--${state()}`}>
-                          {stateLabel()}
+                      <span class="roster__text">
+                        <span class="roster__top">
+                          <span class="roster__name">{bot.name}</span>
+                          <Show when={time()}>
+                            {(at) => <span class="roster__time">{at()}</span>}
+                          </Show>
                         </span>
-                      </Show>
-                      <span class="roster__preview">{preview()}</span>
-                    </span>
-                  </button>
-                );
-              }}
-            </For>
+                        <Show when={state() !== null}>
+                          <span class={`roster__state roster__state--${state()}`}>
+                            {stateLabel()}
+                          </span>
+                        </Show>
+                        <span class="roster__preview">{preview()}</span>
+                      </span>
+                    </button>
+                  );
+                }}
+              </For>
+            </Show>
           </Show>
-        </Show>
-      </div>
+        </div>
+      </nav>
 
       <footer class="roster__foot">
         <button
@@ -392,6 +421,7 @@ export default function Roster(props: RosterProps) {
             <button
               class="roster__account"
               type="button"
+              ref={accountButton}
               aria-haspopup="menu"
               aria-expanded={menuOpen() ? "true" : "false"}
               aria-label={t("roster.account")}
@@ -405,7 +435,13 @@ export default function Roster(props: RosterProps) {
               <Icon name="chevron-up" size="sm" class="roster__account-caret" />
             </button>
             <Show when={menuOpen()}>
-              <div class="roster__menu" role="menu" aria-label={t("roster.account")}>
+              <div
+                class="roster__menu"
+                role="menu"
+                aria-label={t("roster.account")}
+                ref={menu}
+                onKeyDown={onMenuKeydown}
+              >
                 <div class="roster__menu-head">
                   <span class="roster__menu-name">{props.account.display_name}</span>
                   <span class="roster__menu-role">{roleLabel()}</span>

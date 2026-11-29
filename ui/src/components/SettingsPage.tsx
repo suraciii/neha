@@ -49,6 +49,51 @@ export const SETTINGS_SECTIONS: { section: SettingsSection; icon: string }[] = [
   { section: "account", icon: "shield" },
 ];
 
+// The Settings surface's first screen: one row for each section it opens. A
+// section is a screen of its own, so the list is the way in and Back is the way
+// out.
+export function SettingsHome(props: {
+  onOpen: (section: SettingsSection) => void;
+  onBack: () => void;
+}) {
+  return (
+    <section class="page" aria-label={t("settings.title")}>
+      <header class="page__head">
+        <button
+          class="page__back"
+          type="button"
+          onClick={props.onBack}
+          aria-label={t("common.back")}
+        >
+          <Icon name="chevron-left" size="sm" />
+        </button>
+        <div class="page__titles">
+          <h1>{t("settings.title")}</h1>
+        </div>
+      </header>
+      <div class="page__body">
+        <div class="settings-home">
+          <For each={SETTINGS_SECTIONS}>
+            {(entry) => (
+              <button
+                class="settings-home__row"
+                type="button"
+                onClick={() => props.onOpen(entry.section)}
+              >
+                <span class="settings-home__icon">
+                  <Icon name={entry.icon} size="sm" />
+                </span>
+                <span class="settings-home__name">{t(`settings.section.${entry.section}`)}</span>
+                <Icon name="chevron-right" size="sm" class="settings-home__go" />
+              </button>
+            )}
+          </For>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 // The protocols a connection may name under Advanced.
 const PROTOCOLS = ["chat_completions", "openai_responses", "anthropic_messages"] as const;
 
@@ -816,7 +861,7 @@ export default function SettingsPage(props: SettingsPageProps) {
           class="page__back"
           type="button"
           onClick={props.onBack}
-          aria-label={t("settings.title")}
+          aria-label={t("settings.back")}
         >
           <Icon name="chevron-left" size="sm" />
         </button>

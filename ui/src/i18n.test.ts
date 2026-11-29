@@ -32,8 +32,6 @@ describe("i18n", () => {
     flush(() => setLocale("zh-CN"));
     expect(t("chat.localComputer")).toBe("Local Computer");
     expect(t("chat.hostedComputer")).toBe("Hosted Computer");
-    expect(t("roster.count.one")).toBe("1 个 Bot");
-    expect(t("roster.count.many", { count: 3 })).toBe("3 个 Bot");
     expect(t("chat.new.title", { name: "Nova" })).toBe("和 Nova 打个招呼。");
     expect(t("chat.aria", { name: "Nova" })).toBe("与 Nova 的 Chat");
     // The action that makes a Bot, in the User's words.
@@ -86,6 +84,8 @@ describe("i18n", () => {
   });
 
   it("names the roster's actions in the reader's language", () => {
+    expect(t("roster.nav")).toBe("Primary navigation");
+    expect(t("settings.back")).toBe("Back to Settings");
     expect(t("roster.start")).toBe("Start a Chat");
     expect(t("roster.startChat", { name: "Nova" })).toBe("Start a Chat with Nova");
     expect(t("roster.plugins")).toBe("Plugins");
@@ -94,6 +94,8 @@ describe("i18n", () => {
     expect(t("roster.role.owner")).toBe("Owner");
     expect(t("bots.new")).toBe("New Bot");
     flush(() => setLocale("zh-CN"));
+    expect(t("roster.nav")).toBe("主导航");
+    expect(t("settings.back")).toBe("返回设置");
     expect(t("roster.start")).toBe("开始 Chat");
     expect(t("roster.startChat", { name: "Nova" })).toBe("和 Nova 打个招呼");
     expect(t("roster.plugins")).toBe("Plugins");

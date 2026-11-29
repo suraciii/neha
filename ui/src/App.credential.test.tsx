@@ -117,16 +117,20 @@ describe("App with credential requests", () => {
   it("declines with Not now and shows the verdict", async () => {
     waitingFor();
     const view = await openChat();
+    // The Run it holds ends when the User declines, so the Space stops calling
+    // the Chat waiting; the fixture says so the way the record's answer does.
+    space.statuses.h1 = "failed";
+    space.activeRuns.h1 = null;
 
     fireEvent.click(button(view, "Not now"));
     await waitFor(() => expect(space.vaultDeclines).toEqual(["v1"]));
     await waitFor(() => expect(card(view)).toContain("Declined"));
     expect(space.vaultSubmits).toHaveLength(0);
-    // The Run it held is over, so the Chat keeps its failure.
+    // The Run it held is over, so the Chat keeps its failure. The request no
+    // longer waits: no row names it, and the header loses its waiting pill.
     await waitFor(() => expect(view.container.querySelector(".chat__state--failed")).toBeTruthy());
-    await waitFor(() =>
-      expect(view.container.querySelector(".roster__state")?.textContent).toBe("Waiting for you"),
-    );
+    await waitFor(() => expect(view.container.querySelector(".roster__state--waiting")).toBeNull());
+    expect(view.container.querySelector(".chat__attention")).toBeNull();
   });
 
   it("takes a request the record reports live", async () => {
@@ -187,8 +191,11 @@ describe("App with credential requests", () => {
     expect(card(view)).toContain("Saved in your Vault");
     expect(view.container.querySelector(".credential input")).toBeNull();
     expect(view.container.innerHTML).not.toContain("s3cret-value");
+    // The answered request is not the reason a row names any more.
     await waitFor(() =>
-      expect(view.container.querySelector(".roster__state")?.textContent).toBe("Waiting for you"),
+      expect(view.container.querySelector(".roster__state")?.textContent ?? "").not.toContain(
+        "Site API key",
+      ),
     );
   });
 

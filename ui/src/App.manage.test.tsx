@@ -1138,6 +1138,40 @@ describe("App management", () => {
     await waitFor(() => expect(panelText(view, "Computers")).toContain("Workstation"));
   });
 
+  it("asks for a Computer's word before it says what the shell runs as", async () => {
+    // A Space that restarted has not heard from this Computer yet: nothing is
+    // known about its machine, so the summary asks rather than claiming either
+    // a fence or the machine user's own rights.
+    space.computer.sandboxed = null;
+    const view = await openSettings("Computers");
+
+    expect(panelText(view, "Computers")).toContain(
+      "Waiting for this Computer to say what it allows",
+    );
+    expect(panelText(view, "Computers")).not.toContain("Shell runs as the machine user");
+    expect(panelText(view, "Computers")).not.toContain("Only its Workspace");
+    await drain();
+  });
+
+  it("says what a Windows Computer's shell really runs as", async () => {
+    // An online Windows Local daemon serves no fence: it runs the Bot's shell
+    // with the machine user's own rights, so a summary that named the Bot's
+    // folders would describe a fence that is not there.
+    space.computer.sandboxed = false;
+    space.computer.supports_grants = false;
+    space.computer.supports_full_access = false;
+    const view = await openSettings("Computers");
+
+    expect(panelText(view, "Computers")).toContain("Shell runs as the machine user");
+    // The Bot's own page says the same thing about the same Computer.
+    flush(() => fireEvent.click(element(view, ".page .chip--button")));
+    await waitFor(() => expect(element(view, ".page__titles h1").textContent).toBe("Scout"));
+    expect(panelText(view, "Granted folders")).toContain(
+      "What this Computer allows is decided by its machine.",
+    );
+    await drain();
+  });
+
   it("creates a shared Hosted Computer from the Computers list", async () => {
     const view = await openSettings("Computers");
 
@@ -1796,6 +1830,20 @@ describe("App management", () => {
     await waitFor(() => expect(view.container.querySelector(".roster__state")).toBeNull());
   });
 
+  it("returns from Settings to the Chats when a Bot page was behind it", async () => {
+    // Settings opens from the account menu while a Bot page is on screen. Back
+    // leaves it for a real surface: the Chats the page was opened from, not a
+    // Bots list the client no longer has.
+    const view = await openBots();
+    expect(element(view, ".page__titles h1").textContent).toBe("Scout");
+    await openSettingsSurface(view);
+    flush(() => fireEvent.click(element(view, ".page__back")));
+    await waitFor(() => expect(view.container.querySelector(".page__body")).toBeNull());
+    expect(element(view, ".chat__titles h1").textContent).toBe("Scout");
+    expect(view.container.querySelector(".roster")).toBeTruthy();
+    expect(view.container.querySelector(".chat")).toBeTruthy();
+  });
+
   it("reaches Settings from the account menu on a narrow viewport", async () => {
     // A narrow viewport shows one surface at a time, and the account menu is
     // the way to Settings: Back returns to the roster the User came from.
@@ -1850,6 +1898,8 @@ describe("App management", () => {
     flush(() => fireEvent.click(button(view, "Computers")));
     await waitFor(() => expect(element(view, ".app").className).toContain("app--detail"));
     expect(panelText(view, "Computers")).toBeTruthy();
+    // A section's Back returns to the surface's list, and says so.
+    expect(element(view, ".page__back").getAttribute("aria-label")).toBe("Back to Settings");
     flush(() => fireEvent.click(element(view, ".page__back")));
     await waitFor(() => expect(element(view, ".settings-home")).toBeTruthy());
     expect(view.container.querySelectorAll(".settings-home__row")).toHaveLength(8);

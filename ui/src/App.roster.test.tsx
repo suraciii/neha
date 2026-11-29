@@ -16,6 +16,7 @@ import {
   openChat,
   openSettingsSurface,
   record,
+  renderApp,
   rosterRow,
   rosterRows,
   useView,
@@ -112,11 +113,6 @@ function rowNames(view: View): (string | undefined)[] {
   return rosterRows(view).map((row) => row.querySelector(".roster__name")?.textContent);
 }
 
-// An updated preview from the record: a Bot Message in a Chat.
-function messageIn(chatId: string, text: string, message = "m9") {
-  record("neha.message.added", { chat: chatId, message, text, file: null, run: null });
-}
-
 describe("App roster", () => {
   it("lists every Bot in record order, with its picture and its latest Message", async () => {
     space.chats = [space.chat, space.otherChat];
@@ -133,6 +129,8 @@ describe("App roster", () => {
     });
     const view = await openChat();
 
+    // The roster is the client's primary navigation landmark.
+    expect(view.container.querySelector('nav[aria-label="Primary navigation"]')).toBeTruthy();
     // Every Bot the Space lists has a row, in the order the record keeps them.
     expect(rowNames(view)).toEqual(["Scout", "Quill"]);
     // Each row carries the Bot's own picture.
@@ -171,9 +169,25 @@ describe("App roster", () => {
     await drain();
   });
 
+  it("keeps a started Chat in the page's list so its row stops offering to start it", async () => {
+    space.extraBots = [space.thirdBot];
+    const view = await openChat();
+    expect(rowPreview(view, "Sage")).toBe("Start a Chat");
+
+    // Starting the Chat the Bot names opens it.
+    flush(() => fireEvent.click(rosterRow(view, "Sage")));
+    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Sage"));
+
+    // Another Chat takes the screen. The started one is in the roster's list now,
+    // so its row offers to open it, not to start it again.
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Scout"));
+    await waitFor(() => expect(rowPreview(view, "Sage")).toBe("Start a Chat with Sage"));
+  });
+
   it("shows Waiting over Working over Unread, and the reason the row waits", async () => {
     space.chats = [space.chat, space.otherChat];
-    space.statuses["h2"] = "working";
+    space.statuses.h2 = "working";
     const view = await openChat();
     // The other Bot works, and its row says so.
     expect(rowState(view, "Quill")).toBe("Working");
@@ -204,6 +218,49 @@ describe("App roster", () => {
     await waitFor(() =>
       expect(rowState(view, "Quill")).toBe("Waiting for you: shell · printf hi > a.txt"),
     );
+  });
+
+  it("says a Chat waits from the attention list before its status does", async () => {
+    // The record's approval list can answer late with an approval whose Run the
+    // page already heard end: the Run projection is not put back to waiting, so
+    // only the attention entry says the Chat still waits.
+    space.chats = [space.chat, space.otherChat];
+    space.approvals.push({
+      approval: "a-r9",
+      run: "r9",
+      bot: "b2",
+      chat: "h2",
+      action: "act-r9",
+      step: 1,
+      tool: "shell",
+      summary: "printf hi > a.txt",
+      reason: "first_use_local",
+      rule: null,
+    });
+    space.holdApprovals();
+    try {
+      const view = renderApp();
+      await waitFor(() => expect(space.handlers).not.toBeNull());
+      // The Run ends before the held approval list answers, so the answer is
+      // the older word and does not put its Run back to waiting.
+      record("neha.run.finished", {
+        run: "r9",
+        status: "denied",
+        reply: null,
+        usage: null,
+        error: null,
+      });
+      space.releaseApprovals();
+
+      await waitFor(() => expect(element(view, ".roster__row")).toBeTruthy());
+      await waitFor(() =>
+        expect(rowState(view, "Quill")).toBe("Waiting for you: shell · printf hi > a.txt"),
+      );
+      const avatar = rosterRow(view, "Quill").querySelector(".bav");
+      expect(avatar?.className).toContain("bav--waiting");
+    } finally {
+      space.releaseApprovals();
+    }
   });
 
   it("carries the waiting state from the attention list", async () => {
@@ -277,6 +334,44 @@ describe("App roster", () => {
     // Back leaves the page for the Chat it was opened from.
     fireEvent.click(element(view, ".page__back"));
     await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Scout"));
+  });
+
+  it("closes the account menu with Escape and gives focus back to its button", async () => {
+    const view = await openChat();
+    const trigger = element<HTMLButtonElement>(view, ".roster__account");
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(element(view, ".roster__menu")).toBeTruthy());
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(element(view, ".roster__menu").getAttribute("role")).toBe("menu");
+
+    // Opening the menu puts the reader on its first item; the arrows move
+    // between its items and wrap around.
+    const items = [...view.container.querySelectorAll<HTMLElement>(".roster__menu-item")];
+    const first = items[0];
+    const second = items[1];
+    if (!first || !second) throw new Error("the account menu does not hold its items");
+    await waitFor(() => expect(document.activeElement).toBe(first));
+    flush(() => fireEvent.keyDown(first, { key: "ArrowDown" }));
+    expect(document.activeElement).toBe(second);
+    flush(() => fireEvent.keyDown(second, { key: "ArrowUp" }));
+    expect(document.activeElement).toBe(first);
+
+    // Escape closes it and gives focus back to the control that opened it.
+    flush(() => fireEvent.keyDown(first, { key: "Escape" }));
+    await waitFor(() => expect(view.container.querySelector(".roster__menu")).toBeNull());
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("closes the account menu on a press outside it", async () => {
+    const view = await openChat();
+    const trigger = element<HTMLButtonElement>(view, ".roster__account");
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(element(view, ".roster__menu")).toBeTruthy());
+
+    fireEvent.mouseDown(document.body);
+    await waitFor(() => expect(view.container.querySelector(".roster__menu")).toBeNull());
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("opens Settings from the account menu and signs out from it", async () => {

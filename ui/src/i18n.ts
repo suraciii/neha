@@ -72,6 +72,7 @@ const en = {
 
   "roster.title": "Bots",
   "roster.list": "Bots",
+  "roster.nav": "Primary navigation",
   "roster.startChat": "Start a Chat with {name}",
   "roster.start": "Start a Chat",
   "roster.openChat": "Open Chat",
@@ -87,8 +88,6 @@ const en = {
   "roster.settings": "Settings",
   "roster.signOut": "Sign out",
   "roster.plugins": "Plugins",
-  "roster.count.one": "1 Bot",
-  "roster.count.many": "{count} Bots",
   "roster.empty.title": "No Bots yet",
   "roster.empty.text": "A Bot appears here once one is created.",
 
@@ -292,7 +291,6 @@ const en = {
   "chat.waiting": "Waiting for your approval",
   "chat.waiting.credential": "Waiting for your answer",
   "chat.waiting.short": "Waiting",
-  "chat.newActivity": "New activity",
   "chat.failed": "Failed",
   "chat.composer.busy": "{name} is working. The composer opens when it finishes.",
   "chat.composer.waiting": "{name} waits for your approval.",
@@ -363,6 +361,7 @@ const en = {
   "boot.retry": "Try again",
 
   "settings.title": "Settings",
+  "settings.back": "Back to Settings",
   "settings.section.providers": "Providers",
   "settings.section.models": "Models",
   "settings.section.catalog": "Catalog",
@@ -385,7 +384,6 @@ const en = {
   "bots.new.computer.offline": "An offline Computer cannot take a new Bot yet.",
   "bots.new.noProvider":
     "This Space has no Provider yet, so it has no Model for a Bot to work with.",
-  "bots.select.title": "Select a Bot to open its page.",
 
   "common.back": "Back",
   "common.cancel": "Cancel",
@@ -738,6 +736,7 @@ const zh: Record<MessageKey, string> = {
 
   "roster.title": "Bot",
   "roster.list": "Bot",
+  "roster.nav": "主导航",
   "roster.startChat": "和 {name} 打个招呼",
   "roster.start": "开始 Chat",
   "roster.openChat": "打开 Chat",
@@ -753,8 +752,6 @@ const zh: Record<MessageKey, string> = {
   "roster.settings": "设置",
   "roster.signOut": "登出",
   "roster.plugins": "Plugins",
-  "roster.count.one": "1 个 Bot",
-  "roster.count.many": "{count} 个 Bot",
   "roster.empty.title": "还没有 Bot",
   "roster.empty.text": "创建 Bot 后，它会出现在这里。",
 
@@ -951,7 +948,6 @@ const zh: Record<MessageKey, string> = {
   "chat.waiting": "等待你的审批",
   "chat.waiting.credential": "等待你的回答",
   "chat.waiting.short": "等待中",
-  "chat.newActivity": "有新活动",
   "chat.failed": "已失败",
   "chat.composer.busy": "{name} 正在处理，完成后这里可以发送下一条。",
   "chat.composer.waiting": "{name} 在等你的审批。",
@@ -1022,6 +1018,7 @@ const zh: Record<MessageKey, string> = {
   "boot.retry": "重试",
 
   "settings.title": "设置",
+  "settings.back": "返回设置",
   "settings.section.providers": "Provider",
   "settings.section.models": "Model",
   "settings.section.catalog": "目录",
@@ -1043,7 +1040,6 @@ const zh: Record<MessageKey, string> = {
   "bots.new.computer": "Computer",
   "bots.new.computer.offline": "离线的 Computer 还不能接管新 Bot。",
   "bots.new.noProvider": "这个 Space 还没有 Provider，因此没有可供 Bot 使用的 Model。",
-  "bots.select.title": "选择一个 Bot 打开它的页面。",
 
   "common.back": "返回",
   "common.cancel": "取消",
