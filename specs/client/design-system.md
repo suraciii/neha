@@ -52,7 +52,9 @@ Inter carries the interface; Noto Sans SC carries Chinese. Geist Mono is limited
 
 Functional text keeps a 13px floor, and body text is 14px. A details row draws its label and value on the body step, at medium and regular weight; a roster name is body-step medium. A Chat author uses the functional step at semibold, and the roster's state, preview, and time use it at medium and regular.
 
-A management surface's title uses the small title step (16px) at semibold, and so does a section heading inside it; a dialog's title, the Bot details panel's name, and a full-screen sheet keep that step. No panel, dialog, or details surface draws a display-size heading. A surface title never repeats its own value.
+A management surface's title uses the small title step (16px) at semibold, and so does a section heading inside it; a dialog's title and the Bot details panel's name keep that step. A full-screen sheet takes the title step (17px) for its title, one step up because the sheet covers the screen.
+
+No panel, dialog, or details surface draws a display-size heading. A surface title never repeats its own value.
 
 The scale is role-named in [styles.css](../../ui/src/styles.css).
 

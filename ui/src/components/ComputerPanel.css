@@ -130,7 +130,7 @@
 }
 
 .computer__fact + .computer__fact {
-  border-top: 1px solid var(--line-soft);
+  border-top: 1px solid var(--line);
 }
 
 .computer__fact dt {

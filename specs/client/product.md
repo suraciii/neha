@@ -218,7 +218,7 @@ On a viewport 1280 CSS pixels or wider, a Chat shows its Bot's Computer in a thi
 
 The panel states the Chat's current work: its state, the Run's step and tool or the Plan's progress, and the Bot the work belongs to.
 
-The panel is the reference's right column: one compact head line, the screen placed in a rounded frame, a centred caption under it, and then quiet section labels over hairline rows. It states the Computer's record on the body step, and no row is a card.
+The panel is the reference's right column: one compact head line, the screen placed in a rounded frame, a centred caption under it, and then quiet section labels over hairline rows. It states the Computer's record on the functional step, and no row is a card.
 
 The panel shows no live screen and offers no Watch, Take control, or I'm done control. It states that the live screen is not available, and that those controls arrive with screen streaming.
 
@@ -242,7 +242,7 @@ The roster lists the User's Bots, and a row opens that Bot's Chat.
 
 The roster offers **New Bot**: the User names the Bot and picks its Computer. The choice lists the Local Computers the User owns, and one that is offline cannot be picked. Without a choice the Bot starts on the User's Space Computer.
 
-The form opens as a compact raised sheet beside the roster's top line, with the name field, the Computer choice, and the ink primary action.
+The form opens as a compact raised sheet in the roster's list area, below the search field, with the name field, the Computer choice, and the ink primary action.
 
 The client opens the new Bot's Chat. [Bot](../bot/product.md#creating-a-bot) owns what a new Bot starts with, and [Computer](../computer/product.md#adding-a-local-computer) owns when a paired Computer is online.
 

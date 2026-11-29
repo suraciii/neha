@@ -85,6 +85,9 @@ describe("the Chat's Computer panel", () => {
     expect(declaration(rule(computerCss, ".computer__facts"), "border-top")).toBe(
       "1px solid var(--line)",
     );
+    expect(declaration(rule(computerCss, ".computer__fact + .computer__fact"), "border-top")).toBe(
+      "1px solid var(--line)",
+    );
     expect(declaration(rule(computerCss, ".computer__fact"), "padding")).toBe("8px 0");
     const labelCell = rule(computerCss, ".computer__fact dt");
     expect(declaration(labelCell, "font-size")).toBe("var(--text-sm)");
@@ -192,7 +195,7 @@ describe("the Settings dialog", () => {
 describe("the Search surface", () => {
   it("draws results as hairline rows under quiet kind headings", () => {
     expect(declaration(rule(styles, ".search__results > li + li"), "border-top")).toBe(
-      "1px solid var(--line-soft)",
+      "1px solid var(--line)",
     );
     const row = rule(styles, ".search__row");
     expect(row).not.toMatch(/(?:^|;)\s*border-radius:/);

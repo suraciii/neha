@@ -2861,7 +2861,7 @@ textarea.library__script__content {
 /* A result is a hairline row, not a floating pill: the rules divide the
    matches, and the row keeps the full width of the list. */
 .search__results > li + li {
-  border-top: 1px solid var(--line-soft);
+  border-top: 1px solid var(--line);
 }
 
 .search__row {
