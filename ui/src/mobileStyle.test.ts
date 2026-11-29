@@ -79,6 +79,8 @@ const approval = read("src", "components", "ApprovalCard.css");
 const activity = read("src", "components", "ActivityCard.css");
 const auth = read("src", "components", "AuthView.tsx");
 const panel = read("src", "components", "BotPanel.tsx");
+const screenPanel = read("src", "components", "ScreenPanel.tsx");
+const takeover = read("src", "components", "TakeoverCard.tsx");
 
 const PHONE = "(max-width: 900px)";
 const SMALL = "(max-width: 560px)";
@@ -169,6 +171,70 @@ describe("the phone Chat header", () => {
     ]) {
       expect(chatView).toContain(selector);
     }
+  });
+});
+
+describe("the phone screen", () => {
+  it("floats its toggle with the header controls", () => {
+    // The screen toggle joins the floating group rather than keeping the wide
+    // pill's 31px height, and it stops pushing the name pill apart.
+    const toggle = media(chat, PHONE, ".chat__screen", true);
+    expect(declaration(toggle, "height")).toBe("40px");
+    expect(declaration(toggle, "flex")).toBe("none");
+    expect(declaration(toggle, "border-radius")).toBe("999px");
+    expect(declaration(toggle, "background")).toBe("var(--raised)");
+    expect(declaration(media(chat, PHONE, ".chat__screen"), "margin-left")).toBe("0");
+    // A phone has room for the glyph, not the word.
+    expect(declaration(media(chat, SMALL, ".chat__screen", true), "width")).toBe("40px");
+    expect(declaration(media(chat, SMALL, ".chat__screen-long", true), "display")).toBe("none");
+    expect(chatView).toContain("chat__screen");
+    expect(chatView).toContain("chat__screen-long");
+  });
+
+  it("draws the screen as the phone's inline card with its touch targets", () => {
+    const card = media(chat, PHONE, ".screen");
+    expect(declaration(card, "margin")).toContain("var(--chat-gutter)");
+    expect(declaration(card, "border-radius")).toBe("16px");
+    expect(declaration(media(chat, PHONE, ".screen__head"), "min-height")).toBe("44px");
+    // The card's own type keeps the phone's 13px floor.
+    for (const selector of [
+      ".screen__state",
+      ".screen__control",
+      ".screen__action",
+      ".screen__note",
+    ]) {
+      expect(declaration(media(chat, PHONE, selector, true), "font-size")).toBe("var(--text-sm)");
+    }
+    // Its close and retry controls keep the 40px touch target.
+    const close = media(chat, PHONE, ".screen__close");
+    expect(declaration(close, "width")).toBe("40px");
+    expect(declaration(close, "height")).toBe("40px");
+    const retry = media(chat, PHONE, ".screen__retry");
+    expect(declaration(retry, "min-width")).toBe("40px");
+    expect(declaration(retry, "min-height")).toBe("40px");
+    // The view leaves the Messages and the composer their room on a short
+    // phone.
+    expect(declaration(media(chat, PHONE, ".screen__view"), "height")).toBe("min(42vh, 360px)");
+    for (const selector of [
+      "screen__control",
+      "screen__action",
+      "screen__close",
+      "screen__retry",
+      "screen__view",
+    ]) {
+      expect(screenPanel).toContain(selector);
+    }
+  });
+
+  it("gives the takeover Card the phone's card shell and 40px actions", () => {
+    // The Card reuses the Approval Card's raised shell and actions, so the
+    // phone card contract covers it.
+    expect(takeover).toContain("approval");
+    expect(takeover).toContain("approval__actions");
+    expect(declaration(media(approval, PHONE, ".approval"), "border-radius")).toBe("16px");
+    expect(declaration(media(styles, PHONE, ".approval__actions .btn", true), "min-height")).toBe(
+      "40px",
+    );
   });
 });
 

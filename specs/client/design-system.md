@@ -181,10 +181,11 @@ The reference's phone composition values the client applies at 900px and narrowe
 | Part | Value |
 | --- | --- |
 | Phone Chat header | No bar: transparent ground and no rule; a 44px white Back circle that keeps its width beside a long name, and a 44px white name pill whose button covers the whole pill as one target, with a 32px picture and the name on the 16px medium step; a long name truncates inside the pill |
-| Phone header controls | The waiting pill, the working mark, and Stop as 40px white pills with a hairline edge; a 560px viewport and narrower keeps their glyph alone, with the control's accessible name carrying the words |
+| Phone header controls | The waiting pill, the working mark, Stop, and a Hosted Bot's screen toggle as 40px white pills with a hairline edge; a 560px viewport and narrower keeps their glyph alone, with the control's accessible name carrying the words |
 | Phone composer | A 44px white `+` circle beside a pill field that is 44px tall minimum and 48px empty (the shipped, measured height), with a 1px `--control-line` edge; a 40px ink send circle inside the field; 16px text; the placeholder asks the Bot (`Ask {name}`) |
 | Phone bubble | 24px corner; 12px 16px padding; up to 64% of the reading column, and 86% at a 560px viewport and narrower; 8px between turns |
-| Phone inline card | 16px corner on the raised white shell the wide card carries |
+| Phone inline card | 16px corner on the raised white shell the wide card carries; the takeover Card keeps the Approval Card's shell and its two 40px actions |
+| Phone screen | The Bot's screen as an inline card on the stream's 14px gutter with a 16px corner and a 44px head; its view is capped at 42vh or 360px, its type keeps the 13px floor, and Close and Retry keep 40px targets |
 | Phone roster | White ground without the sidebar fill or a column rule; 44px search pill; 56px rows with 8px 12px padding, a 12px corner, and 12px between picture and text |
 | Phone sign-in | Centred mark and one-line tagline on the white ground, with the Bot pictures as hidden decoration on two anchored bands above the mark and below the form, clear of the ink action; one ink pill action at 50px; 48px pill fields |
 | Phone sheet | Rounded 20px top corners over the scrim, a floating 44px title pill, and a 44px close circle; the Bot details pane takes the same sheet and floating header |

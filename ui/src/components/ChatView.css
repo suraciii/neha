@@ -780,14 +780,27 @@
      compact floating pills: white on the ground, hairline edge, quiet ink. */
   .chat__attention,
   .chat__state,
-  .chat__stop {
+  .chat__stop,
+  .chat__screen {
     flex: none;
     height: 40px;
     padding: 0 12px;
     border: 1px solid var(--line);
+    border-radius: 999px;
     background: var(--raised);
     color: var(--ink-2);
     font-size: var(--text-sm);
+  }
+
+  /* The header wraps its floating controls: the screen toggle sits in the
+     control group rather than pushing the name pill apart. */
+  .chat__screen {
+    margin-left: 0;
+  }
+
+  .chat__screen .icon {
+    width: 15px;
+    height: 15px;
   }
 
   .chat__attention .icon,
@@ -805,6 +818,46 @@
   .chat__stop:hover:not(:disabled) {
     border-color: var(--line-strong);
     background: var(--sunken);
+  }
+
+  /* The screen card reads as the stream's inline cards: the same gutter, a
+     rounder corner, and a view height that leaves the Messages and the
+     composer their room on a short phone. */
+  .screen {
+    margin: 0 var(--chat-gutter) var(--chat-gap);
+    border-radius: 16px;
+  }
+
+  .screen__head {
+    min-height: 44px;
+    padding: 6px 12px;
+  }
+
+  /* The card's own type keeps the phone's 13px floor, and its close and
+     retry controls keep the 40px touch target. */
+  .screen__state,
+  .screen__control,
+  .screen__action,
+  .screen__note {
+    font-size: var(--text-sm);
+  }
+
+  .screen__close {
+    display: grid;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    place-items: center;
+  }
+
+  .screen__retry {
+    min-width: 40px;
+    min-height: 40px;
+    font-size: var(--text-sm);
+  }
+
+  .screen__view {
+    height: min(42vh, 360px);
   }
 
   /* The narrow reading column keeps 14px gutters; the stream and the composer
@@ -915,11 +968,16 @@
      controls: the words stay on the controls' accessible names. */
   .chat__attention,
   .chat__state,
-  .chat__stop {
+  .chat__stop,
+  .chat__screen {
     width: 40px;
     min-width: 40px;
     padding: 0;
     justify-content: center;
+  }
+
+  .chat__screen-long {
+    display: none;
   }
 
   .chat__attention-long,
