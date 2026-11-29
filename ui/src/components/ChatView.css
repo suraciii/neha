@@ -376,21 +376,27 @@
 
 .chat__text-block {
   min-width: 0;
+  padding: 9px 13px;
+  border-radius: var(--r-bubble);
+  background: var(--sunken);
 }
 
+/* The User's words are the raised end of the conversation: ink on the ground,
+   not a card on it. */
 .chat__bubble {
   min-width: 0;
   padding: 9px 13px;
-  border: 1px solid var(--line-soft);
-  border-radius: var(--r-lg) var(--r-lg) 5px var(--r-lg);
-  background: var(--raised);
+  border: 1px solid var(--ink);
+  border-radius: var(--r-bubble) var(--r-bubble) 5px var(--r-bubble);
+  background: var(--ink);
+  color: var(--bg);
 }
 
 .chat__text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: var(--text-base);
-  line-height: 1.6;
+  line-height: 1.5;
   text-wrap: pretty;
 }
 

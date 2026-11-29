@@ -4,9 +4,11 @@
    production implementation of the client spec.
    ========================================================================== */
 
+/* The interface face is Inter, the neutral grotesk the visual reference draws
+   in; Noto Sans SC carries Chinese, and Geist Mono stays the code face. */
 @font-face {
-  font-family: "Schibsted Grotesk";
-  src: url("/fonts/SchibstedGrotesk-latin.woff2") format("woff2");
+  font-family: "Inter";
+  src: url("/fonts/Inter-latin.woff2") format("woff2");
   font-weight: 400 700;
   font-style: normal;
   font-display: swap;
@@ -18,7 +20,7 @@
   font-style: normal;
   font-display: swap;
 }
-/* impeccable-disable overused-font -- Geist Mono is the bundled code face for commands, URLs, and machine data; the display voice is Schibsted Grotesk. */
+/* impeccable-disable overused-font -- Geist Mono is the bundled code face for commands, URLs, and machine data; Inter is the interface face. */
 @font-face {
   font-family: "Geist Mono";
   src: url("/fonts/GeistMono-latin.woff2") format("woff2");
@@ -30,72 +32,72 @@
 :root {
   color-scheme: light;
   --font-sans:
-    "Schibsted Grotesk", "Neha Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei",
-    sans-serif;
+    "Inter", "Neha Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-mono: "Geist Mono", "SFMono-Regular", "Cascadia Code", Consolas, monospace;
 
-  --ground: #e9eae3;
-  --bg: #f2f3ee;
-  --raised: #fbfbf8;
-  --sunken: #eceee6;
-  --sidebar: #e7e9e1;
+  --ground: #fcfcfc;
+  --bg: #fcfcfc;
+  --raised: #ffffff;
+  --sunken: #ebebeb;
+  --sidebar: #f7f7f7;
 
-  --ink: #181c18;
-  --ink-2: #3e453d;
-  --ink-3: #4f574a;
-  --ink-4: #575e51;
+  --ink: #0a0a0a;
+  --ink-2: #3c3c3c;
+  --ink-3: #525252;
+  --ink-4: #686868;
 
-  --line: #d7dad0;
-  --line-soft: #e3e5dc;
-  --line-strong: #c4c8bb;
-  --control-line: #7c8373;
+  --line: #e8e8e8;
+  --line-soft: #efefef;
+  --line-strong: #d4d4d4;
+  --control-line: #8a8a8a;
 
-  --ink-hover: rgba(24, 28, 24, 0.06);
-  --ink-hover-soft: rgba(24, 28, 24, 0.045);
+  --ink-hover: rgba(10, 10, 10, 0.06);
+  --ink-hover-soft: rgba(10, 10, 10, 0.045);
 
-  --accent: #1d4a3b;
-  --accent-2: #2a6350;
-  --accent-soft: #dce7df;
-  --accent-line: #bcd2c6;
-  --accent-wash: #eef4ef;
+  --accent: #0a0a0a;
+  --accent-2: #1f1f1f;
+  --accent-soft: #e1e1e1;
+  --accent-line: #d4d4d4;
+  --accent-wash: #f2f2f2;
 
-  --attention: #8a4a12;
-  --attention-soft: #f6e8d5;
-  --attention-line: #e8d1b0;
-  --attention-ink: #fbfbf8;
+  --attention: #0a0a0a;
+  --attention-soft: #e8e8e8;
+  --attention-line: #cfcfcf;
+  --attention-ink: #fcfcfc;
 
-  --danger: #9e3b2e;
-  --danger-soft: #f4e1dc;
-  --danger-line: #e7c6be;
-  --success: #2c6a4d;
+  --danger: #b42318;
+  --danger-soft: #fbe9e7;
+  --danger-line: #f2c9c4;
+  --success: #166f30;
 
   /* The dimmed ground a dialog covers the client with, and the two shadows the
      client raises: a popover's and the dialog's. */
-  --scrim: rgba(24, 28, 24, 0.3);
-  --shadow-pop: 0 10px 28px rgb(0 0 0 / 12%);
-  --dialog-shadow: 0 30px 80px rgba(24, 28, 24, 0.24);
+  --scrim: rgba(0, 0, 0, 0.25);
+  --shadow-pop: 0 8px 24px rgb(0 0 0 / 8%);
+  --dialog-shadow: 0 24px 64px rgb(0 0 0 / 16%);
 
-  /* A Bot's picture: eleven colours, each 3:1 on the ground it stands on. */
-  --bav-c-black: #242424;
-  --bav-c-blue: #2f63c4;
-  --bav-c-brown: #7d4f31;
-  --bav-c-cyan: #127d8c;
-  --bav-c-gray: #6f746d;
-  --bav-c-green: #2f7a4a;
-  --bav-c-magenta: #9c337f;
-  --bav-c-orange: #b35f18;
-  --bav-c-red: #b93b32;
-  --bav-c-violet: #6344bb;
-  --bav-c-yellow: #8f7110;
+  /* A Bot's picture: eleven colours sampled from the visual reference, each
+     darkened where needed to keep 3:1 on the ground it stands on. */
+  --bav-c-black: #0a0a0a;
+  --bav-c-blue: #1080f8;
+  --bav-c-brown: #906838;
+  --bav-c-cyan: #00a28d;
+  --bav-c-gray: #8e8e93;
+  --bav-c-green: #00a45c;
+  --bav-c-magenta: #f83098;
+  --bav-c-orange: #f65f00;
+  --bav-c-red: #f82038;
+  --bav-c-violet: #9058f8;
+  --bav-c-yellow: #cb7d00;
 
   --text-sm: 13px;
   --text-md: 14px;
-  --text-base: 15px;
+  --text-base: 14px;
   --text-lg: 16px;
-  --text-xl: 17px;
+  --text-xl: 16px;
   /* A management surface's title carries the page; its sections stay quiet. */
-  --text-title: 20px;
-  --text-display: 26px;
+  --text-title: 17px;
+  --text-display: 23px;
 
   --sp-1: 4px;
   --sp-2: 8px;
@@ -108,15 +110,18 @@
 
   --r-sm: 8px;
   --r-md: 10px;
-  --r-lg: 14px;
-  --r-xl: 16px;
+  --r-lg: 12px;
+  --r-xl: 14px;
+  /* A Chat bubble is rounder than any card the client raises. */
+  --r-bubble: 18px;
   --ease-soft: cubic-bezier(0.2, 0.7, 0.3, 1);
 }
 
 /* The dark palette sits behind the same semantic names, so every component
-   keeps one set of rules and the tokens decide the surface. The values keep the
-   light palette's warm ground, forest accent, and amber attention; the pairs
-   that carry text, boundaries, or a picture meet the contrast targets in
+   keeps one set of rules and the tokens decide the surface. The values are the
+   light palette's neutral role list turned over: a near-black ground, light ink,
+   and hairlines raised just enough to see. The pairs that carry text,
+   boundaries, or a picture meet the contrast targets in
    specs/client/design-system.md. The classic `/theme-boot.js` script the
    pages load in the head names the theme before the first paint, and
    `color-scheme` makes the browser draw native controls, scrollbars, and the
@@ -124,57 +129,57 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --ground: #0f110c;
-  --bg: #151713;
-  --raised: #1d201a;
-  --sunken: #111310;
-  --sidebar: #121410;
+  --ground: #0a0a0a;
+  --bg: #0d0d0d;
+  --raised: #1a1a1a;
+  --sunken: #242424;
+  --sidebar: #121212;
 
-  --ink: #e9ebe4;
-  --ink-2: #c6cbbf;
-  --ink-3: #a9b1a1;
-  --ink-4: #9aa391;
+  --ink: #f5f5f5;
+  --ink-2: #c8c8c8;
+  --ink-3: #a3a3a3;
+  --ink-4: #9a9a9a;
 
-  --line: #2d3229;
-  --line-soft: #242821;
-  --line-strong: #3d4337;
-  --control-line: #77816d;
+  --line: #2a2a2a;
+  --line-soft: #222222;
+  --line-strong: #3a3a3a;
+  --control-line: #6b6b6b;
 
-  --ink-hover: rgba(233, 235, 228, 0.07);
-  --ink-hover-soft: rgba(233, 235, 228, 0.05);
+  --ink-hover: rgba(245, 245, 245, 0.07);
+  --ink-hover-soft: rgba(245, 245, 245, 0.05);
 
-  --accent: #8fc7a8;
-  --accent-2: #a3d4b6;
-  --accent-soft: #1d2f26;
-  --accent-line: #34523f;
-  --accent-wash: #182a20;
+  --accent: #f5f5f5;
+  --accent-2: #e5e5e5;
+  --accent-soft: #2a2a2a;
+  --accent-line: #3f3f3f;
+  --accent-wash: #1f1f1f;
 
-  --attention: #e6ab66;
-  --attention-soft: #2f2416;
-  --attention-line: #4b3a24;
-  --attention-ink: #151713;
+  --attention: #f5f5f5;
+  --attention-soft: #2a2a2a;
+  --attention-line: #3f3f3f;
+  --attention-ink: #0a0a0a;
 
-  --danger: #e28f80;
-  --danger-soft: #33201c;
-  --danger-line: #55352e;
-  --success: #7cc39d;
+  --danger: #f97066;
+  --danger-soft: #331a17;
+  --danger-line: #5b2a24;
+  --success: #3fb950;
 
   /* The eleven picture colours, each at least 3:1 on the dark ground. */
-  --bav-c-black: #b9bdaf;
-  --bav-c-blue: #6b95e0;
-  --bav-c-brown: #bd8b62;
-  --bav-c-cyan: #4fb6c4;
-  --bav-c-gray: #9aa08f;
-  --bav-c-green: #63b07f;
-  --bav-c-magenta: #cc7fb5;
-  --bav-c-orange: #d1914f;
-  --bav-c-red: #d47f74;
-  --bav-c-violet: #9a86db;
-  --bav-c-yellow: #c7b34f;
+  --bav-c-black: #c7c7c7;
+  --bav-c-blue: #1080f8;
+  --bav-c-brown: #906838;
+  --bav-c-cyan: #00b8a0;
+  --bav-c-gray: #8e8e93;
+  --bav-c-green: #00c870;
+  --bav-c-magenta: #f83098;
+  --bav-c-orange: #f86000;
+  --bav-c-red: #f82038;
+  --bav-c-violet: #9058f8;
+  --bav-c-yellow: #f89800;
 
-  --scrim: rgba(0, 0, 0, 0.55);
-  --shadow-pop: 0 10px 28px rgb(0 0 0 / 45%);
-  --dialog-shadow: 0 30px 80px rgb(0 0 0 / 60%);
+  --scrim: rgba(0, 0, 0, 0.6);
+  --shadow-pop: 0 8px 24px rgb(0 0 0 / 40%);
+  --dialog-shadow: 0 24px 64px rgb(0 0 0 / 60%);
 }
 
 /* Controls that change their surface on hover ease that change; the same rate
@@ -226,7 +231,7 @@ body {
   margin: 0;
   font-family: var(--font-sans);
   font-size: var(--text-base);
-  line-height: 1.55;
+  line-height: 1.5;
   color: var(--ink);
   background: var(--ground);
   caret-color: var(--accent);
@@ -350,9 +355,9 @@ code,
 
 .auth__copy h1 {
   max-width: 14ch;
-  font-size: clamp(36px, 4.4vw, 62px);
-  line-height: 1;
-  letter-spacing: -0.035em;
+  font-size: clamp(32px, 3.6vw, 46px);
+  line-height: 1.05;
+  letter-spacing: -0.02em;
   font-weight: 500;
 }
 
@@ -411,9 +416,9 @@ code,
 }
 
 .auth__card h2 {
-  font-size: 26px;
-  line-height: 1.15;
-  letter-spacing: -0.02em;
+  font-size: 18px;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
   font-weight: 500;
 }
 
@@ -669,7 +674,7 @@ code,
 .brand__word {
   font-size: var(--text-xl);
   font-weight: 600;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.02em;
 }
 
 /* The action that makes a Bot, above the roster it joins. */
@@ -766,8 +771,7 @@ code,
 }
 
 .roster__row.is-active {
-  background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--line-soft);
+  background: var(--accent-soft);
 }
 
 .roster__avatar {
@@ -869,7 +873,7 @@ code,
 }
 
 .roster__plugins.is-active {
-  background: var(--raised);
+  background: var(--accent-soft);
   color: var(--ink);
 }
 
@@ -1542,7 +1546,7 @@ code,
 
 .page__titles h1 {
   font-size: var(--text-xl);
-  line-height: 1.2;
+  line-height: 1.25;
   font-weight: 600;
   letter-spacing: -0.01em;
 }
@@ -1871,9 +1875,9 @@ code,
 
 .setup__head h1 {
   margin-top: var(--sp-1);
-  font-size: clamp(26px, 3.4vw, 38px);
-  line-height: 1.08;
-  letter-spacing: -0.035em;
+  font-size: var(--text-display);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
   font-weight: 500;
 }
 
@@ -1937,10 +1941,10 @@ code,
 }
 
 .panel__head h2 {
-  font-size: 19px;
-  line-height: 1.25;
+  font-size: var(--text-title);
+  line-height: 1.3;
   font-weight: 500;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.01em;
 }
 
 .panel__body {
@@ -2057,9 +2061,9 @@ code,
 }
 
 .library > h1 {
-  font-size: clamp(24px, 3vw, 32px);
-  line-height: 1.1;
-  letter-spacing: -0.03em;
+  font-size: var(--text-display);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
   font-weight: 500;
 }
 
@@ -2235,9 +2239,9 @@ textarea.library__script__content {
 }
 
 .package-detail h1 {
-  font-size: clamp(24px, 3vw, 32px);
-  line-height: 1.1;
-  letter-spacing: -0.03em;
+  font-size: var(--text-display);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
   font-weight: 500;
 }
 
@@ -2379,7 +2383,7 @@ textarea.library__script__content {
   border-radius: 999px;
   background: var(--sunken);
   color: var(--ink-3);
-  font-size: var(--text-2xs);
+  font-size: var(--text-sm);
 }
 
 /* The preview page's install question: one line on what installing from an
@@ -2449,9 +2453,9 @@ textarea.library__script__content {
 
 .bot-panel .page__titles h1 {
   font-size: var(--text-display);
-  line-height: 1.15;
+  line-height: 1.2;
   font-weight: 500;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.02em;
 }
 
 /* The four sections of the Bot: one strip of tabs above one scrolling pane. */
@@ -2752,9 +2756,9 @@ textarea.library__script__content {
 /* The dialog's title is the one display line: its sections are body headings. */
 .dialog__title {
   font-size: var(--text-display);
-  line-height: 1.1;
+  line-height: 1.2;
   font-weight: 500;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.02em;
 }
 
 .dialog__close {
@@ -2830,6 +2834,25 @@ textarea.library__script__content {
 
 .search__input::placeholder {
   color: var(--ink-4);
+}
+
+/* The native search cancel affordance is drawn by the browser in the system
+   accent, a blue this palette does not own. It is re-drawn here as a mask in
+   the quaternary ink, so it follows the neutral palette in both themes. */
+.search__input::-webkit-search-cancel-button,
+.input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  background-color: var(--ink-4);
+  -webkit-mask:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M3 3l8 8M11 3l-8 8' stroke='black' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  mask:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M3 3l8 8M11 3l-8 8' stroke='black' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  cursor: pointer;
 }
 
 .search__filters {
@@ -2991,9 +3014,8 @@ textarea.library__script__content {
 }
 
 .settings__item.is-active {
-  background: var(--raised);
+  background: var(--accent-soft);
   color: var(--ink);
-  box-shadow: inset 0 0 0 1px var(--line-soft);
 }
 
 .settings__item:active {
@@ -3097,7 +3119,7 @@ textarea.library__script__content {
 }
 
 .select-chat h2 {
-  font-size: 21px;
+  font-size: var(--text-title);
   font-weight: 500;
   color: var(--ink);
   text-wrap: balance;
@@ -3591,7 +3613,7 @@ html[lang="zh-CN"] .library__name h3 {
     min-height: 0;
   }
   .auth__copy h1 {
-    font-size: 34px;
+    font-size: 28px;
   }
   .auth__points {
     display: none;

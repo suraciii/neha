@@ -124,7 +124,7 @@ self.addEventListener("install", (event) => {
         "/theme-boot.js",
         "/fonts/GeistMono-latin.woff2",
         "/fonts/NotoSansSC-subset.woff2",
-        "/fonts/SchibstedGrotesk-latin.woff2",
+        "/fonts/Inter-latin.woff2",
         "/icons/icon-192.png",
         "/icons/icon-512.png",
         "/icons/maskable-512.png",

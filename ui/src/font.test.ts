@@ -31,3 +31,34 @@ describe("bundled CJK font", () => {
     expect(missing).toEqual([]);
   });
 });
+
+describe("bundled Latin font", () => {
+  it("covers every non-CJK character the catalogs use", () => {
+    // Inter carries the interface; a character the bundled file does not hold
+    // would silently fall back to another face, so the catalogs' punctuation
+    // and symbols are checked against the bundled bytes.
+    const font = create(readFileSync(resolve(process.cwd(), "public/fonts/Inter-latin.woff2")));
+    if (!("hasGlyphForCodePoint" in font)) {
+      throw new Error("the bundled font is a collection, not a single font");
+    }
+    const cjk = (codePoint: number) =>
+      (codePoint >= 0x2e80 && codePoint <= 0x9fff) ||
+      (codePoint >= 0xf900 && codePoint <= 0xfaff) ||
+      (codePoint >= 0xff00 && codePoint <= 0xffef) ||
+      (codePoint >= 0x3000 && codePoint <= 0x303f);
+    const characters = new Set(
+      Object.values(catalogs)
+        .flatMap((catalog) => Object.values(catalog))
+        .join("")
+        .split("")
+        .filter((char) => {
+          const codePoint = char.codePointAt(0) ?? 0;
+          return codePoint > 0x7f && !cjk(codePoint);
+        }),
+    );
+    const missing = [...characters].filter(
+      (char) => !font.hasGlyphForCodePoint(char.codePointAt(0) ?? 0),
+    );
+    expect(missing).toEqual([]);
+  });
+});

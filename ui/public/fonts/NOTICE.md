@@ -3,8 +3,9 @@
 The browser client self-hosts its fonts. They are licensed under the SIL Open
 Font License, Version 1.1. The full license text is in `OFL.txt`.
 
-- **Schibsted Grotesk** — Copyright 2023 The Schibsted-Grotesk Project Authors
-  (https://github.com/schibsted/schibsted-grotesk).
+- **Inter** — Copyright 2016 The Inter Project Authors
+  (https://github.com/rsms/inter). The bundled file is the latin variable
+  subset served by Google Fonts (font family Inter v20).
 - **Geist Mono** — Copyright 2024 The Geist Project Authors
   (https://github.com/vercel/geist-font).
 - **Noto Sans SC** — Copyright 2014-2021 Adobe (http://www.adobe.com/),

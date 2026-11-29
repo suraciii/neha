@@ -10,16 +10,16 @@ Owned by client. The design system applies to the browser client and the shells 
 
 ### Direction
 
-Warm paper, forest green, and an editorial grotesk. The client reads as a calm instrument: one hierarchy, one accent, one attention state, and no decorative chrome.
+Neutral monochrome: a near-white ground, black ink, and a neutral grotesk. The client reads as a quiet instrument with one hierarchy, one ink, and no decorative chrome; saturated color belongs to a Bot's picture and the semantic marks alone.
 
 ### Principles
 
 | Principle | What it requires | What it forbids |
 | --- | --- | --- |
-| Calm surface | One ground, one accent, one attention color. | Decorative color and competing highlights. |
-| Editorial hierarchy | Display type carries the page; body stays quiet. | Kickers above headings and stacked labels. |
+| Calm surface | One ground and one ink, with the semantic marks as the only color. | Decorative color and competing highlights. |
+| Typographic hierarchy | Size and weight carry the page; body stays quiet. | Display faces, kickers above headings, and stacked labels. |
 | The User's language | Copy names what the User does. | Storage, transport, or encoding details. |
-| One authored moment | The attention pill and Approval Card own the accent. | Competing calls to action. |
+| One authored moment | The attention pill and Approval Card own the ink. | Competing calls to action. |
 | Border before shadow | Elevation uses a border or a shadow, not both. | Default card shadows, glass, and decorative gradients. |
 | One pattern | Reuse an existing component and state. | One-off variants. |
 
@@ -36,7 +36,9 @@ Warm paper, forest green, and an editorial grotesk. The client reads as a calm i
 
 #### Color
 
-The client draws one palette of semantic roles in two themes. The light theme uses a warm paper ground, a forest accent, and an amber attention color. The dark theme uses a warm near-black ground and draws the same forest accent, amber attention, and the rest of the role list for it.
+The client draws one palette of neutral roles in two themes. The light theme is a near-white ground with black ink, white raised surfaces, and neutral hairlines; the dark theme turns the same roles over into a near-black ground, light ink, and hairlines raised just enough to see.
+
+The chrome carries no hue. Every surface, line, and text token keeps the same value in its three channels, and the only saturated colors are a Bot's picture and the danger and success marks. The accent and the attention state are the ink itself, so a focus ring, a selected row, and a waiting mark stay neutral.
 
 Components use semantic tokens, not raw colors, and carry no theme-specific rule: one token list decides both themes. The client names the resolved theme on the document root as `data-theme`, and the stylesheet sets `color-scheme` from it, so native controls, scrollbars, and the caret draw in the same theme.
 
@@ -46,9 +48,11 @@ A Bot's picture carries its color; the eleven picture colors each keep 3:1 again
 
 #### Typography
 
-Schibsted Grotesk carries the interface; Noto Sans SC carries Chinese. Geist Mono is limited to code, commands, URLs, and machine data.
+Inter carries the interface; Noto Sans SC carries Chinese. Geist Mono is limited to code, commands, URLs, and machine data.
 
-Functional text keeps a 13px floor, and body text is 15px. A management surface's title uses the display step, and its sections use the title step; a full-screen sheet takes the title step for its title. A surface title never repeats its own value.
+Functional text keeps a 13px floor, and body text is 14px. Names and values use the body step at medium weight; previews and labels use the functional step.
+
+A management surface's title uses the display step, and its sections use the title step; a full-screen sheet takes the title step for its title. A surface title never repeats its own value.
 
 The scale is role-named in [styles.css](../../ui/src/styles.css).
 
@@ -58,11 +62,11 @@ Spacing uses a 4px scale, and its shared steps are the `--sp-*` tokens in [style
 
 #### Elevation
 
-Elevation uses a border or a shadow, not both. The client has no default card shadow.
+Elevation uses a border or a shadow, not both. The client has no default card shadow; a popover and the dialog use the two soft neutral shadows.
 
 #### Shapes
 
-Cards use soft corners; controls use a smaller radius. Pills are limited to small controls, avatars, dots, and counts.
+Cards and panels use 12–14px corners, fields use 10px, and controls use 8–10px. A Chat bubble is rounder at 18px, because it is a turn's own surface. Pills are limited to small controls, avatars, dots, and counts.
 
 #### Motion
 
@@ -136,7 +140,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 
 - Do use the semantic tokens and radius scale in [styles.css](../../ui/src/styles.css).
 - Do reuse an existing component and state.
-- Do keep one accent and one attention color.
+- Do keep the chrome neutral; a Bot's picture and the semantic marks carry the only color.
 - Don't place a kicker or eyebrow above a heading.
 - Don't put a card inside a card: a details row is a hairline-separated line, and a dialog's section is not a raised block.
 - Don't show internal implementation copy: no cookie names, storage details, or protocol diagnostics; a File's size is user data.
@@ -149,11 +153,11 @@ These patterns state composition; behavior is in [product.md](product.md).
 
 | Group | Contract | Source |
 | --- | --- | --- |
-| Color | Warm paper or warm near-black ground, forest accent, amber attention; one semantic role list per theme; 4.5:1 body and placeholder contrast; 3:1 form-field boundary. | `--ground`, `--accent`, `--attention`, `--control-line` in [styles.css](../../ui/src/styles.css) |
+| Color | Neutral near-white or near-black ground, black or light ink, one semantic role list per theme; no hue in the chrome; 4.5:1 body and placeholder contrast; 3:1 form-field boundary. | `--ground`, `--ink`, `--accent`, `--control-line` in [styles.css](../../ui/src/styles.css) |
 | Theme | System follows the device; Light and Dark pin the client; both themes stand behind one token list, and no component carries a theme-specific rule. | `data-theme` in [styles.css](../../ui/src/styles.css), the pre-paint script in [theme-boot.js](../../ui/public/theme-boot.js) |
-| Type | 13px functional floor; 15px body; role-named scale. | `--font-*`, `--text-*` in [styles.css](../../ui/src/styles.css) |
+| Type | 13px functional floor; 14px body; role-named scale. | `--font-*`, `--text-*` in [styles.css](../../ui/src/styles.css) |
 | Space | 4px scale; the shared steps are tokens. | `--sp-*` in [styles.css](../../ui/src/styles.css) |
-| Radius | Raised cards 12–16px; File card 10px; controls 8–10px; pills for small controls. | [styles.css](../../ui/src/styles.css) |
+| Radius | Chat bubbles 18px; raised cards and panels 12–14px; fields and File cards 10px; controls 8–10px; pills for small controls. | `--r-*` in [styles.css](../../ui/src/styles.css) |
 | Elevation | Border or shadow, not both; no default card shadow. | `--line`, `--line-strong`, `--control-line` in [styles.css](../../ui/src/styles.css) |
 | Picture | Eleven colors, each 3:1 on the ground; the shape and the eyes come from the name. | `--bav-c-*` in [styles.css](../../ui/src/styles.css) |
 | Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [styles.css](../../ui/src/styles.css) |
