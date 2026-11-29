@@ -37,7 +37,7 @@ A Local Computer keeps its Workspace on the machine, and the Space keeps no copy
 
 ## Assigning a Computer
 
-A Bot's page shows its Computer. A new Bot starts on its owner's Space Computer unless its owner names another Computer they own.
+A Bot's details panel shows its Computer. A new Bot starts on its owner's Space Computer unless its owner names another Computer they own.
 
 A User owns the Hosted Computers they create or receive. They can create a Hosted Computer that is shared or exclusive:
 

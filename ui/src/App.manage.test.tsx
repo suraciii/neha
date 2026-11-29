@@ -19,6 +19,7 @@ import {
   record,
   renderApp,
   rosterRow,
+  settingsSection,
   useView,
 } from "./test/view";
 import type { MemoryEntry, Model, Rule, ThinkingLevel } from "./types";
@@ -82,23 +83,27 @@ const quiet: Model = {
   thinking_levels: [],
 };
 
-// The field the test names, by its name.
+// The field the test names, by its name. The Settings dialog overlays the
+// shell, so its own fields win over the setup form a first run shows behind it.
 function field<T extends HTMLElement>(view: View, name: string): T {
-  return element<T>(view, `[name="${name}"]`);
+  const scope = view.container.querySelector(".settings") ?? view.container;
+  const found = scope.querySelector<T>(`[name="${name}"]`);
+  if (!found) throw new Error(`no [name="${name}"] in the view`);
+  return found;
 }
 
-// The value of one fact in a panel: the label says what the value is, so the
-// test reads the answer rather than every word the panel holds.
-function factValue(view: View, heading: string, label: string): string {
-  const panel = Array.from(view.container.querySelectorAll(".panel")).find(
-    (known) => known.querySelector("h2")?.textContent === heading,
+// The value of one details row: the label says what the value is, so the test
+// reads the answer rather than every word the section holds.
+function rowValue(view: View, heading: string, label: string): string {
+  const section = Array.from(
+    view.container.querySelectorAll<HTMLElement>(".bot-section, .settings-section, .panel"),
+  ).find((known) => known.querySelector("h2")?.textContent === heading);
+  if (!section) throw new Error(`no ${heading} section in the view`);
+  const row = Array.from(section.querySelectorAll<HTMLElement>(".detail-row")).find(
+    (known) => known.querySelector(".detail-row__label")?.textContent === label,
   );
-  if (!panel) throw new Error(`no ${heading} panel in the view`);
-  const fact = Array.from(panel.querySelectorAll(".fact")).find(
-    (known) => known.querySelector(".fact__label")?.textContent === label,
-  );
-  if (!fact) throw new Error(`no ${label} fact in the ${heading} panel`);
-  return fact.querySelector(".fact__value")?.textContent ?? "";
+  if (!row) throw new Error(`no ${label} row in the ${heading} section`);
+  return row.querySelector(".detail-row__value")?.textContent ?? "";
 }
 
 // Types into a field, and lets the page read it.
@@ -118,9 +123,15 @@ function choose(view: View, name: string, value: string) {
 }
 
 // Presses a button. The page answers it, and the test waits for the answer
-// with `waitFor` when it reads the screen back.
+// with `waitFor` when it reads the screen back. The Settings dialog's own
+// button wins over one with the same words behind it.
 function press(view: View, text: string) {
-  fireEvent.click(button(view, text));
+  const scope = view.container.querySelector(".settings") ?? view.container;
+  const found = Array.from(scope.querySelectorAll<HTMLButtonElement>("button")).find(
+    (known) => known.textContent?.trim() === text,
+  );
+  if (!found) throw new Error(`no ${text} button in the view`);
+  fireEvent.click(found);
 }
 
 // How many times one phrase appears in a text, so a test can see that a note
@@ -146,7 +157,7 @@ async function openBots(which = 0): Promise<View> {
   // The header's name is the entry once the Chat's reads name the Bot.
   await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe(space.bot.name));
   flush(() => fireEvent.click(element(view, ".chat__name")));
-  await waitFor(() => expect(element(view, ".page__body")).toBeTruthy());
+  await waitFor(() => expect(element(view, ".bot-panel")).toBeTruthy());
   return view;
 }
 
@@ -174,7 +185,7 @@ async function openSettings(section = "Providers"): Promise<View> {
 async function openBotNamed(view: View, name: string) {
   await openBotChat(view, name);
   flush(() => fireEvent.click(element(view, ".chat__name")));
-  await waitFor(() => expect(element(view, ".page__titles h1").textContent).toBe(name));
+  await waitFor(() => expect(element(view, ".bot-panel .page__titles h1").textContent).toBe(name));
 }
 
 async function openOtherBot(view: View) {
@@ -218,9 +229,9 @@ function memoryOf(overrides: Partial<MemoryEntry> = {}): MemoryEntry {
   return entry;
 }
 
-// The Memory panel of the Bot page on screen.
+// The Memory section of the Bot details on screen.
 function memoryPanel(view: View): HTMLElement {
-  const panel = Array.from(view.container.querySelectorAll<HTMLElement>(".panel")).find(
+  const panel = Array.from(view.container.querySelectorAll<HTMLElement>(".bot-section")).find(
     (known) => known.querySelector("h2")?.textContent === "Memory",
   );
   if (!panel) throw new Error("no Memory panel in the view");
@@ -242,7 +253,7 @@ describe("App management", () => {
 
   it("names a Bot again", async () => {
     const view = await openBots();
-    expect(element(view, ".page__titles h1").textContent).toBe("Scout");
+    expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Scout");
 
     type(view, "bot_name", "Nova");
     await waitFor(() => expect(button(view, "Save name").disabled).toBe(false));
@@ -251,7 +262,9 @@ describe("App management", () => {
     await waitFor(() => expect(space.updates).toHaveLength(1));
     expect(space.updates[0]).toMatchObject({ bot: "b1", name: "Nova" });
     // The page and the sidebar both show the new name.
-    await waitFor(() => expect(element(view, ".page__titles h1").textContent).toBe("Nova"));
+    await waitFor(() =>
+      expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Nova"),
+    );
     await waitFor(() => expect(element(view, ".roster__name").textContent).toBe("Nova"));
     // An empty name saves nothing.
     type(view, "bot_name", "");
@@ -325,14 +338,14 @@ describe("App management", () => {
     space.bot.grants = ["/data"];
     const view = await openBots();
 
-    expect(panelText(view, "Granted folders")).toContain("/data");
+    expect(panelText(view, "What it may do")).toContain("/data");
 
     // A granted folder goes away on its row's own button.
     flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".row__remove")));
     await waitFor(() => expect(space.updates).toHaveLength(1));
     expect(space.updates[0]).toMatchObject({ bot: "b1", grant_remove: "/data" });
     await waitFor(() =>
-      expect(panelText(view, "Granted folders")).toContain("No folder is granted."),
+      expect(panelText(view, "What it may do")).toContain("No folder is granted."),
     );
 
     // A folder comes back through the form.
@@ -341,7 +354,7 @@ describe("App management", () => {
     press(view, "Add");
     await waitFor(() => expect(space.updates).toHaveLength(2));
     expect(space.updates[1]).toMatchObject({ grant_add: "/data/project" });
-    await waitFor(() => expect(panelText(view, "Granted folders")).toContain("/data/project"));
+    await waitFor(() => expect(panelText(view, "What it may do")).toContain("/data/project"));
   });
 
   it("asks twice before it lets a Bot write everywhere", async () => {
@@ -379,7 +392,7 @@ describe("App management", () => {
       full_access: true,
       full_access_consent: 1,
     });
-    await waitFor(() => expect(panelText(view, "Full access")).toContain("Full access is on."));
+    await waitFor(() => expect(panelText(view, "What it may do")).toContain("Full access is on."));
 
     // Turning it off needs no answer, and sends no consent.
     flush(() => fireEvent.click(fullAccess));
@@ -393,12 +406,13 @@ describe("App management", () => {
     const view = await openBots();
     await waitFor(() => expect(button(view, "Reset Workspace")).toBeTruthy());
 
-    // A Hosted Computer takes no granted folder and no full access.
-    expect(panelText(view, "Granted folders")).toContain(
-      "A Hosted Computer takes no granted folder.",
+    // A Hosted Computer takes no granted folder and no full access: its
+    // Workspace is the only place it works.
+    expect(panelText(view, "What it may do")).toContain(
+      "A Hosted Computer works only in its Workspace",
     );
-    expect(panelText(view, "Full access")).toContain("full access does not apply");
     expect(view.container.querySelector('[name="full_access"]')).toBeNull();
+    expect(view.container.querySelector('[name="grant_path"]')).toBeNull();
 
     press(view, "Reset Workspace");
     expect(space.resets).toHaveLength(0);
@@ -423,8 +437,8 @@ describe("App management", () => {
   it("moves a Bot to another Computer", async () => {
     const view = await openBots();
     // The page names the Computer by its name, and says who may use it.
-    expect(factValue(view, "Computer", "Name")).toBe("Workstation");
-    expect(factValue(view, "Computer", "Sharing")).toBe("Shared");
+    expect(rowValue(view, "Computer", "Name")).toBe("Workstation");
+    expect(rowValue(view, "Computer", "Sharing")).toBe("Shared");
 
     // Both the other Local Computer and the Hosted Space Computer are targets:
     // a Bot may move between Hosted and Local Computers in either direction.
@@ -445,10 +459,10 @@ describe("App management", () => {
     press(view, "Press again to move");
     await waitFor(() => expect(space.moves).toEqual([{ bot: "b1", computer: "p9" }]));
     // The page reads the Bot again, so it names the Computer it moved to.
-    await waitFor(() => expect(factValue(view, "Computer", "Name")).toBe("Laptop"));
-    expect(factValue(view, "Computer", "Workspace")).toBe("/other");
+    await waitFor(() => expect(rowValue(view, "Computer", "Name")).toBe("Laptop"));
+    expect(rowValue(view, "Computer", "Workspace")).toBe("/other");
     // The new Computer is offline, as the Space knows it.
-    expect(factValue(view, "Computer", "Online")).toBe("Offline");
+    expect(rowValue(view, "Computer", "Status")).toBe("Offline");
   });
 
   it("moves a Bot from a Hosted Computer", async () => {
@@ -751,7 +765,7 @@ describe("App management", () => {
     space.releaseMemoryRead(1);
     await drain();
     space.releaseMemoryRead(0);
-    await waitFor(() => expect(element(view, ".page__body")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".bot-panel")).toBeTruthy());
     await waitFor(() => expect(panelText(view, "Memory")).toContain("New rule."));
     expect(panelText(view, "Memory")).not.toContain("Old rule.");
   });
@@ -763,7 +777,7 @@ describe("App management", () => {
     const view = await openBotLoading();
     await waitFor(() => expect(space.asked).toContain("memory_list"));
     await drain();
-    expect(view.container.querySelector(".page__body")).toBeNull();
+    expect(view.container.querySelector(".bot-panel")).toBeNull();
 
     // The memory changes after that answer, while the page has no Bot yet.
     space.memories = { b1: [memoryOf({ memory: "mem2", text: "New rule." })] };
@@ -775,7 +789,7 @@ describe("App management", () => {
     // The rules answer lets the page finish. The event's read fills memory in,
     // so the entry is not lost with the page's first answer.
     space.releaseRules();
-    await waitFor(() => expect(element(view, ".page__body")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".bot-panel")).toBeTruthy());
     await waitFor(() => expect(panelText(view, "Memory")).toContain("New rule."));
     expect(panelText(view, "Memory")).not.toContain("Old rule.");
   });
@@ -795,7 +809,9 @@ describe("App management", () => {
         "This Space does not allow that change.",
       ),
     );
-    await waitFor(() => expect(element(view, ".page__titles h1").textContent).toBe("Scout"));
+    await waitFor(() =>
+      expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Scout"),
+    );
   });
 
   it("connects a Provider from the catalog", async () => {
@@ -820,11 +836,15 @@ describe("App management", () => {
     expect(vendors.options).toHaveLength(2);
     expect(vendors.options[1]?.textContent).toBe("OpenAI");
 
-    // The key is required, so the form stays closed until it is given.
-    await waitFor(() => expect(button(view, "Connect Provider").disabled).toBe(true));
+    // The primary never reads as broken: pressing it empty says what it needs.
+    press(view, "Connect Provider");
+    await waitFor(() =>
+      expect(element(view, ".field__hint--warn").textContent).toContain("Choose a vendor"),
+    );
+    expect(space.connects).toHaveLength(0);
     choose(view, "vendor", "openai");
     type(view, "api_key", "sk-test");
-    await waitFor(() => expect(button(view, "Connect Provider").disabled).toBe(false));
+    expect(button(view, "Connect Provider").disabled).toBe(false);
 
     // The advanced fields stay out of the way until they are asked for.
     expect(view.container.querySelector('[name="connect_base_url"]')).toBeNull();
@@ -839,7 +859,9 @@ describe("App management", () => {
       expect(element(view, ".row__name").textContent).toBe("https://api.openai.com/v1"),
     );
     await waitFor(() => expect(field<HTMLInputElement>(view, "api_key").value).toBe(""));
-    await waitFor(() => expect(element(view, ".page__note").textContent).toBe("Models refreshed"));
+    await waitFor(() =>
+      expect(element(view, ".dialog__note").textContent).toBe("Models refreshed"),
+    );
   });
 
   it("makes one Model the default every Bot starts from", async () => {
@@ -864,7 +886,7 @@ describe("App management", () => {
     press(view, "Make default");
     await waitFor(() => expect(space.defaults).toEqual(["m2"]));
     await waitFor(() =>
-      expect(element(view, ".page__note").textContent).toBe("Default Model saved"),
+      expect(element(view, ".dialog__note").textContent).toBe("Default Model saved"),
     );
     // The default moved to the Model that was chosen.
     await waitFor(() => {
@@ -889,18 +911,17 @@ describe("App management", () => {
     };
     const view = await openSettings("Catalog");
 
-    const facts = view.container.querySelectorAll(".fact");
-    expect(facts[0]?.textContent).toContain("https://models.dev/api.json");
-    expect(facts[1]?.textContent).toContain("Nov");
-    expect(facts[3]?.textContent).toContain("42");
-    expect(facts[4]?.textContent).toContain("900");
+    expect(rowValue(view, "Catalog", "Source")).toContain("https://models.dev/api.json");
+    expect(rowValue(view, "Catalog", "Fetched")).toContain("Nov");
+    expect(rowValue(view, "Catalog", "Vendors")).toBe("42");
+    expect(rowValue(view, "Catalog", "Models")).toBe("900");
     // A cache that is due says so.
-    expect(facts[5]?.textContent).toContain("A newer catalog is due.");
+    expect(rowValue(view, "Catalog", "Freshness")).toContain("A newer catalog is due.");
 
     press(view, "Refresh catalog");
     await waitFor(() => expect(space.catalogRefreshes).toBe(1));
-    await waitFor(() => expect(element(view, ".page__note").textContent).toBe("Catalog updated"));
-    await waitFor(() => expect(facts[5]?.textContent).toContain("Up to date"));
+    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Catalog updated"));
+    await waitFor(() => expect(rowValue(view, "Catalog", "Freshness")).toContain("Up to date"));
   });
 
   it("refreshes the Models a Provider offers", async () => {
@@ -910,7 +931,9 @@ describe("App management", () => {
 
     press(view, "Refresh Models");
     await waitFor(() => expect(space.refreshes).toEqual(["v1"]));
-    await waitFor(() => expect(element(view, ".page__note").textContent).toBe("Models refreshed"));
+    await waitFor(() =>
+      expect(element(view, ".dialog__note").textContent).toBe("Models refreshed"),
+    );
   });
 
   it("keeps the last good catalog when the Space has none of its own", async () => {
@@ -928,10 +951,9 @@ describe("App management", () => {
     };
     const view = await openSettings("Catalog");
 
-    const facts = view.container.querySelectorAll(".fact");
-    expect(facts[0]?.textContent).toContain("Built-in snapshot");
+    expect(rowValue(view, "Catalog", "Source")).toContain("Built-in snapshot");
     // A cache the Space never wrote names no day.
-    expect(facts[1]?.textContent).toContain("never");
+    expect(rowValue(view, "Catalog", "Fetched")).toContain("never");
     expect(panelText(view, "Catalog")).toContain("The last known good catalog is kept.");
   });
 
@@ -944,21 +966,21 @@ describe("App management", () => {
 
     // A Space with no Bot shows the roster's empty state and the setup steps.
     expect(element(view, ".side-empty__title").textContent).toBe("No Bots yet");
-    expect(view.container.querySelector(".page__body")).toBeNull();
+    expect(view.container.querySelector(".bot-panel")).toBeNull();
 
     // The Providers are empty until one is connected.
     await openSettingsSurface(view);
     flush(() => fireEvent.click(button(view, "Providers")));
     await waitFor(() =>
-      expect(element(view, ".page__body .side-empty__title").textContent).toBe("No Provider yet"),
+      expect(element(view, ".settings__pane .side-empty__title").textContent).toBe(
+        "No Provider yet",
+      ),
     );
 
     // So are the Models, which come with them.
-    flush(() => fireEvent.click(element(view, ".page__back")));
-    await waitFor(() => expect(element(view, ".settings-home")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Models")));
     await waitFor(() =>
-      expect(element(view, ".page__body .side-empty__title").textContent).toBe("No Model yet"),
+      expect(element(view, ".settings__pane .side-empty__title").textContent).toBe("No Model yet"),
     );
   });
 
@@ -974,9 +996,11 @@ describe("App management", () => {
     // page the header opens does the same.
     await waitFor(() => expect(element(view, ".roster__name").textContent).toBe("Renamed"));
     flush(() => fireEvent.click(element(view, ".chat__name")));
-    await waitFor(() => expect(element(view, ".page__titles h1").textContent).toBe("Renamed"));
+    await waitFor(() =>
+      expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Renamed"),
+    );
     flush(() => fireEvent.click(element(view, ".page__back")));
-    await waitFor(() => expect(view.container.querySelector(".page__body")).toBeNull());
+    await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeNull());
     await drain();
   });
 
@@ -1074,7 +1098,7 @@ describe("App management", () => {
     flush(() => fireEvent.click(element(view, ".roster__row")));
     await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".chat__name")));
-    await waitFor(() => expect(element(view, ".page__body")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".bot-panel")).toBeTruthy());
     type(view, "bot_name", "Nova");
     press(view, "Save name");
     await waitFor(() => expect(space.asked).toContain("bot_update"));
@@ -1085,7 +1109,7 @@ describe("App management", () => {
 
     // The write the first page asked for never reaches the page now open: its
     // name is the one the second Bot's page holds.
-    expect(element(view, ".page__titles h1").textContent).toBe(space.otherBot.name);
+    expect(element(view, ".bot-panel .page__titles h1").textContent).toBe(space.otherBot.name);
     expect(view.container.querySelector('[name="bot_name"]')).toHaveProperty(
       "value",
       space.otherBot.name,
@@ -1130,12 +1154,10 @@ describe("App management", () => {
     expect(rows[2]?.textContent).toContain("Hosted Computer");
     expect(rows[2]?.querySelector(".chip--default")?.textContent).toBe("Space Computer");
 
-    // The Bot chip opens that Bot's page.
-    flush(() => fireEvent.click(button(view, "Scout · Only its Workspace")));
-    await waitFor(() => expect(element(view, ".page__titles h1").textContent).toBe("Scout"));
-    // Coming back returns to the Computers list, not to the Chats.
-    flush(() => fireEvent.click(element(view, ".page__back")));
-    await waitFor(() => expect(panelText(view, "Computers")).toContain("Workstation"));
+    // A Computer names its Bots and what each may write. The dialog is not a
+    // way into a Bot's details: that panel opens from a Chat's header alone.
+    expect(panelText(view, "Computers")).toContain("Scout · Only its Workspace");
+    expect(view.container.querySelector(".bot-panel")).toBeNull();
   });
 
   it("asks for a Computer's word before it says what the shell runs as", async () => {
@@ -1163,11 +1185,18 @@ describe("App management", () => {
     const view = await openSettings("Computers");
 
     expect(panelText(view, "Computers")).toContain("Shell runs as the machine user");
-    // The Bot's own page says the same thing about the same Computer.
-    flush(() => fireEvent.click(element(view, ".page .chip--button")));
-    await waitFor(() => expect(element(view, ".page__titles h1").textContent).toBe("Scout"));
-    expect(panelText(view, "Granted folders")).toContain(
-      "What this Computer allows is decided by its machine.",
+    // The Bot's own details panel says the same thing about the same Computer.
+    flush(() => fireEvent.click(element(view, ".dialog__close")));
+    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    flush(() => fireEvent.click(element(view, ".roster__row")));
+    await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".chat__name")));
+    await waitFor(() => expect(element(view, ".bot-panel")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, '[data-bot-tab="computer"]')));
+    await waitFor(() =>
+      expect(panelText(view, "What it may do")).toContain(
+        "What this Computer allows is decided by its machine.",
+      ),
     );
     await drain();
   });
@@ -1194,7 +1223,9 @@ describe("App management", () => {
       expect(created?.textContent).toContain("Hosted Computer");
       expect(created?.textContent).toContain("Shared");
     });
-    await waitFor(() => expect(element(view, ".page__note").textContent).toBe("Computer created"));
+    await waitFor(() =>
+      expect(element(view, ".dialog__note").textContent).toBe("Computer created"),
+    );
     // The form starts over, so a second Computer needs a name of its own.
     expect(field<HTMLInputElement>(view, "computer_name").value).toBe("");
   });
@@ -1213,7 +1244,7 @@ describe("App management", () => {
       expect(space.computerUpdates).toEqual([{ computer: "p5", sharing: "shared" }]),
     );
     await waitFor(() =>
-      expect(element(view, ".page__note").textContent).toBe("Computer is shared"),
+      expect(element(view, ".dialog__note").textContent).toBe("Computer is shared"),
     );
     // The row and the action follow the sharing the Space now holds.
     await waitFor(() => {
@@ -1265,7 +1296,9 @@ describe("App management", () => {
 
     press(view, "Press again to reset");
     await waitFor(() => expect(space.resets).toEqual(["p5"]));
-    await waitFor(() => expect(element(view, ".page__note").textContent).toBe("Workspace cleared"));
+    await waitFor(() =>
+      expect(element(view, ".dialog__note").textContent).toBe("Workspace cleared"),
+    );
   });
 
   it("revokes a Local Computer from the Computers list, asking twice", async () => {
@@ -1283,7 +1316,7 @@ describe("App management", () => {
 
     press(view, "Revoke Workstation?");
     await waitFor(() => expect(space.revoked).toEqual(["p1"]));
-    await waitFor(() => expect(element(view, ".page__note").textContent).toBe("Access revoked"));
+    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Access revoked"));
   });
 
   it("approves a terminal's device code from the Devices section", async () => {
@@ -1297,7 +1330,7 @@ describe("App management", () => {
     press(view, "Approve sign-in");
     await waitFor(() => expect(space.deviceApprovals).toEqual(["ABCD-2345"]));
     await waitFor(() =>
-      expect(element(view, ".page__note").textContent).toBe("Terminal signed in"),
+      expect(element(view, ".dialog__note").textContent).toBe("Terminal signed in"),
     );
   });
 
@@ -1771,11 +1804,11 @@ describe("App management", () => {
     space.computer.supports_full_access = false;
     const view = await openBots();
 
-    expect(panelText(view, "Granted folders")).toContain(
+    expect(panelText(view, "What it may do")).toContain(
       "What this Computer allows is decided by its machine.",
     );
     expect(view.container.querySelector('[name="grant_path"]')).toBeNull();
-    expect(panelText(view, "Full access")).toContain(
+    expect(panelText(view, "What it may do")).toContain(
       "What this Computer allows is decided by its machine.",
     );
     expect(view.container.querySelector('[name="full_access"]')).toBeNull();
@@ -1815,15 +1848,15 @@ describe("App management", () => {
     // The Chat is being read: no mark yet.
     expect(view.container.querySelector(".roster__state")).toBeNull();
 
-    // The User opens the Settings surface, which leaves the Chat open behind it.
+    // The User opens the Settings dialog, which leaves the Chat open behind it.
     await openSettingsSurface(view);
-    await waitFor(() => expect(element(view, ".page__body")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
 
     // A reply to the Chat the User is not reading is new activity: the roster is
-    // behind the Settings surface, and it says so when it comes back.
+    // behind the dialog, and it says so when it comes back.
     record("neha.message.added", { chat: "h1", text: "on its way", run: "r1" });
-    flush(() => fireEvent.click(element(view, ".page__back")));
-    await waitFor(() => expect(view.container.querySelector(".page__body")).toBeNull());
+    flush(() => fireEvent.click(element(view, ".dialog__close")));
+    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
     expect(element(view, ".roster__state").textContent).toBe("Unread activity");
     // Opening the Chat answers it.
     flush(() => fireEvent.click(element(view, ".roster__row")));
@@ -1845,8 +1878,9 @@ describe("App management", () => {
   });
 
   it("reaches Settings from the account menu on a narrow viewport", async () => {
-    // A narrow viewport shows one surface at a time, and the account menu is
-    // the way to Settings: Back returns to the roster the User came from.
+    // A narrow viewport shows the dialog as a full-screen sheet: its list of
+    // sections first, then the chosen section with Back returning to the list,
+    // and Close returning to the client it covered.
     const wide = window.matchMedia;
     try {
       Object.defineProperty(window, "matchMedia", {
@@ -1861,54 +1895,55 @@ describe("App management", () => {
       const view = renderApp();
       await waitFor(() => expect(view.container.querySelector(".roster")).toBeTruthy());
       await openSettingsSurface(view);
-      expect(element(view, ".app").className).toContain("app--detail");
-      expect(element(view, ".settings-home")).toBeTruthy();
-      flush(() => fireEvent.click(button(view, "Providers")));
-      await waitFor(() => expect(panelText(view, "Providers")).toBeTruthy());
-      // Back leaves the section for the surface's own list, and the next Back
-      // leaves the surface for the roster.
-      flush(() => fireEvent.click(element(view, ".page__back")));
-      await waitFor(() => expect(element(view, ".settings-home")).toBeTruthy());
-      flush(() => fireEvent.click(element(view, ".page__back")));
-      await waitFor(() => expect(element(view, ".app").className).not.toContain("app--detail"));
-      expect(view.container.querySelector(".roster")).toBeTruthy();
+      expect(element(view, ".settings")).toBeTruthy();
+      expect(element(view, ".settings__nav")).toBeTruthy();
+      // The list is the whole sheet: no section is open beside it.
+      expect(view.container.querySelector(".settings__pane")).toBeNull();
 
-      // A Bot page opened from the Settings returns to the Settings, which is
-      // where the User was before they opened it.
-      await openSettingsSurface(view);
       flush(() => fireEvent.click(button(view, "Computers")));
       await waitFor(() => expect(panelText(view, "Computers")).toBeTruthy());
-      flush(() => fireEvent.click(button(view, "Scout · Only its Workspace")));
-      await waitFor(() => expect(element(view, ".page__titles h1").textContent).toBe("Scout"));
-      flush(() => fireEvent.click(element(view, ".page__back")));
-      await waitFor(() => expect(panelText(view, "Computers")).toBeTruthy());
+      expect(view.container.querySelector(".settings__nav")).toBeNull();
+
+      // Back returns to the list, and the section stays remembered.
+      flush(() => fireEvent.click(element(view, ".settings__back")));
+      await waitFor(() => expect(element(view, ".settings__nav")).toBeTruthy());
+      expect(view.container.querySelector(".settings__pane")).toBeNull();
+
+      // Close leaves the client it covered, with the roster reachable again.
+      flush(() => fireEvent.click(element(view, ".dialog__close")));
+      await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+      expect(view.container.querySelector(".roster")).toBeTruthy();
     } finally {
       window.matchMedia = wide;
     }
   });
 
-  it("opens the Settings sections before their detail", async () => {
-    // The Settings surface opens on its list of sections, and a section is a
-    // screen of its own with Back returning to that list.
+  it("opens the Settings dialog on its list of sections", async () => {
+    // Settings is a dialog over the client: one list of sections, and the
+    // chosen section beside it. The dialog is modal, opens on Close, and Escape
+    // leaves it the way Close does.
     const view = renderApp();
     await openSettingsSurface(view);
-    expect(view.container.querySelectorAll(".settings-home__row")).toHaveLength(8);
-    expect(element(view, ".settings-home__row").textContent).toBe("Providers");
+    const dialog = element<HTMLElement>(view, ".settings");
+    expect(dialog.getAttribute("role")).toBe("dialog");
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(dialog.getAttribute("aria-labelledby")).toBe("settings-title");
+    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(8);
+    expect(element(view, ".settings__item").textContent).toBe("Providers");
+    // The dialog opens on Close, so the keyboard is inside it at once.
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Close Settings");
 
     flush(() => fireEvent.click(button(view, "Computers")));
-    await waitFor(() => expect(element(view, ".app").className).toContain("app--detail"));
-    expect(panelText(view, "Computers")).toBeTruthy();
-    // A section's Back returns to the surface's list, and says so.
-    expect(element(view, ".page__back").getAttribute("aria-label")).toBe("Back to Settings");
-    flush(() => fireEvent.click(element(view, ".page__back")));
-    await waitFor(() => expect(element(view, ".settings-home")).toBeTruthy());
-    expect(view.container.querySelectorAll(".settings-home__row")).toHaveLength(8);
+    await waitFor(() => expect(panelText(view, "Computers")).toBeTruthy());
+    // One section shows at a time.
+    expect(view.container.querySelectorAll(".settings__pane .settings-section")).toHaveLength(1);
 
-    // The stylesheet hides the roster beside a detail on a narrow viewport, so
-    // the class is what decides which of the two surfaces is on screen.
-    const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
-    const narrow = css.slice(css.indexOf("@media (max-width: 900px)"));
-    expect(narrow).toContain(".app--detail .roster");
+    // The last section is remembered while the page lives.
+    flush(() => fireEvent.click(element(view, ".dialog__close")));
+    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    await openSettingsSurface(view);
+    await waitFor(() => expect(panelText(view, "Computers")).toBeTruthy());
+    expect(settingsSection(view, "Computers").getAttribute("aria-current")).toBe("page");
   });
 
   it("reaches the Settings sections from a Chat that is already open", async () => {
@@ -1937,7 +1972,7 @@ describe("App management", () => {
       // is the surface on screen.
       await openSettingsSurface(view);
       expect(element(view, ".app").className).toContain("app--detail");
-      expect(element(view, ".settings-home")).toBeTruthy();
+      expect(element(view, ".settings__nav")).toBeTruthy();
     } finally {
       window.matchMedia = wide;
     }
@@ -1982,7 +2017,7 @@ describe("App management", () => {
     const view = await openBots();
 
     // The folders are listed, each with the way back.
-    expect(panelText(view, "Granted folders")).toContain("/data/one");
+    expect(panelText(view, "What it may do")).toContain("/data/one");
     expect(view.container.querySelectorAll(".row__remove")).toHaveLength(2);
     // Only the offer of a new one is gone.
     expect(view.container.querySelector('[name="grant_path"]')).toBeNull();
@@ -2005,14 +2040,16 @@ describe("App management", () => {
     const box = field<HTMLInputElement>(view, "full_access");
     expect(box.checked).toBe(true);
     expect(box.disabled).toBe(false);
-    expect(panelText(view, "Full access")).toContain("Full access is on.");
+    expect(panelText(view, "What it may do")).toContain("Full access is on.");
     // Turning it on again is not offered: no risk is asked, because the switch
     // only goes off from here.
     expect(view.container.querySelector(".risk")).toBeNull();
 
     flush(() => fireEvent.click(box));
     // The page reads the Bot again, so the note that said it was on goes.
-    await waitFor(() => expect(panelText(view, "Full access")).not.toContain("Full access is on."));
+    await waitFor(() =>
+      expect(panelText(view, "What it may do")).not.toContain("Full access is on."),
+    );
     expect(space.updates.at(-1)).toMatchObject({ bot: "b1", full_access: false });
     expect(space.updates.at(-1)).not.toHaveProperty("full_access_consent");
     await drain();
@@ -2032,13 +2069,15 @@ describe("App management", () => {
 
     // The User opens another Bot while the answer is still in flight.
     await openOtherBot(view);
-    await waitFor(() => expect(element(view, ".page__titles h1").textContent).toBe("Quill"));
+    await waitFor(() =>
+      expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Quill"),
+    );
 
     // The held read answers now. It belongs to the Bot the User left, so the
     // page it would write is gone: the page still names the Bot that is open.
     space.releaseRules();
     await drain();
-    expect(element(view, ".page__titles h1").textContent).toBe("Quill");
+    expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Quill");
     await drain();
   });
 
@@ -2060,14 +2099,16 @@ describe("App management", () => {
 
     // The User opens another Bot while the answer is still in flight.
     await openOtherBot(view);
-    await waitFor(() => expect(element(view, ".page__titles h1").textContent).toBe("Quill"));
+    await waitFor(() =>
+      expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Quill"),
+    );
     expect(element(view, ".rows .row__name").textContent).toBe("write_file");
 
     // The held read answers now. It belongs to the Bot the User left, so the
     // page it would write is gone.
     space.releaseRules();
     await drain();
-    expect(element(view, ".page__titles h1").textContent).toBe("Quill");
+    expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Quill");
     expect(element(view, ".rows .row__name").textContent).toBe("write_file");
     expect(panelText(view, "Ask and Allow rules")).not.toContain("No rule is set.");
     await drain();
@@ -2076,7 +2117,7 @@ describe("App management", () => {
   it("drops a Bot page read that answers after Back closed it", async () => {
     space.bot.grants = ["/data"];
     const view = await openBots();
-    expect(panelText(view, "Granted folders")).toContain("/data");
+    expect(panelText(view, "What it may do")).toContain("/data");
 
     // The write goes out, and the read that would fill the page back in is held.
     space.holdRules("b1");
@@ -2086,13 +2127,13 @@ describe("App management", () => {
 
     // Back closes the page while the answer is still in flight.
     flush(() => fireEvent.click(element(view, ".page__back")));
-    await waitFor(() => expect(view.container.querySelector(".page__body")).toBeNull());
+    await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeNull());
 
     // The held read answers now. It belongs to the page Back closed, so the
     // detail does not come back to fill the list.
     space.releaseRules();
     await drain();
-    expect(view.container.querySelector(".page__body")).toBeNull();
+    expect(view.container.querySelector(".bot-panel")).toBeNull();
     await drain();
   });
 

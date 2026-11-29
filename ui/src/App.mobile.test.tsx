@@ -106,7 +106,7 @@ describe("the mobile client", () => {
     fireEvent.click(rosterRow(opened, "Scout"));
     await waitFor(() => expect(opened.container.querySelector(".app--detail")).toBeTruthy());
     openSettings(opened);
-    await waitFor(() => expect(element(opened, ".settings-home")).toBeTruthy());
+    await waitFor(() => expect(element(opened, ".settings__nav")).toBeTruthy());
     flush(() => fireEvent.click(button(opened, "Models")));
     await waitFor(() => expect(panelText(opened, "Models")).toBeTruthy());
     const before = history.length;
@@ -120,9 +120,11 @@ describe("the mobile client", () => {
     // The restore wrote no entry of its own.
     expect(history.length).toBe(before);
 
-    // And the step the entry holds returns to the Settings list.
+    // The sheet is one step, so the system Back closes it over the Chat; the
+    // pane's own Back is what returns to the list.
     history.back();
-    await waitFor(() => expect(element(view, ".settings-home")).toBeTruthy());
+    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    expect(element(view, ".chat__titles h1").textContent).toBe("Scout");
   });
 
   it("restores a Chat from an entry the client before this one wrote", async () => {
@@ -168,11 +170,10 @@ describe("the mobile client", () => {
     await waitFor(() => expect(history.state?.chat).toBe(space.chat.id));
   });
 
-  it("walks a management detail back out of the phone's history", async () => {
-    // A phone shows one surface at a time, so a management detail is a step the
-    // system Back must be able to leave. Backing out of the Models section the
-    // User reached from the account menu returns to the Settings list, and the
-    // next Back leaves Settings and then closes the Chat behind it.
+  it("closes the sheet from the phone's history as its Close control does", async () => {
+    // The Settings dialog is one step of the phone's history, whatever pane it
+    // shows: the system Back closes it over the Chat it was opened from, and the
+    // next Back closes that Chat. The pane's own Back returns to the list.
     history.replaceState(null, "");
     mobile();
     const view = renderApp();
@@ -182,18 +183,20 @@ describe("the mobile client", () => {
     await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
 
     openSettings(view);
-    await waitFor(() => expect(element(view, ".settings-home")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".settings__nav")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Models")));
     await waitFor(() => expect(panelText(view, "Models")).toBeTruthy());
 
-    // The system Back leaves the detail for the Settings list, which is what the
-    // page's own Back does.
-    history.back();
-    await waitFor(() => expect(element(view, ".settings-home")).toBeTruthy());
+    // The pane's Back returns to the list within the same step.
+    flush(() => fireEvent.click(element(view, ".settings__back")));
+    await waitFor(() => expect(element(view, ".settings__nav")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Models")));
+    await waitFor(() => expect(panelText(view, "Models")).toBeTruthy());
 
-    // The next Back leaves Settings for the Chat the surface was opened from.
+    // The system Back closes the sheet over the Chat it was opened from.
     history.back();
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Scout"));
+    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    expect(element(view, ".chat__titles h1").textContent).toBe("Scout");
     expect(history.state?.chat).toBe(space.chat.id);
 
     // And the one after that closes the Chat, the way a Chat with no surface
@@ -248,10 +251,10 @@ describe("the mobile client", () => {
     expect(history.length).toBe(before);
   });
 
-  it("takes a management page's Back out of the phone's history", async () => {
-    // The page's Back and the system Back are one step: pressing the page's Back
-    // leaves the same entry behind, so the system Back then leaves the surface
-    // rather than the Chat it was opened from.
+  it("takes a management pane's Back and the system Back as one step", async () => {
+    // The pane's Back and the system Back act on one step: the pane's Back
+    // rewrites the sheet's entry to the list, and the system Back then closes
+    // the sheet rather than stepping through another one.
     history.replaceState(null, "");
     mobile();
     const view = renderApp();
@@ -261,17 +264,18 @@ describe("the mobile client", () => {
     await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
 
     openSettings(view);
-    await waitFor(() => expect(element(view, ".settings-home")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".settings__nav")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Computers")));
     await waitFor(() => expect(panelText(view, "Computers")).toBeTruthy());
 
     // The page's Back leaves the section for the list of sections.
-    flush(() => fireEvent.click(element(view, ".page__back")));
-    await waitFor(() => expect(element(view, ".settings-home")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".settings__back")));
+    await waitFor(() => expect(element(view, ".settings__nav")).toBeTruthy());
 
-    // And the system Back leaves the surface for the Chat it was opened from.
+    // And the system Back closes the sheet over the Chat it was opened from.
     history.back();
-    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
+    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    expect(view.container.querySelector(".app--detail")).toBeTruthy();
     expect(history.state?.chat).toBe(space.chat.id);
   });
 

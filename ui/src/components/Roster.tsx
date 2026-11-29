@@ -20,9 +20,10 @@ import Icon from "./Icon";
 import LocaleSwitch from "./LocaleSwitch";
 import NotificationSetting from "./NotificationSetting";
 
-// What the shell shows beside the roster: the roster itself, a Bot's page, the
-// Space's settings, or one of the two libraries the Plugins row reaches.
-export type ShellView = "chats" | "bots" | "settings" | "integrations" | "skills";
+// What the main area shows beside the roster: the Chats, a Bot's details panel,
+// or one of the two libraries the Plugins row reaches. The Settings dialog is a
+// surface of its own rather than a view the shell selects.
+export type ShellView = "chats" | "bots" | "integrations" | "skills";
 
 // What one roster row says about its Chat, from the record and this page's own
 // memory of it. Waiting comes before Working, and Working before Unread.

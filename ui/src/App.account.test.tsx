@@ -120,7 +120,7 @@ describe("Settings Account", () => {
     expect(space.sessions.map((known) => known.id)).toEqual(["s2"]);
     expect(view.container.textContent).not.toContain("laptop");
     await waitFor(() =>
-      expect(element(view, ".page__note").textContent).toBe("Session signed out"),
+      expect(element(view, ".dialog__note").textContent).toBe("Session signed out"),
     );
   });
 
@@ -138,7 +138,7 @@ describe("Settings Account", () => {
     // The HTTP sign-out ended every session, and the page asks for the sign-in
     // screen rather than a workspace it can no longer read.
     expect(space.loggedOut).toBe("all");
-    expect(view.container.querySelector(".panel")).toBeNull();
+    expect(view.container.querySelector(".settings")).toBeNull();
   });
 
   it("signs this client out and keeps the other sessions signed in", async () => {
@@ -148,7 +148,7 @@ describe("Settings Account", () => {
     press(view, "Sign out this client");
     await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
     expect(space.loggedOut).toBe("current");
-    expect(view.container.querySelector(".panel")).toBeNull();
+    expect(view.container.querySelector(".settings")).toBeNull();
   });
 
   it("stays signed in when the Space could not be reached to sign out", async () => {
@@ -159,7 +159,7 @@ describe("Settings Account", () => {
     press(view, "Sign out this client");
     await waitFor(() => expect(element(view, ".banner--error")).toBeTruthy());
     expect(view.container.querySelector(".auth")).toBeNull();
-    expect(view.container.querySelector(".page__body")).toBeTruthy();
+    expect(view.container.querySelector(".settings__pane")).toBeTruthy();
     expect(space.loggedOut).toBeNull();
   });
 
@@ -206,6 +206,6 @@ describe("Settings Account", () => {
     // The refused read takes the page to sign-in instead of leaving a Settings
     // surface that cannot answer.
     await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
-    expect(view.container.querySelector(".page__body")).toBeNull();
+    expect(view.container.querySelector(".settings")).toBeNull();
   });
 });

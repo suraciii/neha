@@ -87,6 +87,9 @@
   --text-base: 15px;
   --text-lg: 16px;
   --text-xl: 17px;
+  /* A management surface's title carries the page; its sections stay quiet. */
+  --text-title: 20px;
+  --text-display: 26px;
 
   --sp-1: 4px;
   --sp-2: 8px;
@@ -113,7 +116,6 @@
 .roster__new,
 .roster__account,
 .roster__menu-item,
-.settings-home__row,
 .locale-switch,
 .notify__button,
 .notify__close,
@@ -623,6 +625,13 @@ code,
 .roster__new:hover {
   border-color: var(--ink-4);
   color: var(--ink);
+}
+
+.roster__nav {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
 }
 
 .roster__nav {
@@ -1480,17 +1489,19 @@ code,
 
 .rows {
   display: grid;
-  gap: var(--sp-2);
 }
 
+/* A row is one hairline-separated line, never a card: a list that sits in a
+   dialog or in a details tab must not put a card inside a card. */
 .row {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px var(--sp-3);
-  border: 1px solid var(--line-soft);
-  border-radius: var(--r-md);
-  background: var(--sunken);
+  padding: 12px 0;
+}
+
+.row + .row {
+  border-top: 1px solid var(--line-soft);
 }
 
 .row__text {
@@ -2305,53 +2316,457 @@ textarea.library__script__content {
   border-radius: 50%;
   background: var(--ink-4);
 }
-/* The Settings surface's first screen: one row for each section. */
-.settings-home {
-  display: grid;
-  gap: 2px;
-  max-width: 560px;
+/* ------------------------------------------------- Bot details panel --- */
+
+/* A Bot's details are a surface of the main area, not a dialog: the roster and
+   the Chat behind it stay where they were, and Back returns to the Chat. */
+.bot-panel {
+  background: var(--bg);
 }
 
-.settings-home__row {
+.bot-panel .page__titles h1 {
+  font-size: var(--text-display);
+  line-height: 1.15;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+}
+
+/* The four sections of the Bot: one strip of tabs above one scrolling pane. */
+.bot-panel__tabs-wrap {
+  width: min(100% - 44px, 720px);
+  margin: 0 auto;
+  padding-top: var(--sp-5);
+}
+
+.bot-panel__tabs {
   display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-  width: 100%;
-  padding: 12px var(--sp-3);
-  border-radius: var(--r-md);
-  text-align: left;
+  gap: var(--sp-1);
+  min-width: 0;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+}
+
+.bot-panel__tab {
+  margin-bottom: -1px;
+  padding: 10px 12px;
+  border-bottom: 2px solid transparent;
+  color: var(--ink-3);
+  font-size: var(--text-md);
+  font-weight: 500;
+  white-space: nowrap;
   transition:
-    background 140ms var(--ease-soft),
+    color 140ms var(--ease-soft),
+    border-color 140ms var(--ease-soft),
     transform 140ms var(--ease-soft);
 }
 
-.settings-home__row:hover {
-  background: var(--ink-hover-soft);
+.bot-panel__tab:hover {
+  color: var(--ink);
 }
 
-.settings-home__icon {
+.bot-panel__tab.is-active {
+  border-bottom-color: var(--accent);
+  color: var(--ink);
+}
+
+.bot-panel__tab:active {
+  transform: translateY(1px);
+}
+
+.bot-panel .page__body {
+  padding-top: var(--sp-5);
+}
+
+.bot-tabpanel {
+  display: grid;
+  gap: var(--sp-7);
+}
+
+/* A pane that is not the chosen tab stays mounted, so switching tabs loses no
+   draft, and it takes no space and no focus. */
+.bot-tabpanel[hidden] {
+  display: none;
+}
+
+/* One section of the panel: a body heading and its rows. It owns no card. */
+.bot-section {
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.bot-section__title {
+  font-size: var(--text-xl);
+  line-height: 1.3;
+  font-weight: 500;
+  letter-spacing: -0.015em;
+}
+
+.bot-section__sub {
+  margin-top: var(--sp-2);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.bot-section__note {
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
+.bot-section__foot {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: var(--sp-1);
+}
+
+.bot-panel__empty {
+  padding-top: var(--sp-3);
+}
+
+/* One label-value row: the label and its explanation on one side, the value or
+   control on the other. No micro-label is set in capitals. */
+.detail-list {
+  display: grid;
+}
+
+.detail-row {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  gap: var(--sp-5);
+  align-items: start;
+  padding: var(--sp-4) 0;
+}
+
+.detail-row + .detail-row {
+  border-top: 1px solid var(--line-soft);
+}
+
+.detail-row__head {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.detail-row__label {
+  font-size: var(--text-md);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.detail-row__note {
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.detail-row__value {
+  display: grid;
+  gap: var(--sp-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--text-md);
+}
+
+/* A control that saves from its own row keeps the input and the action on one
+   line, and the action under it when the row is narrow. */
+.detail-row__form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.detail-row__form .input {
+  flex: 1;
+  min-width: 160px;
+}
+
+.detail-row__form .field__hint {
+  flex-basis: 100%;
+}
+
+.detail-row .field-row {
+  width: 100%;
+}
+
+/* A row whose control is "choose, then act" gives the action its own width and
+   lets the choice take the rest, so neither wraps. */
+.detail-row .field-row--action {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+/* A control in a row keeps its words on one line: a wrapped button reads as a
+   paragraph, and the row has the width to give it. */
+.detail-row__value .btn {
+  flex: none;
+  white-space: nowrap;
+}
+
+.detail-row .input {
+  width: 100%;
+}
+
+/* What a Run is doing now, and why it stopped. */
+.bot-status {
+  font-weight: 500;
+}
+
+.bot-status--working {
+  color: var(--accent-2);
+}
+
+.bot-status--waiting {
+  color: var(--attention);
+}
+
+.bot-status--failed {
+  color: var(--danger);
+}
+
+.bot-status--idle {
+  color: var(--ink-4);
+}
+
+/* A Run's plan: one line per entry, its mark, its title and its state. */
+.bot-plan {
+  display: grid;
+  list-style: none;
+  padding: 0;
+}
+
+.bot-plan__entry {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: var(--sp-3);
+  align-items: baseline;
+  padding: 9px 0;
+}
+
+.bot-plan__entry + .bot-plan__entry {
+  border-top: 1px solid var(--line-soft);
+}
+
+.bot-plan__mark {
   display: grid;
   place-items: center;
-  flex: none;
-  width: 32px;
-  height: 32px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-sm);
-  background: var(--raised);
+  width: 16px;
+  height: 16px;
+  color: var(--accent-2);
+}
+
+.bot-plan__entry--pending .bot-plan__mark::before,
+.bot-plan__entry--doing .bot-plan__mark::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--line-strong);
+}
+
+.bot-plan__entry--doing .bot-plan__mark::before {
+  background: var(--accent);
+}
+
+.bot-plan__title {
+  font-size: var(--text-md);
+}
+
+.bot-plan__entry--done .bot-plan__title {
   color: var(--ink-3);
 }
 
-.settings-home__name {
+.bot-plan__state {
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
+/* The form that adds a rule: fields on one row, then its action. */
+.bot-form {
+  display: grid;
+  gap: var(--sp-3);
+  margin-top: var(--sp-2);
+}
+
+/* --------------------------------------------------------- the dialog --- */
+
+/* The Settings dialog covers the client: a list of sections beside the chosen
+   one. It is the one surface with a dimmed ground, because it is the one
+   surface a User must answer or close. */
+.dialog-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: var(--sp-6);
+  background: rgba(24, 28, 24, 0.3);
+}
+
+.dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 1000px);
+  height: min(100%, 720px);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-xl);
+  background: var(--raised);
+  box-shadow: 0 30px 80px rgba(24, 28, 24, 0.24);
+}
+
+.dialog__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  padding: var(--sp-5) var(--sp-6);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+/* The dialog's title is the one display line: its sections are body headings. */
+.dialog__title {
+  font-size: var(--text-display);
+  line-height: 1.1;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+}
+
+.dialog__close {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border-radius: var(--r-sm);
+  color: var(--ink-3);
+  transition:
+    background-color 140ms var(--ease-soft),
+    color 140ms var(--ease-soft),
+    transform 140ms var(--ease-soft);
+}
+
+.dialog__close:hover {
+  background: var(--ink-hover-soft);
+  color: var(--ink);
+}
+
+.dialog__close:active {
+  transform: translateY(1px);
+}
+
+.dialog__error {
+  margin: 0 var(--sp-6) var(--sp-3);
+}
+
+.dialog__note {
+  margin: 0 var(--sp-6) var(--sp-3);
+  color: var(--accent-2);
+  font-size: var(--text-sm);
+}
+
+/* The list of sections beside the chosen one. */
+.settings__body {
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+
+.settings__nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--sp-3) var(--sp-3) var(--sp-4);
+  border-right: 1px solid var(--line-soft);
+  background: var(--sunken);
+}
+
+.settings__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: var(--r-sm);
+  color: var(--ink-2);
+  font-size: var(--text-md);
+  font-weight: 450;
+  text-align: start;
+  transition:
+    background-color 140ms var(--ease-soft),
+    color 140ms var(--ease-soft),
+    transform 140ms var(--ease-soft);
+}
+
+.settings__item:hover {
+  background: var(--ink-hover-soft);
+}
+
+.settings__item.is-active {
+  background: var(--raised);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--line-soft);
+}
+
+.settings__item:active {
+  transform: translateY(1px);
+}
+
+.settings__item .icon {
+  color: var(--ink-4);
+}
+
+.settings__item.is-active .icon {
+  color: var(--accent-2);
+}
+
+.settings__item-name {
   flex: 1;
   min-width: 0;
-  color: var(--ink);
+}
+
+.settings__pane {
+  min-width: 0;
+  overflow-y: auto;
+  padding: var(--sp-6) var(--sp-6) var(--sp-8);
+}
+
+/* A narrow viewport shows one pane at a time: Back returns to the list. */
+.settings__back {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  margin-bottom: var(--sp-3);
+  padding: 0 10px 0 2px;
+  border-radius: var(--r-sm);
+  color: var(--ink-3);
   font-size: var(--text-md);
   font-weight: 500;
 }
 
-.settings-home__go {
-  flex: none;
+/* One section of settings: a heading, its own words, and its rows. It is not a
+   card, because the dialog is the surface that holds it. */
+.settings-section {
+  display: grid;
+  gap: var(--sp-4);
+}
+
+.settings-section + .settings-section {
+  margin-top: var(--sp-7);
+  padding-top: var(--sp-6);
+  border-top: 1px solid var(--line-soft);
+}
+
+.settings-section__title {
+  font-size: var(--text-title);
+  line-height: 1.25;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+
+.settings-section__meta {
   color: var(--ink-4);
+  font-size: var(--text-sm);
 }
 
 .select-chat {
@@ -2566,6 +2981,68 @@ textarea.library__script__content {
   .setup {
     width: calc(100% - 28px);
     padding-top: 28px;
+  }
+  /* The Settings dialog is a full-screen sheet on a phone, showing one pane at
+     a time: the list of sections, or the chosen section with Back to the list. */
+  .dialog-layer {
+    padding: 0;
+    background: var(--raised);
+  }
+  .dialog {
+    width: 100%;
+    height: 100%;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  .dialog__head {
+    padding-top: calc(var(--sp-4) + env(safe-area-inset-top, 0px));
+    padding-inline: var(--sp-4);
+  }
+  .dialog__title {
+    font-size: var(--text-title);
+  }
+  .dialog__close {
+    width: 40px;
+    height: 40px;
+  }
+  .settings__body {
+    display: block;
+    overflow-y: auto;
+  }
+  .settings__nav {
+    border-right: 0;
+    background: var(--raised);
+    padding: var(--sp-2) var(--sp-3) var(--sp-6);
+  }
+  .settings__item {
+    min-height: 48px;
+    padding-inline: var(--sp-3);
+  }
+  .settings__pane {
+    overflow: visible;
+    padding: 0 var(--sp-4) calc(var(--sp-8) + env(safe-area-inset-bottom, 0px));
+  }
+  .settings__back {
+    display: inline-flex;
+  }
+  .bot-panel__tabs-wrap {
+    width: 100%;
+    padding-inline: var(--sp-3);
+  }
+  .bot-panel__tab {
+    min-height: 40px;
+    padding-inline: 10px;
+  }
+  .detail-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-2);
+  }
+  .bot-panel .page__body {
+    padding-top: var(--sp-4);
+  }
+  .bot-section__foot .btn {
+    width: 100%;
   }
   .facts {
     grid-template-columns: 1fr;
@@ -2815,7 +3292,6 @@ html[lang="zh-CN"] .library__name h3 {
 .roster__plugins:active,
 .roster__account:active,
 .roster__menu-item:active,
-.settings-home__row:active,
 .page__back:active,
 .desktop__consent:active,
 .file-card:active,

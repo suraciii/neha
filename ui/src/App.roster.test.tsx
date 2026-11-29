@@ -329,7 +329,9 @@ describe("App roster", () => {
     // The header names the Bot, and its name is the page's entry.
     expect(element(view, ".chat__name").textContent).toBe("Scout");
     fireEvent.click(element(view, ".chat__name"));
-    await waitFor(() => expect(element(view, ".page__titles h1").textContent).toBe("Scout"));
+    await waitFor(() =>
+      expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Scout"),
+    );
 
     // Back leaves the page for the Chat it was opened from.
     fireEvent.click(element(view, ".page__back"));
@@ -381,7 +383,7 @@ describe("App roster", () => {
     // The menu named the User and the role the account holds.
     expect(element(view, ".roster__who-name").textContent).toBe("Ada");
     expect(element(view, ".roster__who-role").textContent).toBe("Owner");
-    await waitFor(() => expect(element(view, ".settings-home")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".settings__nav")).toBeTruthy());
 
     // The account menu offers Settings and Sign out.
     flush(() => fireEvent.click(element(view, ".roster__account")));

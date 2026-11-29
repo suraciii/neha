@@ -1,0 +1,151 @@
+// The Settings dialog's own behavior: it is modal, it holds the keyboard while
+// it is open, Escape closes it, and the account menu gets the focus back.
+import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  button,
+  element,
+  mobile,
+  openSettingsSurface,
+  panelText,
+  renderApp,
+  settingsSection,
+  useView,
+} from "./test/view";
+
+vi.mock("./lib/ws", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./lib/ws")>()),
+  Commands: (await import("./test/fakeSpace")).FakeCommands,
+}));
+
+type View = ReturnType<typeof renderApp>;
+
+// Every control the dialog holds that can take focus, in the order Tab walks
+// them: the same set the dialog's own trap keeps the keyboard inside.
+function focusables(view: View): HTMLElement[] {
+  return Array.from(
+    element(view, ".settings").querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+    ),
+  );
+}
+
+describe("the Settings dialog", () => {
+  useView();
+
+  it("is a modal dialog that opens on its Close control", async () => {
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSurface(view);
+    const dialog = element<HTMLElement>(view, ".settings");
+    expect(dialog.getAttribute("role")).toBe("dialog");
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(dialog.getAttribute("aria-labelledby")).toBe("settings-title");
+    // The keyboard lands on Close, so a keyboard reader can leave at once.
+    expect(document.activeElement).toBe(element(view, ".dialog__close"));
+  });
+
+  it("keeps Tab inside the dialog and closes on Escape", async () => {
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSurface(view);
+
+    // The dialog's data settles first: a control that is busy is disabled, and
+    // the trap walks the controls that can take focus now.
+    await waitFor(() => expect(button(view, "Refresh Models").disabled).toBe(false));
+    const stops = () => focusables(view);
+    const first = () => stops()[0];
+    const last = () => stops()[stops().length - 1];
+
+    // Tab on the last control wraps to the first, and Shift+Tab on the first
+    // wraps to the last: the dialog is modal, so the client behind it holds no
+    // stop on the way.
+    last()?.focus();
+    flush(() => fireEvent.keyDown(last() as HTMLElement, { key: "Tab" }));
+    expect(document.activeElement).toBe(first());
+    first()?.focus();
+    flush(() => fireEvent.keyDown(first() as HTMLElement, { key: "Tab", shiftKey: true }));
+    expect(document.activeElement).toBe(last());
+
+    // Escape closes the dialog and gives the account menu the focus back.
+    flush(() => fireEvent.keyDown(last() as HTMLElement, { key: "Escape" }));
+    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(element(view, ".roster__account")));
+  });
+
+  it("closes from its Close control and remembers the section", async () => {
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSurface(view);
+    flush(() => fireEvent.click(settingsSection(view, "People")));
+    await waitFor(() => expect(panelText(view, "People")).toContain("Ada"));
+    expect(panelText(view, "People")).toContain("Grace");
+    expect(panelText(view, "People")).toContain("Linus");
+
+    flush(() => fireEvent.click(element(view, ".dialog__close")));
+    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(element(view, ".roster__account")));
+
+    // The dialog reopens on the section this User chose last.
+    await openSettingsSurface(view);
+    await waitFor(() => expect(panelText(view, "People")).toBeTruthy());
+    expect(settingsSection(view, "People").getAttribute("aria-current")).toBe("page");
+    // The pane shows one section, and it is the remembered one.
+    expect(view.container.querySelectorAll(".settings__pane .settings-section")).toHaveLength(1);
+  });
+
+  it("gives the account menu its focus back when the sheet closes on a phone", async () => {
+    mobile();
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSurface(view);
+    // The sheet's Close is the dialog's own step back on a phone.
+    flush(() => fireEvent.click(element(view, ".dialog__close")));
+    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(element(view, ".roster__account")));
+  });
+
+  it("opens the sheet on its list after a section was chosen", async () => {
+    // On a phone the list is the dialog's first screen every time: a pane's
+    // Back returns to the list, so the list is what stands behind it.
+    mobile();
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSurface(view);
+    flush(() => fireEvent.click(settingsSection(view, "People")));
+    await waitFor(() => expect(panelText(view, "People")).toContain("Ada"));
+    flush(() => fireEvent.click(element(view, ".dialog__close")));
+    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+
+    await openSettingsSurface(view);
+    await waitFor(() => expect(element(view, ".settings__nav")).toBeTruthy());
+    expect(view.container.querySelector(".settings__pane")).toBeNull();
+  });
+
+  it("opens every section it lists, with no dead panel", async () => {
+    // The dialog's list is the whole navigation: each item it shows opens a
+    // section with its own heading and content.
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSurface(view);
+    const names = [
+      "Providers",
+      "Models",
+      "Computers",
+      "Vault",
+      "People",
+      "Devices",
+      "Catalog",
+      "Account",
+    ];
+    for (const name of names) {
+      flush(() => fireEvent.click(settingsSection(view, name)));
+      await waitFor(() => expect(panelText(view, name)).toBeTruthy());
+      expect(settingsSection(view, name).getAttribute("aria-current")).toBe("page");
+    }
+    // Every section stays on the list, including the last one chosen.
+    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(names.length);
+  });
+});

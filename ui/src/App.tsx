@@ -3,6 +3,7 @@ import {
   createMemo,
   createSignal,
   createStore,
+  createTrackedEffect,
   For,
   onCleanup,
   onSettled,
@@ -11,14 +12,14 @@ import {
 } from "solid-js";
 
 import AuthView from "./components/AuthView";
-import BotPage from "./components/BotPage";
+import BotPanel from "./components/BotPanel";
 import ChatView from "./components/ChatView";
 import Icon from "./components/Icon";
 import IntegrationsView from "./components/IntegrationsView";
 import PackageDetailView from "./components/PackageDetailView";
 import PluginBrowseView from "./components/PluginBrowseView";
 import Roster, { type ShellView } from "./components/Roster";
-import SettingsPage, { SettingsHome, type SettingsSection } from "./components/SettingsPage";
+import SettingsDialog, { type SettingsSection } from "./components/SettingsDialog";
 import SetupView from "./components/SetupView";
 import SkillsView from "./components/SkillsView";
 import { type MessageKey, t } from "./i18n";
@@ -91,11 +92,13 @@ type AuthMode = "join" | "login" | "missing-invite";
 interface Screen {
   // The Chat on screen, or null when no Chat is.
   chat: string | null;
-  // The surface the shell shows beside the roster.
+  // The surface the main area shows beside the roster.
   view: ShellView;
-  // The Settings section open inside its surface, or null for its list.
+  // Whether the Settings dialog is open over the client.
+  settings: boolean;
+  // The Settings section open in the dialog, or null for its list.
   section: SettingsSection | null;
-  // The Bot whose page is open, or null for the list of Bots.
+  // The Bot whose details panel is open, or null for the Chat behind it.
   bot: string | null;
 }
 
@@ -257,13 +260,17 @@ interface State {
   answering: string | null;
   busy: boolean;
   error: unknown | null;
-  // The Bot page: the Bot on screen, the Computer it works on, the Computers it
-  // may move to, the rules that hold it, and the memory it keeps.
+  // The Bot details panel: the Bot on screen, the Computer it works on, the
+  // Computers it may move to, the rules that hold it, the memory it keeps, and
+  // the Users, skills, and MCP servers the panel names.
   pageBot: Bot | null;
   pageComputer: Computer | null;
   computers: Computer[];
   rules: Rule[];
   memories: MemoryList;
+  pageUsers: User[];
+  pageSkills: Skill[];
+  pageMcps: McpServer[];
   // The Settings surface: every vendor the catalog knows, the cache state, and
   // the Vault entries the signed-in User holds.
   vendors: CatalogVendor[];
@@ -315,6 +322,9 @@ function emptyState(): State {
     computers: [],
     rules: [],
     memories: emptyMemories(),
+    pageUsers: [],
+    pageSkills: [],
+    pageMcps: [],
     vendors: [],
     catalog: null,
     vault: [],
@@ -494,16 +504,15 @@ export default function App() {
   const [authMode, setAuthMode] = createSignal<AuthMode>("login");
   const [authSecret, setAuthSecret] = createSignal("");
   const [isMobile, setIsMobile] = createSignal(false);
-  // What the shell shows beside the roster: the Chats, a Bot's page, the
-  // Space's settings, or one of the two libraries the Plugins row reaches.
+  // What the main area shows beside the roster: the Chats, a Bot's details, or
+  // one of the two libraries the Plugins row reaches.
   const [view, setView] = createSignal<ShellView>("chats");
-  // What the Settings surface shows.
-  const [section, setSection] = createSignal<SettingsSection>("providers");
-  // Whether the Settings surface has a section open. The surface opens on its
-  // list of sections; choosing one is a step of its own, and Back returns to
-  // the list.
-  const [sectionOpen, setSectionOpen] = createSignal(false);
-  // The Bot whose page is open, so a read that lands late can tell.
+  // Whether the Settings dialog is open over the client.
+  const [settingsOpen, setSettingsOpen] = createSignal(false);
+  // The section the dialog shows, or null until the User chooses one. The
+  // choice is remembered for the life of the page.
+  const [settingsSection, setSettingsSection] = createSignal<SettingsSection | null>(null);
+  // The Bot whose details panel is open, so a read that lands late can tell.
   const [pageBotId, setPageBotId] = createSignal<string | null>(null);
   // Which opening of a Bot page the User is on. A write that lands after they
   // opened another Bot belongs to the page they left, so every answer checks
@@ -525,16 +534,6 @@ export default function App() {
   // A memory read is on its way, so a change waits for it and lets it read once
   // more when it lands rather than racing it with a second read.
   let memoryReading = false;
-  // The management surfaces the User came through, oldest first, so Back
-  // returns to the one before the surface they are leaving: a narrow viewport
-  // shows one surface at a time.
-  const [manageTrail, setManageTrail] = createSignal<ShellView[]>([]);
-
-  // Remembers a surface Back will return to. The same surface twice in a row is
-  // one step, not two.
-  function pushTrail(entry: ShellView) {
-    setManageTrail((trail) => (trail[trail.length - 1] === entry ? trail : [...trail, entry]));
-  }
   // The Card the User asked to see, an approval or a credential request, so its
   // Chat scrolls to it and gives it focus.
   const [focus, setFocus] = createSignal<string | null>(null);
@@ -1800,7 +1799,8 @@ export default function App() {
 
   // A Chat the User is reading. A management surface leaves the Chat open, but
   // the User is not reading it there, so its new activity is still new.
-  const readsChat = (chat: string) => view() === "chats" && state.activeChat?.id === chat;
+  const readsChat = (chat: string) =>
+    !settingsOpen() && view() === "chats" && state.activeChat?.id === chat;
 
   // A Bot Message that arrived while another Chat was on screen is new activity
   // for that Chat. Opening it answers the mark.
@@ -2119,7 +2119,13 @@ export default function App() {
   // it: the system Back then leaves the library for the surface before it
   // rather than skipping it.
   function selectView(next: ShellView) {
-    remember({ chat: state.activeChat?.id ?? null, view: next, section: null, bot: null });
+    remember({
+      chat: state.activeChat?.id ?? null,
+      view: next,
+      settings: false,
+      section: null,
+      bot: null,
+    });
     showView(next);
   }
 
@@ -2834,9 +2840,8 @@ export default function App() {
     followed = null;
     update(emptyState());
     setView("chats");
-    setSection("providers");
-    setSectionOpen(false);
-    setManageTrail([]);
+    setSettingsOpen(false);
+    setSettingsSection(null);
     setPageBotId(null);
     setAuthMode("login");
     void commands.close();
@@ -2911,7 +2916,7 @@ export default function App() {
       // the entry it landed on records it before it opens: the restore that
       // follows reads it there rather than closing the Chat the link opened.
       if (requested && target) {
-        remember({ chat: target.id, view: "chats", section: null, bot: null });
+        remember({ chat: target.id, view: "chats", settings: false, section: null, bot: null });
       }
       // A notification names the Card it is about: an Approval or a credential
       // request. Both are Cards in the stream, so the Chat's focus path takes
@@ -2972,7 +2977,7 @@ export default function App() {
     setView("chats");
     // Choosing a Chat is a step of its own: the phone's history gets an entry,
     // so its system Back closes the Chat the way the page's own Back does.
-    remember({ chat: chat.id, view: "chats", section: null, bot: null });
+    remember({ chat: chat.id, view: "chats", settings: false, section: null, bot: null });
     await selectChat(chat);
     // The read named the Chat, so the roster holds it from now on and the row
     // stops offering to start it.
@@ -3344,7 +3349,7 @@ export default function App() {
     // phone's history records the screen it lands on: a reload after a create
     // stays in the new Bot's Chat, and Back returns to the list it was made
     // from rather than to an entry that still names that list.
-    remember({ chat: opened.id, view: "chats", section: null, bot: null });
+    remember({ chat: opened.id, view: "chats", settings: false, section: null, bot: null });
     await selectChat(opened);
     return null;
   }
@@ -3378,7 +3383,8 @@ export default function App() {
     return {
       chat: state.activeChat?.id ?? null,
       view: view(),
-      section: sectionOpen() ? section() : null,
+      settings: settingsOpen(),
+      section: settingsOpen() ? settingsSection() : null,
       bot: pageBotId(),
     };
   }
@@ -3388,19 +3394,29 @@ export default function App() {
   // list of Chats. An entry this client did not write at all reads as the list
   // of Chats rather than as nothing.
   function screenOf(written: unknown): Screen {
-    const entry = (written ?? {}) as Partial<Screen> & { nehaChat?: unknown };
+    const entry = (written ?? {}) as Partial<Omit<Screen, "view">> & { nehaChat?: unknown };
     const named = typeof entry.chat === "string" ? entry.chat : entry.nehaChat;
+    const view = (entry as { view?: unknown }).view;
+    // A client before this dialog wrote its Settings as a surface of its own.
+    // The same dialog is open over whatever the rest of the entry names.
+    const settings = entry.settings === true || view === "settings";
+    const bot = typeof entry.bot === "string" ? entry.bot : null;
+    // The Bots view is a Bot's details panel, never a list of Bots: an entry
+    // that names it without a Bot to show (another client's step, or a panel
+    // whose Bot is gone) lands on the Chats the panel was opened from, so the
+    // main area is never left empty.
+    const surface =
+      view === "bots" && bot === null
+        ? "chats"
+        : view === "bots" || view === "integrations" || view === "skills"
+          ? view
+          : "chats";
     return {
       chat: typeof named === "string" ? named : null,
-      view:
-        entry.view === "bots" ||
-        entry.view === "settings" ||
-        entry.view === "integrations" ||
-        entry.view === "skills"
-          ? entry.view
-          : "chats",
+      view: surface,
+      settings,
       section: typeof entry.section === "string" ? (entry.section as SettingsSection) : null,
-      bot: typeof entry.bot === "string" ? entry.bot : null,
+      bot,
     };
   }
 
@@ -3409,6 +3425,7 @@ export default function App() {
     return (
       left.chat === right.chat &&
       left.view === right.view &&
+      left.settings === right.settings &&
       left.section === right.section &&
       left.bot === right.bot
     );
@@ -3419,7 +3436,7 @@ export default function App() {
   // surface opened leaves no step for it, and the trail does the work instead.
   function onPhoneStep(): boolean {
     const entry = screenOf(history.state);
-    return (entry.view === "bots" || entry.view === "settings") && sameScreen(entry, screen());
+    return (entry.view === "bots" || entry.settings) && sameScreen(entry, screen());
   }
 
   // Gives the phone's history one entry for the screen. A step the User takes
@@ -3431,7 +3448,17 @@ export default function App() {
     if (!force && !isMobile()) return;
     const entry = screenOf(history.state);
     if (sameScreen(entry, next)) return;
-    const swapping = entry.view === "chats" && entry.chat !== null && next.view === "chats";
+    // Moving between Chats replaces the entry rather than stacking one per Chat:
+    // the Chats are one surface. A dialog or a details panel over the Chat is a
+    // step of its own, so it pushes.
+    const swapping =
+      entry.view === "chats" &&
+      entry.chat !== null &&
+      next.view === "chats" &&
+      !entry.settings &&
+      !next.settings &&
+      entry.bot === null &&
+      next.bot === null;
     if (swapping) history.replaceState(next, "");
     else history.pushState(next, "");
   }
@@ -3460,14 +3487,16 @@ export default function App() {
     // Plugins row does; every other surface is just the view it names.
     if (shown.view === "integrations" || shown.view === "skills") showView(shown.view);
     else setView(shown.view);
-    // The Settings surface reads what it connects from, so a screen that lands on
-    // it reads it again, the way opening the surface does.
-    if (shown.view === "settings") void loadSettings();
-    // The Bots surface is where a Bot is made, so a screen that lands on it
-    // reads the Computers a new one may work on, the way opening it does.
+    // The Settings dialog reads what it connects from when an entry opens it,
+    // the way opening the dialog does.
+    setSettingsOpen(shown.settings);
+    if (shown.settings) {
+      setSettingsSection(shown.section);
+      void loadSettings();
+    }
+    // The Bot details panel reads the Computers a move would offer, the way
+    // opening it does.
     if (shown.view === "bots") void refreshComputers();
-    setSectionOpen(shown.section !== null);
-    if (shown.section !== null) setSection(shown.section);
     if (shown.chat === null) {
       if (state.activeChat !== null) backToList();
     } else if (state.activeChat?.id !== shown.chat) {
@@ -3497,9 +3526,6 @@ export default function App() {
   // Opens one Bot's page: the Bot, its Computer, the Computers it may move to,
   // its Models, and its rules.
   async function selectPageBot(bot: Bot) {
-    // A Bot's page is a step deeper than the surface it was opened from, so Back
-    // returns to that surface.
-    pushTrail(view());
     pageGen += 1;
     setPageBotId(bot.id);
     update({
@@ -3529,12 +3555,15 @@ export default function App() {
   // read that leaves later can land first without being overwritten.
   async function readBotPage(id: string) {
     const memoryRead = ++memoryReads;
-    const [shown, computers, models, rules, memories] = await Promise.all([
+    const [shown, computers, models, rules, memories, users, skills, mcps] = await Promise.all([
       commands.command<BotResult>("bot_show", { bot: id }),
       commands.command<Computer[]>("computer_list"),
       commands.command<Model[]>("model_list"),
       commands.command<Rule[]>("rule_list", { bot: id }),
       commands.command<MemoryList>("memory_list", { bot: id }),
+      commands.command<User[]>("user_list"),
+      commands.command<Skill[]>("skill_list", {}),
+      commands.command<McpServer[]>("mcp_list"),
     ]);
     return {
       page: {
@@ -3543,6 +3572,9 @@ export default function App() {
         computers,
         models,
         rules,
+        pageUsers: users,
+        pageSkills: skills,
+        pageMcps: mcps,
       },
       memoryRead,
       memories,
@@ -3793,12 +3825,18 @@ export default function App() {
     }
   }
 
-  // Opens one Bot's page from a Computer in the Settings surface, leaving the
-  // Settings where Back returns to.
-  function openBotPage(bot: Bot) {
-    // The page is a step deeper than the Settings it was opened from, so the
-    // phone's history gets an entry for it.
-    remember({ chat: state.activeChat?.id ?? null, view: "bots", section: null, bot: bot.id });
+  // Opens one Bot's details panel from its Chat header. The panel is a surface
+  // of the main area, so closing it returns to the Chat whose name opened it.
+  function openBotPanel(bot: Bot) {
+    // The phone's history gets the panel as a step of its own, so its system
+    // Back returns to the Chat the way the panel's own Back does.
+    remember({
+      chat: state.activeChat?.id ?? null,
+      view: "bots",
+      settings: false,
+      section: null,
+      bot: bot.id,
+    });
     void selectPageBot(bot);
     setView("bots");
   }
@@ -4246,78 +4284,109 @@ export default function App() {
   // the list is about sessions, not about the Space's configuration, and it
   // changes whenever another client signs in or out.
   createEffect(
-    () => (view() === "settings" && sectionOpen() ? section() : null),
+    () => (settingsOpen() ? (settingsSection() ?? "providers") : null),
     (shown) => {
       if (shown === "account") void refreshSessions();
     },
   );
 
-  // Opens a management surface, reading what it shows before it appears. The
-  // surface the User is leaving goes on the trail, so Back returns to it: a
-  // narrow viewport shows one surface at a time.
-  function openManage(next: ShellView) {
-    // The surface the User is leaving is the one Back returns to.
-    if (view() === "bots" || view() === "settings") pushTrail(view());
-    // Opening the Settings surface again starts from its list of sections, so
-    // every section stays reachable on a viewport that shows one surface.
-    if (next === "settings") setSectionOpen(false);
-    setView(next);
-    update({ manageError: null });
-    // The phone's history gets the surface, so its system Back leaves it the way
-    // the page's own Back does.
-    remember({ chat: state.activeChat?.id ?? null, view: next, section: null, bot: null });
-    if (next === "settings") void loadSettings();
-  }
+  // The Chat header's name asks for the focus back once the Bot panel closes.
+  // The Chat remounts as the panel leaves, so the focus is placed after the
+  // render that puts the Chat back rather than while it is still gone.
+  let chatNameWanted = false;
 
-  // Opens one Settings section: a step inside the surface, so the phone's
-  // history gets an entry for it and its system Back leaves the section for
-  // the list of sections, the way the page's own Back does.
-  function openSection(next: SettingsSection) {
-    setSection(next);
-    setSectionOpen(true);
+  // Opens the Settings dialog, reading what it lists before it appears. The
+  // dialog remembers the section the User chose last, so reopening it lands
+  // where they left it. A narrow sheet opens on its list instead: the list is
+  // the way into every section, and a pane's Back expects the list behind it.
+  function openSettings() {
+    if (isMobile()) setSettingsSection(null);
+    setSettingsOpen(true);
+    update({ manageError: null });
+    // The phone's history gets the dialog, so its system Back closes it the way
+    // its Close button does.
     remember({
       chat: state.activeChat?.id ?? null,
-      view: "settings",
-      section: next,
-      bot: null,
+      view: view(),
+      settings: true,
+      section: settingsSection(),
+      bot: pageBotId(),
     });
+    void loadSettings();
   }
 
-  // Leaves a management surface for the one before it, with no Bot selected.
-  // The Chats are where the trail runs out.
-  function closeManage() {
-    // A phone's system Back leaves a management surface the same way the page's
-    // own Back does, so the page's Back asks the history for the step back rather
-    // than taking one of its own: the two must land on the same screen.
+  // Closes the Settings dialog and gives focus back to the account menu that
+  // opened it.
+  function closeSettings() {
+    accountWanted = true;
+    // A phone's system Back closes the dialog the same way its Close button
+    // does, so the Close button asks the history for the step back rather than
+    // taking one of its own: the two must land on the same screen.
     if (isMobile() && onPhoneStep()) {
       history.back();
       return;
     }
-    // A Settings section is a step inside its surface, not a surface of its own:
-    // Back leaves the section for the list of sections first, so a viewport that
-    // shows one surface at a time still reaches every section.
-    if (view() === "settings" && sectionOpen()) {
-      setSectionOpen(false);
+    setSettingsOpen(false);
+  }
+
+  // Chooses the section the dialog shows. The dialog is one step of the
+  // phone's history, so a pane is a state of that step rather than a screen of
+  // its own: choosing one rewrites the step, and the phone's Back closes the
+  // sheet from any pane exactly as its Close control does.
+  function chooseSettingsSection(next: SettingsSection | null) {
+    setSettingsSection(next);
+    // The step names the pane this choice shows rather than reading the
+    // signal back: a signal write inside the press lands with the render, and
+    // the history entry must agree with the pane the User chose.
+    if (isMobile()) {
+      history.replaceState(
+        {
+          chat: state.activeChat?.id ?? null,
+          view: view(),
+          settings: true,
+          section: next,
+          bot: pageBotId(),
+        },
+        "",
+      );
+    }
+  }
+
+  // Leaves the Bot details panel for the Chat whose header opened it, with the
+  // header's name taking focus back.
+  function closeBotPanel() {
+    // The panel is closing, so a read it asked for belongs to a panel that is
+    // gone: the count moves on, and the answer is dropped when it lands.
+    pageGen += 1;
+    chatNameWanted = true;
+    // A phone's system Back leaves the panel the same way the panel's Back does.
+    if (isMobile() && onPhoneStep()) {
+      history.back();
       return;
     }
-    // The page is closing, so a read it asked for belongs to a page that is gone:
-    // the count moves on, and the answer is dropped when it lands.
-    pageGen += 1;
-    const trail = manageTrail();
-    setManageTrail(trail.slice(0, -1));
-    const target = trail[trail.length - 1] ?? "chats";
-    // The Bots view is a Bot's page, never a list of Bots: a step that names it
-    // without a page to restore would leave the main area empty, so it lands on
-    // the Chats the page was opened from.
-    const back = target === "bots" ? "chats" : target;
-    setView(back);
-    // Coming back to the Settings surface keeps the section that was open, so a
-    // Bot opened from a section returns to that section. Leaving it forgets the
-    // section, so the surface opens on its list next time.
-    if (back !== "settings") setSectionOpen(false);
+    setView("chats");
     setPageBotId(null);
     update({ pageBot: null, pageComputer: null, manageError: null });
   }
+
+  // The Chat whose header opened the panel takes the keyboard again when the
+  // panel closes. The Chat is on screen by the time this effect runs, because a
+  // view change renders before its effects do.
+  createTrackedEffect(() => {
+    if (view() !== "chats" || !chatNameWanted) return;
+    chatNameWanted = false;
+    document.querySelector<HTMLElement>(".chat__name")?.focus();
+  });
+
+  // The account menu takes the keyboard likewise, after the dialog has left the
+  // screen: a phone's system Back closes the dialog the same way its Close
+  // control does, and both owe the same focus.
+  let accountWanted = false;
+  createTrackedEffect(() => {
+    if (settingsOpen() || !accountWanted) return;
+    accountWanted = false;
+    document.querySelector<HTMLElement>(".roster__account")?.focus();
+  });
 
   const errorText = () => (state.error ? messageFor(state.error) : null);
   // What a failed management command says, in the User's words.
@@ -4327,12 +4396,12 @@ export default function App() {
   // no Bot before one exists.
   const canCreateBot = () => state.providers.length > 0;
   const showChat = () => state.activeChat !== null && !needsSetup() && state.bots.length > 0;
-  // A management surface fills the main area once it has something to show, so
+  // A Bot's details panel fills the main area once it has something to show, so
   // a narrow viewport shows one surface at a time with a Back action.
-  const showManage = () => view() === "bots" || view() === "settings";
-  // The Settings surface and a Bot's page are pages of their own; the roster is
-  // the home screen they were opened from.
-  const showPage = () => view() === "settings" || (view() === "bots" && state.pageBot !== null);
+  const showManage = () => view() === "bots";
+  // The Bot details panel is a surface of its own; the Chat behind it is the
+  // screen it was opened from.
+  const showPage = () => view() === "bots" && state.pageBot !== null;
   // The main area holds a surface of its own rather than the roster: on a narrow
   // viewport that is the one surface on screen and the roster is the one hidden.
   // Which of the two is on screen follows the view, not what is open behind it:
@@ -4500,13 +4569,19 @@ export default function App() {
                   // Choosing a Chat is a step of its own: the phone's history gets
                   // an entry, so its system Back closes the Chat the way the
                   // page's own Back does.
-                  remember({ chat: chat.id, view: "chats", section: null, bot: null });
+                  remember({
+                    chat: chat.id,
+                    view: "chats",
+                    settings: false,
+                    section: null,
+                    bot: null,
+                  });
                   void selectChat(chat);
                 }}
                 onStart={(bot) => void openBotChat(bot)}
                 onNameBot={() => void refreshComputers()}
                 onPlugins={() => selectView("integrations")}
-                onSettings={() => openManage("settings")}
+                onSettings={() => openSettings()}
                 onSignOut={() => signOut()}
               />
               <main class="main">
@@ -4654,79 +4729,36 @@ export default function App() {
                   />
                 </Show>
                 <Show when={showManage()}>
-                  <Show when={view() === "bots"}>
-                    <Show when={state.pageBot}>
-                      {(bot) => (
-                        <BotPage
-                          bot={bot()}
-                          computer={state.pageComputer}
-                          computers={state.computers}
-                          models={state.models}
-                          rules={state.rules}
-                          memories={state.memories}
-                          busy={state.managing}
-                          error={manageErrorText()}
-                          onBack={closeManage}
-                          onRename={(name) => renameBot(name)}
-                          onModel={(model, thinking) => saveBotModel(model, thinking)}
-                          onGrantAdd={(path) => grantFolder(path)}
-                          onGrantRemove={(path) => dropGrant(path)}
-                          onFullAccess={(on) => setFullAccess(on)}
-                          onMove={(computer) => moveBotTo(computer)}
-                          onReset={() => resetWorkspace()}
-                          onRuleAdd={(rule) => addRule(rule)}
-                          onRuleRemove={(rule) => removeRule(rule)}
-                          onMemoryRemove={(memory) => removeMemory(memory)}
-                        />
-                      )}
-                    </Show>
-                  </Show>
-                  <Show when={view() === "settings"}>
-                    <Show
-                      when={sectionOpen()}
-                      fallback={
-                        <SettingsHome onOpen={(next) => openSection(next)} onBack={closeManage} />
-                      }
-                    >
-                      <SettingsPage
+                  <Show when={state.pageBot}>
+                    {(bot) => (
+                      <BotPanel
                         account={account()}
-                        providers={state.providers}
-                        models={state.models}
+                        bot={bot()}
+                        computer={state.pageComputer}
                         computers={state.computers}
-                        bots={state.bots}
-                        vendors={state.vendors}
-                        catalog={state.catalog}
-                        users={state.users}
-                        invitation={state.invitation}
-                        sessions={state.sessions}
-                        vault={state.vault}
-                        section={section()}
+                        models={state.models}
+                        rules={state.rules}
+                        memories={state.memories}
+                        users={state.pageUsers}
+                        skills={state.pageSkills}
+                        mcps={state.pageMcps}
+                        status={state.activeChat?.bot === bot().id ? chatStatus() : "idle"}
+                        activity={state.activeChat?.bot === bot().id ? (activity() ?? null) : null}
                         busy={state.managing}
                         error={manageErrorText()}
-                        onBack={closeManage}
-                        onCreate={(input) => createComputer(input)}
-                        onShare={(computer) => shareComputer(computer)}
-                        onReset={(computer) => resetComputer(computer)}
-                        onAdd={(code) => addComputer(code)}
-                        onRevoke={(computer) => revokeComputer(computer)}
-                        onApproveDevice={(code) => approveDevice(code)}
-                        onOpenBot={(bot) => openBotPage(bot)}
-                        onConnect={(input) => connectVendor(input)}
-                        onRefresh={(provider) => refreshProviderModels(provider)}
-                        onDefault={(model) => makeDefaultModel(model)}
-                        onThinking={(model, levels) => setModelThinking(model, levels)}
-                        onCatalog={() => refreshCatalog()}
-                        onInvite={() => createInvitation()}
-                        onRevokeInvitation={(invitation) => revokeInvitation(invitation)}
-                        onSetRole={(user, role) => setUserRole(user, role)}
-                        onTransfer={(user) => transferSpace(user)}
-                        onRevokeSession={(session) => revokeSession(session)}
-                        onSignOut={() => signOut()}
-                        onSignOutEverywhere={() => signOutEverywhere()}
-                        onChangePassword={(current, next) => changePassword(current, next)}
-                        onVaultRemove={(entry) => removeVaultEntry(entry)}
+                        onClose={closeBotPanel}
+                        onRename={(name) => renameBot(name)}
+                        onModel={(model, thinking) => saveBotModel(model, thinking)}
+                        onGrantAdd={(path) => grantFolder(path)}
+                        onGrantRemove={(path) => dropGrant(path)}
+                        onFullAccess={(on) => setFullAccess(on)}
+                        onMove={(computer) => moveBotTo(computer)}
+                        onReset={() => resetWorkspace()}
+                        onRuleAdd={(rule) => addRule(rule)}
+                        onRuleRemove={(rule) => removeRule(rule)}
+                        onMemoryRemove={(memory) => removeMemory(memory)}
                       />
-                    </Show>
+                    )}
                   </Show>
                 </Show>
                 <Show when={!showManage() && !libraryView()}>
@@ -4872,7 +4904,7 @@ export default function App() {
                             }}
                             onBot={() => {
                               const shown = bot();
-                              if (!retiring() && shown !== null) openBotPage(shown);
+                              if (!retiring() && shown !== null) openBotPanel(shown);
                             }}
                             retiring={retiring()}
                             onRetired={() => finishChatRetire(pane.id)}
@@ -4904,6 +4936,47 @@ export default function App() {
                   </Show>
                 </Show>
               </main>
+              <Show when={settingsOpen()}>
+                <SettingsDialog
+                  account={account()}
+                  providers={state.providers}
+                  models={state.models}
+                  computers={state.computers}
+                  bots={state.bots}
+                  vendors={state.vendors}
+                  catalog={state.catalog}
+                  users={state.users}
+                  invitation={state.invitation}
+                  sessions={state.sessions}
+                  vault={state.vault}
+                  section={settingsSection()}
+                  mobile={isMobile()}
+                  busy={state.managing}
+                  error={manageErrorText()}
+                  onSection={(next) => chooseSettingsSection(next)}
+                  onClose={closeSettings}
+                  onCreate={(input) => createComputer(input)}
+                  onShare={(computer) => shareComputer(computer)}
+                  onReset={(computer) => resetComputer(computer)}
+                  onAdd={(code) => addComputer(code)}
+                  onRevoke={(computer) => revokeComputer(computer)}
+                  onApproveDevice={(code) => approveDevice(code)}
+                  onConnect={(input) => connectVendor(input)}
+                  onRefresh={(provider) => refreshProviderModels(provider)}
+                  onDefault={(model) => makeDefaultModel(model)}
+                  onThinking={(model, levels) => setModelThinking(model, levels)}
+                  onCatalog={() => refreshCatalog()}
+                  onInvite={() => createInvitation()}
+                  onRevokeInvitation={(invitation) => revokeInvitation(invitation)}
+                  onSetRole={(user, role) => setUserRole(user, role)}
+                  onTransfer={(user) => transferSpace(user)}
+                  onRevokeSession={(session) => revokeSession(session)}
+                  onSignOut={() => signOut()}
+                  onSignOutEverywhere={() => signOutEverywhere()}
+                  onChangePassword={(current, next) => changePassword(current, next)}
+                  onVaultRemove={(entry) => removeVaultEntry(entry)}
+                />
+              </Show>
             </div>
           )}
         </Show>

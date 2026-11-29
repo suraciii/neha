@@ -42,7 +42,7 @@ The owner sees every entry's scope, author, and source without reading another U
 
 A Bot's memory holds at most 4 KiB of `rule` text and 16 KiB of `note` text, counted in UTF-8 bytes. Each kind has its own limit.
 
-A write that passes a limit changes nothing, and the Bot says that its memory is full. To keep something when a kind is full, the Bot can remove or replace entries of that kind in the same request. A request that still passes the limit changes nothing. Clear an entry on the Bot's page or from the CLI to make room.
+A write that passes a limit changes nothing, and the Bot says that its memory is full. To keep something when a kind is full, the Bot can remove or replace entries of that kind in the same request. A request that still passes the limit changes nothing. Clear an entry in the Bot's details panel or from the CLI to make room.
 
 The same text written again for the same Bot, kind, scope, and acting User changes nothing; a retry adds no second entry. Two Users who write the same text keep one entry each.
 
@@ -64,7 +64,7 @@ The Bot compacts when its conversation needs it, and you take no step for it.
 
 Open Bots and select the Bot. [Manage a Bot in the browser](quickstart.md#manage-a-bot-in-the-browser) covers the page.
 
-The Memory section lists the entries you read, grouped by kind and scope. Each entry names its author, its source, and its size, and shows its content.
+The Library tab of the Bot's details panel lists the entries you read, grouped by kind and scope. Each entry names its author, its source, and its size, and shows its content.
 
 The owner sees every entry. An entry the owner does not read shows only its scope, author, source, and size.
 
@@ -110,7 +110,7 @@ The Bot answers from the entries that apply to that request, and it removes an e
 
 Both use the word rule, and they do different work. A memory `rule` is an instruction: it tells the Bot how to behave. An Ask or Allow rule is a permission: it decides whether the Bot asks before a Computer action.
 
-For a Local Bot, approval rules are on the Bot's page under Access, and `neha rule` manages them. [Approvals](approvals.md) covers them. Memory entries are in the Memory section, and `neha bot memory` reads them.
+For a Local Bot, approval rules are on the Library tab of the Bot's details panel, and `neha rule` manages them. [Approvals](approvals.md) covers them. Memory entries are in the same tab's Memory section, and `neha bot memory` reads them.
 
 Always allow writes no memory. See [Approvals](approvals.md) for its lasting effect.
 

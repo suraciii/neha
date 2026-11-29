@@ -67,13 +67,13 @@ The top of the roster offers `+ New Bot`. A Space with no Provider creates no Bo
 | Plugins | The Integrations library, which reaches the Skills library |
 | The account menu | The User's name and role, Settings, and Sign out |
 
-The account menu signs this client out. Settings opens the Space's settings, and a settings section is a screen of its own with Back returning to the list of sections.
+The account menu signs this client out. Settings opens the Space's settings in a [dialog](#settings) that covers the client; its Close control and Escape leave it.
 
 Selecting a Bot opens its Chat, and the main area shows the selected Chat. A Bot whose Chat the client has not read yet offers `Start a Chat`, and selecting it opens the Chat the Bot names.
 
-The Chat header names the Bot. Selecting the name opens that Bot's page, and Back returns to the Chat.
+The Chat header names the Bot and shows its picture. Selecting the name or the picture opens that Bot's [details panel](#bots) in the main area, and Back returns to the Chat.
 
-On a viewport 900 CSS pixels or narrower, the client shows the roster until a User opens a Chat or a surface, then shows that surface alone with a Back action.
+On a viewport 900 CSS pixels or narrower, the client shows the roster until a User opens a Chat or a surface, then shows that surface alone with a Back action. The Settings dialog is a full-screen sheet there.
 
 When the User has no Bots, the roster shows its empty state. When the roster lists a Bot and none of its Chats is open, the main area asks the User to select one.
 
@@ -184,37 +184,48 @@ The client opens the new Bot's Chat. [Bot](../bot/product.md#creating-a-bot) own
 
 A roster with no Bot shows the same action.
 
-The Chat header names the Bot, and choosing the name opens its page with Back returning to the Chat. The page shows the Bot's name, its picture, its Computer, its Model, and its access. [Bot](../bot/product.md#the-bots-page) owns each field and who changes it.
+The Chat header names the Bot, and choosing the name or the picture opens its details panel with Back returning to the Chat. The panel shows the Bot's name, its picture, its Computer, its Model, its access, and its work. [Bot](../bot/product.md#the-bots-page) owns each field and who changes it.
 
-The owner changes the Bot's name on the page. The page shows the Computer's kind and whether it is online, and the owner moves the Bot to another Computer they own. A Hosted Computer is not special.
+The panel is a surface of the main area, so the roster and the Chat stay behind it.
 
-The owner chooses the Bot's Model and thinking level on the page, and clears each back to the Space's default. The page offers the levels the Model accepts, cheapest first, including Off where the Model states it.
+The panel has four tabs, and one shows at a time. The arrow keys move along the tabs, and Home and End go to either end. Every row states a label and one sentence of explanation, and a row shows its value or the control that changes it.
+
+| Tab | What it shows |
+| --- | --- |
+| Activity | The Run the Bot's Chat holds now: its state, its Computer, its Plan and how far it has come, the Plan's entries, the tools it used, and why a Run failed |
+| Computer | Where the Bot works: the Computer's name, kind, sharing, status, and the Workspace when the Space knows it, the folders it MAY write, full access, moving the Bot, and resetting a Hosted Workspace |
+| Info | Who the Bot is: its name and picture, its owner, its Model and thinking level with the Model's limits, who MAY use it, and the skills and MCP servers it has enabled |
+| Library | What the Bot holds: its Ask and Allow rules and its memory entries |
+
+The owner changes the Bot's name in Info. The Computer tab shows the Computer's kind and whether it is online, and the owner moves the Bot to another Computer they own. A Hosted Computer is not special.
+
+The owner chooses the Bot's Model and thinking level in Info, and clears each back to the Space's default. The panel offers the levels the Model accepts, cheapest first, including Off where the Model states it.
 
 Without one of its own, the Bot uses the Space's default, which an Admin sets in Settings. [Model](../model/product.md#choosing) covers the choice.
 
-A Local Bot's page shows the folders it can write and whether it has full access. The owner grants a folder, revokes one, and turns full access on or off there. The page offers only the access the Bot's Computer supports.
+A Local Bot's Computer tab shows the folders it can write and whether it has full access. The owner grants a folder, revokes one, and turns full access on or off there. The panel offers only the access the Bot's Computer supports.
 
 Turning full access on states the risk and asks the owner to confirm, as the CLI does at a terminal. [Computer](../computer/product.md#what-a-bot-can-do) owns the access model.
 
-The Bot's page lists its Ask and Allow rules, and the owner removes them there. The page adds rules for actions the Bot's Computer runs, and those rules belong to a Local Computer: a Hosted Computer takes none of them.
+The Library tab lists the Bot's Ask and Allow rules, and the owner removes them there. The panel adds rules for actions the Bot's Computer runs, and those rules belong to a Local Computer: a Hosted Computer takes none of them.
 
-A Hosted Bot's page still lists and removes the rules it holds for calls the Space answers — a skill's script or an MCP server's tool — which apply on either Computer. [Bot](../bot/product.md#asking-before-an-action) owns what a rule covers.
+A Hosted Bot's Library still lists and removes the rules it holds for calls the Space answers — a skill's script or an MCP server's tool — which apply on either Computer. [Bot](../bot/product.md#asking-before-an-action) owns what a rule covers.
 
-The page shows who can use the Bot, and changing that is not yet available.
+Info shows who can use the Bot, and changing that is not yet available.
 
 ### Memory
 
-The Bot's page lists the memory entries the User reads, grouped by kind and scope. Each entry names its author, source, and size and shows its content. [Bot](../bot/product.md#memory) owns what a memory entry is, its kinds and scopes, and who reads and clears one.
+The Library tab lists the memory entries the User reads, grouped by kind and scope. Each entry names its author, source, and size and shows its content. [Bot](../bot/product.md#memory) owns what a memory entry is, its kinds and scopes, and who reads and clears one.
 
 The owner also sees every entry the owner does not read, with only its scope, author, source, and size.
 
 Each row offers removal to the User who can clear that entry.
 
-The page shows each kind's total used size and its limit.
+The Library shows each kind's total used size and its limit.
 
-With no entry, the page says to ask the Bot in a Chat to remember something.
+With no entry, the Library says to ask the Bot in a Chat to remember something.
 
-The page offers no control that adds or changes an entry. A User adds and changes memory in a Chat.
+The Library offers no control that adds or changes an entry. A User adds and changes memory in a Chat.
 
 ## Integrations
 
@@ -238,13 +249,19 @@ The Skills view lists the skills the Space holds and the skills of the User's Bo
 
 ## Settings
 
-The Settings entry opens the Space's settings in the main area. Every User reads them, and only an Admin changes them.
+The account menu opens the Space's settings in a dialog over the client. Every User reads them, and only an Admin changes them.
 
-The settings list the Space's Providers, each with its protocol and address, and the Models each Provider offers. An Admin connects a Provider and refreshes its Models there. [Model](../model/product.md#providers) covers connecting one.
+The dialog shows one list of sections on the left and the chosen section on the right: Providers, Models, Computers, Vault, People, Devices, Catalog, and Account. It shows the section the User chose last while the page lives, and the first section when the page has none.
 
-The settings show the catalog's state: the snapshot or the cache in use, its age, and whether it is stale. An Admin refreshes the catalog there. [Model](../model/product.md#catalog) covers the catalog.
+The dialog is modal. It states its role as `dialog`, marks itself `aria-modal`, and holds the keyboard while it is open: Tab and Shift and Tab stay on its own controls, and Escape closes it. It opens on its Close control, and the account menu that opened it takes the focus back when it closes.
 
-An Admin sets the Space's default Model in the settings. [Model](../model/product.md#choosing) covers the default and what a Bot inherits.
+On a viewport 900 CSS pixels or narrower, the dialog is a full-screen sheet with one pane at a time: the list of sections, then the chosen section with Back returning to the list.
+
+The Providers section lists the Space's Providers, each with its protocol and address, and the Models each Provider offers. An Admin connects a Provider and refreshes its Models there, and the connect action stays usable while it says what the form still needs. [Model](../model/product.md#providers) covers connecting one.
+
+The Catalog section shows the catalog's state: the snapshot or the cache in use, its age, and whether it is stale. An Admin refreshes the catalog there. [Model](../model/product.md#catalog) covers the catalog.
+
+An Admin sets the Space's default Model in the Models section. [Model](../model/product.md#choosing) covers the default and what a Bot inherits.
 
 An Admin edits the value each thinking level of a manual Provider's Model sends. The Model row opens a Thinking levels editor; a value left empty sends no reasoning control. A catalog vendor's Model states its own values and offers no editor.
 
@@ -254,7 +271,7 @@ The Devices section accepts the code a terminal shows after `neha login --device
 
 ### Account
 
-Settings opens Account, where the signed-in User reads who they are, the role they hold now, and the clients signed in as them. Each session shows its kind, the name it gave, when it signed in, when it last acted, and marks the current client. The list records no address.
+The Account section shows who the signed-in User is, the role they hold now, and the clients signed in as them. Each session shows its kind, the name it gave, when it signed in, when it last acted, and marks the current client. The list records no address.
 
 The User signs one session out there, or signs out everywhere after a second press names what it ends. A client whose session is removed stops at once and shows the sign-in screen, including a session removed from another client.
 
@@ -267,7 +284,7 @@ The User removes an entry there after a confirmation. With no entry, the section
 
 ### People
 
-Settings opens People, where every signed-in User reads the Space's Users and each User's role. The Space Owner and Admins create an invitation there and revoke a pending one, and the list shows when each pending invitation expires.
+The People section lists the Space's Users and each User's role for every signed-in User. The Space Owner and Admins create an invitation there and revoke a pending one, and the list shows when each pending invitation expires.
 
 The invitation link and its QR code appear only in the answer that creates them; a client hides that one-time panel as soon as the pending invitation changes. Another Admin's create, replacement, or revoke reaches an open People section as a secret-free event, so no client keeps copying a link the Space no longer offers.
 
@@ -275,7 +292,7 @@ The Space Owner changes a role and transfers the Space there. [Identity](../iden
 
 ## Computers
 
-The settings list every Computer the User owns, Local and Hosted, with its name, kind, sharing, and whether it is online. Each Computer says what a Bot's shell runs as on it, and one that has not answered the Space yet says it waits. [Computer](../computer/product.md) owns what a Computer is.
+The Computers section lists every Computer the User owns, Local and Hosted, with its name, kind, sharing, and whether it is online. Each Computer says what a Bot's shell runs as on it, and one that has not answered the Space yet says it waits. [Computer](../computer/product.md) owns what a Computer is.
 
 The owner creates a Hosted Computer from that list, choosing a name and whether it is shared or exclusive. The owner makes an exclusive Computer shared there.
 
@@ -287,7 +304,7 @@ The Computers list shows a Permissions block for a Local Computer that declares 
 
 Each row offers Check again. On the Computer's machine the row also offers Open system settings; on another machine it says where the permission is granted. A permission the Computer reports as unknown shows unknown, never granted or denied.
 
-A Bot moves on its own page, between the Computers its owner owns.
+A Bot moves on its own details panel, between the Computers its owner owns.
 
 ## Language
 
@@ -308,11 +325,11 @@ Product terms stay in English in both locales: Space, Bot, Chat, Computer, Provi
 
 ## Page states
 
-Every page distinguishes loading, empty, ready, and failed. An error states what failed and what the User can do next.
+Every surface distinguishes loading, empty, ready, and failed. An error states what failed and what the User can do next.
 
 A failed command keeps the record the client already shows. The client retries nothing on its own.
 
 ## Gaps
 
-- Changing who else can use a Bot is not yet available; the Bot's page shows that access read-only.
+- Changing who else can use a Bot is not yet available; the Bot's details panel shows that access read-only.
 - The Space's unattended-approval expiry is not yet available ([Bot product](../bot/product.md#gaps)); the page's 30-minute offer ends only the card's offer, a reload starts a new one, and the header keeps reading Waiting.

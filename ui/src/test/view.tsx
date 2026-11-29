@@ -26,11 +26,12 @@ export function button(view: View, text: string): HTMLButtonElement {
   return found;
 }
 
-// What one panel says, found by its own heading.
+// What one section says, found by its own heading: a Settings section, a Bot
+// details section, or one of the raised panels the library views still use.
 export function panelText(view: View, heading: string): string {
-  const panel = Array.from(view.container.querySelectorAll(".panel")).find(
-    (known) => known.querySelector("h2")?.textContent === heading,
-  );
+  const panel = Array.from(
+    view.container.querySelectorAll<HTMLElement>(".panel, .settings-section, .bot-section"),
+  ).find((known) => known.querySelector("h2")?.textContent === heading);
   if (!panel) throw new Error(`no ${heading} panel in the view`);
   return panel.textContent ?? "";
 }
@@ -77,19 +78,46 @@ export function maybeButton(view: View, text: string): HTMLButtonElement | null 
 }
 
 // Opens the account menu and chooses Settings: the shell's only way into the
-// Space's settings. The surface opens on its list of sections.
+// Space's settings. The dialog opens on the list of sections beside the first
+// one.
 export async function openSettingsSurface(view: View): Promise<void> {
   await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
   flush(() => fireEvent.click(element(view, ".roster__account")));
   flush(() => fireEvent.click(button(view, "Settings")));
-  await waitFor(() => expect(element(view, ".settings-home")).toBeTruthy());
+  await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
 }
 
-// Opens one Settings section from the surface's own list of sections.
+// The section the Settings dialog lists under the name the test gives.
+export function settingsSection(view: View, name: string): HTMLButtonElement {
+  const found = Array.from(
+    view.container.querySelectorAll<HTMLButtonElement>(".settings__item"),
+  ).find((known) => known.textContent?.trim() === name);
+  if (!found) throw new Error(`no ${name} section in the Settings dialog`);
+  return found;
+}
+
+// Opens one Settings section from the dialog's own list of sections.
 export async function openSettingsSection(view: View, section: string): Promise<void> {
   await openSettingsSurface(view);
-  flush(() => fireEvent.click(button(view, section)));
-  await waitFor(() => expect(element(view, ".page__body")).toBeTruthy());
+  flush(() => fireEvent.click(settingsSection(view, section)));
+  await waitFor(() => expect(panelText(view, section)).toBeTruthy());
+}
+
+// Opens the Bot details panel from the Chat header's name, which is the
+// panel's only entry. The panel opens on its Activity tab.
+export async function openBotPanel(view: View): Promise<void> {
+  await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
+  flush(() => fireEvent.click(element(view, ".chat__name")));
+  await waitFor(() => expect(element(view, ".bot-panel")).toBeTruthy());
+}
+
+// Opens one tab of the Bot details panel on screen and waits for its content.
+export async function openBotTab(view: View, tab: string): Promise<void> {
+  const found = element<HTMLButtonElement>(view, `[data-bot-tab="${tab}"]`);
+  flush(() => fireEvent.click(found));
+  await waitFor(() =>
+    expect(element(view, `.bot-panel__tab.is-active`).textContent?.trim().toLowerCase()).toBe(tab),
+  );
 }
 
 // Opens the Plugins row, which is the Integrations library.
