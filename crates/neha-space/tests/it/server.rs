@@ -18293,7 +18293,7 @@ async fn a_restored_run_without_a_directory_marker_keeps_its_directory_read_only
             fingerprint: format!("legacy:{queued_command}"),
             events: legacy(queued_message, queued, queued_command, false),
             result: None,
-            confirmation: None,
+            confirmations: Vec::new(),
             continuation: None,
         })
         .await
@@ -18306,7 +18306,7 @@ async fn a_restored_run_without_a_directory_marker_keeps_its_directory_read_only
             fingerprint: format!("legacy:{started_command}"),
             events: legacy(started_message, started, started_command, true),
             result: None,
-            confirmation: None,
+            confirmations: Vec::new(),
             continuation: None,
         })
         .await
@@ -21312,6 +21312,67 @@ async fn a_version_eleven_approval_scope_replays_after_the_upgrade() {
     restarted.shutdown().await;
 }
 
+/// A record written at schema version 12 replays when the Space migrates it:
+/// the finished run keeps its status, and a stopped end reads back as the
+/// vocabulary version 13 carries.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_twelve_record_replays_after_the_upgrade() {
+    use sqlx::Connection as _;
+    use sqlx::sqlite::SqliteConnectOptions;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = neha_space::Home::open(dir.path()).unwrap();
+    let first = start(home.clone(), 0).await.unwrap();
+    let invite = first.invite.clone().expect("a fresh Space invites");
+    let (base, provider_task, gates, _recorded) =
+        gated_provider(vec![text("done"), hold("the interrupted reply")]).await;
+    let mut socket = admin_socket(&first, &invite).await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+
+    // One run answers and one is stopped while its Model request waits.
+    let succeeded = run_of(&submit(&mut socket, chat, "one", None).await);
+    assert_eq!(
+        wait_run(&mut socket, succeeded).await["status"],
+        "succeeded"
+    );
+    let stopped = run_of(&submit(&mut socket, chat, "two", None).await);
+    wait_status(&mut socket, stopped, "running").await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RunStop { run: stopped },
+    )
+    .await;
+    let shown = wait_status(&mut socket, stopped, "cancelled").await;
+    assert_eq!(shown["status"], "cancelled");
+    gates[0].open();
+    socket.close(None).await.unwrap();
+    first.shutdown().await;
+
+    // Mark the database as version 12, as the upgrade finds it.
+    let mut connection =
+        sqlx::SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(home.db_path()))
+            .await
+            .unwrap();
+    sqlx::query("PRAGMA user_version = 12")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+
+    // Opening the database migrates it and replays the record.
+    let restarted = start(home, 0).await.unwrap();
+    let token = sign_in(&restarted, "Ada").await;
+    let mut socket = open_socket(&restarted, &token).await;
+    let shown = show_run(&mut socket, succeeded).await;
+    assert_eq!(shown["status"], "succeeded", "{shown}");
+    let shown = show_run(&mut socket, stopped).await;
+    assert_eq!(shown["status"], "cancelled", "{shown}");
+    socket.close(None).await.unwrap();
+    restarted.shutdown().await;
+    provider_task.abort();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_ambiguous_command_or_path_is_never_covered_by_a_rule() {
     let (_dir, running, invite) = running().await;
@@ -22148,6 +22209,14 @@ async fn a_resumed_run_rebuilds_the_history_it_first_saw() {
     assert!(
         resumed_text.contains("A done"),
         "B's resumed input still includes A's answer"
+    );
+    assert!(
+        !resumed_text.contains("C done"),
+        "C's answer is not part of B's resumed history: {resumed_text}"
+    );
+    assert!(
+        resumed_text.contains("call-1"),
+        "B's own tool call is appended after the prefix"
     );
 
     device.close(None).await.unwrap();
@@ -35380,6 +35449,27 @@ async fn a_stop_ends_a_waiting_run_and_ends_its_request() {
         matches!(refused, Err((ErrorCode::Conflict, _))),
         "{refused:?}"
     );
+    // A decline written after the stop must be refused too, not fail the run a
+    // second time: the status and the gate are checked again under the gate.
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultDecline { request },
+    )
+    .await;
+    assert!(
+        matches!(
+            refused,
+            Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("no longer waits")
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        show_run(&mut socket, run).await["status"],
+        "cancelled",
+        "a refused answer leaves the stopped run stopped"
+    );
 
     socket.close(None).await.unwrap();
     running.shutdown().await;
@@ -35387,6 +35477,27 @@ async fn a_stop_ends_a_waiting_run_and_ends_its_request() {
     assert_eq!(
         stopped_run_finished(&events, run).as_deref(),
         Some("cancelled")
+    );
+    assert_eq!(
+        events_of_run(&events, EventKind::RunFinished, run).len(),
+        1,
+        "a stopped run ends once"
+    );
+    assert!(
+        events_of_run(&events, EventKind::VaultDeclined, run).is_empty(),
+        "the refused decline is not recorded"
+    );
+    assert!(
+        events_of_run(&events, EventKind::VaultSaved, run).is_empty(),
+        "the refused save is not recorded"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.kind == EventKind::MessageAdded
+                && event.data["run"] == json!(run)
+                && matches!(event.author, Author::Bot(_))),
+        "a refused answer writes no Bot Message"
     );
     provider_task.abort();
 }
@@ -35446,4 +35557,236 @@ async fn a_message_that_finds_a_queued_run_joins_the_queue() {
     device.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_refuses_a_run_that_only_waits_in_the_queue() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![text("first answer")]).await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let mut device = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+
+    // The Computer leaves before the request, so its Run only waits in the
+    // queue: it has not started, and a stop has nothing to end.
+    device.close(None).await.unwrap();
+    wait_offline(&mut socket, computer).await;
+    let queued = submit(&mut socket, chat, "first", None).await;
+    let run = run_of(&queued);
+    assert_eq!(queued["status"], "queued");
+    let refused = try_command(&mut socket, Id::new(), CommandCall::RunStop { run }).await;
+    assert!(
+        matches!(
+            refused,
+            Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("queued")
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        show_run(&mut socket, run).await["status"],
+        "queued",
+        "a refused stop leaves the queued run queued"
+    );
+
+    // The Computer returns, and the Run the stop refused starts and answers.
+    let mut device = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    device.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_mid_action_pairs_the_action_and_the_run() {
+    let (dir, running, invite) = running().await;
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![tool("shell", json!({"command": "printf hi"})), text("done")],
+    )
+    .await;
+    let run = run_of(&submit(&mut local.socket, local.chat, "start", None).await);
+    // The first use asks before the action runs; allowing it dispatches the
+    // action to the Computer, which does not answer it yet.
+    let approval: Id =
+        serde_json::from_value(approval_for_run(&mut local.socket, run).await["approval"].clone())
+            .unwrap();
+    decide_approval(&mut local.socket, approval, true, false).await;
+    for _ in 0..500 {
+        if started_actions(&running, run).await.len() == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(started_actions(&running, run).await.len(), 1);
+
+    // The stop lands while the action runs: the record pairs the action's end
+    // first, then the stopped end.
+    let stopped = command(&mut local.socket, Id::new(), CommandCall::RunStop { run }).await;
+    assert_eq!(stopped["status"], "cancelled");
+    let events = live_record(&running).await;
+    let started = events_of_run(&events, EventKind::ActionStarted, run);
+    let finished = events_of_run(&events, EventKind::ActionFinished, run);
+    assert_eq!(started.len(), 1, "the action started once");
+    assert_eq!(finished.len(), 1, "a stopped action has a recorded end");
+    assert_eq!(finished[0].data["action"], started[0].data["action"]);
+    assert_eq!(finished[0].data["status"], "unknown");
+    assert!(
+        finished[0].seq < events_of_run(&events, EventKind::RunFinished, run)[0].seq,
+        "the action's end is recorded before the run's stopped end"
+    );
+    assert_eq!(
+        stopped_run_finished(&events, run).as_deref(),
+        Some("cancelled")
+    );
+
+    // The action's late answer is discarded: it records no second action end
+    // and no reply.
+    let id = match next_host_frame(&mut local.device).await {
+        HostFrame::Action { id, .. } => id,
+        other => panic!("expected the running action, got {other:?}"),
+    };
+    reply_action(
+        &mut local.device,
+        id,
+        ActionStatus::Succeeded,
+        "late answer",
+    )
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let events = live_record(&running).await;
+    assert_eq!(
+        events_of_run(&events, EventKind::ActionFinished, run).len(),
+        1,
+        "the late action answer is discarded"
+    );
+    assert_eq!(
+        events_of_run(&events, EventKind::RunFinished, run).len(),
+        1,
+        "the stopped run keeps one end"
+    );
+    let end = events_of_run(&events, EventKind::RunFinished, run);
+    assert_eq!(
+        end[0].data["reply"],
+        Value::Null,
+        "a stopped run ends without a reply"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.kind == EventKind::MessageAdded
+                && event.data["run"] == json!(run)
+                && matches!(event.author, Author::Bot(_))),
+        "a stopped run leaves no Bot Message"
+    );
+
+    let _ = dir;
+    local.device.close(None).await.unwrap();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+    local.provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_redirect_records_one_command_for_the_stop_and_the_new_message() {
+    let (dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) =
+        gated_provider(vec![hold("the interrupted reply"), text("the next answer")]).await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let first = run_of(&submit(&mut socket, chat, "first", None).await);
+    wait_for_requests(&recorded, 1).await;
+    wait_status(&mut socket, first, "running").await;
+
+    // The redirecting Message is one command: its Message, the new RunQueued,
+    // and the stopped end of the Run it redirects all carry its id.
+    let redirect = Id::new();
+    let second = command(
+        &mut socket,
+        redirect,
+        CommandCall::MessageSend(MessageSend {
+            chat,
+            text: "second".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+        }),
+    )
+    .await;
+    let second_run = run_of(&second);
+    assert_eq!(second["status"], "queued", "{second}");
+    assert_eq!(second["position"], 1, "{second}");
+
+    let events = live_record(&running).await;
+    let stopped = events
+        .iter()
+        .find(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(first))
+        .expect("the redirected run's ended");
+    let message = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::MessageAdded && event.data["run"] == json!(second_run)
+        })
+        .expect("the new Message");
+    let queued = events
+        .iter()
+        .find(|event| event.kind == EventKind::RunQueued && event.data["run"] == json!(second_run))
+        .expect("the new run's queue place");
+    for (what, event) in [
+        ("stopped end", stopped),
+        ("Message", message),
+        ("place", queued),
+    ] {
+        assert_eq!(
+            event.command,
+            Some(redirect),
+            "the {what} belongs to the redirecting command"
+        );
+    }
+    assert!(
+        stopped.seq < message.seq && message.seq < queued.seq,
+        "the stop is recorded before the Message and its place"
+    );
+    // The redirect writes no separate stop command: the redirected Run ends
+    // once, and the command that started it settles in the same transaction.
+    assert_eq!(
+        events_of_run(&events, EventKind::RunFinished, first).len(),
+        1
+    );
+    let first_queued = events
+        .iter()
+        .find(|event| event.kind == EventKind::RunQueued && event.data["run"] == json!(first))
+        .expect("the redirected run was queued");
+    let first_command: Id = serde_json::from_value(first_queued.data["command"].clone()).unwrap();
+    let settled = running
+        .test_fields()
+        .store
+        .command(first_command)
+        .await
+        .unwrap()
+        .expect("the redirected run's start command");
+    assert_eq!(
+        settled.result.expect("the start command settles")["status"],
+        "cancelled"
+    );
+
+    // The interrupted reply lands and is discarded; the new Run answers.
+    gates[0].open();
+    assert_eq!(
+        wait_run(&mut socket, second_run).await["status"],
+        "succeeded"
+    );
+
+    let _ = dir;
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    provider_task.abort();
 }

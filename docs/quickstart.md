@@ -174,7 +174,7 @@ A script that already knows a run's id can stop it from the CLI while it works o
 target/debug/neha run stop "$RUN_ID"
 ```
 
-The command prints `Stopped run <id> (cancelled).` It refuses a run that already ended. `chat send` prints a run's id on its last line when the run finishes, so a script that stops a run needs the id from a client that showed it while the run was active; the browser's Stop control needs no id.
+The command prints `Stopped run <id> (cancelled).` It refuses a run that already ended. Without a terminal, `chat send` prints the run's id while the run waits for an approval or credential answer, and in its last line when the run finishes; while the run only works, another client shows the id. The browser's Stop control needs no id.
 
 A Run can keep a plan of the work the Bot means to do for the request. Print it with:
 

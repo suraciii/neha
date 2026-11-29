@@ -2364,6 +2364,7 @@ impl Projection for State {
                 run.usage = data.usage;
                 run.error = data.error;
                 run.approval = None;
+                run.vault_request = None;
                 self.follow_run(data.run);
             }
             EventData::RunStep(data) => {

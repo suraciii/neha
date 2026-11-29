@@ -7540,6 +7540,107 @@ async fn a_waiting_credential_request_resumes_after_a_vault_submit() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_run_is_stopped_from_the_cli() {
+    let (base, script, provider_task) = scripted_provider().await;
+    script.call(
+        "request_credential",
+        serde_json::json!({
+            "label": "Deploy key",
+            "purpose": "Deploy the site",
+            "kind": "secret",
+            "name": "site-api-key",
+        }),
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let (server, _url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            &base,
+            "--model",
+            "test-model",
+        ],
+    );
+    let created = run(&home, &credential, &["bot", "create", "Scout"]);
+    let chat = field(&created, "Chat:");
+
+    // Without a terminal, the send names the Run it left waiting on a
+    // credential, so a script can stop it by that id.
+    let sent = run(
+        &home,
+        &credential,
+        &["chat", "send", "--chat", &chat, "deploy the site"],
+    );
+    let (run_id, request) = waiting_credential(&sent);
+    assert!(
+        sent.contains(&format!("run {run_id} is waiting")),
+        "the send names its waiting run:\n{sent}"
+    );
+
+    // The stop records the stopped end and prints it.
+    let stopped = run(&home, &credential, &["run", "stop", &run_id]);
+    assert_eq!(
+        stopped.trim(),
+        format!("Stopped run {run_id} (cancelled)."),
+        "{stopped}"
+    );
+    let shown = run(&home, &credential, &["run", "show", &run_id]);
+    assert!(
+        shown.starts_with(&format!("Run {run_id}: cancelled")),
+        "{shown}"
+    );
+
+    // The credential request no longer waits, so its answer is refused.
+    let refused = cli_with_vault_value(
+        &home,
+        &credential,
+        VAULT_VALUE,
+        &["vault", "submit", &request],
+    );
+    assert!(
+        !refused.status.success(),
+        "a stopped run's credential cannot be submitted:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("not waiting") || stderr.contains("no longer waiting"),
+        "the refusal names the stopped request: {stderr}"
+    );
+    assert!(
+        run(&home, &credential, &["vault", "requests"])
+            .trim()
+            .is_empty(),
+        "the stopped run's request is not listed"
+    );
+    // The refused answers wrote no second end: the Run still reads stopped,
+    // and a second stop answers the same way.
+    let shown = run(&home, &credential, &["run", "show", &run_id]);
+    assert!(
+        shown.starts_with(&format!("Run {run_id}: cancelled")),
+        "{shown}"
+    );
+    let again = run(&home, &credential, &["run", "stop", &run_id]);
+    assert_eq!(
+        again.trim(),
+        format!("Stopped run {run_id} (cancelled)."),
+        "{again}"
+    );
+
+    drop(server);
+    provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_terminal_chat_send_asks_for_a_credential_value() {
     if !tty_available() {
         eprintln!("skipping the TTY credential test: script(1) is not available");

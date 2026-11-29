@@ -130,7 +130,9 @@ The same holds for a skill's script: an Ask rule on the pair makes each run ask,
 
 ## While a run waits
 
-A waiting approval does not block the Bot: a later request for the same Bot runs while the first waits. The waiting run resumes after its last recorded action when allowed, and no action runs twice. A Space restart continues a working run from its record: completed steps replay, and an action that started before the stop is checked rather than run again.
+A waiting approval does not block the Bot: runs already queued behind it go on while it waits. A Message sent to the Chat now redirects the waiting run instead, which records the run's stopped end and ends its approval.
+
+The waiting run resumes after its last recorded action when allowed, and no action runs twice. A Space restart continues a working run from its record: completed steps replay, and an action that started before the stop is checked rather than run again.
 
 ## What this milestone does not do
 

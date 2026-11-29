@@ -110,7 +110,7 @@ A User who is not allowed sees the Bot's name and picture in shared Groups and n
 
 A Bot's work is in progress, waiting, or done. While it is in progress, a User redirects it by sending a Message, and stops it by saying so.
 
-A Bot works on one request at a time. A later request waits in a queue, and the Chat shows how many requests are ahead of it.
+A Bot works on one request at a time. A new Message stops the request in progress and becomes the Bot's next work. A Message that arrives while earlier requests wait in the queue joins that queue, and the Chat shows how many requests are ahead of it.
 
 When work fails, the Bot says so as a Message, and the work is done.
 
@@ -150,7 +150,7 @@ An Ask or Allow rule covers an action or a call the Space answers, never a memor
 
 A rule for a call the Space answers itself — a skill's script or an MCP server's tool — belongs to a Bot on either Computer, because that call asks on both.
 
-While a Bot waits for an answer, its other work goes on.
+A Run whose request waits for an answer keeps no place in the queue, so runs already queued behind it go on. A Message sent to the Chat now redirects the waiting request instead.
 
 A Deny ends the run, and the Bot says that it stopped.
 

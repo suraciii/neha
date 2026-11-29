@@ -39,8 +39,9 @@ pub struct AppendRequest {
     pub events: Vec<EventDraft>,
     /// The command's result, once known.
     pub result: Option<serde_json::Value>,
-    /// Another command whose result this append confirms in the same transaction.
-    pub confirmation: Option<Confirmation>,
+    /// Other commands whose results this append confirms in the same
+    /// transaction.
+    pub confirmations: Vec<Confirmation>,
     /// Provider-native state to write in the same transaction, when this
     /// append records a Model reply.
     pub continuation: Option<ContinuationWrite>,
@@ -75,7 +76,7 @@ impl AppendRequest {
             fingerprint: fingerprint.into(),
             events,
             result: None,
-            confirmation: None,
+            confirmations: Vec::new(),
             continuation: None,
         }
     }
@@ -90,7 +91,7 @@ impl AppendRequest {
     /// Confirms another command's result in the same transaction.
     #[must_use]
     pub fn with_confirmation(mut self, command: Id, result: serde_json::Value) -> Self {
-        self.confirmation = Some(Confirmation { command, result });
+        self.confirmations.push(Confirmation { command, result });
         self
     }
 
@@ -670,7 +671,7 @@ async fn append(
     .bind(stored_result)
     .execute(&mut *transaction)
     .await?;
-    if let Some(confirmation) = request.confirmation {
+    for confirmation in request.confirmations {
         let stored =
             serde_json::to_string(&confirmation.result).map_err(|_| corrupt("confirmed result"))?;
         let updated = sqlx::query("UPDATE commands SET result = ? WHERE command_id = ?")

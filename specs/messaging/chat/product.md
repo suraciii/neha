@@ -22,7 +22,9 @@ A Chat shows its Messages oldest first, and a new Message appears at the end.
 
 A User sends a Message from the composer at the bottom of the Chat. Every Message in a Chat is for its Bot.
 
-A User MAY send a Message while the Bot works or waits for the User. The new Message redirects the work: the request in progress stops, and the new Message becomes the Bot's work. A Message that arrives while earlier requests wait in the queue joins the queue behind them.
+A User MAY send a Message while the Bot works or waits for the User. The new Message redirects the work: the request in progress stops, and the new Message becomes the Bot's next work. The new Run MAY wait in the queue for the stopped request's in-flight Model answer to land.
+
+A Message that arrives while earlier requests wait in the queue joins the queue behind them.
 
 A Thread opens under the Message it replies to, and closes again.
 
@@ -33,7 +35,7 @@ A Chat shows one of three states.
 | State | When it starts | When it ends |
 | --- | --- | --- |
 | Working | The Bot starts working on a request | The work ends, or the Bot stops for the User |
-| Waiting | A Question, an Approval, or a Credential request from the Bot lands | The User answers |
+| Waiting | A Question, an Approval, or a Credential request from the Bot lands | The User answers, stops, or redirects the request |
 | Unread | A Message lands while the User is not looking at the Chat | The User opens the Chat |
 
 The state shows on the Chat's row in the roster: on the Bot's picture, and in words beside the latest Message.

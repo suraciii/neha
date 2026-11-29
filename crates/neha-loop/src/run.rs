@@ -1548,6 +1548,8 @@ mod tests {
         /// The instructions `instruction` returns, in order; `None` once it
         /// runs out.
         instructions: VecDeque<Option<String>>,
+        /// The answers `cancelled` returns, in order; `false` once it runs out.
+        stops: VecDeque<bool>,
         /// The method that fails, named by its entry in `order`.
         fail_at: Option<&'static str>,
         order: Vec<&'static str>,
@@ -1572,6 +1574,10 @@ mod tests {
     }
 
     impl Recorder for TestRecorder {
+        async fn cancelled(&mut self) -> bool {
+            self.stops.pop_front().unwrap_or(false)
+        }
+
         async fn instruction(&mut self) -> Result<Option<String>, LoopError> {
             Ok(self.instructions.pop_front().flatten())
         }
@@ -1861,6 +1867,66 @@ mod tests {
             )]
         );
         assert!(recorder.approvals.is_empty());
+    }
+
+    /// A stop that lands before a step starts runs none of it and reaches no
+    /// Provider: the check is before the instruction and every other record
+    /// read of the step, not only before the Model request.
+    #[tokio::test]
+    async fn a_stop_before_a_step_never_asks_the_model() {
+        let model = FakeModel::with(vec![reply("must not be asked")]);
+        let runtime = FakeRuntime::default();
+        let mut recorder = TestRecorder {
+            stops: VecDeque::from([true]),
+            instructions: VecDeque::from([Some("a new instruction".to_owned())]),
+            ..TestRecorder::default()
+        };
+
+        let outcome = run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await;
+
+        assert!(matches!(outcome, Ok(RunOutcome::Cancelled)), "{outcome:?}");
+        assert_eq!(
+            recorder.instructions.len(),
+            1,
+            "a stop before the step must not read the instruction it would send"
+        );
+        assert!(
+            model.requests.lock().unwrap().is_empty(),
+            "a stop before the step must reach no Provider"
+        );
+    }
+
+    /// A stop that lands while the step reads the record — the instruction,
+    /// the projection, a compaction — still reaches no Provider: the second
+    /// check stands between that setup and `Model::complete`.
+    #[tokio::test]
+    async fn a_stop_during_step_setup_never_asks_the_model() {
+        let model = FakeModel::with(vec![reply("must not be asked")]);
+        let runtime = FakeRuntime::default();
+        let mut recorder = TestRecorder {
+            stops: VecDeque::from([false, true]),
+            ..TestRecorder::default()
+        };
+
+        let outcome = run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await;
+
+        assert!(matches!(outcome, Ok(RunOutcome::Cancelled)), "{outcome:?}");
+        assert!(
+            model.requests.lock().unwrap().is_empty(),
+            "a stop during the step's setup must reach no Provider"
+        );
     }
 
     #[tokio::test]

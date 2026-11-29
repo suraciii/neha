@@ -3305,7 +3305,7 @@ export default function App() {
         uploaded ? { chat: chat.id, text, file: uploaded.id } : { chat: chat.id, text },
       );
       // The Space accepted the Message into its Bot's queue. The Chat now works
-      // on it and takes no second Message until the Run is done.
+      // on it, and a second Message redirects that Run in progress.
       if (!isCurrentChat(chat, generation)) return "sent";
       if (settledRuns.has(result.run)) {
         // The record already reported this Run finished before the answer came.

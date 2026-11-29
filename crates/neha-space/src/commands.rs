@@ -4644,6 +4644,33 @@ async fn vault_submit(
         }
         request
     };
+    // The status read above and this answer are one step under the Bot's
+    // gate: a stop that ended the run first is seen here, and the answer
+    // never resumes a stopped run.
+    let _gate = context.runs.gate(request.bot).await;
+    {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let current = state
+            .vault_requests
+            .get(&request.request)
+            .ok_or_else(|| ApiError::not_found("no such credential request"))?;
+        if current.saved || current.declined {
+            return Err(ApiError::conflict(
+                "the credential request is already answered",
+            ));
+        }
+        let waits = state.runs.get(&request.run).is_some_and(|run| {
+            run.status == RunStatus::Waiting && run.vault_request == Some(request.request)
+        });
+        if !waits {
+            return Err(ApiError::conflict(
+                "the run that asked for the credential is no longer waiting",
+            ));
+        }
+    }
     check_value(&value).map_err(vault_refusal)?;
     // The request is the entry: the record already names it, so the sealed
     // value lands on the identifier the resume path reads.
@@ -4750,16 +4777,38 @@ async fn vault_decline(
             "the credential request is already answered",
         ));
     }
-    let run = {
+    // The status read and the failed end are one step under the Bot's gate: a
+    // stop that ended the run first is seen here, and the decline never writes
+    // a second end for a stopped run.
+    let _gate = context.runs.gate(request.bot).await;
+    let (request, run) = {
         let state = context
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
-        state
+        let request = state
+            .vault_requests
+            .get(&request.request)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such credential request"))?;
+        if request.saved || request.declined {
+            return Err(ApiError::conflict(
+                "the credential request is already answered",
+            ));
+        }
+        let run = state
             .runs
             .get(&request.run)
             .cloned()
-            .ok_or_else(|| ApiError::internal("the waiting run is gone"))?
+            .ok_or_else(|| ApiError::internal("the waiting run is gone"))?;
+        let waits = run.status == RunStatus::Waiting && run.vault_request == Some(request.request);
+        if !waits {
+            return Err(ApiError::invalid_argument(
+                "the run no longer waits for this credential request",
+            ));
+        }
+
+        (request, run)
     };
     let text = "I asked you for a credential and you declined, so I stopped.";
     let reply = Id::new();
@@ -9857,7 +9906,13 @@ async fn message_send(
     // Space records it as stopped and this Message's Run follows it, so the
     // User's words become the work the Bot does next. A Chat whose oldest Run
     // is still queued keeps its queue, and the Message joins behind it.
-    let mut stop_events = Vec::new();
+    //
+    // The stopped end, the Message, and the RunQueued are one transaction
+    // under the Bot's gate: a crash leaves either the old Run working or the
+    // new request recorded, never a stopped Run with no replacement.
+    let mut stop_drafts = Vec::new();
+    let mut stop_confirmation = None;
+    let mut stopped_active: Option<usize> = None;
     let redirect = {
         let state = context
             .state
@@ -9873,32 +9928,46 @@ async fn message_send(
         // The redirect is recorded under the Bot's gate, so the Run it stops
         // cannot finish between this read and the end written for it.
         let _gate = context.runs.gate(run.bot).await;
-        let still_works = {
+        let snapshot = {
             let state = context
                 .state
                 .lock()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            state
-                .runs
-                .get(&run.id)
-                .is_some_and(|view| matches!(view.status, RunStatus::Running | RunStatus::Waiting))
+            let status = state.runs.get(&run.id).map(|view| view.status);
+            let still_works = status
+                .is_some_and(|status| matches!(status, RunStatus::Running | RunStatus::Waiting));
+            // A waiting Run does not hold the queue, so only a working one
+            // leaves the active set this transaction ends.
+            let leaves = usize::from(status == Some(RunStatus::Running));
+            (still_works, leaves, state.active_runs(bot.id).len())
         };
-        if still_works {
-            stop_events = stop_active_run(context, &run).await?;
+        // A Run that ended between the read and the gate is not stopped: the
+        // Message simply joins the queue, as it would have if it arrived later.
+        if snapshot.0 {
+            let (drafts, confirmation) = stop_end_events(context, &run)?;
+            stop_drafts = drafts;
+            stop_confirmation = Some((run.command, confirmation));
+            stopped_active = Some(snapshot.2 - snapshot.1);
         }
     }
-    // The run joins the queue behind the Bot's active runs. It is counted
-    // before the append so the confirmed place matches the record order.
-    let position = {
-        let state = context
-            .state
-            .lock()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        u32::try_from(state.active_runs(bot.id).len())
-            .ok()
-            .and_then(|active| active.checked_add(1))
-            .ok_or_else(|| ApiError::internal("too many runs are active"))?
+    // The Run joins the queue behind the Bot's active Runs. A redirected Run
+    // leaves the active set with this transaction, so its place counts it out.
+    // The count is taken before the append so the confirmed place matches the
+    // record order.
+    let active = match stopped_active {
+        Some(active) => active,
+        None => {
+            let state = context
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            state.active_runs(bot.id).len()
+        }
     };
+    let position = u32::try_from(active)
+        .ok()
+        .and_then(|active| active.checked_add(1))
+        .ok_or_else(|| ApiError::internal("too many runs are active"))?;
 
     let message = Id::new();
     let run = Id::new();
@@ -9950,31 +10019,26 @@ async fn message_send(
         // the normalized path the record holds.
         provisional["cwd"] = json!(cwd);
     }
-    let appended = append(
+    stop_drafts.extend(drafts);
+    let appended = append_confirming(
         context.store,
         context.state,
         command_id,
         fingerprint,
-        drafts,
+        stop_drafts,
         Some(provisional.clone()),
-        None,
+        stop_confirmation.into_iter().collect(),
     )
     .await?;
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
-    let committed = appended
-        .events
-        .last()
-        .map(|event| event.seq)
-        .or_else(|| stop_events.last().map(|event| event.seq));
-    stop_events.extend(appended.events);
 
     Ok(Outcome {
-        committed,
+        committed: appended.events.last().map(|event| event.seq),
         result: provisional,
         queued: Some(bot.id),
-        events: stop_events,
+        events: appended.events,
     })
 }
 
@@ -10042,30 +10106,83 @@ async fn run_stop(
         RunStatus::Succeeded | RunStatus::Failed => Err(ApiError::invalid_argument(
             "the run already finished; there is nothing to stop",
         )),
-        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting => {
-            let events = stop_active_run(context, &target).await?;
+        // A Run that waits in the queue has not started, so it has no work to
+        // stop: it starts or joins the queue when its turn comes.
+        RunStatus::Queued => Err(ApiError::invalid_argument(
+            "the run is queued; it has not started",
+        )),
+        RunStatus::Running | RunStatus::Waiting => {
+            let (drafts, confirmation) = stop_end_events(context, &target)?;
+            let appended = append(
+                context.store,
+                context.state,
+                command_id,
+                fingerprint,
+                drafts,
+                Some(result.clone()),
+                Some((target.command, confirmation)),
+            )
+            .await?;
             Ok(Outcome {
-                committed: events.last().map(|event| event.seq),
+                committed: appended.events.last().map(|event| event.seq),
                 result,
                 queued: Some(target.bot),
-                events,
+                events: appended.events,
             })
         }
     }
 }
 
-/// Records the end of a run the acting User stopped.
+/// The events that end a Run the acting User stops, and the result confirming
+/// the command that started it.
 ///
-/// The end is one transaction: the cancelled `RunFinished` and the result of
-/// the command that started the run. It is written under the Bot's gate, so
-/// the status read and the end cannot interleave with the run's own writes.
-async fn stop_active_run(
+/// Every action the Run started and never finished gets an `ActionFinished`
+/// first, with status `unknown`: a stop can land while an action runs, and
+/// the record must not leave a started action without a recorded end. The
+/// cancelled `RunFinished` follows them.
+///
+/// The caller holds the Bot's gate across this read and the append, so the
+/// Run's own loop cannot write between them.
+fn stop_end_events(
     context: &CommandContext<'_>,
     run: &crate::state::RunView,
-) -> Result<Vec<Event>, ApiError> {
+) -> Result<(Vec<EventDraft>, Value), ApiError> {
     let usage = known_usage(context.state, run.id);
-    let result = json!({"run": run.id, "status": RunStatus::Cancelled});
-    let drafts = vec![
+    let mut drafts = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .runs
+            .get(&run.id)
+            .map(|view| {
+                view.actions
+                    .iter()
+                    .filter(|action| !action.finished)
+                    .map(|action| {
+                        EventDraft::new(
+                            EventKind::ActionFinished,
+                            Author::Bot(run.bot),
+                            json!({
+                                "run": run.id,
+                                "step": action.step,
+                                "action": action.id,
+                                "tool": action.tool,
+                                "status": neha::record::ActionStatus::Unknown,
+                                "output": "",
+                                "truncated": false,
+                                "omitted_bytes": 0,
+                                "error": null,
+                            }),
+                        )
+                        .acting(run.acting)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
+    drafts.push(
         EventDraft::new(
             EventKind::RunFinished,
             Author::Bot(run.bot),
@@ -10078,7 +10195,7 @@ async fn stop_active_run(
             }),
         )
         .acting(run.acting),
-    ];
+    );
     // The command that started the run settles with the stopped outcome, so a
     // client that waits for it reads how the run ended.
     let confirmation = json!({
@@ -10089,18 +10206,8 @@ async fn stop_active_run(
         "text": null,
         "usage": usage,
     });
-    let appended = append(
-        context.store,
-        context.state,
-        Id::new(),
-        format!("run.stop:{}", run.id),
-        drafts,
-        Some(result),
-        Some((run.command, confirmation)),
-    )
-    .await?;
 
-    Ok(appended.events)
+    Ok((drafts, confirmation))
 }
 
 /// Adds a real Computer a User paired, and returns it as a client sees it.
@@ -18203,11 +18310,33 @@ async fn append(
     result: Option<Value>,
     confirmation: Option<(Id, Value)>,
 ) -> Result<AppendResult, ApiError> {
+    append_confirming(
+        store,
+        state,
+        command,
+        fingerprint,
+        drafts,
+        result,
+        confirmation.into_iter().collect(),
+    )
+    .await
+}
+
+/// Appends a command's events and settles other commands' results with them.
+async fn append_confirming(
+    store: &Store,
+    state: &Mutex<State>,
+    command: Id,
+    fingerprint: String,
+    drafts: Vec<EventDraft>,
+    result: Option<Value>,
+    confirmations: Vec<(Id, Value)>,
+) -> Result<AppendResult, ApiError> {
     let mut request = AppendRequest::new(command, fingerprint, drafts);
     if let Some(result) = result {
         request = request.with_result(result);
     }
-    if let Some((confirmed, result)) = confirmation {
+    for (confirmed, result) in confirmations {
         request = request.with_confirmation(confirmed, result);
     }
     let appended = store.append(request).await.map_err(store_error)?;
