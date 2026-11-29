@@ -42,8 +42,6 @@ Components use semantic tokens, not raw colors, and carry no theme-specific rule
 
 Body text and placeholders keep at least 4.5:1 contrast in both themes, and the boundary of a form field keeps at least 3:1 against its surface. Each text role keeps the floor on every surface it appears on. A boundary that indicates focus keeps at least 3:1 against the surface behind it.
 
-Contrast is the WCAG 2.1 relative-luminance ratio between two token values; the token test computes it from the values in [styles.css](../../ui/src/styles.css).
-
 A Bot's picture carries its color; the eleven picture colors each keep 3:1 against the ground of the theme they stand on.
 
 #### Typography
@@ -92,7 +90,7 @@ The product owns the narrow breakpoint and the Computer panel's breakpoint; the 
 | Bot details panel | Back, Bot picture and name, four tabs, label-value rows | Activity, Computer, Info, Library; working, failed, loading | [BotPanel.tsx](../../ui/src/components/BotPanel.tsx) |
 | Details row | Label, optional explanation, value or control | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/components/BotPanel.tsx) |
 | Settings dialog | Title, section list, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/components/SettingsDialog.tsx) |
-| Appearance section | Heading, three theme choices with the theme in effect | System, Light, Dark | [SettingsDialog.tsx](../../ui/src/components/SettingsDialog.tsx) |
+| Appearance section | Heading, three theme choices with the chosen one marked | System, Light, Dark | [SettingsDialog.tsx](../../ui/src/components/SettingsDialog.tsx) |
 | Chat header | Bot picture, Bot name, Computer kind, online state, attention | Online, offline, working, waiting, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Attention pill | Button, waiting label, compact icon | Waiting | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Chat empty | Bot picture, heading, body, prompt chips | No Messages | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
