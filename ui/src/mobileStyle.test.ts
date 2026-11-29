@@ -1,0 +1,372 @@
+// The phone composition's stylesheet contract: the floating Chat header and
+// composer, the reference's mobile bubble and card geometry, the white roster
+// home surface, the centred sign-in page, the rounded sheets, and the desktop
+// composition they leave alone. jsdom has no layout, so the stylesheet itself
+// is the contract this fast test checks; the same values are measured live in a
+// browser.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const ui = process.cwd();
+
+function read(...parts: string[]): string {
+  return readFileSync(resolve(ui, ...parts), "utf8");
+}
+
+// The declarations of one exact style rule. A selector may share a rule with
+// another, so the match must stand alone: it starts its line and the line does
+// not end in a comma.
+function rule(css: string, selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(`(?:^|\\n)\\s*${escaped} \\{`, "g");
+  for (let match = pattern.exec(css); match !== null; match = pattern.exec(css)) {
+    let cursor = match.index - 1;
+    while (cursor >= 0 && /\\s/.test(css[cursor] ?? "")) cursor -= 1;
+    if (css[cursor] === ",") continue;
+    const open = css.indexOf("{", match.index);
+    const close = css.indexOf("}", open);
+    return css.slice(open + 1, close);
+  }
+  throw new Error(`no ${selector} rule`);
+}
+
+// The declarations of the first rule a selector appears in, including a rule
+// it shares with another selector.
+function sharedRule(css: string, selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const start = new RegExp(`(?:^|\\n)\\s*${escaped}(?=\\s*[,{])`).exec(css);
+  if (start === null) throw new Error(`no ${selector} rule`);
+  const open = css.indexOf("{", start.index);
+  const close = css.indexOf("}", open);
+  return css.slice(open + 1, close);
+}
+
+// The declarations of one rule inside the media block that holds it. A file
+// may hold several blocks for one query, so each is tried in turn.
+function media(css: string, query: string, selector: string, shared = false): string {
+  let from = 0;
+  while (true) {
+    const start = css.indexOf(`@media ${query} {`, from);
+    if (start < 0) throw new Error(`no ${query} media block holds ${selector}`);
+    const open = css.indexOf("{", start);
+    let depth = 1;
+    let end = open + 1;
+    while (depth > 0 && end < css.length) {
+      if (css[end] === "{") depth += 1;
+      if (css[end] === "}") depth -= 1;
+      end += 1;
+    }
+    const block = css.slice(open, end);
+    try {
+      return shared ? sharedRule(block, selector) : rule(block, selector);
+    } catch {
+      from = end;
+    }
+  }
+}
+
+function declaration(body: string, property: string): string {
+  const match = body.match(new RegExp(`(?:^|;|\\s)${property}:\\s*([^;]+);`));
+  if (!match?.[1]) throw new Error(`no ${property} declaration`);
+  return match[1].trim();
+}
+
+const styles = read("src", "styles.css");
+const chat = read("src", "components", "ChatView.css");
+const chatView = read("src", "components", "ChatView.tsx");
+const approval = read("src", "components", "ApprovalCard.css");
+const activity = read("src", "components", "ActivityCard.css");
+const auth = read("src", "components", "AuthView.tsx");
+const panel = read("src", "components", "BotPanel.tsx");
+
+const PHONE = "(max-width: 900px)";
+const SMALL = "(max-width: 560px)";
+
+describe("the phone Chat header", () => {
+  it("floats a Back circle and the Bot's name pill over the white ground", () => {
+    const head = media(chat, PHONE, ".chat__head");
+    // No bar: the controls are the floating surfaces.
+    expect(declaration(head, "border-bottom")).toBe("0");
+    expect(declaration(head, "background")).toBe("transparent");
+    expect(declaration(head, "padding")).toContain("env(safe-area-inset-top");
+
+    const back = media(chat, PHONE, ".chat__back");
+    expect(declaration(back, "width")).toBe("44px");
+    expect(declaration(back, "height")).toBe("44px");
+    expect(declaration(back, "border-radius")).toBe("50%");
+    expect(declaration(back, "border")).toBe("1px solid var(--line)");
+    expect(declaration(back, "background")).toBe("var(--raised)");
+
+    const identity = media(chat, PHONE, ".chat__identity");
+    expect(declaration(identity, "display")).toBe("flex");
+    expect(declaration(identity, "height")).toBe("44px");
+    expect(declaration(identity, "border-radius")).toBe("999px");
+    expect(declaration(identity, "border")).toBe("1px solid var(--line)");
+    expect(declaration(identity, "background")).toBe("var(--raised)");
+    // The pill's picture takes the reference's 32px size and the name the
+    // body title step at medium weight.
+    expect(declaration(media(chat, PHONE, ".chat__avatar .bav"), "--bav-size")).toBe("32px");
+    const title = media(chat, PHONE, ".chat__titles h1");
+    expect(declaration(title, "font-size")).toBe("var(--text-lg)");
+    expect(declaration(title, "font-weight")).toBe("500");
+
+    // The wide header keeps the compact line it always drew: the wrapper
+    // generates no box above the phone band.
+    expect(declaration(rule(chat, ".chat__identity"), "display")).toBe("contents");
+    // The computer kind and online state stay in the Bot's details panel.
+    expect(declaration(media(chat, PHONE, ".chat__sub"), "clip")).toBe("rect(0 0 0 0)");
+  });
+
+  it("draws the waiting, working, failed, and Stop controls as floating pills", () => {
+    for (const selector of [".chat__attention", ".chat__state", ".chat__stop"]) {
+      const floating = media(chat, PHONE, selector, true);
+      expect(declaration(floating, "height"), `${selector} height`).toBe("40px");
+      expect(declaration(floating, "background"), `${selector} surface`).toBe("var(--raised)");
+      expect(declaration(floating, "border"), `${selector} edge`).toBe("1px solid var(--line)");
+    }
+    // A phone has room for a glyph, not for the words: the accessible name
+    // keeps saying what the control does.
+    for (const selector of [".chat__attention", ".chat__state", ".chat__stop"]) {
+      expect(declaration(media(chat, SMALL, selector, true), "width"), `${selector} circle`).toBe(
+        "40px",
+      );
+    }
+    for (const selector of [
+      ".chat__attention-long",
+      ".chat__attention-short",
+      ".chat__state-long",
+      ".chat__stop-label",
+    ]) {
+      expect(declaration(media(chat, SMALL, selector, true), "display"), `${selector} hidden`).toBe(
+        "none",
+      );
+    }
+    // Every control the phone floats exists in the header the component draws.
+    for (const selector of [
+      "chat__back",
+      "chat__attention",
+      "chat__state",
+      "chat__stop",
+      "chat__name",
+    ]) {
+      expect(chatView).toContain(selector);
+    }
+  });
+});
+
+describe("the phone composer", () => {
+  it("floats the + circle beside the pill field and the ink send circle", () => {
+    const pill = media(chat, PHONE, ".composer__pill");
+    expect(declaration(pill, "border")).toBe("0");
+    expect(declaration(pill, "background")).toBe("transparent");
+    expect(declaration(pill, "gap")).toBe("8px");
+
+    const field = media(chat, PHONE, ".composer__field");
+    expect(declaration(field, "display")).toBe("flex");
+    expect(declaration(field, "min-height")).toBe("44px");
+    expect(declaration(field, "border-radius")).toBe("999px");
+    // A form field's boundary keeps its 3:1 edge: the pill is still a field.
+    expect(declaration(field, "border")).toBe("1px solid var(--control-line)");
+    expect(declaration(field, "background")).toBe("var(--raised)");
+
+    const attach = media(chat, PHONE, ".composer__attach");
+    expect(declaration(attach, "width")).toBe("44px");
+    expect(declaration(attach, "height")).toBe("44px");
+    expect(declaration(attach, "border-radius")).toBe("50%");
+    expect(declaration(attach, "border")).toBe("1px solid var(--line)");
+    expect(declaration(attach, "background")).toBe("var(--raised)");
+
+    expect(declaration(media(chat, PHONE, ".btn.composer__send"), "width")).toBe("40px");
+    expect(declaration(media(chat, PHONE, ".composer__input"), "font-size")).toBe("16px");
+    // The field grows with the lines the User writes inside the pill.
+    expect(declaration(rule(chat, ".composer__input"), "field-sizing")).toBe("content");
+    // The wide composer keeps one pill around both controls.
+    expect(declaration(rule(chat, ".composer__field"), "display")).toBe("contents");
+    // The captions float above the pill only when there is something to say.
+    expect(chatView).toContain('class="composer__redirect"');
+    expect(chatView).toContain('class="composer__queue"');
+    expect(chatView).toContain('class="attachment"');
+  });
+});
+
+describe("the phone conversation geometry", () => {
+  it("takes the reference's rounder bubbles and tighter turn gap", () => {
+    const narrow = media(chat, PHONE, ".chat");
+    expect(declaration(narrow, "--chat-gap")).toBe("8px");
+    expect(declaration(narrow, "--r-bubble")).toBe("24px");
+    expect(declaration(media(chat, PHONE, ".chat__bubble"), "padding")).toBe("12px 16px");
+    // The existing phone bubble share stays.
+    expect(declaration(media(chat, SMALL, ".chat__bubble"), "max-width")).toBe("86%");
+    // The wide geometry is untouched.
+    expect(declaration(rule(chat, ".chat__bubble"), "padding")).toBe("10px 14px");
+    expect(declaration(rule(chat, ".chat__bubble"), "border-radius")).toBe("var(--r-bubble)");
+  });
+
+  it("gives the inline cards the reference's 16px phone corner", () => {
+    expect(declaration(media(approval, PHONE, ".approval"), "border-radius")).toBe("16px");
+    expect(declaration(media(activity, PHONE, ".activity"), "border-radius")).toBe("16px");
+    expect(declaration(media(styles, PHONE, ".file-card"), "border-radius")).toBe("16px");
+    // The wide card shell keeps the 14px corner.
+    expect(declaration(rule(approval, ".approval"), "border-radius")).toBe("var(--r-xl)");
+    expect(declaration(rule(activity, ".activity"), "border-radius")).toBe("var(--r-xl)");
+  });
+});
+
+describe("the phone roster", () => {
+  it("is the white home surface with one floating search pill", () => {
+    const roster = media(styles, PHONE, ".roster");
+    expect(declaration(roster, "background")).toBe("var(--raised)");
+    expect(declaration(roster, "border-right")).toBe("0");
+    const search = media(styles, PHONE, ".roster__search");
+    expect(declaration(search, "height")).toBe("44px");
+    expect(declaration(search, "border-radius")).toBe("999px");
+    const head = media(styles, PHONE, ".roster__head");
+    expect(declaration(head, "padding")).toContain("env(safe-area-inset-top");
+    const foot = media(styles, PHONE, ".roster__foot");
+    expect(declaration(foot, "padding")).toContain("env(safe-area-inset-bottom");
+  });
+
+  it("keeps the reference's taller rows and the white ground under their pictures", () => {
+    const row = media(styles, PHONE, ".roster__row");
+    expect(declaration(row, "min-height")).toBe("56px");
+    expect(declaration(row, "padding")).toBe("8px 12px");
+    expect(declaration(row, "border-radius")).toBe("var(--r-lg)");
+    expect(declaration(row, "gap")).toBe("12px");
+    // The state mark's ring takes the white ground the row now stands on.
+    expect(declaration(media(styles, PHONE, ".roster__row .bav"), "--bav-ground")).toBe(
+      "var(--raised)",
+    );
+    // The New Bot form is the phone's floating white sheet.
+    expect(declaration(media(styles, PHONE, ".roster__form"), "border-radius")).toBe("20px");
+    // The wide roster keeps its sidebar ground and its rule.
+    expect(declaration(rule(styles, ".roster"), "background")).toBe("var(--sidebar)");
+    expect(declaration(rule(styles, ".roster"), "border-right")).toBe("1px solid var(--line)");
+  });
+});
+
+describe("the phone sign-in page", () => {
+  it("centres the mark and one-line tagline over the white ground", () => {
+    const narrow = media(styles, PHONE, ".auth");
+    expect(declaration(narrow, "display")).toBe("flex");
+    expect(declaration(narrow, "flex-direction")).toBe("column");
+    expect(declaration(narrow, "align-items")).toBe("center");
+    expect(declaration(narrow, "justify-content")).toBe("center");
+    expect(declaration(narrow, "padding")).toContain("env(safe-area-inset-top");
+    expect(declaration(narrow, "padding")).toContain("env(safe-area-inset-bottom");
+
+    expect(declaration(media(styles, PHONE, ".auth__intro"), "text-align")).toBe("center");
+    expect(declaration(media(styles, PHONE, ".auth__intro"), "border")).toBe("0");
+    const title = media(styles, PHONE, ".auth__copy h1");
+    expect(declaration(title, "font-size")).toBe("var(--text-lg)");
+    expect(declaration(title, "color")).toBe("var(--ink-3)");
+    expect(declaration(title, "font-weight")).toBe("400");
+    expect(declaration(media(styles, PHONE, ".auth__lede", true), "display")).toBe("none");
+    expect(declaration(media(styles, PHONE, ".auth__points", true), "display")).toBe("none");
+    // The wide page keeps its two-column composition and display headline.
+    expect(declaration(rule(styles, ".auth"), "grid-template-columns")).toContain("minmax(420px");
+    expect(declaration(rule(styles, ".auth__copy h1"), "max-width")).toBe("14ch");
+  });
+
+  it("draws the form as the reference's one ink pill on the bare ground", () => {
+    const card = media(styles, PHONE, ".auth__card");
+    expect(declaration(card, "border")).toBe("0");
+    expect(declaration(card, "background")).toBe("transparent");
+    expect(declaration(card, "padding")).toBe("0");
+    const input = media(styles, PHONE, ".auth .input");
+    expect(declaration(input, "height")).toBe("48px");
+    expect(declaration(input, "border-radius")).toBe("999px");
+    expect(declaration(input, "font-size")).toBe("16px");
+    const primary = media(styles, PHONE, ".auth__card .btn--wide");
+    expect(declaration(primary, "min-height")).toBe("50px");
+    expect(declaration(primary, "border-radius")).toBe("999px");
+    // The primary action is the ink surface the token list draws.
+    expect(declaration(rule(styles, ".btn--primary"), "background")).toBe("var(--ink)");
+    // An error stays a readable line above the action.
+    expect(auth).toContain('role="alert"');
+    expect(auth).toContain("form__error");
+  });
+
+  it("puts the Bot pictures behind the composition and keeps them decoration", () => {
+    const decor = media(styles, PHONE, ".auth__decor");
+    expect(declaration(decor, "display")).toBe("block");
+    expect(declaration(decor, "position")).toBe("absolute");
+    expect(declaration(decor, "pointer-events")).toBe("none");
+    expect(declaration(rule(styles, ".auth__decor"), "display")).toBe("none");
+    expect(declaration(media(styles, PHONE, ".auth__decor .auth__shape"), "position")).toBe(
+      "absolute",
+    );
+    expect(styles).toContain("@keyframes auth-float");
+    // A short phone keeps the form's room: the decoration steps aside.
+    expect(
+      declaration(
+        media(styles, "(max-width: 900px) and (max-height: 760px)", ".auth__decor"),
+        "display",
+      ),
+    ).toBe("none");
+    // The component draws the shapes as hidden decoration holding no control.
+    expect(auth).toContain('class="auth__decor" aria-hidden="true"');
+    const decorBlock = auth.slice(
+      auth.indexOf('class="auth__decor"'),
+      auth.indexOf("</div>", auth.indexOf('class="auth__decor"')),
+    );
+    expect(decorBlock).not.toContain("<button");
+    expect(decorBlock.match(/<BotAvatar /g)?.length).toBe(6);
+    // Reduced motion stops the float with every other animation.
+    expect(styles).toContain("@media (prefers-reduced-motion: reduce)");
+  });
+});
+
+describe("the phone sheets", () => {
+  it("rise over a scrim with rounded top corners and a floating pill header", () => {
+    const layer = media(styles, PHONE, ".dialog-layer");
+    expect(declaration(layer, "padding")).toContain("env(safe-area-inset-top");
+    expect(declaration(layer, "background")).toBe("var(--scrim)");
+    const dialog = media(styles, PHONE, ".dialog");
+    expect(declaration(dialog, "border-radius")).toBe("20px 20px 0 0");
+    expect(declaration(dialog, "height")).toBe("100%");
+    expect(declaration(dialog, "box-shadow")).toBe("none");
+    expect(declaration(media(styles, PHONE, ".dialog__head"), "border-bottom")).toBe("0");
+    const title = media(styles, PHONE, ".dialog__title");
+    expect(declaration(title, "height")).toBe("44px");
+    expect(declaration(title, "border-radius")).toBe("999px");
+    expect(declaration(title, "border")).toBe("1px solid var(--line)");
+    expect(declaration(title, "background")).toBe("var(--raised)");
+    expect(declaration(title, "font-size")).toBe("var(--text-title)");
+    const close = media(styles, PHONE, ".dialog__close");
+    expect(declaration(close, "width")).toBe("44px");
+    expect(declaration(close, "border-radius")).toBe("50%");
+    expect(declaration(close, "border")).toBe("1px solid var(--line)");
+    expect(declaration(close, "background")).toBe("var(--raised)");
+    // The Settings and Search panes keep one step at a time.
+    expect(declaration(media(styles, PHONE, ".settings__back"), "min-height")).toBe("44px");
+  });
+
+  it("gives the Bot details pane the same white sheet and floating head", () => {
+    const pane = media(styles, PHONE, ".bot-panel");
+    expect(declaration(pane, "border-radius")).toBe("20px 20px 0 0");
+    expect(declaration(pane, "background")).toBe("var(--raised)");
+    expect(declaration(media(styles, PHONE, ".bot-panel .page__head"), "border-bottom")).toBe("0");
+    expect(declaration(media(styles, PHONE, ".bot-panel .page__head"), "background")).toBe(
+      "transparent",
+    );
+    const back = media(styles, PHONE, ".bot-panel .page__back");
+    expect(declaration(back, "width")).toBe("44px");
+    expect(declaration(back, "border-radius")).toBe("50%");
+    expect(declaration(back, "background")).toBe("var(--raised)");
+    const identity = media(styles, PHONE, ".bot-panel .page__identity");
+    expect(declaration(identity, "height")).toBe("44px");
+    expect(declaration(identity, "border-radius")).toBe("999px");
+    expect(declaration(identity, "background")).toBe("var(--raised)");
+    expect(declaration(media(styles, PHONE, ".bot-panel .page__identity .bav"), "--bav-size")).toBe(
+      "32px",
+    );
+    // The wide details pane keeps one compact line: the wrapper makes no box.
+    expect(declaration(rule(styles, ".page__identity"), "display")).toBe("contents");
+    // The pane's small title and its 44px pill survive the phone band.
+    expect(declaration(rule(styles, ".bot-panel .page__titles h1"), "font-size")).toBe(
+      "var(--text-lg)",
+    );
+    expect(panel).toContain('class="page__identity"');
+  });
+});

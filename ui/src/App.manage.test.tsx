@@ -2004,9 +2004,9 @@ describe("App management", () => {
     const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
     const narrow = css.slice(css.indexOf("@media (max-width: 900px)"));
     expect(narrow).toMatch(
-      /\.roster__head\s*\{[^}]*padding-top:\s*calc\([^;]*env\(safe-area-inset-top/,
+      /\.roster__head\s*\{[^}]*padding:\s*calc\([^;]*env\(safe-area-inset-top/,
     );
-    expect(narrow).toMatch(/\.roster__foot\s*\{[^}]*padding-bottom:\s*env\(safe-area-inset-bottom/);
+    expect(narrow).toMatch(/\.roster__foot\s*\{[^}]*padding:[^;]*env\(safe-area-inset-bottom/);
   });
 
   it("keeps a management page's Back out of the notch", () => {

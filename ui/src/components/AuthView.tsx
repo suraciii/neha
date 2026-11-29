@@ -3,6 +3,7 @@ import { createSignal, Show } from "solid-js";
 import { t } from "../i18n";
 import { ApiError, api } from "../lib/api";
 import type { Account } from "../types";
+import BotAvatar from "./BotAvatar";
 import Brand from "./Brand";
 import LocaleSwitch from "./LocaleSwitch";
 
@@ -42,6 +43,17 @@ export default function AuthView(props: AuthViewProps) {
 
   return (
     <div class="auth">
+      {/* The reference fills the sign-in page's white ground with a few Bot
+          pictures around the centred mark. They are decoration: no reader
+          hears them, they hold no control, and they show on a phone only. */}
+      <div class="auth__decor" aria-hidden="true">
+        <BotAvatar name="Dune" class="auth__shape auth__shape--1" />
+        <BotAvatar name="Lark" class="auth__shape auth__shape--2" />
+        <BotAvatar name="Nimbus" class="auth__shape auth__shape--3" />
+        <BotAvatar name="Halo" class="auth__shape auth__shape--4" />
+        <BotAvatar name="Kai" class="auth__shape auth__shape--5" />
+        <BotAvatar name="Echo" class="auth__shape auth__shape--6" />
+      </div>
       <section class="auth__intro">
         <Brand />
         <div class="auth__copy">

@@ -51,7 +51,7 @@ The first User is the Space Owner. The browser keeps the session in an HttpOnly 
 
 The browser client is served from `ui/dist`. `neha serve` finds it automatically, or takes `--ui <directory>` or `NEHA_UI_DIR`.
 
-The sign-in card has a language switch for English and Simplified Chinese. The signed-in client keeps the switch in the roster footer; the first-run setup header carries it at narrow widths, where the roster is hidden. The choice persists in the browser and does not change the record.
+The sign-in page has a language switch for English and Simplified Chinese. The signed-in client keeps the switch in the roster footer; the first-run setup header carries it at narrow widths, where the roster is hidden. The choice persists in the browser and does not change the record.
 
 ## Join as the Space Owner from the CLI
 

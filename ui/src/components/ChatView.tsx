@@ -71,6 +71,9 @@ interface ChatViewProps {
   // The card the User asked to see, an approval or a credential request, so the
   // Chat scrolls to it.
   focus: string | null;
+  // The page is at a phone width: the composer speaks to the Bot the way the
+  // iOS app does ("Ask {name}") instead of "Message {name}".
+  mobile?: boolean;
   // The Message a notification named, so the Chat scrolls to it.
   focusMessage: string | null;
   onFocused: () => void;
@@ -524,37 +527,45 @@ export default function ChatView(props: ChatViewProps) {
         <button class="chat__back" type="button" onClick={props.onBack} aria-label={t("chat.back")}>
           <Icon name="chevron-left" size="sm" />
         </button>
-        <Show when={props.bot} fallback={<BotAvatar name={title()} size="sm" />}>
-          <button
-            class="chat__avatar"
-            type="button"
-            aria-label={t("chat.openBot", { name: title() })}
-            onClick={props.onBot}
-          >
-            <BotAvatar name={title()} size="sm" />
-          </button>
-        </Show>
-        <div class="chat__titles">
-          <h1>
-            <Show when={props.bot} fallback={title()}>
-              <button class="chat__name" type="button" onClick={props.onBot}>
-                {title()}
-              </button>
-            </Show>
-          </h1>
-          <p class="chat__sub">
-            <Show when={props.computer} fallback={<span>{t("chat.loading")}</span>}>
-              {(computer) => (
-                <>
-                  <span>{computerKind(computer())}</span>
-                  <span class="chat__dot" />
-                  <span class={computer().online ? "state-text state-text--online" : "state-text"}>
-                    {computer().online ? t("chat.online") : t("chat.offline")}
-                  </span>
-                </>
-              )}
-            </Show>
-          </p>
+        {/* The Bot's identity is one pill on a phone: its picture and name
+            ride together as the reference's floating name pill, while the
+            wide header keeps them as the compact line it always drew. The
+            wrapper generates no box above the narrow breakpoint. */}
+        <div class="chat__identity">
+          <Show when={props.bot} fallback={<BotAvatar name={title()} size="sm" />}>
+            <button
+              class="chat__avatar"
+              type="button"
+              aria-label={t("chat.openBot", { name: title() })}
+              onClick={props.onBot}
+            >
+              <BotAvatar name={title()} size="sm" />
+            </button>
+          </Show>
+          <div class="chat__titles">
+            <h1>
+              <Show when={props.bot} fallback={title()}>
+                <button class="chat__name" type="button" onClick={props.onBot}>
+                  {title()}
+                </button>
+              </Show>
+            </h1>
+            <p class="chat__sub">
+              <Show when={props.computer} fallback={<span>{t("chat.loading")}</span>}>
+                {(computer) => (
+                  <>
+                    <span>{computerKind(computer())}</span>
+                    <span class="chat__dot" />
+                    <span
+                      class={computer().online ? "state-text state-text--online" : "state-text"}
+                    >
+                      {computer().online ? t("chat.online") : t("chat.offline")}
+                    </span>
+                  </>
+                )}
+              </Show>
+            </p>
+          </div>
         </div>
         <Show when={waitingForAnswer()}>
           <button
@@ -912,35 +923,42 @@ export default function ChatView(props: ChatViewProps) {
           >
             <Icon name="plus" size="sm" />
           </button>
-          <textarea
-            ref={composer}
-            class="composer__input"
-            name="message"
-            rows={1}
-            placeholder={
-              props.bot
-                ? t("chat.placeholder", { name: props.bot.name })
-                : t("chat.placeholder.empty")
-            }
-            value={props.draft}
-            disabled={!props.bot}
-            aria-describedby={hintId}
-            onInput={(event) => props.onEdit(event.currentTarget.value)}
-            onKeyDown={onKeyDown}
-          />
-          {/* The hint is for assistive tech only: the pill shows the field and
-              its two controls, as the reference does. */}
-          <span class="composer__hint" id={hintId}>
-            {t("chat.hint")}
-          </span>
-          <button
-            class="btn btn--primary btn--icon-only composer__send"
-            type="submit"
-            aria-label={t("chat.send")}
-            disabled={!canSend()}
-          >
-            <Icon name="arrow-up" size="sm" />
-          </button>
+          {/* On a phone the field is the pill and the `+` floats beside it,
+              as the reference draws them; the wide composer keeps one pill
+              around both, so the wrapper generates no box there. */}
+          <div class="composer__field">
+            <textarea
+              ref={composer}
+              class="composer__input"
+              name="message"
+              rows={1}
+              placeholder={
+                props.bot
+                  ? t(props.mobile ? "chat.placeholder.ask" : "chat.placeholder", {
+                      name: props.bot.name,
+                    })
+                  : t(props.mobile ? "chat.placeholder.ask.empty" : "chat.placeholder.empty")
+              }
+              value={props.draft}
+              disabled={!props.bot}
+              aria-describedby={hintId}
+              onInput={(event) => props.onEdit(event.currentTarget.value)}
+              onKeyDown={onKeyDown}
+            />
+            {/* The hint is for assistive tech only: the pill shows the field
+                and its two controls, as the reference does. */}
+            <span class="composer__hint" id={hintId}>
+              {t("chat.hint")}
+            </span>
+            <button
+              class="btn btn--primary btn--icon-only composer__send"
+              type="submit"
+              aria-label={t("chat.send")}
+              disabled={!canSend()}
+            >
+              <Icon name="arrow-up" size="sm" />
+            </button>
+          </div>
         </div>
         <input
           ref={picker}

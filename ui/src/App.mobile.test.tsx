@@ -8,7 +8,16 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
 import { space } from "./test/fakeSpace";
-import { button, element, mobile, panelText, renderApp, rosterRow, useView } from "./test/view";
+import {
+  button,
+  element,
+  mobile,
+  panelText,
+  renderApp,
+  rosterRow,
+  setViewWidth,
+  useView,
+} from "./test/view";
 
 vi.mock("./lib/ws", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./lib/ws")>()),
@@ -205,6 +214,121 @@ describe("the mobile client", () => {
     await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeNull());
     expect(history.state?.chat ?? null).toBeNull();
     expect(rosterRow(view, "Scout")).toBeTruthy();
+  });
+
+  it("keeps the phone Chat header's floating controls reachable and working", async () => {
+    // The phone header floats a Back circle, the Bot's name pill, and the
+    // waiting and Stop controls. Each one keeps the behavior it had: Back
+    // returns to the roster, the name opens the Bot's details, the waiting pill
+    // leads to the Card, and Stop ends the followed Run.
+    history.replaceState(null, "");
+    mobile();
+    space.messages.push({
+      id: "m1",
+      chat: space.chat.id,
+      author: { kind: "user", id: space.account.id },
+      acting: null,
+      text: "write it",
+      at: "2026-01-01T00:00:00.000Z",
+      seq: "1",
+      run: "r1",
+      file: null,
+    });
+    space.runs.r1 = { status: "waiting", approval: "a1" };
+    space.statuses[space.chat.id] = "waiting";
+    space.activeRuns[space.chat.id] = "r1";
+    space.approvals.push({
+      approval: "a1",
+      run: "r1",
+      bot: space.bot.id,
+      chat: space.chat.id,
+      action: "act1",
+      step: 1,
+      tool: "shell",
+      summary: "printf hi > a.txt",
+      reason: "first_use_local",
+      rule: null,
+    });
+    const view = renderApp();
+
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Scout"));
+
+    // The identity pill carries the picture and the name; the controls float
+    // beside it.
+    const identity = element(view, ".chat__identity");
+    expect(identity.querySelector(".chat__avatar")).toBeTruthy();
+    expect(identity.querySelector(".chat__name")?.textContent).toBe("Scout");
+    expect(element(view, ".chat__attention")).toBeTruthy();
+    expect(element(view, ".chat__stop")).toBeTruthy();
+
+    // The waiting pill leads to the Card that asked.
+    const scrolled: string[] = [];
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function scrollIntoView() {
+      scrolled.push(this.getAttribute("data-approval") ?? "");
+    };
+    try {
+      await waitFor(() => expect(view.container.querySelector(".approval")).toBeTruthy());
+      flush(() => fireEvent.click(element(view, ".chat__attention")));
+      await waitFor(() => expect(scrolled).toContain("a1"));
+    } finally {
+      if (original) Element.prototype.scrollIntoView = original;
+    }
+
+    // Stop ends the Run without answering its approval.
+    flush(() => fireEvent.click(element(view, ".chat__stop")));
+    await waitFor(() => expect(space.stoppedRuns).toEqual(["r1"]));
+    expect(space.decisions).toEqual([]);
+
+    // The name pill opens the Bot's details, and its Back returns to the Chat.
+    flush(() => fireEvent.click(element(view, ".chat__name")));
+    await waitFor(() =>
+      expect(element(view, ".bot-panel .page__identity .page__titles h1").textContent).toBe(
+        "Scout",
+      ),
+    );
+    flush(() => fireEvent.click(element(view, ".bot-panel .page__back")));
+    await waitFor(() => expect(element(view, ".chat__back")).toBeTruthy());
+
+    // Back returns to the roster, which is the phone's home surface.
+    flush(() => fireEvent.click(element(view, ".chat__back")));
+    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeNull());
+    expect(rosterRow(view, "Scout")).toBeTruthy();
+  });
+
+  it("keeps the phone composer's +, pill field, and send control, and sends on Enter", async () => {
+    // The `+` floats beside the pill input and the send circle sits inside it;
+    // Shift+Enter still inserts a line, and Enter sends.
+    history.replaceState(null, "");
+    mobile();
+    const view = renderApp();
+
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
+    await waitFor(() => expect(space.handlers).not.toBeNull());
+    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Scout"));
+
+    const field = element(view, ".composer__field");
+    const textarea = field.querySelector<HTMLTextAreaElement>("textarea.composer__input");
+    if (!textarea) throw new Error("no field inside the composer's pill");
+    expect(field.querySelector(".composer__send")).toBeTruthy();
+    expect(element(view, ".composer__attach")).toBeTruthy();
+    // The phone composer asks the Bot, as the iOS app does; the wide one
+    // still offers to write a Message.
+    expect(textarea.placeholder).toBe("Ask Scout");
+    setViewWidth(1024);
+    await waitFor(() => expect(textarea.placeholder).toBe("Message Scout…"));
+
+    flush(() => fireEvent.input(textarea, { target: { value: "plan the release" } }));
+    fireEvent.keyDown(textarea, { key: "Enter", shiftKey: true });
+    expect(space.sent).toHaveLength(0);
+
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => expect(space.sent).toHaveLength(1));
   });
 
   it("walks the Skills library back out of the phone's history", async () => {

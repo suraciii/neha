@@ -342,3 +342,10 @@
     max-width: 120px;
   }
 }
+
+@media (max-width: 900px) {
+  /* The phone's inline cards take the reference's 16px corner. */
+  .activity {
+    border-radius: 16px;
+  }
+}

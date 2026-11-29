@@ -5602,6 +5602,7 @@ export default function App() {
                             }}
                             retiring={retiring()}
                             onRetired={() => finishChatRetire(pane.id)}
+                            mobile={isMobile()}
                           />
                         </div>
                       );
