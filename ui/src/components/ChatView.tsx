@@ -94,6 +94,9 @@ interface ChatViewProps {
   // The page sends the answers, because one answer at a time is its own rule.
   onAllowAll: (approvals: Approval[]) => void;
   onBack: () => void;
+  // Opens the Bot's own page from the Chat's header. The page belongs to the
+  // Bot, so its name is the way to it.
+  onBot: () => void;
   // The reader left this Chat: the view is kept mounted, hidden by the page,
   // until every app in it answered the host's teardown request (or the page's
   // bounded wait ends). Its card rows close through the same `closing` path a
@@ -325,6 +328,24 @@ export default function ChatView(props: ChatViewProps) {
     },
   );
 
+  // The header's waiting pill takes the reader to the Card that asked. The
+  // stream shows one waiting approval at a time, and the credential request
+  // Cards stay in the stream, so the Card to bring into view is the live one.
+  function jumpToWait() {
+    const approval = current();
+    const request = props.credentials.find(
+      (known) => known.saved !== true && known.declined !== true,
+    );
+    const wanted = approval?.approval ?? request?.request ?? null;
+    if (wanted === null) return;
+    queueMicrotask(() => {
+      const card = findAttribute("data-approval", wanted) ?? findAttribute("data-request", wanted);
+      if (!card) return;
+      if (typeof card.scrollIntoView === "function") card.scrollIntoView({ block: "center" });
+      card.focus();
+    });
+  }
+
   // A notification that named a Message opens the Chat at that Message.
   createEffect(
     () => ({ message: props.focusMessage, count: props.messages.length }),
@@ -437,7 +458,13 @@ export default function ChatView(props: ChatViewProps) {
         </button>
         <BotAvatar name={title()} />
         <div class="chat__titles">
-          <h1>{title()}</h1>
+          <h1>
+            <Show when={props.bot} fallback={title()}>
+              <button class="chat__name" type="button" onClick={props.onBot}>
+                {title()}
+              </button>
+            </Show>
+          </h1>
           <p class="chat__sub">
             <Show when={props.computer} fallback={<span>{t("chat.loading")}</span>}>
               {(computer) => (
@@ -457,16 +484,17 @@ export default function ChatView(props: ChatViewProps) {
           </p>
         </div>
         <Show when={waitingForAnswer()}>
-          <span
+          <button
             class="chat__attention"
-            role="status"
+            type="button"
             aria-label={waitingLabel()}
             title={waitingLabel()}
+            onClick={jumpToWait}
           >
             <Icon name="alert" size="sm" />
             <span class="chat__attention-long">{waitingLabel()}</span>
             <span class="chat__attention-short">{t("chat.waiting.short")}</span>
-          </span>
+          </button>
         </Show>
         <Show when={props.busy && !waitingForAnswer() && !failed()}>
           <span

@@ -1,0 +1,327 @@
+// What the roster lists and what each row says: every Bot the User owns, in
+// record order, with the state its Chat is in. The roster is the shell's only
+// navigation, so this is also where the Bot page, the Plugins row and the
+// account menu are reached from.
+import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { describe, expect, it, vi } from "vitest";
+
+import { timeOfDay } from "./lib/format";
+import { serveFiles, space } from "./test/fakeSpace";
+import {
+  button,
+  drain,
+  element,
+  maybeButton,
+  openChat,
+  openSettingsSurface,
+  record,
+  rosterRow,
+  rosterRows,
+  useView,
+  type View,
+} from "./test/view";
+
+vi.mock("./lib/ws", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./lib/ws")>()),
+  Commands: (await import("./test/fakeSpace")).FakeCommands,
+}));
+
+useView();
+
+// The Bot that owns a Chat.
+function botOf(chatId: string) {
+  return chatId === "h1" ? "b1" : chatId === "h2" ? "b2" : "b3";
+}
+
+// An approval the Space holds for a Chat, which it answers when asked.
+function waitingIn(
+  chatId: string,
+  run: string,
+  tool: string,
+  summary: string,
+  approval = `a-${run}`,
+) {
+  space.statuses[chatId] = "waiting";
+  space.activeRuns[chatId] = run;
+  space.runs[run] = { status: "waiting", approval };
+  space.approvals.push({
+    approval,
+    run,
+    bot: botOf(chatId),
+    chat: chatId,
+    action: `act-${run}`,
+    step: 1,
+    tool,
+    summary,
+    reason: "first_use_local",
+  });
+}
+
+// An approval the record asks for, in any Chat.
+function asksApproval(chatId: string, run: string, tool: string, summary: string) {
+  record("neha.approval.requested", {
+    approval: `a-${run}`,
+    run,
+    bot: botOf(chatId),
+    chat: chatId,
+    acting: "u1",
+    action: `act-${run}`,
+    step: 1,
+    call: "c1",
+    tool,
+    arguments: { command: "printf hi > a.txt" },
+    summary,
+    reason: "first_use_local",
+    rule: null,
+  });
+}
+
+// A credential request the Space holds for a Chat.
+function waitingCredentialIn(chatId: string, run: string, label = "Site API key") {
+  space.statuses[chatId] = "waiting";
+  space.activeRuns[chatId] = run;
+  space.runs[run] = { status: "waiting" };
+  space.vaultRequests.push({
+    request: `v-${run}`,
+    run,
+    chat: chatId,
+    bot: botOf(chatId),
+    kind: "secret",
+    name: "site-api-key",
+    label,
+    purpose: "Sign in to the site.",
+    replace: null,
+    saved: false,
+    declined: false,
+  });
+}
+
+// The state one roster row says, or an empty string when it names none.
+function rowState(view: View, name: string): string {
+  return rosterRow(view, name).querySelector(".roster__state")?.textContent ?? "";
+}
+
+// What one roster row says for its latest Message.
+function rowPreview(view: View, name: string): string {
+  return rosterRow(view, name).querySelector(".roster__preview")?.textContent ?? "";
+}
+
+// The names the roster lists, in order.
+function rowNames(view: View): (string | undefined)[] {
+  return rosterRows(view).map((row) => row.querySelector(".roster__name")?.textContent);
+}
+
+// An updated preview from the record: a Bot Message in a Chat.
+function messageIn(chatId: string, text: string, message = "m9") {
+  record("neha.message.added", { chat: chatId, message, text, file: null, run: null });
+}
+
+describe("App roster", () => {
+  it("lists every Bot in record order, with its picture and its latest Message", async () => {
+    space.chats = [space.chat, space.otherChat];
+    space.otherMessages.push({
+      id: "m2",
+      chat: "h2",
+      author: { kind: "bot", id: "b2" },
+      acting: "u1",
+      text: "The report is ready.",
+      at: "2026-01-01T09:30:00.000Z",
+      seq: "2",
+      run: null,
+      file: null,
+    });
+    const view = await openChat();
+
+    // Every Bot the Space lists has a row, in the order the record keeps them.
+    expect(rowNames(view)).toEqual(["Scout", "Quill"]);
+    // Each row carries the Bot's own picture.
+    expect(rosterRows(view).every((row) => row.querySelector(".bav") !== null)).toBe(true);
+    // One row says the latest Message and the time it landed; the other has no
+    // Message yet and offers to start the Chat.
+    expect(rowPreview(view, "Quill")).toBe("The report is ready.");
+    expect(rosterRow(view, "Quill").querySelector(".roster__time")?.textContent).toBe(
+      timeOfDay("2026-01-01T09:30:00.000Z"),
+    );
+    expect(rowPreview(view, "Scout")).toBe("Start a Chat with Scout");
+    // The row of the Chat on screen reads as the current one.
+    expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBe("page");
+    expect(rosterRow(view, "Quill").getAttribute("aria-current")).toBeNull();
+
+    // A row opens the Chat its Bot names.
+    flush(() => fireEvent.click(rosterRow(view, "Quill")));
+    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Quill"));
+    await waitFor(() => expect(rosterRow(view, "Quill").getAttribute("aria-current")).toBe("page"));
+    await drain();
+  });
+
+  it("opens the Chat a Bot names when this page has not read it yet", async () => {
+    // The roster lists a Bot whose Chat this page does not carry: the Space
+    // still names the Chat, so the row offers to start it and the read opens it.
+    space.extraBots = [space.thirdBot];
+    const view = await openChat();
+    expect(rowNames(view)).toEqual(["Scout", "Sage"]);
+    expect(rowPreview(view, "Sage")).toBe("Start a Chat");
+
+    flush(() => fireEvent.click(rosterRow(view, "Sage")));
+    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Sage"));
+    expect(space.asked).toContain("chat_read");
+    // The read named the Chat, so the row now opens it as any other.
+    await waitFor(() => expect(rowPreview(view, "Sage")).toBe("Start a Chat with Sage"));
+    await drain();
+  });
+
+  it("shows Waiting over Working over Unread, and the reason the row waits", async () => {
+    space.chats = [space.chat, space.otherChat];
+    space.statuses["h2"] = "working";
+    const view = await openChat();
+    // The other Bot works, and its row says so.
+    expect(rowState(view, "Quill")).toBe("Working");
+
+    // Its Run answers, and the reply lands while the reader is in another Chat:
+    // the activity is unread, and Working still comes first.
+    record("neha.message.added", {
+      chat: "h2",
+      message: "m9",
+      text: "an answer",
+      file: null,
+      run: "r9",
+    });
+    record("neha.run.finished", {
+      run: "r9",
+      status: "succeeded",
+      reply: "m9",
+      usage: null,
+      error: null,
+    });
+    await waitFor(() => expect(rowState(view, "Quill")).toBe("Unread activity"));
+    // The event's own time reaches the row, so a live Message needs no read.
+    expect(rosterRow(view, "Quill").querySelector(".roster__time")?.textContent).toBeTruthy();
+
+    // The record then asks for an approval there: Waiting outranks the rest, and
+    // the row names what waits.
+    asksApproval("h2", "r9", "shell", "printf hi > a.txt");
+    await waitFor(() =>
+      expect(rowState(view, "Quill")).toBe("Waiting for you: shell · printf hi > a.txt"),
+    );
+  });
+
+  it("carries the waiting state from the attention list", async () => {
+    const view = await openChat();
+    // An approval the record asks for in the Chat behind this one.
+    asksApproval("h1", "r2", "shell", "printf hi > a.txt");
+    await waitFor(() =>
+      expect(rowState(view, "Scout")).toBe("Waiting for you: shell · printf hi > a.txt"),
+    );
+    // The waiting state stands on the picture too.
+    expect(rosterRow(view, "Scout").querySelector(".bav")?.className).toContain("bav--waiting");
+  });
+
+  it("names a waiting credential request in the row", async () => {
+    waitingCredentialIn("h2", "r2");
+    space.chats = [space.chat, space.otherChat];
+    const view = await openChat();
+    await waitFor(() => expect(rowState(view, "Quill")).toBe("Waiting for you: Site API key"));
+    // Answering it clears the row's wait.
+    space.vaultRequests = space.vaultRequests.map((request) => ({
+      ...request,
+      declined: true,
+    }));
+    record("neha.vault.declined", { request: "v-r2", run: "r2", chat: "h2", bot: "b2" });
+    await waitFor(() => expect(rowState(view, "Quill")).toBe(""));
+  });
+
+  it("leaves no attention destination in the shell", async () => {
+    waitingIn("h2", "r2", "shell", "printf hi > a.txt");
+    space.chats = [space.chat, space.otherChat];
+    const view = await openChat();
+
+    // There is no icon rail, no attention panel, and no control that names a
+    // Needs attention destination: the wait shows on the roster row instead.
+    expect(view.container.querySelector(".rail")).toBeNull();
+    expect(view.container.querySelector(".attention")).toBeNull();
+    expect(view.container.querySelector(".attention__row")).toBeNull();
+    expect(maybeButton(view, "Needs attention")).toBeNull();
+    expect(rowState(view, "Quill")).toContain("Waiting for you");
+    await drain();
+  });
+
+  it("keeps the Chat header's waiting pill and takes the reader to the card", async () => {
+    waitingIn("h1", "r1", "shell", "printf hi > a.txt");
+    const view = await openChat();
+    // The Chat on screen waits, and its header still says so.
+    await waitFor(() => expect(element(view, ".chat__attention").textContent).toContain("Waiting"));
+
+    const scrolled: string[] = [];
+    const hadScroll = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function scrollIntoView() {
+      scrolled.push(this.getAttribute("data-approval") ?? "");
+    };
+    try {
+      // The pill is the way to the card that asks.
+      fireEvent.click(element(view, ".chat__attention"));
+      await waitFor(() => expect(scrolled).toEqual(["a-r1"]));
+    } finally {
+      Element.prototype.scrollIntoView = hadScroll;
+    }
+    await drain();
+  });
+
+  it("opens the Bot page from the Chat header and comes back", async () => {
+    const view = await openChat();
+    // The header names the Bot, and its name is the page's entry.
+    expect(element(view, ".chat__name").textContent).toBe("Scout");
+    fireEvent.click(element(view, ".chat__name"));
+    await waitFor(() => expect(element(view, ".page__titles h1").textContent).toBe("Scout"));
+
+    // Back leaves the page for the Chat it was opened from.
+    fireEvent.click(element(view, ".page__back"));
+    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Scout"));
+  });
+
+  it("opens Settings from the account menu and signs out from it", async () => {
+    serveFiles();
+    const view = await openChat();
+    await openSettingsSurface(view);
+    // The menu named the User and the role the account holds.
+    expect(element(view, ".roster__who-name").textContent).toBe("Ada");
+    expect(element(view, ".roster__who-role").textContent).toBe("Owner");
+    await waitFor(() => expect(element(view, ".settings-home")).toBeTruthy());
+
+    // The account menu offers Settings and Sign out.
+    flush(() => fireEvent.click(element(view, ".roster__account")));
+    const items = Array.from(view.container.querySelectorAll<HTMLElement>(".roster__menu-item"));
+    expect(items.map((item) => item.textContent)).toEqual(["Settings", "Sign out"]);
+    fireEvent.click(button(view, "Sign out"));
+    await waitFor(() => expect(element(view, ".auth")).toBeTruthy());
+  });
+
+  it("reaches both libraries from the Plugins row, with no dead Skills link", async () => {
+    const view = await openChat();
+    expect(element(view, ".roster__plugins").textContent).toBe("Plugins");
+    fireEvent.click(element(view, ".roster__plugins"));
+    await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Integrations"));
+
+    // The Integrations library reaches Skills, and Skills reaches back.
+    fireEvent.click(button(view, "Skills"));
+    await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Skills"));
+    fireEvent.click(button(view, "Integrations"));
+    await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Integrations"));
+
+    // The library's own Back returns to the roster.
+    fireEvent.click(element(view, ".library__back button"));
+    await waitFor(() => expect(element(view, ".roster")).toBeTruthy());
+    await drain();
+  });
+
+  it("names the state in the reader's language", async () => {
+    waitingIn("h2", "r2", "shell", "printf hi > a.txt");
+    space.chats = [space.chat, space.otherChat];
+    const view = await openChat();
+    flush(() => fireEvent.click(element(view, ".locale-switch--foot")));
+    expect(rowState(view, "Quill")).toBe("在等你：shell · printf hi > a.txt");
+    expect(rowPreview(view, "Scout")).toBe("和 Scout 打个招呼");
+    flush(() => fireEvent.click(element(view, ".locale-switch--foot")));
+    await drain();
+  });
+});

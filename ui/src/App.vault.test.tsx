@@ -5,7 +5,15 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
 import { space } from "./test/fakeSpace";
-import { button, element, panelText, renderApp, useView, type View } from "./test/view";
+import {
+  button,
+  element,
+  openSettingsSection,
+  panelText,
+  renderApp,
+  useView,
+  type View,
+} from "./test/view";
 import type { VaultEntry } from "./types";
 
 vi.mock("./lib/ws", async (importOriginal) => ({
@@ -28,11 +36,7 @@ const siteKey: VaultEntry = {
 // Opens the Settings surface on the Vault section.
 async function openVault(): Promise<View> {
   const view = renderApp();
-  await waitFor(() => expect(element(view, ".rail__item:nth-of-type(4)")).toBeTruthy());
-  flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(4)")));
-  // The sidebar lists every section the Settings surface opens.
-  await waitFor(() => expect(button(view, "Vault")).toBeTruthy());
-  flush(() => fireEvent.click(button(view, "Vault")));
+  await openSettingsSection(view, "Vault");
   await waitFor(() => expect(panelText(view, "Vault")).toBeTruthy());
   return view;
 }

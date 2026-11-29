@@ -23,7 +23,31 @@ import type {
   VaultKind,
 } from "../types";
 import Icon from "./Icon";
-import type { SettingsSection } from "./Sidebar";
+
+// What the Settings surface opens: the Providers, the Models, the Computers,
+// the Vault, the People, the Devices, the catalog, or the reader's own account.
+// The surface opens on the list of these, and each one is a screen of its own.
+export type SettingsSection =
+  | "providers"
+  | "models"
+  | "computers"
+  | "vault"
+  | "people"
+  | "devices"
+  | "catalog"
+  | "account";
+
+// What each section is called in the User's words, and the glyph its row shows.
+export const SETTINGS_SECTIONS: { section: SettingsSection; icon: string }[] = [
+  { section: "providers", icon: "server" },
+  { section: "models", icon: "cpu" },
+  { section: "computers", icon: "monitor" },
+  { section: "vault", icon: "lock" },
+  { section: "people", icon: "users" },
+  { section: "devices", icon: "key" },
+  { section: "catalog", icon: "book" },
+  { section: "account", icon: "shield" },
+];
 
 // The protocols a connection may name under Advanced.
 const PROTOCOLS = ["chat_completions", "openai_responses", "anthropic_messages"] as const;
@@ -622,20 +646,20 @@ export default function SettingsPage(props: SettingsPageProps) {
 
   const title = () =>
     props.section === "providers"
-      ? t("sidebar.settings.providers")
+      ? t("settings.section.providers")
       : props.section === "models"
-        ? t("sidebar.settings.models")
+        ? t("settings.section.models")
         : props.section === "computers"
-          ? t("sidebar.settings.computers")
+          ? t("settings.section.computers")
           : props.section === "vault"
-            ? t("sidebar.settings.vault")
+            ? t("settings.section.vault")
             : props.section === "devices"
-              ? t("sidebar.settings.devices")
+              ? t("settings.section.devices")
               : props.section === "people"
-                ? t("sidebar.settings.people")
+                ? t("settings.section.people")
                 : props.section === "catalog"
-                  ? t("sidebar.settings.catalog")
-                  : t("sidebar.settings.account");
+                  ? t("settings.section.catalog")
+                  : t("settings.section.account");
 
   // The Bots that work on one Computer, and what each of them may write. A
   // Local Computer's access belongs to its Bots, so this is where the summary
@@ -786,18 +810,18 @@ export default function SettingsPage(props: SettingsPageProps) {
   }
 
   return (
-    <section class="page" aria-label={t("rail.settings")}>
+    <section class="page" aria-label={t("settings.title")}>
       <header class="page__head">
         <button
           class="page__back"
           type="button"
           onClick={props.onBack}
-          aria-label={t("sidebar.settings")}
+          aria-label={t("settings.title")}
         >
           <Icon name="chevron-left" size="sm" />
         </button>
         <div class="page__titles">
-          <h1>{t("sidebar.settings")}</h1>
+          <h1>{t("settings.title")}</h1>
           <p class="page__sub">{title()}</p>
         </div>
       </header>
@@ -819,7 +843,7 @@ export default function SettingsPage(props: SettingsPageProps) {
           <section class="panel">
             <div class="panel__head">
               <div>
-                <h2>{t("sidebar.settings.providers")}</h2>
+                <h2>{t("settings.section.providers")}</h2>
               </div>
               <span class="badge">{props.providers.length}</span>
             </div>
@@ -987,7 +1011,7 @@ export default function SettingsPage(props: SettingsPageProps) {
           <section class="panel">
             <div class="panel__head">
               <div>
-                <h2>{t("sidebar.settings.models")}</h2>
+                <h2>{t("settings.section.models")}</h2>
               </div>
               <span class="badge">{props.models.length}</span>
             </div>
@@ -1043,7 +1067,7 @@ export default function SettingsPage(props: SettingsPageProps) {
           <section class="panel">
             <div class="panel__head">
               <div>
-                <h2>{t("sidebar.settings.catalog")}</h2>
+                <h2>{t("settings.section.catalog")}</h2>
               </div>
               <Show when={props.account.is_admin}>
                 <button
@@ -1109,7 +1133,7 @@ export default function SettingsPage(props: SettingsPageProps) {
           <section class="panel">
             <div class="panel__head">
               <div>
-                <h2>{t("sidebar.settings.computers")}</h2>
+                <h2>{t("settings.section.computers")}</h2>
               </div>
               <span class="badge">{props.computers.length}</span>
             </div>
@@ -1308,7 +1332,7 @@ export default function SettingsPage(props: SettingsPageProps) {
           <section class="panel">
             <div class="panel__head">
               <div>
-                <h2>{t("sidebar.settings.vault")}</h2>
+                <h2>{t("settings.section.vault")}</h2>
               </div>
               <span class="badge">{props.vault.length}</span>
             </div>
@@ -1360,7 +1384,7 @@ export default function SettingsPage(props: SettingsPageProps) {
           <section class="panel">
             <div class="panel__head">
               <div>
-                <h2>{t("sidebar.settings.devices")}</h2>
+                <h2>{t("settings.section.devices")}</h2>
               </div>
             </div>
             <div class="panel__body">
@@ -1407,7 +1431,7 @@ export default function SettingsPage(props: SettingsPageProps) {
           <section class="panel">
             <div class="panel__head">
               <div>
-                <h2>{t("sidebar.settings.people")}</h2>
+                <h2>{t("settings.section.people")}</h2>
               </div>
               <span class="badge">{props.users.length}</span>
             </div>
@@ -1560,7 +1584,7 @@ export default function SettingsPage(props: SettingsPageProps) {
           <section class="panel">
             <div class="panel__head">
               <div>
-                <h2>{t("sidebar.settings.account")}</h2>
+                <h2>{t("settings.section.account")}</h2>
               </div>
               <span class="badge">
                 {props.account.display_name} · {roleLabel(props.account.role)}

@@ -49,31 +49,39 @@ async function readyToCreate(view: View) {
   await waitFor(() => expect(pressed(view, "Create Bot").disabled).toBe(false));
 }
 
-// Opens the Bots list, which the rail reaches and the Settings sections do not
-// fill.
+// Opens the client on its roster, which is where a Bot is made. The roster is
+// the home screen, so nothing has to be selected first.
 async function openBotsList(): Promise<View> {
   const view = renderApp();
-  await waitFor(() => expect(element(view, ".rail__item:nth-of-type(3)")).toBeTruthy());
-  flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(3)")));
-  // The sidebar fills with the Bots rather than with the Settings sections.
-  await waitFor(() => expect(element(view, ".sidebar__title").textContent).toBe("Bots"));
-  // The boot's own reads are still in flight when the list opens, so wait for
+  await waitFor(() => expect(element(view, ".roster")).toBeTruthy());
+  // The boot's own reads are still in flight when the roster opens, so wait for
   // the Chat it opens to be read: a create that follows is then the newest word
   // about which Chat is on screen. A Space with no Bot opens no Chat, and a
-  // phone starts on its list rather than in one.
+  // phone starts on its roster rather than in one.
   if (space.chats.length > 0 && !window.matchMedia("(max-width: 900px)").matches) {
     await waitFor(() => expect(space.asked).toContain("bot_show"));
   }
   return view;
 }
 
-// Opens the naming form, with the name the test gives it.
+// Opens the naming form, with the name the test gives it. The form reads the
+// Computers a new Bot may work on as it opens, so a test waits for that read.
 async function openNewBot(view: View, name = "Nova") {
+  const reads = space.asked.filter((asked) => asked === "computer_list").length;
   flush(() => fireEvent.click(pressed(view, "New Bot")));
+  await waitFor(() =>
+    expect(space.asked.filter((asked) => asked === "computer_list").length).toBeGreaterThan(reads),
+  );
   if (name !== "") {
     type(view, "bot_name", name);
     await readyToCreate(view);
   }
+}
+
+// Waits for the form's Computer select, which the Computers read fills.
+async function computers(view: View): Promise<HTMLSelectElement> {
+  await waitFor(() => expect(view.container.querySelector('[name="bot_computer"]')).toBeTruthy());
+  return element<HTMLSelectElement>(view, '[name="bot_computer"]');
 }
 
 describe("App bots", () => {
@@ -101,8 +109,7 @@ describe("App bots", () => {
     space.chats = [];
     const view = await openBotsList();
 
-    // The list says what a Bot is for, and holds no way to make one.
-    expect(element(view, ".sidebar__title").textContent).toBe("Bots");
+    // The roster says what a Bot is for, and holds no way to make one.
     expect(element(view, ".side-empty__title")).toBeTruthy();
     expect(button(view, "New Bot")).toBeNull();
     // No create is asked for either: the Space is not asked to make one.
@@ -139,12 +146,11 @@ describe("App bots", () => {
     await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Nova"));
     expect(space.asked).toContain("chat_read");
 
-    // The form is gone, and the list the create was asked from holds the new Bot
-    // alongside the one it had.
+    // The form is gone, and the roster the create was asked from holds the new
+    // Bot alongside the one it had.
     expect(view.container.querySelector('[name="bot_name"]')).toBeNull();
-    flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(3)")));
     const names = () =>
-      Array.from(view.container.querySelectorAll(".conv__name")).map((row) => row.textContent);
+      Array.from(view.container.querySelectorAll(".roster__name")).map((row) => row.textContent);
     await waitFor(() => expect(names()).toEqual(["Nova", "Scout"]));
     await drain();
   });
@@ -154,11 +160,8 @@ describe("App bots", () => {
     // they choose instead of the Space Computer.
     const view = await openBotsList();
     await openNewBot(view, "");
-    flush(() =>
-      fireEvent.change(element<HTMLSelectElement>(view, '[name="bot_computer"]'), {
-        target: { value: space.computer.id },
-      }),
-    );
+    const select = await computers(view);
+    flush(() => fireEvent.change(select, { target: { value: space.computer.id } }));
     flush();
     type(view, "bot_name", "Nova");
     await readyToCreate(view);
@@ -171,10 +174,8 @@ describe("App bots", () => {
       ]),
     );
     // The Chat says which Computer the Bot works on.
-    await waitFor(() =>
-      expect(element(view, ".chat__sub").textContent).toContain("Local Computer"),
-    );
-    expect(element(view, ".chat__titles h1").textContent).toBe("Nova");
+    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Nova"));
+    expect(element(view, ".chat__sub").textContent).toContain("Local Computer");
   });
 
   it("offers no Computer where the User owns no Local one", async () => {
@@ -202,6 +203,7 @@ describe("App bots", () => {
     const view = await openBotsList();
     await openNewBot(view, "");
 
+    await computers(view);
     const option = element<HTMLOptionElement>(
       view,
       `[name="bot_computer"] option[value="${space.computer.id}"]`,
@@ -217,6 +219,7 @@ describe("App bots", () => {
     const view = await openBotsList();
     await openNewBot(view, "");
 
+    await computers(view);
     const option = element<HTMLOptionElement>(
       view,
       `[name="bot_computer"] option[value="${space.computer.id}"]`,
@@ -249,6 +252,7 @@ describe("App bots", () => {
     await openNewBot(view, "");
 
     // Each Computer is named by its own identifier, so no two read the same.
+    await computers(view);
     const offered = () =>
       Array.from(
         view.container.querySelectorAll<HTMLOptionElement>('[name="bot_computer"] option'),
@@ -259,11 +263,8 @@ describe("App bots", () => {
     ]);
 
     // Either one can be chosen, and the one chosen is the one that travels.
-    flush(() =>
-      fireEvent.change(element<HTMLSelectElement>(view, '[name="bot_computer"]'), {
-        target: { value: space.otherComputer.id },
-      }),
-    );
+    const select = await computers(view);
+    flush(() => fireEvent.change(select, { target: { value: space.otherComputer.id } }));
     flush();
     type(view, "bot_name", "Nova");
     await readyToCreate(view);
@@ -289,18 +290,16 @@ describe("App bots", () => {
     expect(frames("bot_create")).toHaveLength(1);
     expect(space.creates).toEqual([{ name: "Nova" }]);
     // The form is gone: there is nothing to submit again.
-    expect(view.container.querySelector('[name="bot_name"]')).toBeNull();
-    expect(view.container.querySelector(".side-form")).toBeNull();
+    await waitFor(() => expect(view.container.querySelector('[name="bot_name"]')).toBeNull());
+    expect(view.container.querySelector(".roster__form")).toBeNull();
 
     // A reload reads the Space again, and the Bot is in it.
     space.refuse.bot_list = undefined;
     cleanup();
     const reloaded = renderApp();
-    await waitFor(() => expect(element(reloaded, ".rail__item:nth-of-type(3)")).toBeTruthy());
-    flush(() => fireEvent.click(element(reloaded, ".rail__item:nth-of-type(3)")));
     await waitFor(() =>
       expect(
-        Array.from(reloaded.container.querySelectorAll(".conv__name")).map(
+        Array.from(reloaded.container.querySelectorAll(".roster__name")).map(
           (row) => row.textContent,
         ),
       ).toContain("Nova"),
@@ -359,8 +358,10 @@ describe("App bots", () => {
     await waitFor(() => expect(element(view, '[role="alert"]')).toBeTruthy());
     expect(element(view, '[name="bot_name"]')).toHaveProperty("value", "Nova");
     expect(pressed(view, "Create Bot")).toBeTruthy();
-    // No Chat opens for a Bot that is not there.
-    expect(view.container.querySelector(".chat__titles")).toBeNull();
+    // No Chat opens for a Bot that is not there: the Chat behind the roster is
+    // the one the User already had.
+    expect(element(view, ".chat__titles h1").textContent).toBe("Scout");
+    expect(space.chats).toHaveLength(1);
   });
 
   it("clears the form's own error when it is opened again", async () => {
@@ -371,12 +372,12 @@ describe("App bots", () => {
 
     await openNewBot(view);
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
-    await waitFor(() => expect(element(view, '[role="alert"]')).toBeTruthy());
+    await waitFor(() => expect(element(view, '.roster__form [role="alert"]')).toBeTruthy());
 
     flush(() => fireEvent.click(pressed(view, "Cancel")));
     await openNewBot(view, "");
 
-    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    expect(view.container.querySelector('.roster__form [role="alert"]')).toBeNull();
     expect(element(view, '[name="bot_name"]')).toHaveProperty("value", "");
     // And the form may ask again, which the Space now answers.
     space.refuse.bot_create = undefined;
@@ -403,9 +404,9 @@ describe("App bots", () => {
   });
 
   it("leaves the new Bot's Chat in the history a reload returns to", async () => {
-    // A Bot made from the Bots list leaves the User in its Chat, so the phone's
+    // A Bot made from the roster leaves the User in its Chat, so the phone's
     // history records that Chat: a reload lands in it rather than back on the
-    // list it was made from, and Back returns to that list.
+    // roster, and Back returns to that roster.
     history.replaceState(null, "");
     mobile();
     const view = await openBotsList();
@@ -422,30 +423,26 @@ describe("App bots", () => {
     await waitFor(() => expect(element(reloaded, ".chat__titles h1").textContent).toBe("Nova"));
     expect(reloaded.container.querySelector(".app--detail")).toBeTruthy();
 
-    // Back leaves that Chat for the list the Bot was made from.
+    // Back leaves that Chat for the roster the Bot was made from.
     history.back();
     await waitFor(() => expect(reloaded.container.querySelector(".app--detail")).toBeNull());
-    await waitFor(() => expect(element(reloaded, ".sidebar__title").textContent).toBe("Bots"));
+    await waitFor(() => expect(element(reloaded, ".roster__name").textContent).toBe("Nova"));
     await drain();
   });
 
-  it("reads the Computers again when a reload lands on the Bots list", async () => {
-    // A Bot is made on a Computer the User may choose, so a screen that lands on
-    // the Bots list reads the Computers a new Bot can work on, the way opening
-    // the list does: a reload into it can still offer a Local one.
+  it("reads the Computers when the naming form opens", async () => {
+    // A Bot is made on a Computer the User may choose, so the form reads the
+    // Computers a new Bot can work on before it offers them.
     history.replaceState(null, "");
     mobile();
-    // The list is the screen history holds, and a reload returns to it.
-    await openBotsList();
-    expect(history.state?.view).toBe("bots");
+    const view = await openBotsList();
+    expect(space.asked).not.toContain("computer_list");
 
-    cleanup();
-    const reloaded = renderApp();
-    await waitFor(() => expect(element(reloaded, ".sidebar__title").textContent).toBe("Bots"));
-    flush(() => fireEvent.click(pressed(reloaded, "New Bot")));
-
+    flush(() => fireEvent.click(pressed(view, "New Bot")));
+    await waitFor(() => expect(space.asked).toContain("computer_list"));
+    await computers(view);
     const option = element<HTMLOptionElement>(
-      reloaded,
+      view,
       `[name="bot_computer"] option[value="${space.computer.id}"]`,
     );
     expect(option.textContent).toBe("Local Computer p1 · /w");

@@ -51,7 +51,7 @@ The first User is the Space Owner. The browser keeps the session in an HttpOnly 
 
 The browser client is served from `ui/dist`. `neha serve` finds it automatically, or takes `--ui <directory>` or `NEHA_UI_DIR`.
 
-The sign-in card has a language switch for English and Simplified Chinese. The signed-in client keeps the switch in the Chat list footer; the first-run setup header carries it at narrow widths, where the sidebar is hidden. The choice persists in the browser and does not change the record.
+The sign-in card has a language switch for English and Simplified Chinese. The signed-in client keeps the switch in the roster footer; the first-run setup header carries it at narrow widths, where the roster is hidden. The choice persists in the browser and does not change the record.
 
 ## Join as the Space Owner from the CLI
 
@@ -231,9 +231,9 @@ The Bot works in its own directory on the machine, `~/.neha/workspaces/<bot-id>`
 
 ## Manage a Bot in the browser
 
-The signed-in client has four entries in its rail: Chats, Needs attention, Bots, and Settings. Open Bots and pick a Bot to open its page.
+The signed-in client shows your Bots in one roster. Choose a Bot to open its Chat, then choose the Bot's name in the Chat header to open its page. Settings is in the account menu at the foot of the roster.
 
-Bots also offers New Bot. Name the Bot there and pick its Computer: the choice lists the Computers you own, and one that is offline cannot be picked. Leave the choice on its default and the Bot starts on its Space Computer. The client opens the new Bot's Chat when it is made, and a Bots list with no Bot offers the same action. The CLI makes one the same way:
+The roster offers New Bot. Name the Bot there and pick its Computer: the choice lists the Computers you own, and one that is offline cannot be picked. Leave the choice on its default and the Bot starts on its Space Computer. The client opens the new Bot's Chat when it is made, and a roster with no Bot offers the same action. The CLI makes one the same way:
 
 ```bash
 target/debug/neha bot create "Scout Two"

@@ -24,17 +24,19 @@ A Bot's progress never starts a Notification.
 
 ## Needs attention
 
-A User sees a Needs attention view: the Approvals and Credential requests waiting on them. A failed run and an offline Computer wait for no answer, so the view holds neither.
+A waiting Approval or Credential request waits for the User's answer. The client shows no Needs attention view.
 
-The view lists one entry for each waiting Approval or Credential request, named by its id, and not one entry for a Chat.
+The state shows on the Bot's roster row and in the Chat's header. The row names the reason the Bot waits, and the header keeps its waiting pill while its Chat waits.
 
-The view lists only what the User can read.
+The pill opens the Approval or Credential request Card that asked.
 
-Opening an item opens its source Message, the Card that asked, in its Chat or Group. An item leaves the view when the User answers it.
+The client lists only what the User can read.
 
-The view is a projection of the record, not a second stream of Messages.
+The wait ends when the User answers it.
 
-A Notification for an item in the view points at that item.
+The state is a projection of the record, not a second stream of Messages.
+
+A Notification for a waiting item points at that item.
 
 ## Default levels
 
@@ -57,7 +59,7 @@ A User can mute the whole Space for a time. A mute silences every device.
 
 ## Delivery
 
-A Notification arrives as a system notification on the User's desktop and phone, and as a badge on the Chat's or Group's row.
+A Notification arrives as a system notification on the User's desktop and phone, and as the Chat's state on the Bot's roster row.
 
 A browser receives Web Push only after the User enables notifications on that device. On iOS and iPadOS, Web Push is available only to an installed Home Screen app; the client shows that prerequisite instead of asking for permission.
 
@@ -69,7 +71,7 @@ Opening a Notification opens the Chat or Group at the Message that started it. A
 
 ## Gaps
 
-- A Question has no record event yet; the Needs attention view lists Approvals until the record holds one.
+- A Question has no record event yet; the roster row and the Chat header name only the Approvals and Credential requests the record holds.
 - Groups, `@` mentions, Questions, and per-conversation levels are not implemented. Web Push in this build covers one-to-one Chats.
 - The client's Space mute lasts one hour.
 - The Electron desktop shell does not use Web Push in this build; use the installed browser app.

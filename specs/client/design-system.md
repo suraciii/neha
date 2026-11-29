@@ -64,7 +64,7 @@ Motion explains a change; it never decorates. Hover and press feedback takes 140
 
 ### Layout
 
-One rail, one sidebar, and one main area frame every signed-in surface. The product owns the narrow breakpoint; the visual breakpoints and shell sizes live in [styles.css](../../ui/src/styles.css). The setup steps fill the main area on a narrow viewport; the Chat list and Chat share that viewport after setup.
+One roster and one main area frame every signed-in surface. The product owns the narrow breakpoint; the visual breakpoints and shell sizes live in [styles.css](../../ui/src/styles.css). The setup steps fill the main area on a narrow viewport; the roster and Chat share that viewport after setup.
 
 ### Components
 
@@ -72,10 +72,12 @@ One rail, one sidebar, and one main area frame every signed-in surface. The prod
 | --- | --- | --- | --- |
 | Auth card | Card, title, fields, error, locale switch | Join, sign in, working, error | [AuthView.tsx](../../ui/src/components/AuthView.tsx) |
 | Setup | Two-step progress, provider and Bot panels | Step 1/2, working, error | [SetupView.tsx](../../ui/src/components/SetupView.tsx) |
-| Rail | Brand, Chats, Needs attention, Bots, Settings, account role | Selected, idle | [Rail.tsx](../../ui/src/components/Rail.tsx) |
-| Sidebar | Compact brand, Chat or Bot list, settings sections, count, footer | Empty, selected | [Sidebar.tsx](../../ui/src/components/Sidebar.tsx) |
-| Chat header | Bot, Computer kind, online state, attention | Online, offline, working, waiting, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
-| Attention pill | Waiting label, compact icon | Waiting | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
+| Roster | Brand, New Bot, Bot rows, Plugins row, account menu | Empty, selected, waiting, working, unread | [Roster.tsx](../../ui/src/components/Roster.tsx) |
+| Roster row | Bot picture, name, latest Message, time, state | Idle, selected, waiting, working, unread | [Roster.tsx](../../ui/src/components/Roster.tsx) |
+| Account menu | Name, role, Settings, Sign out | Closed, open | [Roster.tsx](../../ui/src/components/Roster.tsx) |
+| Settings | Section list and the section screens | List, section, working, error | [SettingsPage.tsx](../../ui/src/components/SettingsPage.tsx) |
+| Chat header | Bot name, Computer kind, online state, attention | Online, offline, working, waiting, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
+| Attention pill | Button, waiting label, compact icon | Waiting | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Chat empty | Bot picture, heading, body, prompt chips | No Messages | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Bot picture | Shape, eyes, state dot | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/components/BotAvatar.tsx) |
 | Message | Author line, day divider, User and Bot alignment, File card | Text, File, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
@@ -94,8 +96,8 @@ The Approval Card's fields and answers are owned by [the message specification](
 These patterns state composition; behavior is in [product.md](product.md).
 
 - First run: a quiet shell and raised setup panels.
-- Empty: the Chat-list, Bot-list, and no-selection empty states are text-only; a Chat with no Messages uses the Bot's picture and prompt chips.
-- Waiting: the followed Run uses one header attention pill; the stream shows one waiting Approval Card at a time.
+- Empty: the roster and no-selection empty states are text-only; a Chat with no Messages uses the Bot's picture and prompt chips.
+- Waiting: the roster row names the wait, the followed Run uses one header attention pill, and the stream shows one waiting Approval Card at a time.
 - Failure: one inline recovery line; no modal.
 - Narrow Chat: one surface at a time, with Back at the top and the composer at the foot.
 - Mobile: 40px primary controls, a 44px attachment row, and safe-area padding.

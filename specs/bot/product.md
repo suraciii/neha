@@ -12,7 +12,7 @@ Owned by bot. A Bot depends on [Computer](../computer/product.md) for where it l
 
 ## Creating a Bot
 
-A new Space shows an empty sidebar with one action: create a Bot.
+A new Space's roster has no Bot and offers New Bot.
 
 A User creates a Bot with a name, and its picture is drawn from that name. The Bot starts on its owner's Space Computer unless the owner names another Computer they own, and its Chat with the owner opens.
 

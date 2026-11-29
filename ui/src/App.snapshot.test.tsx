@@ -68,10 +68,10 @@ function queueText(view: View): string | undefined {
   return view.container.querySelector(".composer__queue")?.textContent ?? undefined;
 }
 
-// What each Chat in the list says about its state.
+// What each Bot's row says about its Chat's state.
 function badges(view: View): string[] {
-  return Array.from(view.container.querySelectorAll(".conv__badge")).map(
-    (badge) => badge.textContent ?? "",
+  return Array.from(view.container.querySelectorAll(".roster__state")).map(
+    (state) => state.textContent ?? "",
   );
 }
 
@@ -104,7 +104,7 @@ describe("App with a Chat the Space already knows", () => {
     expect(badges(view)).toEqual([]);
 
     // Opening it again keeps the mark: the Space still says so.
-    fireEvent.click(element(view, ".conv:nth-of-type(1)"));
+    fireEvent.click(element(view, ".roster__row:nth-of-type(1)"));
     await waitFor(() => expect(element(view, ".chat__state--failed").textContent).toBe("Failed"));
   });
 
@@ -132,14 +132,14 @@ describe("App with a Chat the Space already knows", () => {
     const view = await openChat();
 
     // The page opens h2 and asks about r1, never about the running r2.
-    fireEvent.click(element(view, ".conv:nth-of-type(2)"));
+    fireEvent.click(element(view, ".roster__row:nth-of-type(2)"));
     await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Quill"));
     await waitFor(() => expect(space.runShows).toContain("r1"));
     expect(space.runShows).not.toContain("r2");
     // The header marks the wait, not the later Run's work.
     await waitFor(() => expect(element(view, ".chat__attention").textContent).toContain("Waiting"));
     expect(view.container.querySelector(".chat__state--working")).toBeNull();
-    expect(badges(view)).toContain("Waiting");
+    expect(badges(view)).toContain("Waiting for you: shell · printf hi > a.txt");
   });
 
   it("keeps one Chat's wait while another Chat's Run works", async () => {
@@ -164,8 +164,10 @@ describe("App with a Chat the Space already knows", () => {
     const view = await openChat();
 
     // Both Chats are marked, each with what it does.
-    expect(badges(view)).toEqual(["Waiting", "Working"]);
-    expect(element(view, ".attention__count").textContent).toBe("1");
+    expect(badges(view)).toEqual(["Waiting for you: shell · printf hi > a.txt", "Working"]);
+    expect(element(view, ".roster__state").textContent).toBe(
+      "Waiting for you: shell · printf hi > a.txt",
+    );
     expect(element(view, ".chat__attention").textContent).toContain("Waiting");
     // The page follows the waiting Run of the Chat on screen.
     await waitFor(() => expect(space.runShows).toContain("r1"));
@@ -194,7 +196,7 @@ describe("App with a Chat the Space already knows", () => {
 
     // A Run that failed asks for nothing, so nothing waits for the User.
     expect(view.container.querySelector(".attention")).toBeNull();
-    expect(view.container.querySelectorAll(".attention__row")).toHaveLength(0);
+    expect(view.container.querySelector(".roster__state--waiting")).toBeNull();
   });
 
   it("marks a waiting Chat in its header on a cold open", async () => {
@@ -218,9 +220,11 @@ describe("App with a Chat the Space already knows", () => {
     // The header names the wait, and the approval card is in the stream.
     expect(element(view, ".chat__attention").textContent).toContain("Waiting");
     await waitFor(() => expect(view.container.querySelector('[data-approval="a1"]')).toBeTruthy());
-    expect(element(view, ".attention__count").textContent).toBe("1");
+    expect(element(view, ".roster__state").textContent).toBe(
+      "Waiting for you: shell · printf hi > a.txt",
+    );
     await drain();
-    expect(badges(view)).toEqual(["Waiting"]);
+    expect(badges(view)).toEqual(["Waiting for you: shell · printf hi > a.txt"]);
   });
 
   it("keeps the waiting Run's wait when a later Run of the same Chat ends", async () => {
@@ -247,8 +251,10 @@ describe("App with a Chat the Space already knows", () => {
 
     // The page starts from what the Space said, without any event landing.
     expect(element(view, ".chat__attention").textContent).toContain("Waiting");
-    expect(badges(view)).toEqual(["Waiting"]);
-    expect(element(view, ".attention__count").textContent).toBe("1");
+    expect(badges(view)).toEqual(["Waiting for you: shell · printf hi > a.txt"]);
+    expect(element(view, ".roster__state").textContent).toBe(
+      "Waiting for you: shell · printf hi > a.txt",
+    );
     expect(view.container.querySelector('[data-approval="a1"]')).toBeTruthy();
 
     // The later Run leaves the queue, and then finishes, while r1 still waits.
@@ -267,7 +273,9 @@ describe("App with a Chat the Space already knows", () => {
     expect(element(view, ".chat__attention").textContent).toContain("Waiting");
     expect(view.container.querySelector(".chat__state--working")).toBeNull();
     expect(view.container.querySelector('[data-approval="a1"]')).toBeTruthy();
-    expect(element(view, ".attention__count").textContent).toBe("1");
+    expect(element(view, ".roster__state").textContent).toBe(
+      "Waiting for you: shell · printf hi > a.txt",
+    );
   });
 
   it("keeps a failed Chat failed when the Space follows no Run", async () => {
@@ -364,7 +372,7 @@ describe("App with a Chat the Space already knows", () => {
 
     // The page follows the Run the Space named: its wait is on screen.
     await waitFor(() => expect(element(view, ".chat__attention").textContent).toContain("Waiting"));
-    expect(badges(view)).toEqual(["Waiting"]);
+    expect(badges(view)).toEqual(["Waiting for you: shell · printf hi > a.txt"]);
     // A calibration reads the Space's word about the Chat: it asks about r1,
     // the Run the Space names, and puts the Run in the page's own projection.
     space.resume([]);
@@ -617,14 +625,14 @@ describe("App with a Chat the Space already knows", () => {
     // r1 was answered while the page sat, and the Chat now waits on r2.
     space.activeRuns["h1"] = "r2";
     const read = space.runShows.length;
-    fireEvent.click(element(view, ".conv:nth-of-type(1)"));
+    fireEvent.click(element(view, ".roster__row:nth-of-type(1)"));
     await waitFor(() => expect(space.runShows.length).toBeGreaterThan(read));
 
     // The page reads the record about the Run the Bot names, not the older one
     // the list still carried, and the Chat still waits.
     expect(space.runShows[read]).toBe("r2");
     expect(element(view, ".chat__attention").textContent).toContain("Waiting");
-    expect(badges(view)).toEqual(["Waiting"]);
+    expect(badges(view)).toEqual(["Waiting for you: shell · printf hi > a.txt"]);
   });
 
   it("opens the composer when the Bot says the Chat is idle, though the list said Working", async () => {
@@ -639,7 +647,7 @@ describe("App with a Chat the Space already knows", () => {
 
     // The Run ended while the page sat, and the Bot's own answer knows it.
     space.statuses["h1"] = "idle";
-    fireEvent.click(element(view, ".conv:nth-of-type(1)"));
+    fireEvent.click(element(view, ".roster__row:nth-of-type(1)"));
     await drain();
 
     // The Bot's word is the newest one the page has, so the Chat is idle.

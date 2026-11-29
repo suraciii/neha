@@ -75,13 +75,13 @@ function shownTitle(view: View): string {
 
 // Opens the sidebar's second Chat, the way a reader switches Chats.
 function openOtherChat(view: View) {
-  fireEvent.click(element(view, ".conv:nth-of-type(2)"));
+  fireEvent.click(element(view, ".roster__row:nth-of-type(2)"));
   return waitFor(() => expect(shownTitle(view)).toBe("Quill"));
 }
 
 // Comes back to the first Chat, and waits until it is the one on screen.
 function reopenFirstChat(view: View) {
-  fireEvent.click(element(view, ".conv:nth-of-type(1)"));
+  fireEvent.click(element(view, ".roster__row:nth-of-type(1)"));
   return waitFor(() => expect(shownTitle(view)).toBe("Scout"));
 }
 
@@ -418,9 +418,9 @@ describe("App with a draft for each Chat", () => {
     mobile();
     twoChats();
     const view = renderApp();
-    await waitFor(() => expect(view.container.querySelector(".conv")).toBeTruthy());
+    await waitFor(() => expect(view.container.querySelector(".roster__row")).toBeTruthy());
 
-    fireEvent.click(element(view, ".conv"));
+    fireEvent.click(element(view, ".roster__row"));
     await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
     await waitFor(() => expect(shownTitle(view)).toBe("Scout"));
     type(view, "phone draft");
@@ -428,7 +428,7 @@ describe("App with a draft for each Chat", () => {
     // Back leaves the Chat for the list, and the list opens the Chat again.
     fireEvent.click(element(view, ".chat__back"));
     await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeNull());
-    fireEvent.click(element(view, ".conv"));
+    fireEvent.click(element(view, ".roster__row"));
     await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
     await waitFor(() => expect(shownTitle(view)).toBe("Scout"));
 

@@ -7,7 +7,7 @@ An installed Neha can tell you when a Bot finishes a run or waits for your appro
 - A Bot finishes a run, whether it succeeded or failed.
 - A Bot waits for your approval.
 
-Progress, steps, and ordinary Bot Messages do not send a notification. An approval that waits also shows in **Needs attention**; its notification opens the Approval Card.
+Progress, steps, and ordinary Bot Messages do not send a notification. An approval that waits also shows on the Bot's roster row and in the Chat header; its notification opens the Approval Card.
 
 ## Enable
 
@@ -16,7 +16,7 @@ Notifications need the public HTTPS origin from [Serve a Space on a domain](depl
 ### Android and desktop browsers
 
 1. Install Neha from its public origin, or open it in a supported browser.
-2. Open **Notifications** in the bottom of the Chat list.
+2. Open **Notifications** at the foot of the roster.
 3. Choose **Enable notifications**, and allow them in the browser.
 
 ### iPhone and iPad
@@ -26,7 +26,7 @@ Web Push on iOS and iPadOS works only in an app added to the Home Screen (iOS 16
 1. Open the Space in Safari.
 2. Tap Share, then **Add to Home Screen**.
 3. Open Neha from the Home Screen.
-4. Open **Notifications** in the Chat list, choose **Enable notifications**, and allow them.
+4. Open **Notifications** at the foot of the roster, choose **Enable notifications**, and allow them.
 
 If you open the Space in Safari instead, Neha shows the Add to Home Screen hint and does not ask for permission.
 

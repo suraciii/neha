@@ -32,8 +32,8 @@ describe("i18n", () => {
     flush(() => setLocale("zh-CN"));
     expect(t("chat.localComputer")).toBe("Local Computer");
     expect(t("chat.hostedComputer")).toBe("Hosted Computer");
-    expect(t("sidebar.chats.one")).toBe("1 个 Chat");
-    expect(t("sidebar.chats.many", { count: 3 })).toBe("3 个 Chat");
+    expect(t("roster.count.one")).toBe("1 个 Bot");
+    expect(t("roster.count.many", { count: 3 })).toBe("3 个 Bot");
     expect(t("chat.new.title", { name: "Nova" })).toBe("和 Nova 打个招呼。");
     expect(t("chat.aria", { name: "Nova" })).toBe("与 Nova 的 Chat");
     // The action that makes a Bot, in the User's words.
@@ -47,12 +47,12 @@ describe("i18n", () => {
   });
 
   it("names the Space's People and the role each holds", () => {
-    expect(t("sidebar.settings.people")).toBe("People");
+    expect(t("settings.section.people")).toBe("People");
     expect(t("settings.people.role.owner")).toBe("Owner");
     expect(t("settings.people.role.admin")).toBe("Admin");
     expect(t("settings.people.role.member")).toBe("Member");
     flush(() => setLocale("zh-CN"));
-    expect(t("sidebar.settings.people")).toBe("成员");
+    expect(t("settings.section.people")).toBe("成员");
     expect(t("settings.people.role.owner")).toBe("所有者");
     expect(t("settings.people.role.admin")).toBe("管理员");
     expect(t("settings.people.role.member")).toBe("成员");
@@ -67,27 +67,40 @@ describe("i18n", () => {
     expect(t("auth.join.hint")).not.toContain("管理员");
   });
 
-  it("names what a Chat waits for, in the reader's language", () => {
-    expect(t("attention.title")).toBe("Needs attention");
-    expect(t("attention.count.one")).toBe("1 approval waiting");
-    expect(t("attention.count.many", { count: 2 })).toBe("2 approvals waiting");
-    expect(t("attention.empty.title")).toBe("Nothing waits");
-    expect(t("chat.newActivity")).toBe("New activity");
+  it("names the state a roster row shows, in the reader's language", () => {
+    expect(t("roster.waiting")).toBe("Waiting for you");
+    expect(t("roster.waiting.reason", { reason: "shell · printf hi" })).toBe(
+      "Waiting for you: shell · printf hi",
+    );
+    expect(t("roster.unread")).toBe("Unread activity");
+    expect(t("chat.working")).toBe("Working");
+    expect(t("chat.working.plan", { done: 3, total: 7 })).toBe("Working 3/7");
     expect(t("chat.failed")).toBe("Failed");
-    expect(t("chat.activity.step", { count: 2 })).toBe("Step 2");
-    expect(t("chat.activity.succeeded")).toBe("Succeeded");
-    expect(t("chat.activity.unknown")).toBe("Unknown");
     flush(() => setLocale("zh-CN"));
-    expect(t("attention.title")).toBe("在等你");
-    expect(t("attention.count.one")).toBe("1 个审批在等你");
-    expect(t("attention.count.many", { count: 2 })).toBe("2 个审批在等你");
-    expect(t("attention.empty.title")).toBe("没有在等的事");
-    expect(t("chat.newActivity")).toBe("有新活动");
+    expect(t("roster.waiting")).toBe("在等你");
+    expect(t("roster.waiting.reason", { reason: "shell" })).toBe("在等你：shell");
+    expect(t("roster.unread")).toBe("未读活动");
+    expect(t("chat.working")).toBe("正在处理");
+    expect(t("chat.working.plan", { done: 3, total: 7 })).toBe("正在处理 3/7");
     expect(t("chat.failed")).toBe("已失败");
-    expect(t("chat.activity.step", { count: 2 })).toBe("第 2 步");
-    expect(t("chat.activity.succeeded")).toBe("成功");
-    expect(t("chat.activity.failed")).toBe("失败");
-    expect(t("chat.activity.unknown")).toBe("未知");
+  });
+
+  it("names the roster's actions in the reader's language", () => {
+    expect(t("roster.start")).toBe("Start a Chat");
+    expect(t("roster.startChat", { name: "Nova" })).toBe("Start a Chat with Nova");
+    expect(t("roster.plugins")).toBe("Plugins");
+    expect(t("roster.settings")).toBe("Settings");
+    expect(t("roster.signOut")).toBe("Sign out");
+    expect(t("roster.role.owner")).toBe("Owner");
+    expect(t("bots.new")).toBe("New Bot");
+    flush(() => setLocale("zh-CN"));
+    expect(t("roster.start")).toBe("开始 Chat");
+    expect(t("roster.startChat", { name: "Nova" })).toBe("和 Nova 打个招呼");
+    expect(t("roster.plugins")).toBe("Plugins");
+    expect(t("roster.settings")).toBe("设置");
+    expect(t("roster.signOut")).toBe("登出");
+    expect(t("roster.role.admin")).toBe("管理员");
+    expect(t("bots.new")).toBe("新建 Bot");
   });
 
   it("explains a closed composer with the Bot's name", () => {

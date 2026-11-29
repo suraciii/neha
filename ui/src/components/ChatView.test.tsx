@@ -130,6 +130,7 @@ function view(overrides: Overrides = {}) {
     onDecide: overrides.onDecide ?? (() => undefined),
     onAllowAll: overrides.onAllowAll ?? (() => undefined),
     onBack: () => undefined,
+    onBot: () => undefined,
   };
   const Harness = () => (
     <ChatView

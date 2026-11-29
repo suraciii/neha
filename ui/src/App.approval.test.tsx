@@ -550,8 +550,9 @@ describe("App with approvals", () => {
     space.releaseApprovals();
     await drain();
     expect(space.approvals).toHaveLength(0);
-    // The answered approval stays answered: no row comes back for it.
-    await waitFor(() => expect(view.container.querySelectorAll(".attention__row")).toHaveLength(0));
+    // The answered approval stays answered: the roster row stops saying the
+    // Chat waits.
+    await waitFor(() => expect(view.container.querySelector(".roster__state")).toBeNull());
     expect(view.container.querySelector('[data-approval="a1"]')).toBeTruthy();
     expect(card(view)).toContain("Action approved");
     expect(header(view)).not.toContain("Waiting for your approval");
@@ -598,7 +599,7 @@ describe("App with approvals", () => {
     // One card at a time, and its place among the two that wait.
     expect(view.container.querySelectorAll(".approval")).toHaveLength(1);
     expect(place(view)).toBe("1 of 2");
-    expect(element(view, ".attention__count").textContent).toBe("2");
+    expect(element(view, ".roster__state").textContent).toContain("Waiting for you");
 
     // The first approval is allowed: its Run works again, and the Chat still
     // waits for the second one.
@@ -606,11 +607,9 @@ describe("App with approvals", () => {
     await waitFor(() => expect(card(view)).toContain("Action approved"));
     expect(header(view)).toContain("Waiting for your approval");
     expect(view.container.querySelectorAll(".approval")).toHaveLength(2);
-    // The answered approval leaves the attention list, and the Chat keeps its
-    // Waiting mark for the one that still waits.
-    expect(view.container.querySelectorAll(".attention__row")).toHaveLength(1);
-    expect(element(view, ".attention__count").textContent).toBe("1");
-    expect(view.container.querySelector(".conv__badge")?.textContent).toContain("Waiting");
+    // The answered approval leaves the attention list, and the roster row keeps
+    // saying that the one that still waits waits.
+    expect(element(view, ".roster__state").textContent).toContain("Waiting for you");
     // The Run that was allowed works, so the composer takes no Message.
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(true);
     expect(view.container.querySelector(".composer__queue")).toBeNull();

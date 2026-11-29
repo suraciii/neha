@@ -24,7 +24,7 @@ describe("App startup", () => {
       // still opens: it joins a new User, not the signed-in one.
       await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
       expect(view.container.textContent).toContain("Join this Space");
-      expect(view.container.querySelector(".rail")).toBeNull();
+      expect(view.container.querySelector(".roster")).toBeNull();
     } finally {
       history.replaceState({}, "", "/");
     }

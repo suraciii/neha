@@ -63,19 +63,17 @@ function renderPage(overrides: Partial<PackageDetailViewProps> = {}) {
   return { view, onBack, onEnabled };
 }
 
-function pressRail(view: View, label: string) {
-  const entry = [...view.container.querySelectorAll<HTMLElement>(".rail__item")].find(
-    (candidate) => candidate.getAttribute("aria-label") === label,
-  );
-  if (!entry) throw new Error(`no ${label} entry in the rail`);
-  flush(() => fireEvent.click(entry));
+// Opens the Integrations library from the Plugins row.
+async function openInstalledList(view: View) {
+  await waitFor(() => expect(element(view, ".roster__plugins")).toBeTruthy());
+  flush(() => fireEvent.click(element(view, ".roster__plugins")));
+  await waitFor(() => expect(view.container.querySelector('[data-package="g1"]')).toBeTruthy());
 }
 
-async function openInstalledList(view: View) {
-  // The shell a signed-in account sees is on the rail before a view opens.
-  await waitFor(() => expect(view.container.querySelectorAll(".rail__item")).toHaveLength(6));
-  pressRail(view, "Integrations");
-  await waitFor(() => expect(view.container.querySelector('[data-package="g1"]')).toBeTruthy());
+// Returns the library to the roster, the way a reader leaving it does.
+async function backToRoster(view: View) {
+  flush(() => fireEvent.click(element(view, ".library__back button")));
+  await waitFor(() => expect(element(view, ".roster")).toBeTruthy());
 }
 
 async function openInstalledPackage(view: View) {
@@ -231,9 +229,9 @@ describe("the package page in the client", () => {
     try {
       flush(() => fireEvent.click(button(view, "Details")));
       await waitFor(() => expect(space.asked).toContain("plugin_detail"));
-      pressRail(view, "Chats");
+      await backToRoster(view);
       await drain();
-      pressRail(view, "Integrations");
+      flush(() => fireEvent.click(element(view, ".roster__plugins")));
     } finally {
       space.releaseDetails();
     }

@@ -39,7 +39,6 @@
   --raised: #fbfbf8;
   --sunken: #eceee6;
   --sidebar: #e7e9e1;
-  --rail: #dfe2d8;
 
   --ink: #181c18;
   --ink-2: #3e453d;
@@ -109,7 +108,12 @@
    carries their press, so no interactive control snaps where another glides. */
 .chip--button,
 .link-btn,
-.rail__item,
+.roster__row,
+.roster__plugins,
+.roster__new,
+.roster__account,
+.roster__menu-item,
+.settings-home__row,
 .locale-switch,
 .notify__button,
 .notify__close,
@@ -542,21 +546,30 @@ code,
 
 /* -------------------------------------------------------------- shell --- */
 
+/* The shell is one roster beside one main area. The roster is the only
+   navigation the client has, so every signed-in surface keeps it in place and
+   the main area changes beside it. */
 .app {
   height: var(--viewport-height, 100%);
   display: grid;
-  grid-template-columns: 60px 296px minmax(0, 1fr);
+  grid-template-columns: 316px minmax(0, 1fr);
   background: var(--bg);
 }
 
-.rail {
+.roster {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 18px;
-  padding: 14px 0;
+  min-width: 0;
+  min-height: 0;
   border-right: 1px solid var(--line);
-  background: var(--rail);
+  background: var(--sidebar);
+}
+
+.roster__head {
+  display: flex;
+  align-items: center;
+  flex: none;
+  padding: var(--sp-5) 18px 10px;
 }
 
 .brand {
@@ -587,230 +600,47 @@ code,
   letter-spacing: -0.03em;
 }
 
-.rail__nav {
+/* The action that makes a Bot, above the roster it joins. */
+.roster__new {
   display: flex;
-  flex-direction: column;
   align-items: center;
   gap: var(--sp-2);
-  margin-top: 6px;
-}
-
-.rail__item {
-  width: 38px;
-  height: 38px;
-  display: grid;
-  place-items: center;
-  position: relative;
-  border-radius: 10px;
-  color: var(--ink-3);
-}
-
-.rail__item:hover {
-  background: var(--ink-hover);
-}
-
-.rail__item.is-active {
-  background: var(--ink);
-  color: var(--bg);
-}
-
-/* How many approvals wait, on the rail's own attention entry. */
-.rail__count {
-  position: absolute;
-  top: 1px;
-  right: 0;
-  min-width: 16px;
-  padding: 0 var(--sp-1);
-  border-radius: 8px;
-  background: var(--attention);
-  color: var(--attention-ink);
-  font-size: var(--text-sm);
-  font-weight: 700;
-  line-height: 16px;
-  text-align: center;
-}
-
-.rail__spacer {
-  flex: 1;
-}
-
-.rail__account {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 5px;
-  color: var(--ink-4);
-}
-
-.rail__admin {
-  font-size: var(--text-sm);
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-}
-
-.sidebar {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  border-right: 1px solid var(--line);
-  background: var(--sidebar);
-}
-
-.sidebar__head {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-  padding: var(--sp-5) 18px 14px;
-}
-
-.sidebar__head .brand {
-  display: none;
-}
-
-.sidebar__title {
-  font-size: 21px;
-  line-height: 1.1;
-  letter-spacing: -0.025em;
-  font-weight: 500;
-}
-
-.sidebar__sub {
-  margin-top: 5px;
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
-}
-
-/* The compact entries that stand in for the rail when a narrow viewport hides
-   it. Above the breakpoint the rail owns these views, so they are not shown. */
-.sidebar__views {
-  display: none;
-  flex-wrap: wrap;
-  gap: var(--sp-2);
-  padding: 0 18px 6px;
-}
-
-.sidebar__views .chip--button {
-  gap: 6px;
-}
-
-.sidebar__views .chip--button.is-active {
-  border-color: var(--accent-line);
-  background: var(--accent-wash);
-  color: var(--accent);
-}
-
-/* What waits for the User, above the Chat list. The attention color owns this
-   one place, so the list itself stays quiet. */
-.attention {
   flex: none;
-  margin: 0 10px 6px;
-  padding: var(--sp-2) var(--sp-2) 6px;
-  border: 1px solid var(--attention-line);
+  margin: 0 12px var(--sp-1);
+  padding: 10px var(--sp-3);
+  border: 1px dashed var(--line);
   border-radius: var(--r-md);
-  background: var(--attention-soft);
-  /* A long wait must not push the Chats out of reach, so the block scrolls
-     inside a bounded height instead of growing with the record. */
-  max-height: 42vh;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  text-align: left;
+  transition:
+    border-color 140ms var(--ease-soft),
+    color 140ms var(--ease-soft),
+    transform 140ms var(--ease-soft);
+}
+
+.roster__new:hover {
+  border-color: var(--ink-4);
+  color: var(--ink);
+}
+
+.roster__list {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  padding: var(--sp-2) 10px var(--sp-3);
 }
 
-.attention__head {
+/* One Bot: its picture carries the Bot's state, and the text under its name
+   carries the latest Message and the state the Chat is in. */
+.roster__row {
   display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 2px var(--sp-1) var(--sp-1);
-  color: var(--attention);
-}
-
-.attention__head .icon {
-  width: 15px;
-  height: 15px;
-  flex: none;
-}
-
-.attention__title {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--text-sm);
-  font-weight: 600;
-  letter-spacing: -0.005em;
-}
-
-.attention__count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--attention);
-  color: var(--attention-ink);
-  font-size: var(--text-sm);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.attention__row {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  min-height: 40px;
-  padding: 5px 6px;
-  border-radius: var(--r-sm);
-  text-align: left;
-  transition:
-    background 140ms var(--ease-soft),
-    transform 140ms var(--ease-soft);
-}
-
-.attention__row:hover {
-  background: var(--ink-hover-soft);
-}
-
-.attention__text {
-  min-width: 0;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-}
-
-.attention__text b {
-  color: var(--ink);
-  font-size: var(--text-md);
-  font-weight: 500;
-}
-
-.attention__text span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-}
-
-.attention__go {
-  flex: none;
-  width: 15px;
-  height: 15px;
-  color: var(--ink-4);
-}
-
-.sidebar__list {
-  flex: 1;
-  overflow-y: auto;
-  padding: var(--sp-1) 10px var(--sp-3);
-}
-
-.conv {
-  display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
   width: 100%;
-  padding: 9px 9px;
+  padding: 9px;
   border-radius: var(--r-md);
   text-align: left;
   transition:
@@ -818,84 +648,75 @@ code,
     transform 140ms var(--ease-soft);
 }
 
-.conv:hover {
+.roster__row:hover {
   background: var(--ink-hover-soft);
 }
 
-.conv.is-active {
+.roster__row.is-active {
   background: var(--raised);
   box-shadow: inset 0 0 0 1px var(--line-soft);
 }
 
-.conv__text {
+.roster__avatar {
+  position: relative;
+  flex: none;
+}
+
+.roster__text {
   min-width: 0;
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
-.conv__top {
+.roster__top {
   display: flex;
-  align-items: center;
-  gap: 7px;
+  align-items: baseline;
+  gap: 8px;
 }
 
-.conv__name {
-  font-size: var(--text-md);
-  font-weight: 500;
-  color: var(--ink);
+.roster__name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--ink);
+  font-size: var(--text-md);
+  font-weight: 500;
 }
 
-.conv__meta {
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-}
-
-/* One mark per Chat: what it waits for, that it works, or that something
-   happened in it while another Chat was on screen. */
-.conv__badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+.roster__time {
   flex: none;
   margin-left: auto;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: var(--sunken);
-  color: var(--ink-3);
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The state the Chat is in, said once and next to the picture: the waiting
+   reason, the working count, or the activity the User has not read. */
+.roster__state {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--text-sm);
   font-weight: 500;
-  white-space: nowrap;
 }
 
-.conv__badge .icon {
-  width: 12px;
-  height: 12px;
-}
-
-.conv__badge .dot {
-  width: 6px;
-  height: 6px;
-  flex: none;
-  background: currentColor;
-}
-
-.conv__badge--waiting {
-  background: var(--attention-soft);
+.roster__state--waiting {
   color: var(--attention);
 }
 
-.conv__badge--working,
-.conv__badge--new {
-  background: var(--accent-soft);
+.roster__state--working {
   color: var(--accent-2);
 }
 
-.conv__preview {
+.roster__state--unread {
+  color: var(--ink-2);
+}
+
+.roster__preview {
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -904,79 +725,177 @@ code,
   font-size: var(--text-sm);
 }
 
-.sidebar__foot {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: var(--sp-3) var(--sp-4);
+/* The Plugins row and the account menu stand at the foot of the roster: they
+   are how the User leaves the Bots for the libraries and for Settings. */
+.roster__foot {
+  flex: none;
   border-top: 1px solid var(--line);
-  color: var(--ink-3);
-  font-size: var(--text-sm);
 }
 
-.foot__row {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.foot__meta {
-  color: var(--ink-4);
-}
-
-.side-empty {
-  padding: 22px 18px;
-}
-
-/* The action that starts a Bot, above the list it will join, so a list with
-   nothing in it still has a way to fill it. */
-.side-new {
+.roster__plugins {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  width: 100%;
-  margin-bottom: var(--sp-2);
-  padding: 10px var(--sp-3);
-  border: 1px dashed var(--line);
+  width: calc(100% - 24px);
+  margin: var(--sp-2) 12px;
+  padding: 8px 10px;
   border-radius: var(--r-md);
-  background: none;
   color: var(--ink-3);
-  font-family: inherit;
   font-size: var(--text-sm);
   font-weight: 500;
-  cursor: pointer;
+  text-align: left;
   transition:
-    border-color 140ms var(--ease-soft),
+    background 140ms var(--ease-soft),
     color 140ms var(--ease-soft),
     transform 140ms var(--ease-soft);
 }
-.side-new:hover {
-  border-color: var(--ink-4);
+
+.roster__plugins:hover {
+  background: var(--ink-hover-soft);
   color: var(--ink);
 }
 
-/* Naming a Bot, in the list it is about to join. */
-.side-form {
+.roster__plugins.is-active {
+  background: var(--raised);
+  color: var(--ink);
+}
+
+.roster__account-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: var(--sp-2) var(--sp-3) var(--sp-3);
+}
+
+.roster__account-wrap {
+  position: relative;
+  min-width: 0;
+  flex: 1;
+}
+
+.roster__account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 6px;
+  border-radius: var(--r-md);
+  text-align: left;
+  transition:
+    background 140ms var(--ease-soft),
+    transform 140ms var(--ease-soft);
+}
+
+.roster__account:hover {
+  background: var(--ink-hover-soft);
+}
+
+.roster__who {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.roster__who-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.roster__who-role {
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
+.roster__account-caret {
+  flex: none;
+  color: var(--ink-4);
+}
+
+/* The account menu: who the User is, Settings, and Sign out. It opens above
+   the account row so the roster stays in reach. */
+.roster__menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  min-width: 208px;
+  padding: 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--raised);
+  box-shadow: var(--shadow-pop, 0 10px 28px rgb(0 0 0 / 12%));
+}
+
+.roster__menu-head {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 8px 10px 10px;
+  border-bottom: 1px solid var(--line-soft);
+  margin-bottom: 4px;
+}
+
+.roster__menu-name {
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.roster__menu-role {
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
+.roster__menu-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 10px;
+  border-radius: var(--r-sm);
+  color: var(--ink);
+  font-size: var(--text-sm);
+  text-align: left;
+  transition:
+    background 140ms var(--ease-soft),
+    transform 140ms var(--ease-soft);
+}
+
+.roster__menu-item:hover {
+  background: var(--ink-hover-soft);
+}
+
+/* Naming a Bot, in the roster it is about to join. */
+.roster__form {
   display: grid;
   gap: var(--sp-3);
-  margin-bottom: var(--sp-2);
+  margin: 0 2px var(--sp-2);
   padding: 14px var(--sp-3);
   border: 1px solid var(--line);
   border-radius: var(--r-md);
   background: var(--raised);
 }
-.side-form__actions {
+
+.roster__form-actions {
   display: flex;
   gap: var(--sp-2);
 }
-.side-form__error {
+
+.roster__form-error {
   margin: 0;
   color: var(--danger);
   font-size: var(--text-sm);
   line-height: 1.5;
+}
+
+.side-empty {
+  padding: 22px 18px;
 }
 
 .side-empty__title {
@@ -1484,7 +1403,7 @@ code,
 }
 
 .page__back {
-  display: none;
+  display: grid;
   width: 32px;
   height: 32px;
   place-items: center;
@@ -1550,18 +1469,6 @@ code,
 .panel__form {
   display: grid;
   gap: var(--sp-4);
-}
-
-/* One entry of a management list: the Bot or the Settings section it opens. */
-.conv__icon {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  flex: none;
-  border-radius: 7px;
-  background: var(--sunken);
-  color: var(--ink-3);
 }
 
 .rows {
@@ -2040,7 +1947,7 @@ code,
   font-size: var(--text-sm);
 }
 
-/* The way back the main area shows when a narrow viewport hides the rail. */
+/* The way back a library view shows over the main area. */
 .library__back {
   flex: none;
   width: min(100% - 40px, 880px);
@@ -2225,6 +2132,14 @@ textarea.library__script__content {
 
 /* The Integrations page's tabs: the installed list and the packages the Space's
    indexes offer. They reuse the chip the sidebar uses for the same two views. */
+/* The chip that opens the other library the Plugins row reaches. */
+.library__switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
 .library__tabs {
   display: flex;
   flex-wrap: wrap;
@@ -2387,6 +2302,55 @@ textarea.library__script__content {
   background: var(--success);
 }
 
+/* The Settings surface's first screen: one row for each section. */
+.settings-home {
+  display: grid;
+  gap: 2px;
+  max-width: 560px;
+}
+
+.settings-home__row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  padding: 12px var(--sp-3);
+  border-radius: var(--r-md);
+  text-align: left;
+  transition:
+    background 140ms var(--ease-soft),
+    transform 140ms var(--ease-soft);
+}
+
+.settings-home__row:hover {
+  background: var(--ink-hover-soft);
+}
+
+.settings-home__icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--raised);
+  color: var(--ink-3);
+}
+
+.settings-home__name {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink);
+  font-size: var(--text-md);
+  font-weight: 500;
+}
+
+.settings-home__go {
+  flex: none;
+  color: var(--ink-4);
+}
+
 .select-chat {
   margin: auto;
   padding: var(--sp-7);
@@ -2452,7 +2416,7 @@ textarea.library__script__content {
 
 @media (max-width: 1080px) {
   .app {
-    grid-template-columns: 56px 264px minmax(0, 1fr);
+    grid-template-columns: 288px minmax(0, 1fr);
   }
   .auth {
     grid-template-columns: 1fr;
@@ -2474,22 +2438,19 @@ textarea.library__script__content {
 }
 
 @media (max-width: 900px) {
-  /* The rail stays: it is the only way to a management surface, and 60px fits
-     even a 360px viewport beside the list. */
+  /* One surface at a time: the roster is the home screen, and a Chat or a
+     surface opened from it fills the viewport alone with a Back action. */
   .app {
-    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     padding-left: env(safe-area-inset-left);
     padding-right: env(safe-area-inset-right);
   }
   /* An installed window owns the status bar and the notch. */
-  .sidebar__head {
+  .roster__head {
     padding-top: calc(20px + env(safe-area-inset-top, 0px));
   }
-  /* The rail holds the brand and the surfaces, so the notch and the home
-     indicator move its first and last item instead of covering them. */
-  .rail {
-    padding-top: calc(14px + env(safe-area-inset-top, 0px));
-    padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  .roster__foot {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
   /* A management page's head carries the Back action, and a viewport that shows
      one surface at a time has nothing else to reach it by. */
@@ -2509,35 +2470,16 @@ textarea.library__script__content {
   .btn {
     min-height: 40px;
   }
-  .sidebar {
-    display: flex;
-  }
-  .sidebar__views {
-    display: flex;
-  }
-  .sidebar__head .brand {
-    display: inline-flex;
-  }
   .main {
     display: none;
   }
-  /* One surface at a time: the open Chat or management page fills the main
-     area and the Back action returns to its list. */
-  .app--detail .sidebar {
+  .app--detail .roster,
+  .app--setup .roster,
+  .app--library .roster {
     display: none;
   }
-  .app--detail .main {
-    display: flex;
-  }
-  .app--setup .sidebar {
-    display: none;
-  }
-  .app--setup .main {
-    display: flex;
-  }
-  .app--library .sidebar {
-    display: none;
-  }
+  .app--detail .main,
+  .app--setup .main,
   .app--library .main {
     display: flex;
   }
@@ -2611,8 +2553,12 @@ textarea.library__script__content {
     height: 40px;
     padding: 0 14px;
   }
-  .sidebar__foot {
-    padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  .roster__row,
+  .roster__plugins,
+  .roster__new,
+  .roster__account,
+  .roster__menu-item {
+    min-height: 44px;
   }
   .setup {
     width: calc(100% - 28px);
@@ -2644,7 +2590,6 @@ html[lang="zh-CN"] .chat__empty-text,
 html[lang="zh-CN"] .setup__lede,
 html[lang="zh-CN"] .auth__copy h1,
 html[lang="zh-CN"] .auth__card h2,
-html[lang="zh-CN"] .sidebar__title,
 html[lang="zh-CN"] .setup__head h1,
 html[lang="zh-CN"] .panel__head h2,
 html[lang="zh-CN"] .chat__titles h1,
@@ -2862,10 +2807,12 @@ html[lang="zh-CN"] .library__name h3 {
 .btn:active,
 .chip--button:active,
 .link-btn:active,
-.conv:active,
-.rail__item:active,
-.attention__row:active,
-.side-new:active,
+.roster__row:active,
+.roster__new:active,
+.roster__plugins:active,
+.roster__account:active,
+.roster__menu-item:active,
+.settings-home__row:active,
 .page__back:active,
 .desktop__consent:active,
 .file-card:active,

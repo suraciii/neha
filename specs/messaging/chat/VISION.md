@@ -16,11 +16,11 @@ A Bot's work in a Chat is implicit: the User asks, the Bot works, and the result
 
 A Chat keeps its whole history.
 
-A Chat shows one of three states in the sidebar: working, unread, or waiting for the User.
+A Chat shows one of three states on its Bot's roster row: working, unread, or waiting for the User.
 
 ## Why this way
 
-One Chat per User and Bot keeps memory continuous and the sidebar honest: the row is the teammate, and opening it is talking to them. The owner decides who else gets that row.
+One Chat per User and Bot keeps memory continuous and the roster honest: the row is the teammate, and opening it is talking to them. The owner decides who else gets that row.
 
 That work stays implicit because one teammate working for one User needs no card; the result and the question are Messages like any other.
 

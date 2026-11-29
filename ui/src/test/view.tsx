@@ -1,5 +1,5 @@
 // What a test needs to render the client against the fake Space and read the view.
-import { cleanup, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 
@@ -50,6 +50,60 @@ export async function openChat(): Promise<View> {
   await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe(space.bot.name));
   flush();
   return view;
+}
+
+// Every Bot the roster lists, in the order the record keeps them.
+export function rosterRows(view: View): HTMLElement[] {
+  return Array.from(view.container.querySelectorAll<HTMLElement>(".roster__row"));
+}
+
+// The roster row the test names, by the Bot's name.
+export function rosterRow(view: View, name: string): HTMLElement {
+  const found = rosterRows(view).find(
+    (row) => row.querySelector(".roster__name")?.textContent === name,
+  );
+  if (!found) throw new Error(`no ${name} row in the roster`);
+  return found;
+}
+
+// The button the test names, found by what it says, or none when the view holds
+// none.
+export function maybeButton(view: View, text: string): HTMLButtonElement | null {
+  return (
+    Array.from(view.container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (known) => known.textContent?.trim() === text,
+    ) ?? null
+  );
+}
+
+// Opens the account menu and chooses Settings: the shell's only way into the
+// Space's settings. The surface opens on its list of sections.
+export async function openSettingsSurface(view: View): Promise<void> {
+  await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+  flush(() => fireEvent.click(element(view, ".roster__account")));
+  flush(() => fireEvent.click(button(view, "Settings")));
+  await waitFor(() => expect(element(view, ".settings-home")).toBeTruthy());
+}
+
+// Opens one Settings section from the surface's own list of sections.
+export async function openSettingsSection(view: View, section: string): Promise<void> {
+  await openSettingsSurface(view);
+  flush(() => fireEvent.click(button(view, section)));
+  await waitFor(() => expect(element(view, ".page__body")).toBeTruthy());
+}
+
+// Opens the Plugins row, which is the Integrations library.
+export async function openPlugins(view: View): Promise<void> {
+  await waitFor(() => expect(element(view, ".roster__plugins")).toBeTruthy());
+  flush(() => fireEvent.click(element(view, ".roster__plugins")));
+  await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Integrations"));
+}
+
+// Opens the Skills library from the Integrations library it sits beside.
+export async function openSkills(view: View): Promise<void> {
+  await openPlugins(view);
+  flush(() => fireEvent.click(button(view, "Skills")));
+  await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Skills"));
 }
 
 // One event the page follows from the record. A test can name who wrote it,

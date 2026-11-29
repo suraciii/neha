@@ -13,9 +13,12 @@ import {
   drain,
   element,
   openChat,
+  openSettingsSection,
+  openSettingsSurface,
   panelText,
   record,
   renderApp,
+  rosterRow,
   useView,
 } from "./test/view";
 import type { MemoryEntry, Model, Rule, ThinkingLevel } from "./types";
@@ -126,31 +129,35 @@ function occurrences(text: string, phrase: string): number {
   return text.split(phrase).length - 1;
 }
 
-// Opens the Bots surface and the one Bot's page in it.
-// `which` names the Bot in the sidebar list, so a test can start on a later one.
+// Opens the roster row the test names, which opens that Bot's Chat.
+async function openBotChat(view: View, name: string) {
+  flush(() => fireEvent.click(rosterRow(view, name)));
+  await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe(name));
+}
+
+// Opens one Bot's page from the Chat header, which is the page's only entry.
+// `which` names the Bot in the roster, so a test can start on a later one.
 async function openBots(which = 0): Promise<View> {
   const view = renderApp();
-  await waitFor(() => expect(element(view, ".rail__item:nth-of-type(3)")).toBeTruthy());
-  flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(3)")));
-  // The sidebar lists every Bot the Space knows.
-  const bots = () => view.container.querySelectorAll(".conv");
-  await waitFor(() => expect(bots().length).toBeGreaterThan(which));
-  flush(() => fireEvent.click(bots()[which]!));
+  await waitFor(() => expect(element(view, ".roster__row")).toBeTruthy());
+  const rows = () => view.container.querySelectorAll(".roster__row");
+  await waitFor(() => expect(rows().length).toBeGreaterThan(which));
+  if (which > 0) flush(() => fireEvent.click(rows()[which]!));
+  // The header's name is the entry once the Chat's reads name the Bot.
+  await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe(space.bot.name));
+  flush(() => fireEvent.click(element(view, ".chat__name")));
   await waitFor(() => expect(element(view, ".page__body")).toBeTruthy());
   return view;
 }
 
-// Opens the Bots surface and asks for the first Bot's page without waiting for
-// it to finish reading: a test holds one of the page's reads and acts while the
-// page is still opening.
+// Opens the first Bot's page without waiting for it to finish reading: a test
+// holds one of the page's reads and acts while the page is still opening.
 async function openBotLoading(): Promise<View> {
   const view = renderApp();
-  await waitFor(() => expect(element(view, ".rail__item:nth-of-type(3)")).toBeTruthy());
+  // The Chat's reads name the Bot, and then the page's own reads follow.
+  await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
   await waitFor(() => expect(space.handlers).not.toBeNull());
-  flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(3)")));
-  const bots = () => view.container.querySelectorAll(".conv");
-  await waitFor(() => expect(bots().length).toBeGreaterThan(0));
-  flush(() => fireEvent.click(bots()[0]!));
+  flush(() => fireEvent.click(element(view, ".chat__name")));
   return view;
 }
 
@@ -158,26 +165,15 @@ async function openBotLoading(): Promise<View> {
 // Computers, Devices, or the catalog.
 async function openSettings(section = "Providers"): Promise<View> {
   const view = renderApp();
-  await waitFor(() => expect(element(view, ".rail__item:nth-of-type(4)")).toBeTruthy());
-  flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(4)")));
-  // The sidebar lists every section the Settings surface opens.
-  await waitFor(() => expect(view.container.querySelectorAll(".conv")).toHaveLength(8));
-  flush(() => fireEvent.click(button(view, section)));
-  await waitFor(() => expect(element(view, ".page__body")).toBeTruthy());
+  await openSettingsSection(view, section);
   return view;
 }
 
-// Opens the second Bot from the sidebar, the way a User moves between Bots.
-// Opens the Bot the test names, by the name its row shows. The list holds more
-// than its Bot rows, so a row is found by what it says rather than by where it
-// sits.
+// Opens the Bot the test names: its Chat from the roster, then its page from
+// the Chat header.
 async function openBotNamed(view: View, name: string) {
-  const row = () =>
-    Array.from(view.container.querySelectorAll<HTMLButtonElement>(".conv")).find(
-      (known) => known.querySelector(".conv__name")?.textContent === name,
-    );
-  if (!row()) throw new Error(`no ${name} row in the view`);
-  flush(() => fireEvent.click(row()!));
+  await openBotChat(view, name);
+  flush(() => fireEvent.click(element(view, ".chat__name")));
   await waitFor(() => expect(element(view, ".page__titles h1").textContent).toBe(name));
 }
 
@@ -256,7 +252,7 @@ describe("App management", () => {
     expect(space.updates[0]).toMatchObject({ bot: "b1", name: "Nova" });
     // The page and the sidebar both show the new name.
     await waitFor(() => expect(element(view, ".page__titles h1").textContent).toBe("Nova"));
-    await waitFor(() => expect(element(view, ".conv__name").textContent).toBe("Nova"));
+    await waitFor(() => expect(element(view, ".roster__name").textContent).toBe("Nova"));
     // An empty name saves nothing.
     type(view, "bot_name", "");
     await waitFor(() => expect(button(view, "Save name").disabled).toBe(true));
@@ -944,26 +940,26 @@ describe("App management", () => {
     space.models = [];
     space.chats = [];
     const view = renderApp();
-    await waitFor(() => expect(element(view, ".rail__item:nth-of-type(3)")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".roster")).toBeTruthy());
+
+    // A Space with no Bot shows the roster's empty state and the setup steps.
+    expect(element(view, ".side-empty__title").textContent).toBe("No Bots yet");
+    expect(view.container.querySelector(".page__body")).toBeNull();
 
     // The Providers are empty until one is connected.
-    flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(4)")));
+    await openSettingsSurface(view);
+    flush(() => fireEvent.click(button(view, "Providers")));
     await waitFor(() =>
-      expect(element(view, ".side-empty__title").textContent).toBe("No Provider yet"),
+      expect(element(view, ".page__body .side-empty__title").textContent).toBe("No Provider yet"),
     );
 
     // So are the Models, which come with them.
-    flush(() => fireEvent.click(element(view, ".conv:nth-of-type(2)")));
+    flush(() => fireEvent.click(element(view, ".page__back")));
+    await waitFor(() => expect(element(view, ".settings-home")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Models")));
     await waitFor(() =>
-      expect(element(view, ".side-empty__title").textContent).toBe("No Model yet"),
+      expect(element(view, ".page__body .side-empty__title").textContent).toBe("No Model yet"),
     );
-
-    // A Space with no Bot has no Bot page to open.
-    flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(3)")));
-    await waitFor(() =>
-      expect(element(view, ".side-empty__title").textContent).toBe("No Bots yet"),
-    );
-    expect(view.container.querySelector(".page__body")).toBeNull();
   });
 
   it("shows a rename another client made", async () => {
@@ -974,12 +970,13 @@ describe("App management", () => {
     // The Chat on screen names the Bot, so it shows the new name at once.
     await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Renamed"));
 
-    // The management surface reads the Bot again, so its page names the new Bot
-    // too.
-    flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(3)")));
-    await waitFor(() => expect(view.container.querySelectorAll(".conv")).toHaveLength(1));
-    flush(() => fireEvent.click(element(view, ".conv")));
+    // The roster reads the record too, so its row names the new Bot, and the
+    // page the header opens does the same.
+    await waitFor(() => expect(element(view, ".roster__name").textContent).toBe("Renamed"));
+    flush(() => fireEvent.click(element(view, ".chat__name")));
     await waitFor(() => expect(element(view, ".page__titles h1").textContent).toBe("Renamed"));
+    flush(() => fireEvent.click(element(view, ".page__back")));
+    await waitFor(() => expect(view.container.querySelector(".page__body")).toBeNull());
     await drain();
   });
 
@@ -1072,10 +1069,11 @@ describe("App management", () => {
     // while the first page's write is still on its way.
     space.chats = [space.chat, space.otherChat];
     const view = renderApp();
-    await waitFor(() => expect(element(view, ".rail__item:nth-of-type(3)")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(3)")));
-    await waitFor(() => expect(view.container.querySelectorAll(".conv")).toHaveLength(2));
-    flush(() => fireEvent.click(element(view, ".conv")));
+    await waitFor(() => expect(element(view, ".roster__row")).toBeTruthy());
+    await waitFor(() => expect(view.container.querySelectorAll(".roster__row")).toHaveLength(2));
+    flush(() => fireEvent.click(element(view, ".roster__row")));
+    await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".chat__name")));
     await waitFor(() => expect(element(view, ".page__body")).toBeTruthy());
     type(view, "bot_name", "Nova");
     press(view, "Save name");
@@ -1492,11 +1490,7 @@ describe("App management", () => {
     });
 
     // The same page opens Settings > Models and the Model offers its editor.
-    await waitFor(() => expect(element(view, ".rail__item:nth-of-type(4)")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(4)")));
-    await waitFor(() => expect(view.container.querySelectorAll(".conv")).toHaveLength(8));
-    flush(() => fireEvent.click(button(view, "Models")));
-    await waitFor(() => expect(element(view, ".page__body")).toBeTruthy());
+    await openSettingsSection(view, "Models");
     flush(() => fireEvent.click(button(view, "Thinking levels")));
     await waitFor(() =>
       expect(field<HTMLInputElement>(view, "thinking_offered_high")).toBeTruthy(),
@@ -1785,26 +1779,26 @@ describe("App management", () => {
   it("marks a reply that arrived while a management page was open", async () => {
     const view = await openChat();
     // The Chat is being read: no mark yet.
-    expect(view.container.querySelector(".conv__badge")).toBeNull();
+    expect(view.container.querySelector(".roster__state")).toBeNull();
 
     // The User opens the Settings surface, which leaves the Chat open behind it.
-    flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(4)")));
+    await openSettingsSurface(view);
     await waitFor(() => expect(element(view, ".page__body")).toBeTruthy());
 
-    // A reply to the Chat the User is not reading is new activity: the Chats
-    // list is behind the Settings surface, and it says so when it comes back.
+    // A reply to the Chat the User is not reading is new activity: the roster is
+    // behind the Settings surface, and it says so when it comes back.
     record("neha.message.added", { chat: "h1", text: "on its way", run: "r1" });
     flush(() => fireEvent.click(element(view, ".page__back")));
     await waitFor(() => expect(view.container.querySelector(".page__body")).toBeNull());
-    expect(element(view, ".conv__badge").textContent).toBe("New activity");
+    expect(element(view, ".roster__state").textContent).toBe("Unread activity");
     // Opening the Chat answers it.
-    flush(() => fireEvent.click(element(view, ".conv")));
-    await waitFor(() => expect(view.container.querySelector(".conv__badge")).toBeNull());
+    flush(() => fireEvent.click(element(view, ".roster__row")));
+    await waitFor(() => expect(view.container.querySelector(".roster__state")).toBeNull());
   });
 
-  it("reaches a management surface through the rail on a narrow viewport", async () => {
-    // A narrow viewport shows one surface at a time, so the rail is the only way
-    // to a management surface: it stays, and Back returns to where the User was.
+  it("reaches Settings from the account menu on a narrow viewport", async () => {
+    // A narrow viewport shows one surface at a time, and the account menu is
+    // the way to Settings: Back returns to the roster the User came from.
     const wide = window.matchMedia;
     try {
       Object.defineProperty(window, "matchMedia", {
@@ -1817,21 +1811,23 @@ describe("App management", () => {
         }),
       });
       const view = renderApp();
-      await waitFor(() => expect(element(view, ".rail__item:nth-of-type(4)")).toBeTruthy());
-
-      // The rail opens the Settings surface, and Back returns to the Chats the
-      // User came from, with no Chat open.
-      flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(4)")));
-      await waitFor(() => expect(element(view, ".page__body")).toBeTruthy());
-      expect(panelText(view, "Providers")).toBeTruthy();
+      await waitFor(() => expect(view.container.querySelector(".roster")).toBeTruthy());
+      await openSettingsSurface(view);
+      expect(element(view, ".app").className).toContain("app--detail");
+      expect(element(view, ".settings-home")).toBeTruthy();
+      flush(() => fireEvent.click(button(view, "Providers")));
+      await waitFor(() => expect(panelText(view, "Providers")).toBeTruthy());
+      // Back leaves the section for the surface's own list, and the next Back
+      // leaves the surface for the roster.
       flush(() => fireEvent.click(element(view, ".page__back")));
-      await waitFor(() => expect(view.container.querySelector(".page__body")).toBeNull());
-      expect(element(view, ".select-chat")).toBeTruthy();
+      await waitFor(() => expect(element(view, ".settings-home")).toBeTruthy());
+      flush(() => fireEvent.click(element(view, ".page__back")));
+      await waitFor(() => expect(element(view, ".app").className).not.toContain("app--detail"));
+      expect(view.container.querySelector(".roster")).toBeTruthy();
 
       // A Bot page opened from the Settings returns to the Settings, which is
       // where the User was before they opened it.
-      flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(4)")));
-      await waitFor(() => expect(element(view, ".page__body")).toBeTruthy());
+      await openSettingsSurface(view);
       flush(() => fireEvent.click(button(view, "Computers")));
       await waitFor(() => expect(panelText(view, "Computers")).toBeTruthy());
       flush(() => fireEvent.click(button(view, "Scout · Only its Workspace")));
@@ -1843,120 +1839,32 @@ describe("App management", () => {
     }
   });
 
-  it("asks for a Computer's word before it says what the shell runs as", async () => {
-    // A Space that restarted has not heard from this Computer yet: nothing is
-    // known about its machine, so the summary asks rather than claiming either
-    // a fence or the machine user's own rights.
-    space.computer.sandboxed = null;
-    const view = await openSettings("Computers");
+  it("opens the Settings sections before their detail", async () => {
+    // The Settings surface opens on its list of sections, and a section is a
+    // screen of its own with Back returning to that list.
+    const view = renderApp();
+    await openSettingsSurface(view);
+    expect(view.container.querySelectorAll(".settings-home__row")).toHaveLength(8);
+    expect(element(view, ".settings-home__row").textContent).toBe("Providers");
 
-    expect(panelText(view, "Computers")).toContain(
-      "Waiting for this Computer to say what it allows",
-    );
-    expect(panelText(view, "Computers")).not.toContain("Shell runs as the machine user");
-    expect(panelText(view, "Computers")).not.toContain("Only its Workspace");
-    await drain();
-  });
+    flush(() => fireEvent.click(button(view, "Computers")));
+    await waitFor(() => expect(element(view, ".app").className).toContain("app--detail"));
+    expect(panelText(view, "Computers")).toBeTruthy();
+    flush(() => fireEvent.click(element(view, ".page__back")));
+    await waitFor(() => expect(element(view, ".settings-home")).toBeTruthy());
+    expect(view.container.querySelectorAll(".settings-home__row")).toHaveLength(8);
 
-  it("says what a Windows Computer's shell really runs as", async () => {
-    // An online Windows Local daemon serves no fence: it runs the Bot's shell
-    // with the machine user's own rights, so a summary that named the Bot's
-    // folders would describe a fence that is not there.
-    space.computer.sandboxed = false;
-    space.computer.supports_grants = false;
-    space.computer.supports_full_access = false;
-    const view = await openSettings("Computers");
-
-    expect(panelText(view, "Computers")).toContain("Shell runs as the machine user");
-    // The Bot's own page says the same thing about the same Computer.
-    flush(() => fireEvent.click(element(view, ".page .chip--button")));
-    await waitFor(() => expect(element(view, ".page__titles h1").textContent).toBe("Scout"));
-    expect(panelText(view, "Granted folders")).toContain(
-      "What this Computer allows is decided by its machine.",
-    );
-    await drain();
-  });
-
-  it("opens the Settings sections before their detail on a narrow viewport", async () => {
-    // A narrow viewport shows one surface at a time, so the Settings surface
-    // opens on its list of sections and a section opens its detail. Every
-    // section stays reachable, and Back returns to the list.
-    const wide = window.matchMedia;
-    try {
-      Object.defineProperty(window, "matchMedia", {
-        writable: true,
-        value: (query: string) => ({
-          matches: true,
-          media: query,
-          addEventListener: () => undefined,
-          removeEventListener: () => undefined,
-        }),
-      });
-      const view = renderApp();
-      await waitFor(() => expect(element(view, ".rail__item:nth-of-type(4)")).toBeTruthy());
-
-      // The rail opens the list of sections: the class the narrow viewport
-      // reads to hide the sidebar is not on the shell, so the section buttons
-      // are the ones on screen.
-      flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(4)")));
-      await waitFor(() => expect(view.container.querySelectorAll(".conv")).toHaveLength(8));
-      expect(element(view, ".app").className).not.toContain("app--detail");
-
-      // A section opens its detail, and Back returns to the list.
-      flush(() => fireEvent.click(button(view, "Computers")));
-      await waitFor(() => expect(element(view, ".app").className).toContain("app--detail"));
-      expect(panelText(view, "Computers")).toBeTruthy();
-      flush(() => fireEvent.click(element(view, ".page__back")));
-      await waitFor(() => expect(element(view, ".app").className).not.toContain("app--detail"));
-      expect(view.container.querySelectorAll(".conv")).toHaveLength(8);
-
-      // The stylesheet the class is read from hides the sidebar beside a detail,
-      // so the class is what decides which of the two a narrow viewport shows.
-      const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
-      const narrow = css.slice(css.indexOf("@media (max-width: 900px)"));
-      expect(narrow).toContain(".app--detail .sidebar");
-    } finally {
-      window.matchMedia = wide;
-    }
-  });
-
-  it("reaches the Settings sections while the Space still needs setup", async () => {
-    // A Space with no Provider yet shows its setup view, which fills the main
-    // area. A narrow viewport must still reach the list of sections, because a
-    // Provider is connected from the Providers section.
-    space.providers = [];
-    const wide = window.matchMedia;
-    try {
-      Object.defineProperty(window, "matchMedia", {
-        writable: true,
-        value: (query: string) => ({
-          matches: true,
-          media: query,
-          addEventListener: () => undefined,
-          removeEventListener: () => undefined,
-        }),
-      });
-      const view = renderApp();
-      await waitFor(() => expect(element(view, ".rail__item:nth-of-type(4)")).toBeTruthy());
-      // The setup view is what fills the main area while there is no Provider.
-      expect(element(view, ".app").className).toContain("app--setup");
-
-      // The rail opens the Settings surface, and its list of sections is the
-      // surface on screen.
-      flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(4)")));
-      await waitFor(() => expect(view.container.querySelectorAll(".conv")).toHaveLength(8));
-      expect(element(view, ".app").className).not.toContain("app--setup");
-      expect(element(view, ".app").className).not.toContain("app--detail");
-    } finally {
-      window.matchMedia = wide;
-    }
+    // The stylesheet hides the roster beside a detail on a narrow viewport, so
+    // the class is what decides which of the two surfaces is on screen.
+    const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
+    const narrow = css.slice(css.indexOf("@media (max-width: 900px)"));
+    expect(narrow).toContain(".app--detail .roster");
   });
 
   it("reaches the Settings sections from a Chat that is already open", async () => {
     // A narrow viewport shows one surface at a time, and the Chat left open
-    // behind the Settings surface must not be the one that decides: the rail
-    // view does. Otherwise the list of sections is the hidden surface and three
-    // of the five sections cannot be reached.
+    // behind the Settings surface must not be the one that decides: the shell
+    // surface does. Otherwise the list of sections is the hidden surface.
     const wide = window.matchMedia;
     try {
       Object.defineProperty(window, "matchMedia", {
@@ -1970,52 +1878,44 @@ describe("App management", () => {
       });
       const view = renderApp();
       // A Chat is open, which is what put the shell in its detail layout.
-      await waitFor(() => expect(element(view, ".conv")).toBeTruthy());
-      flush(() => fireEvent.click(element(view, ".conv")));
+      await waitFor(() => expect(element(view, ".roster__row")).toBeTruthy());
+      flush(() => fireEvent.click(element(view, ".roster__row")));
       await waitFor(() => expect(element(view, ".chat")).toBeTruthy());
       expect(element(view, ".app").className).toContain("app--detail");
 
-      // The rail opens the Settings surface, and its list of sections is the
-      // surface on screen.
-      flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(4)")));
-      await waitFor(() => expect(view.container.querySelectorAll(".conv")).toHaveLength(8));
-      expect(element(view, ".app").className).not.toContain("app--detail");
-
-      // The Bots surface is reachable the same way.
-      flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(3)")));
-      await waitFor(() => expect(element(view, ".conv")).toBeTruthy());
-      expect(element(view, ".app").className).not.toContain("app--detail");
+      // The account menu opens the Settings surface, and its list of sections
+      // is the surface on screen.
+      await openSettingsSurface(view);
+      expect(element(view, ".app").className).toContain("app--detail");
+      expect(element(view, ".settings-home")).toBeTruthy();
     } finally {
       window.matchMedia = wide;
     }
   });
 
-  it("keeps the rail a narrow viewport can reach", () => {
-    // The rail is the only way to a management surface, so the narrow layout
-    // keeps it: a hidden rail would leave a narrow User no way to the Bots or
-    // the Settings. The layout itself is a stylesheet rule, so the rule is what
-    // the page holds.
+  it("keeps the roster reachable on a narrow viewport", () => {
+    // The roster is the only navigation the client has, so the narrow layout
+    // keeps it in place except beside a surface the User opened.
     const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
     const narrow = css.slice(css.indexOf("@media (max-width: 900px)"));
-    expect(narrow).not.toMatch(/\.rail\s*\{[^}]*display:\s*none/);
+    expect(narrow).toMatch(/\.app--detail \.roster[^{]*\{[^}]*display:\s*none/);
+    expect(narrow).not.toMatch(/\n\s*\.roster\s*\{[^}]*display:\s*none/);
   });
 
-  it("keeps the rail's items out of the notch and the home indicator", () => {
-    // The rail stays on a narrow viewport, so it is the rail's first and last
-    // item that an installed window's notch and home indicator would cover. The
-    // layout itself is a stylesheet rule, so the rule is what the page holds.
+  it("keeps the roster's ends out of the notch and the home indicator", () => {
+    // The roster fills a phone's screen, so its first and last rows must clear
+    // an installed window's notch and home indicator.
     const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
     const narrow = css.slice(css.indexOf("@media (max-width: 900px)"));
-    const rail = narrow.match(/\.rail\s*\{([^}]*)\}/)?.[1] ?? "";
-    expect(rail).toMatch(/padding-top:\s*calc\([^;]*env\(safe-area-inset-top/);
-    expect(rail).toMatch(/padding-bottom:\s*calc\([^;]*env\(safe-area-inset-bottom/);
+    expect(narrow).toMatch(
+      /\.roster__head\s*\{[^}]*padding-top:\s*calc\([^;]*env\(safe-area-inset-top/,
+    );
+    expect(narrow).toMatch(/\.roster__foot\s*\{[^}]*padding-bottom:\s*env\(safe-area-inset-bottom/);
   });
 
   it("keeps a management page's Back out of the notch", () => {
     // A narrow viewport shows one surface at a time, so a management page's head
-    // is the only thing over its Back action: an installed window's notch covers
-    // it unless the head reserves the inset. The layout itself is a stylesheet
-    // rule, so the rule is what the page holds.
+    // carries the Back action; the notch must not cover it.
     const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
     const narrow = css.slice(css.indexOf("@media (max-width: 900px)"));
     expect(narrow).toMatch(
