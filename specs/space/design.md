@@ -181,6 +181,10 @@ A caller that declares only `vault` receives `neha.vault.saved` without the seal
 
 A Vault event goes only to its author or acting User, as [Event visibility](#event-visibility) states. No event carries a Vault value: the record holds the entry's metadata alone.
 
+The Vault listing carries each existing entry's last use, derived from the latest `neha.vault.used` event for it. The use is projection state, replayed from the record, and it is not an event of its own.
+
+A removed entry drops its use, and a replaced value keeps it. `vault_list` answers `last_used` as null when no use exists, otherwise as `{at, bot, bot_name}`, where `at` is the event's timestamp and `bot_name` is that Bot's current name or null. The object holds no value, Computer, or generation.
+
 ## Chat events
 
 The record holds this kind for a compacted conversation:

@@ -36,6 +36,7 @@ const siteKey: VaultEntry = {
   hint: "Sign in to the site.",
   bots: "all",
   readable: true,
+  last_used: null,
   owner: "u1",
 };
 
@@ -232,6 +233,46 @@ describe("App Vault entry management", () => {
     expect(view.container.textContent).not.toContain("repair-value");
   });
 
+  it("keeps an open editor's draft when a streamed use updates the row", async () => {
+    space.vaultEntries = [{ ...siteKey }];
+    const view = await openVault();
+    await openEditor(view, "edit");
+    typed(view, "vault_label", "Unsaved label");
+    typed(view, "vault_hint", "Unsaved hint");
+
+    // A Bot's action uses the entry elsewhere, so the listing reaches the open
+    // dialog with a new last use. The row persists and the editor it holds keeps
+    // the draft the User typed.
+    space.useVault("e1", "b1", "2026-11-01T09:33:00.000Z");
+    await waitFor(() => expect(panelText(view, "Vault")).toContain("by Scout"));
+    expect(view.container.querySelector(".row__editor")).toBeTruthy();
+    expect(field(view, "vault_label").value).toBe("Unsaved label");
+    expect(field(view, "vault_hint").value).toBe("Unsaved hint");
+  });
+
+  it("keeps a never-used answer distinct from a Space without the field", async () => {
+    // A Space written before the last use answers no field: the row says nothing.
+    const legacy = { ...siteKey } as Partial<VaultEntry>;
+    delete legacy.last_used;
+    space.vaultEntries = [legacy as VaultEntry];
+    const view = await openVault();
+    expect(panelText(view, "Vault")).toContain("Site API key");
+    expect(panelText(view, "Vault")).not.toContain("Never used");
+
+    // The next read answers an explicit null: the entry has never been used, and
+    // the row must take the new answer rather than keep the older object.
+    space.vaultEntries = [{ ...siteKey }];
+    record("neha.vault.updated", {
+      entry: "e1",
+      owner: "u1",
+      label: "Site API key",
+      hint: "Sign in to the site.",
+      bots: "all",
+      value_replaced: false,
+    });
+    await waitFor(() => expect(panelText(view, "Vault")).toContain("Never used"));
+  });
+
   it("keeps a needs-attention entry's flag while its metadata changes", async () => {
     space.vaultEntries = [{ ...siteKey, readable: false }];
     const view = await openVault();
@@ -368,7 +409,13 @@ describe("App Vault entry management", () => {
 
   it("keeps a needs-attention row's controls reachable on a phone", async () => {
     threeBots();
-    space.vaultEntries = [{ ...siteKey, readable: false }];
+    space.vaultEntries = [
+      {
+        ...siteKey,
+        readable: false,
+        last_used: { at: "2026-11-01T09:33:00.000Z", bot: "b1", bot_name: "Scout" },
+      },
+    ];
     mobile();
     history.replaceState(null, "");
     const view = await openVault();
@@ -381,6 +428,8 @@ describe("App Vault entry management", () => {
     // The warning is on screen at this width, and the repair action beside it
     // stays reachable.
     expect(panelText(view, "Vault")).toContain("Needs attention");
+    // The last use sits with the metadata at this width too.
+    expect(panelText(view, "Vault")).toContain("Last used");
     expect(panelText(view, "Vault")).toContain("Replace value");
     await openEditor(view, "edit");
     // A read the surface started when it opened may still be in flight; its

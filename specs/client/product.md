@@ -351,6 +351,8 @@ The client states the theme it draws to an embedded Card, so an app paints the s
 
 The Vault section lists the signed-in User's Vault entries: each row shows the entry's label, kind, hint, and the Bots that MAY use it. A value is never shown.
 
+The row shows `Last used <date and time> by <Bot name>`, or `Never used`, in the reader's language.
+
 | Action | What it does |
 | --- | --- |
 | Edit | Opens a form with the entry's label, hint, and Bots; the Bots choice is every Bot or a list, and saving shows the new values in the row |

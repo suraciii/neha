@@ -277,6 +277,19 @@ export interface Approval {
   seq?: string;
 }
 
+// One delivery of a Vault entry to a Bot's action, as `vault_list` names it:
+// when it happened and which Bot received the entry. `bot_name` is the Space's
+// current name for that Bot, or null once the Bot no longer exists; a value is
+// never part of it.
+export interface VaultUse {
+  // The record's timestamp, in its serialized form.
+  at: string;
+  // The Bot the entry reached.
+  bot: string;
+  // The Bot's current name, or null when the Bot no longer exists.
+  bot_name: string | null;
+}
+
 // One Vault entry as `vault_list` names it: the metadata the record keeps, never
 // the sealed value. A value is written once and never read back.
 export interface VaultEntry {
@@ -291,6 +304,10 @@ export interface VaultEntry {
   // listed with its metadata, but no Bot receives it until the value is
   // replaced; the flag is the whole signal, never a value or a reason.
   readable: boolean;
+  // The last delivery to a Bot, or null when no Bot has used the entry yet. A
+  // Space written before this field omits it, and the client shows no line
+  // rather than claiming the entry was never used.
+  last_used?: VaultUse | null;
   // The User whose Vault holds it.
   owner: string;
 }

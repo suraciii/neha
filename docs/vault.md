@@ -8,6 +8,8 @@ The Vault is the Space's store of passwords and keys. Each item is a Vault entry
 
 An entry's name never changes: it becomes the environment variable and is how the Bot names the entry. You can change its label, hint, and Bots, and replace its value.
 
+The Vault also shows when a Bot last used each entry, or that no Bot has used it yet.
+
 A Bot never reads a value from the Vault. It reads the entry's name, kind, and hint, and the Space puts a `secret` entry's value into the environment of the Bot's actions. The Space then scrubs the value from the result of every action, so what the Bot reads back holds no value.
 
 Only `secret` entries are available. [Limits](#limits) lists what is not available.

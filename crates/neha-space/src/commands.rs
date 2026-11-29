@@ -4421,6 +4421,16 @@ async fn memory_remove(
     })
 }
 
+/// The last recorded use of one Vault entry, as a listing shows it.
+///
+/// It is the `neha.vault.used` event's timestamp and Bot, plus the Bot's name
+/// from the projection. No Computer, value, or generation is part of it.
+struct ListedVaultUse {
+    at: neha::time::Timestamp,
+    bot: Id,
+    bot_name: Option<String>,
+}
+
 /// One Vault entry as a listing shows it.
 ///
 /// A value is never part of this, and neither is its sealed generation: the
@@ -4435,6 +4445,7 @@ struct VaultListEntry {
     bots: VaultBots,
     owner: Id,
     sealed: Option<Id>,
+    last_used: Option<ListedVaultUse>,
 }
 
 /// One credential request as a listing shows it.
@@ -4470,15 +4481,27 @@ fn vault_listing(state: &State, viewer: Id, chat: Option<Id>) -> VaultListing {
     let entries = state
         .vault_entries_of(viewer)
         .into_iter()
-        .map(|entry| VaultListEntry {
-            entry: entry.entry,
-            kind: entry.kind,
-            name: entry.name.clone(),
-            label: entry.label.clone(),
-            hint: entry.hint.clone(),
-            bots: entry.bots.clone(),
-            owner: entry.owner,
-            sealed: entry.sealed,
+        .map(|entry| {
+            // The Bot's name comes from the same projection snapshot as the
+            // use: a Bot the record no longer holds leaves the name null.
+            let last_used = state
+                .vault_last_use(entry.entry)
+                .map(|(at, bot)| ListedVaultUse {
+                    at,
+                    bot,
+                    bot_name: state.bots.get(&bot).map(|bot| bot.name.clone()),
+                });
+            VaultListEntry {
+                entry: entry.entry,
+                kind: entry.kind,
+                name: entry.name.clone(),
+                label: entry.label.clone(),
+                hint: entry.hint.clone(),
+                bots: entry.bots.clone(),
+                owner: entry.owner,
+                sealed: entry.sealed,
+                last_used,
+            }
         })
         .collect();
     let requests = match chat {
@@ -4519,6 +4542,14 @@ fn vault_list_json(listing: VaultListing, secrets: &Secrets, state: &Mutex<State
         .into_iter()
         .map(|entry| {
             let readable = vault_entry_readable(state, secrets, entry.entry, entry.sealed);
+            let last_used = match entry.last_used {
+                Some(last_used) => json!({
+                    "at": last_used.at,
+                    "bot": last_used.bot,
+                    "bot_name": last_used.bot_name,
+                }),
+                None => Value::Null,
+            };
             json!({
                 "entry": entry.entry,
                 "kind": entry.kind,
@@ -4528,6 +4559,7 @@ fn vault_list_json(listing: VaultListing, secrets: &Secrets, state: &Mutex<State
                 "bots": entry.bots,
                 "owner": entry.owner,
                 "readable": readable,
+                "last_used": last_used,
             })
         })
         .collect();
@@ -30490,6 +30522,34 @@ mod tests {
     }
 
     /// The entry one command's answer names.
+    /// Records one `neha.vault.used` event for an entry, the way an action
+    /// that delivered it does.
+    async fn record_vault_use(space: &TestSpace, owner: Id, bot: Id, entry: Id) {
+        let computer = space
+            .state
+            .lock()
+            .unwrap()
+            .bots
+            .get(&bot)
+            .map(|bot| bot.computer)
+            .expect("the using Bot exists");
+        space
+            .record(
+                Id::new(),
+                "vault-used",
+                vec![
+                    EventDraft::new(
+                        EventKind::VaultUsed,
+                        Author::Bot(bot),
+                        json!({"entry": entry, "bot": bot, "computer": computer}),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+    }
+
     fn answered_entry(outcome: &super::Outcome) -> Id {
         outcome.result["entry"]
             .as_str()
@@ -31140,6 +31200,123 @@ mod tests {
             json!(true),
             "the listing reports the generation the record names now: {listed}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_vault_listing_reports_the_last_use() {
+        let (space, owner, bot, _chat, _run, _command) = vault_space().await;
+        let context = space.context();
+        let entry = answered_entry(
+            &super::vault_set(
+                &context,
+                &owner,
+                Id::new(),
+                "set".to_owned(),
+                secret_set("sk-used-value"),
+            )
+            .await
+            .unwrap(),
+        );
+        let bot_name = space.state.lock().unwrap().bots[&bot].name.clone();
+
+        // A fresh entry was never used.
+        let listed = list(&space, owner.id, None);
+        assert_eq!(listed["entries"][0]["last_used"], Value::Null);
+
+        record_vault_use(&space, owner.id, bot, entry).await;
+        let used_at = {
+            let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+            page.events
+                .iter()
+                .find(|event| event.kind == EventKind::VaultUsed)
+                .expect("the use is recorded")
+                .at
+        };
+        let listed = list(&space, owner.id, None);
+        let last_used = &listed["entries"][0]["last_used"];
+        assert_eq!(last_used["at"], json!(used_at), "the event's timestamp");
+        assert_eq!(last_used["bot"], json!(bot));
+        assert_eq!(last_used["bot_name"], json!(bot_name));
+        assert_eq!(
+            last_used.as_object().map(|used| used.len()),
+            Some(3),
+            "a use shows its time, Bot, and Bot name only: {last_used}"
+        );
+
+        // The listing still carries no value, generation, or Computer.
+        let entry_json = &listed["entries"][0];
+        assert!(entry_json.get("sealed").is_none());
+        assert!(entry_json.get("generation").is_none());
+        assert!(entry_json.get("computer").is_none());
+        let answer = serde_json::to_string(&listed).unwrap();
+        assert!(!answer.contains("sk-used-value"), "{answer}");
+        assert!(!answer.contains("sealed"), "{answer}");
+        assert!(!answer.contains("generation"), "{answer}");
+        assert!(!answer.contains("computer"), "{answer}");
+    }
+
+    #[tokio::test]
+    async fn a_vault_listing_names_a_bot_only_while_it_exists() {
+        let (space, owner, bot, _chat, _run, _command) = vault_space().await;
+        let context = space.context();
+        let entry = answered_entry(
+            &super::vault_set(
+                &context,
+                &owner,
+                Id::new(),
+                "set".to_owned(),
+                secret_set("sk-used-value"),
+            )
+            .await
+            .unwrap(),
+        );
+        let bot_name = space.state.lock().unwrap().bots[&bot].name.clone();
+        record_vault_use(&space, owner.id, bot, entry).await;
+        assert_eq!(
+            list(&space, owner.id, None)["entries"][0]["last_used"]["bot_name"],
+            json!(bot_name)
+        );
+
+        // A Bot the projection no longer holds leaves the name null; the use
+        // still names the Bot it was.
+        space.state.lock().unwrap().bots.remove(&bot);
+        let last_used = list(&space, owner.id, None)["entries"][0]["last_used"].clone();
+        assert_eq!(last_used["bot"], json!(bot));
+        assert_eq!(last_used["bot_name"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn a_vault_last_use_survives_a_replay() {
+        let (space, owner, bot, _chat, _run, _command) = vault_space().await;
+        let context = space.context();
+        let entry = answered_entry(
+            &super::vault_set(
+                &context,
+                &owner,
+                Id::new(),
+                "set".to_owned(),
+                secret_set("sk-used-value"),
+            )
+            .await
+            .unwrap(),
+        );
+        record_vault_use(&space, owner.id, bot, entry).await;
+        let expected = {
+            let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+            let used = page
+                .events
+                .iter()
+                .find(|event| event.kind == EventKind::VaultUsed)
+                .expect("the use is recorded");
+            (used.at, bot)
+        };
+
+        // A replay derives the same state from the record: the use is not a
+        // record event of its own, the projection rebuilds it.
+        let mut replayed = State::default();
+        space.store.replay(&mut replayed).await.unwrap();
+
+        assert_eq!(replayed.vault_last_use(entry), Some(expected));
     }
 
     #[tokio::test]

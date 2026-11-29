@@ -230,6 +230,8 @@ The command prints each kind's total used size and its limit. With no entry, it 
 
 An entry whose value cannot be read is marked `needs attention`; its other fields still print.
 
+A row ends with `last used <timestamp> by <bot>` when a Bot used the entry, and with `never used` otherwise.
+
 `neha vault set secret <name> --label <label> --hint <hint>` saves a `secret` entry. The value comes from `NEHA_VAULT_VALUE` or a prompt that hides it at a terminal, never from the command line.
 
 `neha vault edit <entry>` changes one of the User's entries: the label with `--label`, the hint with `--hint`, and the Bots with `--all-bots` or one or more `--bot` options. The entry's name never changes, and an edit that names no change is refused.
