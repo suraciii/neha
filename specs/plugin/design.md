@@ -74,7 +74,7 @@ An invalid `plugin.json` rejects the package. An invalid skill, server entry, or
 
 A package comes from a repository pinned to a commit, a directory on Linux, or an index entry.
 
-An index is a directory served over HTTPS with an `index.json` at its base. An operator names the indexes a Space reads in `[plugins] indexes`, at most eight.
+An index is a directory served over HTTPS with an `index.json` at its base. An operator names the indexes a Space reads in `[plugins] indexes`, at most eight. The Space MUST refuse a configuration that names the same index base twice.
 
 Plain HTTP is accepted only on a loopback address, for a Space served on this machine. A base names no user name and no password.
 
