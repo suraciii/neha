@@ -10,6 +10,14 @@ const LONG_LINES = 3;
 
 type Scope = { key: MessageKey; params: Record<string, string> };
 
+// Whether the User has not answered this approval. The record spells an
+// unanswered card two ways — an absent answer and an empty one — so both count
+// as waiting, and the Chat, its cards, and the page's expiry all read this one
+// predicate.
+export function isWaitingApproval(approval: Approval): boolean {
+  return approval.decided !== true && approval.decided !== false;
+}
+
 // The cautions this client knows, in the order the record lists them. A record
 // written by a later build may name one this client does not know; it is
 // dropped rather than shown as an identifier.

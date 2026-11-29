@@ -24,7 +24,7 @@ import Sidebar, { type SettingsSection } from "./components/Sidebar";
 import SkillsView from "./components/SkillsView";
 import { type MessageKey, t } from "./i18n";
 import { ApiError, api } from "./lib/api";
-import { knownCautions, legacyCautions } from "./lib/approvals";
+import { isWaitingApproval, knownCautions, legacyCautions } from "./lib/approvals";
 import { attentionId } from "./lib/attention";
 import { readCard } from "./lib/cards";
 import { indexFiles, MAX_FILE_BYTES, MAX_FILE_LABEL, mediaTypeFor } from "./lib/files";
@@ -345,6 +345,7 @@ interface FrozenChat {
   activity: RunActivity | null;
   deciding: string | null;
   answering: string | null;
+  expired: Record<string, boolean>;
   error: string | null;
 }
 
@@ -354,6 +355,15 @@ interface FrozenChat {
 interface ChatPane {
   id: string;
 }
+
+// How long a waiting Approval's offer stands on this page. The record holds no
+// time, so the page keeps the moment it first saw a card; past the period the
+// Space allows an unattended request by default, the page closes the offer and
+// offers no answer for it.
+const APPROVAL_EXPIRY_MS = 30 * 60 * 1_000;
+// How often the page looks at the cards it holds, so one that ran out of time
+// closes without anything else happening.
+const EXPIRY_TICK_MS = 30 * 1_000;
 
 // How often the page asks what became of a started browser sign-in, and how
 // long it keeps asking: the Space forgets a sign-in after five minutes.
@@ -530,6 +540,14 @@ export default function App() {
   // The Card the User asked to see, an approval or a credential request, so its
   // Chat scrolls to it and gives it focus.
   const [focus, setFocus] = createSignal<string | null>(null);
+  // The moment each waiting Approval first reached this page, and the clock the
+  // page reads, so a card that outlives the period closes itself. The record
+  // holds no time, so the page keeps the moment it saw the card; the Space never
+  // hears about it.
+  const approvalSeen = new Map<string, number>();
+  const [expiryClock, setExpiryClock] = createSignal(Date.now());
+  const expiryTimer = window.setInterval(() => setExpiryClock(Date.now()), EXPIRY_TICK_MS);
+  onCleanup(() => window.clearInterval(expiryTimer));
   // The Message a notification named, in the Chat it opened.
   const [focusMessage, setFocusMessage] = createSignal<string | null>(null);
   // What the Integrations and Skills views list. Each list is read when its
@@ -696,6 +714,7 @@ export default function App() {
       activity: shownActivity(),
       deciding: state.deciding,
       answering: state.answering,
+      expired: expiredApprovals(),
       error: errorText(),
     };
   }
@@ -1836,6 +1855,34 @@ export default function App() {
     }
   }
 
+  // Keeps one moment per card the page shows: a card that still waits keeps
+  // the moment it first arrived, and one that left the page is forgotten. The
+  // compute phase reads the cards within tracking; the effect phase keeps the
+  // plain identifiers and the clock.
+  createEffect(
+    () => state.approvals.map((card) => card.approval),
+    (ids) => {
+      const shown = new Set(ids);
+      for (const id of ids) if (!approvalSeen.has(id)) approvalSeen.set(id, Date.now());
+      for (const id of [...approvalSeen.keys()]) if (!shown.has(id)) approvalSeen.delete(id);
+    },
+  );
+
+  // The approvals whose offer ended without an answer. The page waited the
+  // period and no answer came, so the stream shows the outcome in place of the
+  // actions and takes none. The header still reads the record: the Space keeps
+  // the Run waiting until it answers for the request itself.
+  function expiredApprovals(): Record<string, boolean> {
+    const now = expiryClock();
+    const expired: Record<string, boolean> = {};
+    for (const card of state.approvals) {
+      if (!isWaitingApproval(card)) continue;
+      const seen = approvalSeen.get(card.approval);
+      if (seen !== undefined && now - seen >= APPROVAL_EXPIRY_MS) expired[card.approval] = true;
+    }
+    return expired;
+  }
+
   // Puts a new approval card in the Chat, in the order the approvals arrived.
   function showApproval(approval: Approval) {
     setState((draft) => {
@@ -2015,6 +2062,12 @@ export default function App() {
     } finally {
       if (generation === runGeneration) update({ answering: null });
     }
+  }
+
+  // Answers every card that still waits, one answer after another: the page
+  // sends one decision at a time, and each card takes its own outcome.
+  async function allowAllApprovals(cards: Approval[]) {
+    for (const approval of cards) await decideApproval(approval, true, false);
   }
 
   // Reads the place of the Run this page follows, once, from the record.
@@ -4747,6 +4800,10 @@ export default function App() {
                         () => state.answering,
                         (values) => values.answering,
                       );
+                      const expired = shown(
+                        () => expiredApprovals(),
+                        (values) => values.expired,
+                      );
                       const error = shown(
                         () => errorText(),
                         (values) => values.error,
@@ -4772,6 +4829,7 @@ export default function App() {
                             files={files()}
                             approvals={approvals()}
                             credentials={credentials()}
+                            expired={expired()}
                             submitting={submitting()}
                             status={status()}
                             queue={queue()}
@@ -4802,6 +4860,9 @@ export default function App() {
                             }}
                             onDeclineCredential={(request) => {
                               if (!retiring()) void declineCredential(request);
+                            }}
+                            onAllowAll={(cards) => {
+                              if (!retiring()) void allowAllApprovals(cards);
                             }}
                             onBack={() => {
                               if (!retiring()) closeChat();
@@ -4885,11 +4946,6 @@ function previewOf(message: Message): Preview {
   };
 }
 
-// Whether the User answered this approval.
-function isAnswered(approval: Approval): boolean {
-  return approval.decided === true || approval.decided === false;
-}
-
 // Approvals arrive in order of their identifiers, which carry the time.
 function byApproval(left: Approval, right: Approval): number {
   return left.approval.localeCompare(right.approval);
@@ -4900,7 +4956,7 @@ function byApproval(left: Approval, right: Approval): number {
 function mergeApprovals(listed: Approval[], shown: Approval[]): Approval[] {
   const merged = new Map<string, Approval>();
   for (const approval of shown) {
-    if (isAnswered(approval)) merged.set(approval.approval, approval);
+    if (!isWaitingApproval(approval)) merged.set(approval.approval, approval);
   }
   for (const approval of listed) {
     if (!merged.has(approval.approval)) merged.set(approval.approval, approval);

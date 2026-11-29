@@ -78,8 +78,9 @@ One rail, one sidebar, and one main area frame every signed-in surface. The prod
 | Attention pill | Waiting label, compact icon | Waiting | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Chat empty | Bot picture, heading, body, prompt chips | No Messages | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Bot picture | Shape, eyes, state dot | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/components/BotAvatar.tsx) |
-| Message | User and Bot alignment, dayline, File card | Text, File, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
-| Approval | Heading, tool, summary, directory, cautions, reason, scope, actions | Waiting, approved, denied | [ApprovalCard.tsx](../../ui/src/components/ApprovalCard.tsx) |
+| Message | Author line, day divider, User and Bot alignment, File card | Text, File, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
+| Activity | Picture, state, plan progress or step, tools | Working, failed, expanded | [ActivityCard.tsx](../../ui/src/components/ActivityCard.tsx) |
+| Approval | Heading, tool, summary, directory, cautions, reason, scope, actions, place | Waiting, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/components/ApprovalCard.tsx) |
 | Composer | Input, attach, send, attachment row | Empty, attached, disabled | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Attachment | File icon, name, size, remove | Attached | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | File card | Download link, name, size, download icon | Ready, metadata pending | [FileCard.tsx](../../ui/src/components/FileCard.tsx) |
@@ -94,7 +95,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 
 - First run: a quiet shell and raised setup panels.
 - Empty: the Chat-list, Bot-list, and no-selection empty states are text-only; a Chat with no Messages uses the Bot's picture and prompt chips.
-- Waiting: the followed Run uses one header attention pill; each waiting Approval has one raised Card in the stream.
+- Waiting: the followed Run uses one header attention pill; the stream shows one waiting Approval Card at a time.
 - Failure: one inline recovery line; no modal.
 - Narrow Chat: one surface at a time, with Back at the top and the composer at the foot.
 - Mobile: 40px primary controls, a 44px attachment row, and safe-area padding.

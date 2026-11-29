@@ -1,7 +1,13 @@
-import { createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 
 import { type MessageKey, t } from "../i18n";
-import { cautionsOf, escapeControls, isLongSummary, localScope } from "../lib/approvals";
+import {
+  cautionsOf,
+  escapeControls,
+  isLongSummary,
+  isWaitingApproval,
+  localScope,
+} from "../lib/approvals";
 import type { Approval, ApprovalScope, Caution } from "../types";
 import BotAvatar from "./BotAvatar";
 import Icon from "./Icon";
@@ -12,7 +18,19 @@ interface ApprovalCardProps {
   botName: string;
   // The answer for this approval is on its way to the Space.
   pending: boolean;
+  // The offer ended without an answer, so the card shows that outcome and takes
+  // no answer. The page decides this: the record holds no time.
+  expired?: boolean;
+  // The cards the Chat still waits on, and where this one stands among them.
+  // The stream shows one at a time, so the card names the place and the way to
+  // the others.
+  stack?: Approval[];
+  position?: number;
   onDecide: (approval: Approval, allow: boolean, lasting: boolean) => void;
+  // The reader moves to another waiting card, by its place in the stack.
+  onNavigate?: (position: number) => void;
+  // The reader allows every card that waits.
+  onAllowAll?: () => void;
 }
 
 // The built-in tools whose action runs a command on the Computer.
@@ -69,15 +87,25 @@ function scopeText(scope: ApprovalScope | string): string {
   return t("approval.scope.grant", { folder: escapeControls(scope.grant.folder) });
 }
 
-// Whether the User answered this card. The record spells an unanswered card
-// in two ways — an absent answer and an empty one — so both count as waiting.
-function isWaiting(approval: Approval): boolean {
-  return approval.decided !== true && approval.decided !== false;
+// Whether the card still takes an answer: it waits, and its offer has not
+// ended.
+function isAnswerable(approval: Approval, expired: boolean): boolean {
+  return !expired && isWaitingApproval(approval);
 }
 
 // One action a Bot waits to run until the User answers.
 export default function ApprovalCard(props: ApprovalCardProps) {
   const [expanded, setExpanded] = createSignal(false);
+
+  // The stream shows one waiting card at a time, in the same component: a
+  // reader who folded the previous card's summary does not find the next
+  // card's summary already open.
+  createEffect(
+    () => props.approval.approval,
+    (id, previous) => {
+      if (previous !== undefined && previous !== id) setExpanded(false);
+    },
+  );
 
   // The tool names an MCP server chose are external text: the card shows
   // their control and bidi characters as escapes, as it does a summary, and
@@ -152,8 +180,23 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   const outcome = () => {
     if (props.approval.decided === true) return t("approval.outcome.allowed");
     if (props.approval.decided === false) return t("approval.outcome.denied");
+    if (props.expired) return t("approval.outcome.expired");
     return null;
   };
+
+  // What the outcome's mark says: a check for an allow, an x for a deny, and a
+  // clock for an offer that ended. The word beside it carries the meaning.
+  const outcomeMark = () => {
+    if (props.approval.decided === false) return "x";
+    if (props.approval.decided === true) return "check";
+    return "clock";
+  };
+
+  // Where the card stands among the cards that wait. The stream shows one at a
+  // time, so a stack of more than one names the place and the way to the rest.
+  const total = () => props.stack?.length ?? 0;
+  const place = () => (props.position ?? 0) + 1;
+  const stacked = () => total() > 1 && outcome() === null;
 
   return (
     <article class="approval" aria-live="polite" data-approval={props.approval.approval}>
@@ -207,10 +250,10 @@ export default function ApprovalCard(props: ApprovalCardProps) {
         when={outcome() === null}
         fallback={
           <p
-            class={`approval__outcome ${props.approval.decided === false ? "approval__outcome--denied" : ""}`}
+            class={`approval__outcome ${props.approval.decided === false ? "approval__outcome--denied" : ""} ${props.expired ? "approval__outcome--expired" : ""}`}
             role="status"
           >
-            <Icon name={props.approval.decided === false ? "x" : "check"} size="sm" />
+            <Icon name={outcomeMark()} size="sm" />
             {outcome()}
           </p>
         }
@@ -219,7 +262,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
           <button
             class="btn btn--primary"
             type="button"
-            disabled={props.pending || !isWaiting(props.approval)}
+            disabled={props.pending || !isAnswerable(props.approval, props.expired === true)}
             onClick={() => props.onDecide(props.approval, true, false)}
           >
             {t("chat.approval.allowOnce")}
@@ -228,7 +271,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
             <button
               class="btn btn--quiet"
               type="button"
-              disabled={props.pending || !isWaiting(props.approval)}
+              disabled={props.pending || !isAnswerable(props.approval, props.expired === true)}
               onClick={() => props.onDecide(props.approval, true, true)}
             >
               {t("chat.approval.alwaysAllow")}
@@ -237,12 +280,45 @@ export default function ApprovalCard(props: ApprovalCardProps) {
           <button
             class="btn btn--danger"
             type="button"
-            disabled={props.pending || !isWaiting(props.approval)}
+            disabled={props.pending || !isAnswerable(props.approval, props.expired === true)}
             onClick={() => props.onDecide(props.approval, false, false)}
           >
             {t("chat.approval.deny")}
           </button>
         </div>
+        <Show when={stacked()}>
+          <div class="approval__stack">
+            <span class="approval__stack-place" role="status">
+              {t("approval.stack.position", { position: place(), total: total() })}
+            </span>
+            <button
+              class="btn btn--quiet"
+              type="button"
+              disabled={place() <= 1}
+              onClick={() => props.onNavigate?.(place() - 2)}
+            >
+              {t("approval.stack.previous")}
+            </button>
+            <button
+              class="btn btn--quiet"
+              type="button"
+              disabled={place() >= total()}
+              onClick={() => props.onNavigate?.(place())}
+            >
+              {t("approval.stack.next")}
+            </button>
+            <button
+              class="btn btn--quiet"
+              type="button"
+              // The page answers one card at a time; allowing all while an
+              // answer is on its way would start the run with no card to answer.
+              disabled={props.pending}
+              onClick={() => props.onAllowAll?.()}
+            >
+              {t("approval.stack.allowAll")}
+            </button>
+          </div>
+        </Show>
       </Show>
     </article>
   );

@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 
 import { locale, t } from "../i18n";
+import { isWaitingApproval } from "../lib/approvals";
 import { cardFile } from "../lib/cards";
 import { formatBytes } from "../lib/files";
 import { dayLabel, timeOfDay } from "../lib/format";
@@ -25,6 +26,7 @@ import CardPlaceholder from "./CardPlaceholder";
 import CredentialCard from "./CredentialCard";
 import FileCard from "./FileCard";
 import Icon from "./Icon";
+import "./ChatView.css";
 
 interface ChatViewProps {
   account: Account;
@@ -33,10 +35,14 @@ interface ChatViewProps {
   messages: Message[];
   files: Record<string, FileSummary>;
   // The Chat's approval cards: those still waiting and the ones answered here.
+  // The stream shows the waiting ones one at a time, in the order they arrived.
   approvals: Approval[];
   // The Chat's credential request cards: those still waiting and the ones
   // answered here.
   credentials: VaultRequest[];
+  // The approvals whose offer ended without an answer, by identifier. A card
+  // in this map shows its outcome and takes no answer.
+  expired: Record<string, boolean>;
   // A command is in flight; the composer waits for its answer.
   submitting: boolean;
   // What the Chat is doing, from the merged projection of its Runs. The
@@ -84,6 +90,9 @@ interface ChatViewProps {
   onSaveCredential: (request: VaultRequest, value: string) => void;
   // Declines one credential request, so its Run ends.
   onDeclineCredential: (request: VaultRequest) => void;
+  // The reader allows every card that still waits, one answer after another.
+  // The page sends the answers, because one answer at a time is its own rule.
+  onAllowAll: (approvals: Approval[]) => void;
   onBack: () => void;
   // The reader left this Chat: the view is kept mounted, hidden by the page,
   // until every app in it answered the host's teardown request (or the page's
@@ -248,17 +257,63 @@ export default function ChatView(props: ChatViewProps) {
     );
   }
 
+  // The cards that still wait and can still be answered. A card the page marks
+  // expired keeps its outcome and leaves this list: it offers no answer.
+  const waiting = createMemo(() =>
+    props.approvals.filter(
+      (approval) => isWaitingApproval(approval) && props.expired[approval.approval] !== true,
+    ),
+  );
+  // The cards the stream shows in its place: the answered ones and the expired
+  // ones, in the order they arrived. They keep their outcome and no actions.
+  const ended = createMemo(() =>
+    props.approvals.filter(
+      (approval) => !isWaitingApproval(approval) || props.expired[approval.approval] === true,
+    ),
+  );
+
+  // The waiting card the reader stands on. A card the reader answered leaves
+  // the list, and the card that followed it takes its place; the place the
+  // reader stood is kept, clamped to the list that remains.
+  const [currentId, setCurrentId] = createSignal<string | null>(null);
+  const [currentAt, setCurrentAt] = createSignal(0);
+  const position = createMemo(() => {
+    const list = waiting();
+    if (list.length === 0) return -1;
+    const id = currentId();
+    if (id !== null) {
+      const found = list.findIndex((approval) => approval.approval === id);
+      if (found !== -1) return found;
+    }
+    return Math.min(currentAt(), list.length - 1);
+  });
+  const current = createMemo(() => {
+    const at = position();
+    return at === -1 ? null : (waiting()[at] ?? null);
+  });
+
   // A card a notification or the attention list named is the one the User came
   // to read, so the Chat brings it into view once the record has delivered it
-  // and gives it focus. The cards arrive with the Chat's reads, so the ask also
-  // waits for their count.
+  // and gives it focus. The stream shows one waiting approval at a time, so the
+  // named approval becomes that card before the lookup: the earlier card must
+  // not answer for the one picked. The cards arrive with the Chat's reads, so
+  // the ask also waits for their count.
   createEffect(
     () => ({ card: props.focus, count: props.approvals.length + props.credentials.length }),
     ({ card: wanted }) => {
       if (!wanted) return;
-      const card = findAttribute("data-approval", wanted) ?? findAttribute("data-request", wanted);
-      if (!card) return;
+      const at = waiting().findIndex((approval) => approval.approval === wanted);
+      if (at !== -1) {
+        setCurrentAt(at);
+        setCurrentId(wanted);
+      }
+      // The rows render in the same turn the card's arrival schedules this
+      // effect, so the lookup waits for that render rather than reading the
+      // stream before it holds the card.
       queueMicrotask(() => {
+        const card =
+          findAttribute("data-approval", wanted) ?? findAttribute("data-request", wanted);
+        if (!card) return;
         if (typeof card.scrollIntoView !== "function") return;
         card.scrollIntoView({ block: "center" });
         // A Card that can take focus (the Credential request Card) takes it, so
@@ -342,10 +397,18 @@ export default function ChatView(props: ChatViewProps) {
     input.value = "";
   }
 
+  // The reader moves through the cards that wait. The card the reader picks is
+  // the one the stream shows, in the position the stream names.
+  function show(at: number) {
+    setCurrentAt(at);
+    setCurrentId(waiting()[at]?.approval ?? null);
+  }
+
   const title = () => props.bot?.name ?? t("chat.title");
+  const botName = () => props.bot?.name ?? "Bot";
   // What the Chat waits for: an approval or a credential request, or the Bot's
-  // work.
-  const waiting = () => props.status === "waiting";
+  // work. The cards themselves wait in their own memo above.
+  const waitingForAnswer = () => props.status === "waiting";
   const failed = () => props.status === "failed";
   const approvalWaiting = () =>
     props.approvals.some((approval) => approval.decided !== true && approval.decided !== false);
@@ -360,7 +423,7 @@ export default function ChatView(props: ChatViewProps) {
   // Why the composer takes no Message: the Run waits in the queue, waits for an
   // answer, or works.
   const closedReason = () =>
-    waiting()
+    waitingForAnswer()
       ? credentialWaiting() && !approvalWaiting()
         ? t("chat.composer.waiting.credential", { name: title() })
         : t("chat.composer.waiting", { name: title() })
@@ -393,7 +456,7 @@ export default function ChatView(props: ChatViewProps) {
             </Show>
           </p>
         </div>
-        <Show when={waiting()}>
+        <Show when={waitingForAnswer()}>
           <span
             class="chat__attention"
             role="status"
@@ -405,7 +468,7 @@ export default function ChatView(props: ChatViewProps) {
             <span class="chat__attention-short">{t("chat.waiting.short")}</span>
           </span>
         </Show>
-        <Show when={props.busy && !waiting() && !failed()}>
+        <Show when={props.busy && !waitingForAnswer() && !failed()}>
           <span
             class="chat__state"
             role="status"
@@ -477,10 +540,20 @@ export default function ChatView(props: ChatViewProps) {
             {(row, index) => {
               const message = row.message;
               const previous = () => rows()[index() - 1]?.message;
-              const newDay = () =>
-                !previous() ||
-                dayLabel(previous()!.at, locale()) !== dayLabel(message.at, locale());
+              const newDay = () => {
+                const before = previous();
+                if (!before) return true;
+                return dayLabel(before.at, locale()) !== dayLabel(message.at, locale());
+              };
               const isBot = () => message.author.kind === "bot";
+              // A run of turns by one author keeps one author line: the name
+              // and the time of the turn that starts it. The day's first turn
+              // starts a run too, because the day divider separates it.
+              const startsRun = () => {
+                const before = previous();
+                if (!before) return true;
+                return before.author.kind !== message.author.kind || newDay();
+              };
               // The row is kept attached, in its place, while its app answers
               // the teardown request; it is only hidden, never moved, because a
               // moved iframe resets the document the app is running in. A view
@@ -493,33 +566,51 @@ export default function ChatView(props: ChatViewProps) {
                   aria-hidden={hidden() ? "true" : undefined}
                 >
                   <Show when={newDay()}>
-                    <div class="dayline">
+                    <div class="chat__day">
                       <span>{dayLabel(message.at, locale())}</span>
                     </div>
                   </Show>
                   <article
-                    class={`msg ${isBot() ? "msg--bot" : "msg--user"}`}
+                    class={`chat__turn ${isBot() ? "chat__turn--bot" : "chat__turn--user"}`}
                     data-message={message.id}
                   >
-                    <Show when={isBot()}>
-                      <BotAvatar name={props.bot?.name ?? "Bot"} size="sm" />
+                    <Show when={startsRun()}>
+                      <Show
+                        when={isBot()}
+                        fallback={
+                          <div class="chat__author chat__author--user">
+                            <span class="chat__author-name">{props.account.display_name}</span>
+                            <time class="chat__author-time" datetime={message.at}>
+                              {timeOfDay(message.at)}
+                            </time>
+                          </div>
+                        }
+                      >
+                        <div class="chat__author">
+                          <BotAvatar name={botName()} size="sm" />
+                          <span class="chat__author-name">{botName()}</span>
+                          <time class="chat__author-time" datetime={message.at}>
+                            {timeOfDay(message.at)}
+                          </time>
+                          <Show when={message.acting === props.account.id}>
+                            <span class="chat__acting">{t("chat.acting")}</span>
+                          </Show>
+                        </div>
+                      </Show>
                     </Show>
-                    <div class="msg__body">
-                      <div class="msg__meta">
-                        <b>{isBot() ? (props.bot?.name ?? "Bot") : props.account.display_name}</b>
-                        <time datetime={message.at}>{timeOfDay(message.at)}</time>
-                        <Show when={isBot() && message.acting}>
-                          <span>{t("chat.acting")}</span>
-                        </Show>
-                      </div>
-                      <Show when={message.text}>
-                        <p class="msg__text">{message.text}</p>
+                    <div class="chat__body">
+                      <Show when={message.text || message.file}>
+                        <div class={isBot() ? "chat__text-block" : "chat__bubble"}>
+                          <Show when={message.text}>
+                            <p class="chat__text">{message.text}</p>
+                          </Show>
+                          <Show when={message.file}>
+                            {(id) => <FileCard id={id()} file={props.files[id()] ?? null} />}
+                          </Show>
+                        </div>
                       </Show>
-                      <Show when={message.file}>
-                        {(id) => <FileCard id={id()} file={props.files[id()] ?? null} />}
-                      </Show>
-                      {/* A Message shows its File and its Card side by side;
-                          neither is nested in the other. */}
+                      {/* A Message shows its Card beside its text; neither is
+                          nested in the other. */}
                       <Show when={message.card}>
                         {(card) => (
                           <Show
@@ -549,12 +640,15 @@ export default function ChatView(props: ChatViewProps) {
             }}
           </For>
 
-          <For each={props.approvals}>
+          {/* The cards the User answered and the offers that ended keep their
+              outcome in the stream, in the order they arrived. */}
+          <For each={ended()}>
             {(approval) => (
               <ApprovalCard
                 approval={approval}
-                botName={props.bot?.name ?? "Bot"}
-                pending={props.deciding === approval.approval}
+                botName={botName()}
+                pending={false}
+                expired={props.expired[approval.approval] === true}
                 onDecide={props.onDecide}
               />
             )}
@@ -564,7 +658,7 @@ export default function ChatView(props: ChatViewProps) {
             {(request) => (
               <CredentialCard
                 request={request}
-                botName={props.bot?.name ?? "Bot"}
+                botName={botName()}
                 pending={props.answering === request.request}
                 onSave={props.onSaveCredential}
                 onDecline={props.onDeclineCredential}
@@ -572,11 +666,28 @@ export default function ChatView(props: ChatViewProps) {
             )}
           </For>
 
+          {/* One waiting card at a time: the first that waits, with its place
+              among the others and the way to them. */}
+          <Show when={current()}>
+            {(approval) => (
+              <ApprovalCard
+                approval={approval()}
+                botName={botName()}
+                pending={props.deciding === approval().approval}
+                stack={waiting()}
+                position={position()}
+                onDecide={props.onDecide}
+                onNavigate={show}
+                onAllowAll={() => props.onAllowAll(waiting())}
+              />
+            )}
+          </Show>
+
           <Show when={props.activity}>
             {(activity) => (
               <ActivityCard
                 activity={activity()}
-                botName={props.bot?.name ?? "Bot"}
+                botName={botName()}
                 files={props.files}
                 failed={failed()}
               />

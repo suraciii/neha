@@ -44,6 +44,32 @@ function card(approval: Approval, pending = false) {
   ));
 }
 
+// A card that stands in a stack of waiting approvals, with the page's handlers
+// for moving through it and answering all of them.
+function stacked(
+  approval: Approval,
+  stack: Approval[],
+  position: number,
+  handlers: {
+    pending?: boolean;
+    onNavigate?: (position: number) => void;
+    onAllowAll?: () => void;
+  } = {},
+) {
+  return render(() => (
+    <ApprovalCard
+      approval={approval}
+      botName="Scout"
+      pending={handlers.pending ?? false}
+      stack={stack}
+      position={position}
+      onDecide={() => undefined}
+      onNavigate={handlers.onNavigate}
+      onAllowAll={handlers.onAllowAll}
+    />
+  ));
+}
+
 function element<T extends Element>(container: HTMLElement, selector: string): T {
   const found = container.querySelector<T>(selector);
   if (!found) throw new Error(`no ${selector} in the view`);
@@ -56,6 +82,14 @@ function buttons(container: HTMLElement, selector = ".approval__actions button")
 
 function texts(container: HTMLElement, selector: string) {
   return [...container.querySelectorAll(selector)].map((node) => node.textContent);
+}
+
+function button(container: HTMLElement, text: string): HTMLButtonElement {
+  const found = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+    (known) => known.textContent === text,
+  );
+  if (!found) throw new Error(`no ${text} button in the card`);
+  return found;
 }
 
 afterEach(cleanup);
@@ -244,6 +278,83 @@ describe("ApprovalCard", () => {
     const denied = card({ ...firstUse, decided: false });
     expect(element(denied.container, ".approval__outcome").textContent).toBe("Action denied");
     expect(denied.container.querySelector(".approval__actions")).toBeNull();
+  });
+
+  it("shows an offer that ended as expired and takes no answer", () => {
+    const screen = render(() => (
+      <ApprovalCard
+        approval={firstUse}
+        botName="Scout"
+        pending={false}
+        expired={true}
+        onDecide={() => undefined}
+      />
+    ));
+
+    // The outcome replaces the actions: the page no longer offers an answer it
+    // cannot take.
+    expect(element(screen.container, ".approval__outcome").textContent).toBe("Approval expired");
+    expect(screen.container.querySelector(".approval__actions")).toBeNull();
+    // The card keeps what it asked, so the reader knows what ended.
+    expect(element(screen.container, ".approval__head h3").textContent).toBe(
+      "Allow Scout to run a command on your computer?",
+    );
+  });
+
+  it("names its place in a stack of waiting cards and moves through them", () => {
+    const second = { ...firstUse, approval: "a2", action: "act2" };
+    const third = { ...firstUse, approval: "a3", action: "act3" };
+    const moved: number[] = [];
+    const screen = stacked(second, [firstUse, second, third], 1, {
+      onNavigate: (position) => moved.push(position),
+    });
+
+    expect(element(screen.container, ".approval__stack-place").textContent).toBe("2 of 3");
+    const previous = button(screen.container, "Previous approval");
+    const next = button(screen.container, "Next approval");
+    expect(previous.disabled).toBe(false);
+    expect(next.disabled).toBe(false);
+
+    flush(() => fireEvent.click(previous));
+    flush(() => fireEvent.click(next));
+    // The page navigates by the card's place in the stack, from zero.
+    expect(moved).toEqual([0, 2]);
+  });
+
+  it("disables the way past either end of the stack", () => {
+    const second = { ...firstUse, approval: "a2" };
+    const first = stacked(firstUse, [firstUse, second], 0);
+    expect(button(first.container, "Previous approval").disabled).toBe(true);
+    expect(button(first.container, "Next approval").disabled).toBe(false);
+
+    const last = stacked(second, [firstUse, second], 1);
+    expect(button(last.container, "Previous approval").disabled).toBe(false);
+    expect(button(last.container, "Next approval").disabled).toBe(true);
+  });
+
+  it("takes no Allow all while an answer is on its way", () => {
+    // The page answers one card at a time; a second start would find the guard
+    // closed and answer nothing.
+    const screen = stacked(firstUse, [firstUse, byRule], 0, { pending: true });
+    expect(button(screen.container, "Allow all").disabled).toBe(true);
+  });
+
+  it("offers Allow all while more than one card waits", () => {
+    const second = { ...firstUse, approval: "a2" };
+    let allowed = 0;
+    const screen = stacked(firstUse, [firstUse, second], 0, {
+      onAllowAll: () => {
+        allowed += 1;
+      },
+    });
+
+    flush(() => fireEvent.click(button(screen.container, "Allow all")));
+    expect(allowed).toBe(1);
+
+    // A lone card names no place and offers no Allow all.
+    const lone = card(firstUse);
+    expect(lone.container.querySelector(".approval__stack")).toBeNull();
+    expect(lone.container.querySelector(".approval__stack-place")).toBeNull();
   });
 
   it("keeps the card while the answer is on its way", () => {

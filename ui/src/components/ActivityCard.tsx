@@ -4,6 +4,7 @@ import type { FileSummary, PlanState, RunActivity, ToolAction } from "../types";
 import BotAvatar from "./BotAvatar";
 import FileCard from "./FileCard";
 import Icon from "./Icon";
+import "./ActivityCard.css";
 
 interface ActivityCardProps {
   activity: RunActivity;
@@ -39,9 +40,9 @@ function toolsOf(actions: ToolAction[]): string {
   return names.join(", ");
 }
 
-// What the followed Run is doing: one quiet summary the User can open. It never
+// What the followed Run is doing: one live row the User can open. It never
 // shows a tool's arguments; it names the state, the plan and its progress or
-// the steps and tools, how each action ended, and the Files the Run produced. It
+// the step and tools, how each action ended, and the Files the Run produced. It
 // starts folded, so the stream stays calm while the Run works, and a failed Run
 // opens itself to show its reason.
 export default function ActivityCard(props: ActivityCardProps) {
@@ -86,8 +87,8 @@ export default function ActivityCard(props: ActivityCardProps) {
         aria-expanded={expanded() ? "true" : "false"}
         onClick={() => setOpened(!opened())}
       >
-        {/* The picture is decorative: the card sits inside the Bot's Chat,
-            whose header names the Bot, and this button's own name is the Run's
+        {/* The picture is decorative: the row sits inside the Bot's Chat, whose
+            header names the Bot, and this button's own name is the Run's
             state. The picture never carries the Bot's identity alone. */}
         <BotAvatar name={props.botName} size="sm" />
         <Show when={!props.failed}>
