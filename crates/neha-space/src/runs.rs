@@ -45,6 +45,10 @@ struct Pump {
     /// Serializes taking a place in the queue with recording it, so the place
     /// a command confirms is the place the record holds.
     admit: Arc<tokio::sync::Mutex<()>>,
+    /// Serializes a change to a run's life with the events that record it: a
+    /// stop, the run's own appends, and its end each hold this gate while they
+    /// read the run's status and write, so no event outlives the run's end.
+    gate: Arc<tokio::sync::Mutex<()>>,
     /// Wakes the pump when the record may hold a run for its Bot.
     wake: Arc<Notify>,
     worker: Option<JoinHandle<()>>,
@@ -54,6 +58,7 @@ impl Pump {
     fn new() -> Self {
         Self {
             admit: Arc::new(tokio::sync::Mutex::new(())),
+            gate: Arc::new(tokio::sync::Mutex::new(())),
             wake: Arc::new(Notify::new()),
             worker: None,
         }
@@ -88,6 +93,21 @@ impl RunQueue {
         drop(waiting);
 
         admit
+    }
+
+    /// Returns this Bot's gate over its runs' lives.
+    ///
+    /// Every writer of a run's events holds the gate while it reads the run's
+    /// status and records its events: the run's own loop, a stop, a start, and
+    /// a run's end. The record therefore never holds an event a run wrote after
+    /// it ended, and a stop is never overwritten by the step it interrupted.
+    pub async fn gate(&self, bot: Id) -> tokio::sync::OwnedMutexGuard<()> {
+        let gate = {
+            let mut bots = self.bots.lock().expect("run queue lock");
+            Arc::clone(&bots.entry(bot).or_insert_with(Pump::new).gate)
+        };
+
+        gate.lock_owned().await
     }
 
     /// Wakes the Bot's pump, starting one when it is not running.
@@ -301,6 +321,7 @@ async fn work(
                         &server.state,
                         &server.events,
                         &run,
+                        &server.runs,
                     )
                     .await
                     {
@@ -352,6 +373,7 @@ async fn work(
                         &server.links,
                         &server.approvals,
                         &run,
+                        &server.runs,
                     )
                     .instrument(run_span.clone())
                     .await
@@ -364,6 +386,10 @@ async fn work(
                         }
                         // The run may wait again on a later action.
                         Ok(commands::Finished::Waiting) => {
+                            log_run_finish(&server, &run, started_at, &run_span);
+                        }
+                        // The stop command already recorded the end.
+                        Ok(commands::Finished::Cancelled) => {
                             log_run_finish(&server, &run, started_at, &run_span);
                         }
                         Err(error) => {
@@ -400,6 +426,7 @@ async fn work(
                                 &server.events,
                                 &run,
                                 &reason,
+                                &server.runs,
                             )
                             .await
                             {
@@ -433,13 +460,28 @@ async fn work(
                         drop(admit);
                         continue;
                     }
-                    if commands::start_run(&server.store, &server.state, &server.events, &pending)
-                        .await
-                        .is_err()
+                    match commands::start_run(
+                        &server.store,
+                        &server.state,
+                        &server.events,
+                        &pending,
+                        &server.runs,
+                    )
+                    .await
                     {
-                        drop(revoking);
-                        drop(admit);
-                        return;
+                        // The run was stopped before it could start; the pump
+                        // keeps working the queue behind it.
+                        Ok(false) => {
+                            drop(revoking);
+                            drop(admit);
+                            continue;
+                        }
+                        Ok(true) => {}
+                        Err(_) => {
+                            drop(revoking);
+                            drop(admit);
+                            return;
+                        }
                     }
                     drop(revoking);
                     drop(admit);
@@ -477,6 +519,7 @@ async fn work(
                         &server.links,
                         &server.approvals,
                         pending,
+                        &server.runs,
                     )
                     .instrument(run_span.clone())
                     .await;
@@ -488,6 +531,10 @@ async fn work(
                             }
                         }
                         Ok(commands::Finished::Waiting) => {
+                            log_run_finish(&server, &run, started_at, &run_span);
+                        }
+                        // The stop command already recorded the end.
+                        Ok(commands::Finished::Cancelled) => {
                             log_run_finish(&server, &run, started_at, &run_span);
                         }
                         Err(error) => {
@@ -530,6 +577,7 @@ fn log_run_finish(
                 RunStatus::Waiting => "waiting",
                 RunStatus::Running => "running",
                 RunStatus::Queued => "queued",
+                RunStatus::Cancelled => "cancelled",
             };
             (outcome, record.usage)
         });
@@ -616,6 +664,7 @@ fn terminal_status(status: RunStatus) -> Option<&'static str> {
     match status {
         RunStatus::Succeeded => Some("succeeded"),
         RunStatus::Failed => Some("failed"),
+        RunStatus::Cancelled => Some("cancelled"),
         RunStatus::Queued | RunStatus::Running | RunStatus::Waiting => None,
     }
 }

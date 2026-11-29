@@ -1578,7 +1578,9 @@ async fn metrics(
                 crate::state::RunStatus::Queued => queued += 1,
                 crate::state::RunStatus::Running => running += 1,
                 crate::state::RunStatus::Waiting => waiting += 1,
-                crate::state::RunStatus::Succeeded | crate::state::RunStatus::Failed => {}
+                crate::state::RunStatus::Succeeded
+                | crate::state::RunStatus::Failed
+                | crate::state::RunStatus::Cancelled => {}
             }
         }
         (queued, running, waiting)

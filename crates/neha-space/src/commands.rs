@@ -56,6 +56,7 @@ use crate::plugins::{
     read_installed_package, validate,
 };
 use crate::remote::{RemoteRuntime, TIMEOUT_GRACE};
+use crate::runs::RunQueue;
 use crate::secrets::Secrets;
 use crate::server::{
     ApiError, MAX_PENDING_SIGN_INS, PairingAttempts, PendingSignIn, SIGN_IN_EXPIRED,
@@ -425,6 +426,9 @@ pub async fn execute(
         }),
         CommandCall::MessageSend(arguments) => {
             message_send(context, account, command_id, fingerprint, arguments).await
+        }
+        CommandCall::RunStop { run } => {
+            run_stop(context, account, command_id, fingerprint, run).await
         }
         CommandCall::RunShow { run } => read(context.state, |state| {
             let run = state
@@ -867,6 +871,33 @@ async fn approval_decide(
     // interleave with a run start's read and start event: hold the Bot's admit
     // lock in the same order a Bot update takes it.
     let _admit = context.runs.admit(view.bot).await;
+    // The answer is recorded under the Bot's gate, so a stop that ended the
+    // run first is seen here: a stopped run never resumes from an answer that
+    // landed after it.
+    let _gate = context.runs.gate(view.bot).await;
+    {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let waits = state
+            .runs
+            .get(&view.run)
+            .is_some_and(|run| run.status == RunStatus::Waiting && run.approval == Some(approval));
+        if !waits {
+            return Err(ApiError::invalid_argument(
+                "the run no longer waits for this approval",
+            ));
+        }
+        if state
+            .approval(approval)
+            .is_some_and(|view| view.decided.is_some())
+        {
+            return Err(ApiError::invalid_argument(
+                "the approval is already decided",
+            ));
+        }
+    }
 
     // A lasting answer records the derived rule in the same transaction, and
     // the decision names it.
@@ -9822,6 +9853,40 @@ async fn message_send(
             "a run with a working directory needs cwd_writable true; upgrade the client",
         ));
     }
+    // A Message to a Chat whose Bot works or waits redirects that Run: the
+    // Space records it as stopped and this Message's Run follows it, so the
+    // User's words become the work the Bot does next. A Chat whose oldest Run
+    // is still queued keeps its queue, and the Message joins behind it.
+    let mut stop_events = Vec::new();
+    let redirect = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .chat_active_runs(arguments.chat)
+            .into_iter()
+            .find(|run| matches!(run.status, RunStatus::Running | RunStatus::Waiting))
+            .cloned()
+    };
+    if let Some(run) = redirect {
+        // The redirect is recorded under the Bot's gate, so the Run it stops
+        // cannot finish between this read and the end written for it.
+        let _gate = context.runs.gate(run.bot).await;
+        let still_works = {
+            let state = context
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            state
+                .runs
+                .get(&run.id)
+                .is_some_and(|view| matches!(view.status, RunStatus::Running | RunStatus::Waiting))
+        };
+        if still_works {
+            stop_events = stop_active_run(context, &run).await?;
+        }
+    }
     // The run joins the queue behind the Bot's active runs. It is counted
     // before the append so the confirmed place matches the record order.
     let position = {
@@ -9898,13 +9963,144 @@ async fn message_send(
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
+    let committed = appended
+        .events
+        .last()
+        .map(|event| event.seq)
+        .or_else(|| stop_events.last().map(|event| event.seq));
+    stop_events.extend(appended.events);
 
     Ok(Outcome {
-        committed: appended.events.last().map(|event| event.seq),
+        committed,
         result: provisional,
         queued: Some(bot.id),
-        events: appended.events,
+        events: stop_events,
     })
+}
+
+/// Stops a Run the caller acts for.
+///
+/// The record keeps the run and ends it at `cancelled`, which settles the
+/// command that started it and wakes the Bot's pump for the queue behind it.
+/// The run's own loop holds the same gate, so it sees the end at its next
+/// step, action, or append and writes nothing after it.
+async fn run_stop(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    run: Id,
+) -> Result<Outcome, ApiError> {
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    let target = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .runs
+            .get(&run)
+            .filter(|view| view.acting == account.id)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such run"))?
+    };
+    // The status read and the end it writes are one step under the Bot's gate:
+    // a second stop sees the first end, and the run's own writer cannot land
+    // an event after it.
+    let _gate = context.runs.gate(target.bot).await;
+    let status = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .runs
+            .get(&run)
+            .map(|view| view.status)
+            .ok_or_else(|| ApiError::not_found("no such run"))?
+    };
+    let result = json!({"run": run, "status": RunStatus::Cancelled});
+    match status {
+        // A retried or repeated stop answers the same way: the run is stopped.
+        RunStatus::Cancelled => {
+            context
+                .store
+                .record_command_result(command_id, fingerprint, result.clone())
+                .await
+                .map_err(store_error)?;
+            Ok(Outcome {
+                committed: None,
+                result,
+                queued: Some(target.bot),
+                events: Vec::new(),
+            })
+        }
+        // A run that answered or failed ended on its own; a stop changes
+        // nothing about it and says so.
+        RunStatus::Succeeded | RunStatus::Failed => Err(ApiError::invalid_argument(
+            "the run already finished; there is nothing to stop",
+        )),
+        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting => {
+            let events = stop_active_run(context, &target).await?;
+            Ok(Outcome {
+                committed: events.last().map(|event| event.seq),
+                result,
+                queued: Some(target.bot),
+                events,
+            })
+        }
+    }
+}
+
+/// Records the end of a run the acting User stopped.
+///
+/// The end is one transaction: the cancelled `RunFinished` and the result of
+/// the command that started the run. It is written under the Bot's gate, so
+/// the status read and the end cannot interleave with the run's own writes.
+async fn stop_active_run(
+    context: &CommandContext<'_>,
+    run: &crate::state::RunView,
+) -> Result<Vec<Event>, ApiError> {
+    let usage = known_usage(context.state, run.id);
+    let result = json!({"run": run.id, "status": RunStatus::Cancelled});
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(run.bot),
+            json!({
+                "run": run.id,
+                "status": RunStatus::Cancelled,
+                "reply": null,
+                "usage": usage,
+                "error": null,
+            }),
+        )
+        .acting(run.acting),
+    ];
+    // The command that started the run settles with the stopped outcome, so a
+    // client that waits for it reads how the run ended.
+    let confirmation = json!({
+        "run": run.id,
+        "message": run.message,
+        "status": RunStatus::Cancelled,
+        "reply": null,
+        "text": null,
+        "usage": usage,
+    });
+    let appended = append(
+        context.store,
+        context.state,
+        Id::new(),
+        format!("run.stop:{}", run.id),
+        drafts,
+        Some(result),
+        Some((run.command, confirmation)),
+    )
+    .await?;
+
+    Ok(appended.events)
 }
 
 /// Adds a real Computer a User paired, and returns it as a client sees it.
@@ -10882,7 +11078,21 @@ pub async fn start_run(
     state: &Mutex<State>,
     events: &tokio::sync::broadcast::Sender<Event>,
     pending: &PendingRun,
-) -> Result<(), ApiError> {
+    runs: &RunQueue,
+) -> Result<bool, ApiError> {
+    // The start is recorded under the Bot's gate, so it cannot land after the
+    // stop that ended the run it selected.
+    let _gate = runs.gate(pending.bot.id).await;
+    let queued = {
+        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .runs
+            .get(&pending.run)
+            .is_some_and(|run| run.status == RunStatus::Queued)
+    };
+    if !queued {
+        return Ok(false);
+    }
     let drafts = vec![
         EventDraft::new(
             EventKind::RunStarted,
@@ -10924,7 +11134,7 @@ pub async fn start_run(
         let _ = events.send(event);
     }
 
-    Ok(())
+    Ok(true)
 }
 
 /// Rebuilds the work of a run that was still waiting when the Space stopped.
@@ -10979,7 +11189,13 @@ pub async fn fail_queued_run(
     events: &tokio::sync::broadcast::Sender<Event>,
     run: &crate::state::RunView,
     reason: &str,
+    runs: &RunQueue,
 ) -> Result<(), ApiError> {
+    // A stop already recorded the end: the failure writes nothing.
+    let _gate = runs.gate(run.bot).await;
+    if !run_is_active(state, run.id)? {
+        return Ok(());
+    }
     let reply = Id::new();
     let text = format!("I could not start my run: {reason}");
     let usage = neha::usage::Usage::default();
@@ -11246,6 +11462,9 @@ pub enum Finished {
     Completed(Vec<Event>),
     /// The run waits for an approval and wrote no final event.
     Waiting,
+    /// The acting User stopped the run, and the stop command already recorded
+    /// its end and settled the run's command.
+    Cancelled,
 }
 
 /// Runs the Bot loop and records the reply or the failure.
@@ -11270,6 +11489,7 @@ pub async fn finish_run(
     links: &ComputerLinks,
     approvals: &tokio::sync::Mutex<()>,
     pending: PendingRun,
+    runs: &RunQueue,
 ) -> Result<Finished, ApiError> {
     let history = build_history(state, &pending)?;
     let compactor = Compactor::new(model, &pending)?;
@@ -11289,6 +11509,7 @@ pub async fn finish_run(
         store,
         state,
         events,
+        runs,
         approvals,
         bot: pending.bot.id,
         acting: pending.acting,
@@ -11328,6 +11549,7 @@ pub async fn finish_run(
         None,
         attempted,
         Some(offered),
+        runs,
     )
     .await
 }
@@ -11511,6 +11733,7 @@ pub async fn resume_run(
     links: &ComputerLinks,
     approvals: &tokio::sync::Mutex<()>,
     run: &crate::state::RunView,
+    runs: &RunQueue,
 ) -> Result<Finished, ApiError> {
     let (resumable, recovering) = {
         let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
@@ -11529,7 +11752,7 @@ pub async fn resume_run(
                     error_message = scrub_error(&error.to_string()).as_str(),
                     "cannot resume run"
                 );
-                let events = fail_resume(store, state, events, run).await?;
+                let events = fail_resume(store, state, events, run, runs).await?;
                 return Ok(Finished::Completed(events));
             }
         };
@@ -11548,6 +11771,7 @@ pub async fn resume_run(
                     run,
                     &format!("I could not continue my run: {error}"),
                     &error.to_string(),
+                    runs,
                 )
                 .await?;
                 return Ok(Finished::Completed(events));
@@ -11573,6 +11797,7 @@ pub async fn resume_run(
             None,
             std::sync::Arc::new(AtomicBool::new(false)),
             Some(offered),
+            runs,
         )
         .await;
     }
@@ -11584,7 +11809,7 @@ pub async fn resume_run(
             reason = "not_resumable",
             "run is not resumable"
         );
-        let events = fail_resume(store, state, events, run).await?;
+        let events = fail_resume(store, state, events, run, runs).await?;
         return Ok(Finished::Completed(events));
     }
     let recovered_offered =
@@ -11606,6 +11831,7 @@ pub async fn resume_run(
                 run,
                 &format!("I could not continue after the interruption: {error}"),
                 &error,
+                runs,
             )
             .await?;
             return Ok(Finished::Completed(events));
@@ -11668,6 +11894,7 @@ pub async fn resume_run(
                         run,
                         &format!("I could not continue my run: {error}"),
                         &error.to_string(),
+                        runs,
                     )
                     .await?;
                     return Ok(Finished::Completed(events));
@@ -11695,6 +11922,7 @@ pub async fn resume_run(
                 // The plan named every call with this catalog; the resumed
                 // loop uses the same one instead of discovering again.
                 Some(recovered_offered),
+                runs,
             )
             .await
         }
@@ -11929,6 +12157,7 @@ async fn finish_run_with(
     recovery: Option<(u32, Option<crate::state::ActionView>)>,
     attempted: std::sync::Arc<AtomicBool>,
     prebuilt: Option<OfferedTools>,
+    runs: &RunQueue,
 ) -> Result<Finished, ApiError> {
     let mut history = history;
     let mut resume = resume;
@@ -11944,7 +12173,7 @@ async fn finish_run_with(
             usage: neha::usage::Usage::default(),
             succeeded: false,
         };
-        return finish_completion(store, state, pending, outcome).await;
+        return finish_completion(store, state, pending, outcome, runs).await;
     }
     let system_env = bot_environment(state, &pending, links.hosted_workers(), links)?;
     let secret = system_env
@@ -11968,7 +12197,7 @@ async fn finish_run_with(
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
                 };
-                return finish_completion(store, state, pending, outcome).await;
+                return finish_completion(store, state, pending, outcome, runs).await;
             }
             let Some(link) = links.link(computer) else {
                 let outcome = RunOutcome::Reply {
@@ -11976,7 +12205,7 @@ async fn finish_run_with(
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
                 };
-                return finish_completion(store, state, pending, outcome).await;
+                return finish_completion(store, state, pending, outcome, runs).await;
             };
             RunRuntime::Remote({
                 let mut runtime = RemoteRuntime::new(
@@ -12003,7 +12232,7 @@ async fn finish_run_with(
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
                 };
-                return finish_completion(store, state, pending, outcome).await;
+                return finish_completion(store, state, pending, outcome, runs).await;
             }
             // The sandbox sees the whole Computer Workspace at /workspace,
             // so Bots on the same Computer share its files. The run starts in
@@ -12030,7 +12259,7 @@ async fn finish_run_with(
                         usage: neha::usage::Usage::default(),
                         succeeded: false,
                     };
-                    return finish_completion(store, state, pending, outcome).await;
+                    return finish_completion(store, state, pending, outcome, runs).await;
                 }
             }
         }
@@ -12053,6 +12282,7 @@ async fn finish_run_with(
         store,
         state,
         events,
+        runs,
         approvals,
         bot: pending.bot.id,
         acting: pending.acting,
@@ -12181,6 +12411,7 @@ async fn finish_run_with(
                                     usage,
                                     succeeded,
                                 },
+                                runs,
                             )
                             .await;
                         }
@@ -12195,6 +12426,7 @@ async fn finish_run_with(
                                     usage,
                                     succeeded: false,
                                 },
+                                runs,
                             )
                             .await;
                         }
@@ -12211,6 +12443,7 @@ async fn finish_run_with(
                                     usage,
                                     succeeded: false,
                                 },
+                                runs,
                             )
                             .await;
                         }
@@ -12229,6 +12462,7 @@ async fn finish_run_with(
                             usage,
                             succeeded: false,
                         },
+                        runs,
                     )
                     .await;
                 }
@@ -12280,6 +12514,9 @@ async fn finish_run_with(
             // after the acting User answers.
             return Ok(Finished::Waiting);
         }
+        // The stop command already recorded the end; the loop wrote nothing
+        // after it.
+        Ok(RunOutcome::Cancelled) => return Ok(Finished::Cancelled),
         Ok(RunOutcome::Reply {
             text,
             usage,
@@ -12289,13 +12526,15 @@ async fn finish_run_with(
             usage: usage + base_usage,
             succeeded,
         },
+        // An append the stop overtook reports the same thing as the check.
+        Err(LoopError::Cancelled) => return Ok(Finished::Cancelled),
         Err(error) => RunOutcome::Reply {
             text: format!("I could not finish the run: {error}"),
             usage: known_usage(state, pending.run),
             succeeded: false,
         },
     };
-    finish_completion(store, state, pending, outcome).await
+    finish_completion(store, state, pending, outcome, runs).await
 }
 
 /// Records the step a recovered final reply belongs to, when the Space
@@ -13256,6 +13495,7 @@ pub async fn fail_denied_run(
     state: &Mutex<State>,
     events: &tokio::sync::broadcast::Sender<Event>,
     run: &crate::state::RunView,
+    runs: &RunQueue,
 ) -> Result<Vec<Event>, ApiError> {
     fail_run(
         store,
@@ -13264,6 +13504,7 @@ pub async fn fail_denied_run(
         run,
         "You denied the action, so I stopped.",
         "You denied the action, so I stopped.",
+        runs,
     )
     .await
 }
@@ -13274,6 +13515,7 @@ async fn fail_resume(
     state: &Mutex<State>,
     events: &tokio::sync::broadcast::Sender<Event>,
     run: &crate::state::RunView,
+    runs: &RunQueue,
 ) -> Result<Vec<Event>, ApiError> {
     fail_run(
         store,
@@ -13282,6 +13524,7 @@ async fn fail_resume(
         run,
         "I could not continue after the approval.",
         "the approval could not be resumed",
+        runs,
     )
     .await
 }
@@ -13294,7 +13537,14 @@ async fn fail_run(
     run: &crate::state::RunView,
     text: &str,
     error: &str,
+    runs: &RunQueue,
 ) -> Result<Vec<Event>, ApiError> {
+    let _gate = runs.gate(run.bot).await;
+    // A stop recorded the end while this failure was on its way: the run has
+    // nothing left to write and the record already says how it ended.
+    if !run_is_active(state, run.id)? {
+        return Ok(Vec::new());
+    }
     let reply = Id::new();
     let usage = known_usage(state, run.id);
     let result = json!({
@@ -13349,15 +13599,23 @@ async fn finish_completion(
     state: &Mutex<State>,
     pending: PendingRun,
     outcome: RunOutcome,
+    runs: &RunQueue,
 ) -> Result<Finished, ApiError> {
-    let RunOutcome::Reply {
-        text,
-        usage,
-        succeeded,
-    } = outcome
-    else {
-        return Ok(Finished::Waiting);
+    let (text, usage, succeeded) = match outcome {
+        RunOutcome::Reply {
+            text,
+            usage,
+            succeeded,
+        } => (text, usage, succeeded),
+        RunOutcome::Waiting { .. } => return Ok(Finished::Waiting),
+        RunOutcome::Cancelled => return Ok(Finished::Cancelled),
     };
+    // The end is recorded under the Bot's gate: a stop that recorded its end
+    // first leaves this run nothing to write.
+    let _gate = runs.gate(pending.bot.id).await;
+    if !run_is_active(state, pending.run)? {
+        return Ok(Finished::Cancelled);
+    }
     let (drafts, result) = completion_drafts(&pending, text, usage, succeeded);
     let completion = append(
         store,
@@ -15156,6 +15414,21 @@ impl ComputerRuntime for RunRuntime {
     }
 }
 
+/// Whether a run still holds its Bot, so its events may still be written.
+///
+/// A run whose end is recorded is finished or stopped: a late reply, failure,
+/// or end must not be written after that event.
+fn run_is_active(state: &Mutex<State>, run: Id) -> Result<bool, ApiError> {
+    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+
+    Ok(state.runs.get(&run).is_some_and(|run| {
+        matches!(
+            run.status,
+            RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+        )
+    }))
+}
+
 pub(crate) fn known_usage(state: &Mutex<State>, run: Id) -> neha::usage::Usage {
     let Ok(state) = state.lock() else {
         return neha::usage::Usage::default();
@@ -15239,6 +15512,9 @@ struct RunLog<'a> {
     store: &'a Store,
     state: &'a Mutex<State>,
     events: &'a tokio::sync::broadcast::Sender<Event>,
+    /// The queue whose per-Bot gate serializes this run's appends with a stop,
+    /// a start, and the run's own end.
+    runs: &'a RunQueue,
     /// Serializes a memory write's plan with its append: two calls that plan
     /// against the same projection must not both write, or the record holds
     /// an event the projection refuses on replay.
@@ -15265,8 +15541,32 @@ struct RunLog<'a> {
 }
 
 impl RunLog<'_> {
+    /// Whether the run still holds its Bot: `false` once its end is recorded.
+    fn is_active(&self) -> Result<bool, LoopError> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+
+        Ok(state.runs.get(&self.run).is_some_and(|run| {
+            matches!(
+                run.status,
+                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+            )
+        }))
+    }
+
     /// Appends one run command and streams its events to subscribers.
+    ///
+    /// The Bot's gate is held across the read of the run's status and the
+    /// append, so a stop that lands first is seen here and this event is not
+    /// recorded after the run ended. A run whose end is recorded writes
+    /// nothing more.
     async fn record(&self, request: AppendRequest) -> Result<(), LoopError> {
+        let _gate = self.runs.gate(self.bot).await;
+        if !self.is_active()? {
+            return Err(LoopError::Cancelled);
+        }
         let appended = self
             .store
             .append(request)
@@ -15572,6 +15872,17 @@ async fn approve_mcp(
 }
 
 impl Recorder for RunRecorder<'_> {
+    async fn cancelled(&mut self) -> bool {
+        self.log.state.lock().is_ok_and(|state| {
+            !state.runs.get(&self.log.run).is_some_and(|run| {
+                matches!(
+                    run.status,
+                    RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+                )
+            })
+        })
+    }
+
     async fn instruction(&mut self) -> Result<Option<String>, LoopError> {
         // The prompt is rebuilt from the record for every request, so a plan
         // or memory write between two steps changes what the next one reads.
@@ -30187,6 +30498,7 @@ mod tests {
             store: &space.store,
             state: &space.state,
             events: &space.events,
+            runs: &space.runs,
             approvals: &space.approvals,
             bot,
             acting: owner,
@@ -30705,6 +31017,7 @@ mod tests {
             store: &space.store,
             state: &space.state,
             events: &space.events,
+            runs: &space.runs,
             approvals: &space.approvals,
             bot,
             acting: owner,

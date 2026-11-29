@@ -197,6 +197,9 @@ pub enum RunOutcome {
         /// What the run waits for.
         waiting: Waiting,
     },
+    /// The acting User stopped the run. Nothing more may run, and the Space
+    /// records the end the stop command did not: this end carries no Message.
+    Cancelled,
 }
 
 /// What a waiting run waits for.
@@ -386,6 +389,16 @@ pub trait Recorder {
         step: u32,
         messages: &[Message],
     ) -> impl Future<Output = Result<Option<Compaction>, LoopError>> + Send;
+
+    /// Returns whether the acting User stopped this run.
+    ///
+    /// The loop asks before each step and each request, so a stop takes effect
+    /// at the next boundary. The record's own guard refuses an append a stop
+    /// overtook, so no event outlives the run either way. A recorder with no
+    /// stop channel never stops.
+    fn cancelled(&mut self) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
 }
 
 /// What one compaction replaces in the loop's projection.
@@ -503,6 +516,10 @@ where
     let mut compacted = false;
 
     for step in first_step..=max_steps {
+        // A stop that landed before this step starts runs none of it.
+        if recorder.cancelled().await {
+            return Ok(RunOutcome::Cancelled);
+        }
         let (calls, reply_usage, from, approved, all_done) = match resume.take() {
             // The reply was recorded before the run waited, so it is not
             // recorded again; its finished calls already have their results.
@@ -558,6 +575,11 @@ where
                     compacted = true;
                     messages = with_system(&messages, compaction);
                     projection = project(&messages, &tools, None, context_window, max_output);
+                }
+                // The step's setup waited on the record: a stop that landed
+                // while it did must not reach the Provider.
+                if recorder.cancelled().await {
+                    return Ok(RunOutcome::Cancelled);
                 }
                 let reply = loop {
                     match model
@@ -1342,6 +1364,10 @@ fn tool_result_text(result: &ActionResult) -> String {
 /// Why a run cannot continue.
 #[derive(Debug, Error)]
 pub enum LoopError {
+    /// The acting User stopped the run, so the event it would have written
+    /// must not be recorded.
+    #[error("the run was stopped")]
+    Cancelled,
     /// The record could not hold an event.
     #[error("the record failed: {0}")]
     Record(String),
@@ -1691,6 +1717,7 @@ mod tests {
                 succeeded,
             } => (text, usage, succeeded),
             RunOutcome::Waiting { waiting } => panic!("the run waited for {waiting:?}"),
+            RunOutcome::Cancelled => panic!("the run was stopped"),
         }
     }
 
@@ -1704,6 +1731,7 @@ mod tests {
                 waiting: Waiting::Credential(credential),
             } => panic!("the run waited for a credential: {credential:?}"),
             RunOutcome::Reply { text, .. } => panic!("the run replied {text:?}"),
+            RunOutcome::Cancelled => panic!("the run was stopped"),
         }
     }
 
@@ -1717,6 +1745,7 @@ mod tests {
                 waiting: Waiting::Approval(approval),
             } => panic!("the run waited for an approval: {approval:?}"),
             RunOutcome::Reply { text, .. } => panic!("the run replied {text:?}"),
+            RunOutcome::Cancelled => panic!("the run was stopped"),
         }
     }
 

@@ -1290,7 +1290,7 @@ mod tests {
             "a finished run cannot be waiting"
         );
 
-        for status in ["running", "succeeded", "failed"] {
+        for status in ["running", "succeeded", "failed", "cancelled"] {
             let data = serde_json::json!({"run": run, "status": status});
             assert!(
                 EventKind::RunFinished.decode(&data).is_ok(),
@@ -2865,6 +2865,8 @@ pub enum RunStatus {
     Succeeded,
     /// The run failed.
     Failed,
+    /// The acting User stopped the run, so it did no more work.
+    Cancelled,
 }
 
 /// The data each event kind carries.

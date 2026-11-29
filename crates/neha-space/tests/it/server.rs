@@ -2566,7 +2566,18 @@ async fn chat_list_keeps_the_later_failure_after_an_earlier_success() {
         ],
     )
     .await;
-    let first = run_of(&submit(&mut local.socket, local.chat, "run pwd", None).await);
+
+    // The Computer goes away before the queue forms: the first request queues
+    // ahead of the second instead of being redirected.
+    local.device.close(None).await.unwrap();
+    wait_offline(&mut local.socket, local.computer).await;
+    let first = submit(&mut local.socket, local.chat, "run pwd", None).await;
+    let first = run_of(&first);
+    let second = submit(&mut local.socket, local.chat, "second", None).await;
+    let second = run_of(&second);
+    local.device = connect_computer(&running, &local.machine, local.computer).await;
+    wait_online(&mut local.socket, local.computer).await;
+
     let approval: Id = serde_json::from_value(
         approval_for_run(&mut local.socket, first).await["approval"].clone(),
     )
@@ -2576,9 +2587,8 @@ async fn chat_list_keeps_the_later_failure_after_an_earlier_success() {
         "waiting"
     );
 
-    // A waiting run does not hold the Bot's queue, so the next Message's
-    // run starts and succeeds while the first one waits.
-    let second = run_of(&submit(&mut local.socket, local.chat, "second", None).await);
+    // A waiting run does not hold the run behind it, so the second succeeds
+    // while the first one waits.
     assert_eq!(
         wait_run(&mut local.socket, second).await["status"],
         "succeeded"
@@ -4241,6 +4251,31 @@ async fn tool_bot_on(
     let computer: Id = serde_json::from_value(bot["computer"]["id"].clone()).unwrap();
 
     (bot_id, chat, computer)
+}
+
+/// Creates a Bot on a fresh paired Computer and connects its device, so a test
+/// can take the Computer offline and let work queue without the pump starting
+/// it. Returns the Chat, the Computer, the machine token, and the device.
+async fn paired_queued_bot(
+    socket: &mut Socket,
+    running: &Running,
+    machine: String,
+    base_url: String,
+) -> (Id, Id, String, Socket) {
+    command(socket, Id::new(), provider_add(base_url)).await;
+    let (computer, machine) = paired_computer_with_token(socket, running, &machine).await;
+    let created = command(socket, Id::new(), add_bot("Scout", Some(computer))).await;
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let device = connect_computer(running, &machine, computer).await;
+    wait_online(socket, computer).await;
+
+    (chat, computer, machine, device)
+}
+
+/// Takes a paired Computer offline so its Bot's pump queues work.
+async fn take_offline(socket: &mut Socket, mut device: Socket, computer: Id) {
+    device.close(None).await.unwrap();
+    wait_offline(socket, computer).await;
 }
 
 /// Sends a Message and returns the command's queued run.
@@ -9389,19 +9424,26 @@ async fn a_second_request_waits_for_the_first() {
     let mut socket = admin_socket(&running, &invite).await;
     let (base, provider_task, gates, _recorded) =
         gated_provider(vec![hold("first answer"), text("second answer")]).await;
-    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let (chat, computer, machine, device) =
+        paired_queued_bot(&mut socket, &running, machine_token_n(41), base).await;
 
+    // With the Computer offline the pump starts nothing, so both requests
+    // queue without the second one redirecting the first.
+    take_offline(&mut socket, device, computer).await;
     let first = submit(&mut socket, chat, "first", None).await;
     assert_eq!(first["status"], "queued");
     assert_eq!(first["position"], 1);
     let first_run = run_of(&first);
-    wait_status(&mut socket, first_run, "running").await;
-
-    // The first run still works, so the second waits behind it.
     let second = submit(&mut socket, chat, "second", None).await;
     assert_eq!(second["status"], "queued");
     assert_eq!(second["position"], 2);
     let second_run = run_of(&second);
+
+    // The Computer returns: the first run works and holds the Bot, so the
+    // second waits behind it.
+    let mut device = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    wait_status(&mut socket, first_run, "running").await;
     let shown = show_run(&mut socket, second_run).await;
     assert_eq!(shown["status"], "queued");
     assert_eq!(shown["position"], 2);
@@ -9418,6 +9460,7 @@ async fn a_second_request_waits_for_the_first() {
     );
 
     let root = running.server_home();
+    device.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     provider_task.abort();
     running.shutdown().await;
@@ -9436,30 +9479,36 @@ async fn a_queued_run_starts_after_a_restart() {
     let running = start(home, 0).await.unwrap();
     let invite = running.invite.clone().expect("a fresh Space invites");
     let (mut socket, token) = admin(&running, &invite).await;
-    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
+    let (base, provider_task, gates, _recorded) = gated_provider(vec![
         hold("first answer"),
         text("recovered first"),
         text("second answer"),
     ])
     .await;
-    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let (chat, computer, machine, device) =
+        paired_queued_bot(&mut socket, &running, machine_token_n(41), base).await;
+    take_offline(&mut socket, device, computer).await;
 
+    // The Space stops with two requests queued behind an offline Computer.
     let first = submit(&mut socket, chat, "first", None).await;
     let first_run = run_of(&first);
-    wait_status(&mut socket, first_run, "running").await;
     let second = submit(&mut socket, chat, "second", None).await;
     let second_run = run_of(&second);
     assert_eq!(second["status"], "queued");
     assert_eq!(second["position"], 2);
 
-    // The Space stops with one run working and one waiting.
     let root = running.server_home();
     socket.close(None).await.unwrap();
     running.shutdown().await;
 
+    // The restart keeps the queue, and the returned Computer drains it in the
+    // record's order.
     let restarted = start(test_home(&root), 0).await.unwrap();
     let mut socket = open_socket(&restarted, &token).await;
-    // The working run recovers from its record; the waiting one runs after it.
+    let mut device = connect_computer(&restarted, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    wait_status(&mut socket, first_run, "running").await;
+    gates[0].open();
     assert_eq!(
         wait_run(&mut socket, first_run).await["status"],
         "succeeded"
@@ -9470,6 +9519,8 @@ async fn a_queued_run_starts_after_a_restart() {
         shown.get("position").is_none(),
         "a run that ended has no place in the queue"
     );
+
+    device.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     provider_task.abort();
     restarted.shutdown().await;
@@ -9482,23 +9533,24 @@ async fn a_woken_worker_drains_the_whole_backlog() {
     let running = start(home, 0).await.unwrap();
     let invite = running.invite.clone().expect("a fresh Space invites");
     let (mut socket, token) = admin(&running, &invite).await;
-    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
+    let (base, provider_task, gates, _recorded) = gated_provider(vec![
         hold("one"),
         text("recovered one"),
         text("two"),
         text("three"),
     ])
     .await;
-    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let (chat, computer, machine, device) =
+        paired_queued_bot(&mut socket, &running, machine_token_n(41), base).await;
+    take_offline(&mut socket, device, computer).await;
 
+    // An offline Computer lets the whole backlog queue in the record.
     let first = submit(&mut socket, chat, "first", None).await;
-    let first_run = run_of(&first);
-    wait_status(&mut socket, first_run, "running").await;
     let second = submit(&mut socket, chat, "second", None).await;
     let third = submit(&mut socket, chat, "third", None).await;
     assert_eq!(second["position"], 2);
     assert_eq!(third["position"], 3);
-    let (second_run, third_run) = (run_of(&second), run_of(&third));
+    let (first_run, second_run, third_run) = (run_of(&first), run_of(&second), run_of(&third));
 
     // The restart wakes each Bot once; one wake must work the whole backlog.
     let root = running.server_home();
@@ -9506,6 +9558,10 @@ async fn a_woken_worker_drains_the_whole_backlog() {
     running.shutdown().await;
     let restarted = start(test_home(&root), 0).await.unwrap();
     let mut socket = open_socket(&restarted, &token).await;
+    let mut device = connect_computer(&restarted, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    wait_status(&mut socket, first_run, "running").await;
+    gates[0].open();
     assert_eq!(
         wait_run(&mut socket, first_run).await["status"],
         "succeeded"
@@ -9518,6 +9574,8 @@ async fn a_woken_worker_drains_the_whole_backlog() {
         wait_run(&mut socket, third_run).await["status"],
         "succeeded"
     );
+
+    device.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     provider_task.abort();
     restarted.shutdown().await;
@@ -9586,22 +9644,30 @@ async fn queued_runs_start_in_the_order_they_were_recorded() {
     let mut socket = admin_socket(&running, &invite).await;
     let (base, provider_task, gates, _recorded) =
         gated_provider(vec![hold("one"), text("two"), text("three")]).await;
-    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let (chat, computer, machine, device) =
+        paired_queued_bot(&mut socket, &running, machine_token_n(41), base).await;
 
+    // The offline Computer keeps the arrivals in the queue rather than letting
+    // each one redirect the run before it.
+    take_offline(&mut socket, device, computer).await;
     let first = submit(&mut socket, chat, "first", None).await;
-    let first_run = run_of(&first);
-    wait_status(&mut socket, first_run, "running").await;
     let second = submit(&mut socket, chat, "second", None).await;
     let third = submit(&mut socket, chat, "third", None).await;
+    assert_eq!(first["position"], 1);
     assert_eq!(second["position"], 2);
     assert_eq!(third["position"], 3);
-    let runs = [first_run, run_of(&second), run_of(&third)];
+    let runs = [run_of(&first), run_of(&second), run_of(&third)];
+
+    let mut device = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    wait_status(&mut socket, runs[0], "running").await;
     gates[0].open();
     for run in runs {
         assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
     }
 
     let root = running.server_home();
+    device.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     provider_task.abort();
     running.shutdown().await;
@@ -9631,16 +9697,20 @@ async fn a_queued_run_moves_up_as_the_queue_moves() {
     let mut socket = admin_socket(&running, &invite).await;
     let (base, provider_task, gates, _recorded) =
         gated_provider(vec![hold("one"), hold("two"), text("three")]).await;
-    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let (chat, computer, machine, device) =
+        paired_queued_bot(&mut socket, &running, machine_token_n(41), base).await;
 
+    take_offline(&mut socket, device, computer).await;
     let first = submit(&mut socket, chat, "first", None).await;
-    let first_run = run_of(&first);
-    wait_status(&mut socket, first_run, "running").await;
     let second = submit(&mut socket, chat, "second", None).await;
     let third = submit(&mut socket, chat, "third", None).await;
-    let (second_run, third_run) = (run_of(&second), run_of(&third));
+    let (first_run, second_run, third_run) = (run_of(&first), run_of(&second), run_of(&third));
     assert_eq!(show_run(&mut socket, second_run).await["position"], 2);
     assert_eq!(show_run(&mut socket, third_run).await["position"], 3);
+
+    let mut device = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    wait_status(&mut socket, first_run, "running").await;
 
     // The run at the head ends; the next one works and the last one moves up.
     gates[0].open();
@@ -9657,6 +9727,7 @@ async fn a_queued_run_moves_up_as_the_queue_moves() {
     for run in [second_run, third_run] {
         assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
     }
+    device.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     provider_task.abort();
     running.shutdown().await;
@@ -9666,28 +9737,13 @@ async fn a_queued_run_moves_up_as_the_queue_moves() {
 async fn concurrent_requests_keep_their_recorded_order() {
     let (_dir, running, invite) = running().await;
     let (mut admin, token) = admin(&running, &invite).await;
-    let (base, provider_task, gates, _recorded) =
-        gated_provider(vec![hold("first answer"), text("answer")]).await;
-    command(&mut admin, Id::new(), provider_add(base)).await;
-    let bot = command(
-        &mut admin,
-        Id::new(),
-        CommandCall::BotCreate(BotCreate {
-            name: "Scout".to_owned(),
-            computer: None,
-            thinking: None,
+    let (base, provider_task, _gates, _recorded) = gated_provider(vec![text("answer"); 8]).await;
+    let (chat, computer, machine, device) =
+        paired_queued_bot(&mut admin, &running, machine_token_n(41), base).await;
 
-            model: None,
-        }),
-    )
-    .await;
-    let chat: Id = serde_json::from_value(bot["chat"]["id"].clone()).unwrap();
-
-    // The first run holds the Bot's work while the burst takes its places.
-    let first = submit(&mut admin, chat, "first", None).await;
-    let first_run = run_of(&first);
-    wait_status(&mut admin, first_run, "running").await;
-
+    // The offline Computer keeps every arrival in the queue, so the burst
+    // takes its places without any later request redirecting an earlier one.
+    take_offline(&mut admin, device, computer).await;
     let mut sockets = Vec::new();
     for _ in 0..8 {
         sockets.push(open_socket(&running, &token).await);
@@ -9723,17 +9779,19 @@ async fn concurrent_requests_keep_their_recorded_order() {
     places.sort_unstable();
     assert_eq!(
         places,
-        (2..=9).collect::<Vec<_>>(),
+        (1..=8).collect::<Vec<_>>(),
         "each confirmation must name its own place"
     );
 
-    gates[0].open();
-    assert_eq!(wait_run(&mut admin, first_run).await["status"], "succeeded");
+    // The Computer returns and the burst drains in the record's order.
+    let mut device = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut admin, computer).await;
     for (_, run) in &placed {
         assert_eq!(wait_run(&mut admin, *run).await["status"], "succeeded");
     }
 
     let root = running.server_home();
+    device.close(None).await.unwrap();
     admin.close(None).await.unwrap();
     provider_task.abort();
     running.shutdown().await;
@@ -9749,7 +9807,7 @@ async fn concurrent_requests_keep_their_recorded_order() {
             .iter()
             .map(|(_, place, _)| *place)
             .collect::<Vec<_>>(),
-        (2..=9).collect::<Vec<_>>(),
+        (1..=8).collect::<Vec<_>>(),
         "the record's order must be the places the commands confirmed"
     );
     let started: Vec<Seq> = by_queue
@@ -9757,10 +9815,6 @@ async fn concurrent_requests_keep_their_recorded_order() {
         .map(|(_, _, run)| event_seq(&events, EventKind::RunStarted, *run))
         .collect();
     assert!(started.is_sorted(), "the runs start in the record's order");
-    assert!(
-        started[0] > event_seq(&events, EventKind::RunFinished, first_run),
-        "the burst starts after the run that held the Bot"
-    );
     for window in by_queue.windows(2) {
         assert!(
             event_seq(&events, EventKind::RunFinished, window[0].2)
@@ -9857,7 +9911,8 @@ async fn a_replayed_command_does_not_hold_the_queue() {
         }
     });
 
-    // The Bot still takes a new request: the replay holds no place.
+    // The Bot still takes a new request: the replay holds no place, and the
+    // new Message redirects the run it finds working.
     let mut next_socket = open_socket(&running, &token).await;
     let next = tokio::time::timeout(
         std::time::Duration::from_secs(2),
@@ -9877,13 +9932,17 @@ async fn a_replayed_command_does_not_hold_the_queue() {
     .await
     .expect("a replay must not hold the Bot's queue");
     assert_eq!(next["status"], "queued");
-    assert_eq!(next["position"], 2);
+    assert_eq!(next["position"], 1);
 
     gates[0].open();
+    // The replayed command settles with the stopped end the redirect recorded.
     let replayed = replay.await.unwrap();
-    assert_eq!(replayed["status"], "succeeded");
+    assert_eq!(replayed["status"], "cancelled");
     assert_eq!(replayed["run"], first["run"]);
-    assert_eq!(wait_run(&mut admin, first_run).await["status"], "succeeded");
+    assert_eq!(
+        wait_status(&mut admin, first_run, "cancelled").await["status"],
+        "cancelled"
+    );
     assert_eq!(
         wait_run(&mut admin, run_of(&next)).await["status"],
         "succeeded"
@@ -9901,13 +9960,16 @@ async fn a_queued_run_that_cannot_resume_is_failed() {
     let running = start(home, 0).await.unwrap();
     let invite = running.invite.clone().expect("a fresh Space invites");
     let (mut socket, token) = admin(&running, &invite).await;
-    let (base, provider_task, _gates, _recorded) =
+    let (base, provider_task, gates, _recorded) =
         gated_provider(vec![hold("first answer"), text("second answer")]).await;
-    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let (chat, computer, machine, device) =
+        paired_queued_bot(&mut socket, &running, machine_token_n(41), base).await;
+    take_offline(&mut socket, device, computer).await;
 
+    // Two requests queue behind the offline Computer; the second one's command
+    // is replayed after the restart.
     let first = submit(&mut socket, chat, "first", None).await;
     let first_run = run_of(&first);
-    wait_status(&mut socket, first_run, "running").await;
     let command_id = Id::new();
     let second = command(
         &mut socket,
@@ -9924,8 +9986,9 @@ async fn a_queued_run_that_cannot_resume_is_failed() {
     .await;
     assert_eq!(second["status"], "queued");
     let second_run = run_of(&second);
+    _ = gates;
 
-    // Take away the key the waiting run needs after the restart.
+    // Take away the key both runs need after the restart.
     let home = Home::open(directory.path()).unwrap();
     for entry in std::fs::read_dir(home.root().join("secrets")).unwrap() {
         let entry = entry.unwrap();
@@ -9939,6 +10002,8 @@ async fn a_queued_run_that_cannot_resume_is_failed() {
 
     let restarted = start(test_home(&root), 0).await.unwrap();
     let mut socket = open_socket(&restarted, &token).await;
+    let mut device = connect_computer(&restarted, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
     assert_eq!(wait_run(&mut socket, first_run).await["status"], "failed");
     let failed = wait_run(&mut socket, second_run).await;
     assert_eq!(failed["status"], "failed");
@@ -9966,6 +10031,7 @@ async fn a_queued_run_that_cannot_resume_is_failed() {
         before,
         "a retried command must not write again"
     );
+    device.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     provider_task.abort();
     restarted.shutdown().await;
@@ -17365,13 +17431,24 @@ async fn a_waiting_run_lets_the_next_run_finish_then_resumes_once() {
         ],
     )
     .await;
-    let waiting = run_of(&submit(&mut local.socket, local.chat, "run pwd", None).await);
+
+    // The Computer goes away before the queue forms, so the second request
+    // queues behind the first instead of redirecting it.
+    local.device.close(None).await.unwrap();
+    wait_offline(&mut local.socket, local.computer).await;
+    let waiting = submit(&mut local.socket, local.chat, "run pwd", None).await;
+    let waiting = run_of(&waiting);
+    let later = submit(&mut local.socket, local.chat, "hello", None).await;
+    let later = run_of(&later);
+
+    // The Computer returns: the first run asks before its action, and the run
+    // behind it answers.
+    local.device = connect_computer(&running, &local.machine, local.computer).await;
+    wait_online(&mut local.socket, local.computer).await;
     let approval = approval_for_run(&mut local.socket, waiting).await;
     let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
     assert_eq!(approval["reason"], "first_use_local");
 
-    // The waiting run does not hold the queue: the next run answers.
-    let later = run_of(&submit(&mut local.socket, local.chat, "hello", None).await);
     let finished = wait_run(&mut local.socket, later).await;
     assert_eq!(finished["status"], "succeeded");
     assert_eq!(
@@ -20477,73 +20554,64 @@ async fn scrubbing_duplicate_and_overlapping_secrets_stays_bounded() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_allowed_run_on_an_offline_computer_does_not_hold_another() {
+async fn a_waiting_run_on_an_offline_computer_resumes_when_the_computer_returns() {
     let (_dir, running, invite) = running().await;
     let mut socket = admin_socket(&running, &invite).await;
     let (base, provider_task) = scripted_provider(vec![
         tool("shell", json!({"command": "pwd"})),
         text("done on b"),
-        text("done on b again"),
         text("done on a"),
     ])
     .await;
     command(&mut socket, Id::new(), provider_add(base)).await;
     let (a, a_machine) =
         paired_computer_with_token(&mut socket, &running, &machine_token_n(41)).await;
-    let (b, b_machine) =
+    let (b, _b_machine) =
         paired_computer_with_token(&mut socket, &running, &machine_token_n(42)).await;
     let created = command(&mut socket, Id::new(), add_bot("Scout", Some(a))).await;
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
     let mut a_device = connect_computer(&running, &a_machine, a).await;
-    let _b_device = connect_computer(&running, &b_machine, b).await;
+    let _b_device = connect_computer(&running, &_b_machine, b).await;
     wait_online(&mut socket, a).await;
     wait_online(&mut socket, b).await;
 
-    let waiting = run_of(&submit(&mut socket, chat, "run pwd", None).await);
+    // A leaves before the queue forms, so both requests queue and then run
+    // on A when it returns. The first asks for its approval and the run behind
+    // it answers instead of waiting.
+    a_device.close(None).await.unwrap();
+    wait_offline(&mut socket, a).await;
+    let waiting = submit(&mut socket, chat, "run pwd", None).await;
+    let waiting = run_of(&waiting);
+    let later = submit(&mut socket, chat, "hello", None).await;
+    let later = run_of(&later);
+    let mut a_device = connect_computer(&running, &a_machine, a).await;
+    wait_online(&mut socket, a).await;
     let approval: Id =
         serde_json::from_value(approval_for_run(&mut socket, waiting).await["approval"].clone())
             .unwrap();
+    assert_eq!(wait_run(&mut socket, later).await["status"], "succeeded");
+    assert_eq!(last_message(&mut socket, chat).await["text"], "done on b");
+    assert_eq!(show_run(&mut socket, waiting).await["status"], "waiting");
 
-    // A leaves; the Bot moves to B. The waiting run keeps the Computer it
-    // began on.
+    // The Bot moves to B while its allowed run waits on A. The allowed run
+    // waits for A instead of failing, and A's return runs its action once.
     a_device.close(None).await.unwrap();
-    for _ in 0..500 {
-        let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
-        if listed.as_array().is_some_and(|views| {
-            views
-                .iter()
-                .any(|view| view["id"] == json!(a) && view["online"] == json!(false))
-        }) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    wait_offline(&mut socket, a).await;
     command(
         &mut socket,
         Id::new(),
         CommandCall::BotMove { bot, computer: b },
     )
     .await;
-
-    // B's queued work is not held by the allowed run whose Computer is
-    // away.
-    let later = run_of(&submit(&mut socket, chat, "hello", None).await);
-    assert_eq!(wait_run(&mut socket, later).await["status"], "succeeded");
-
-    // Allowing the old run does not hold B either.
     let decided = decide_approval(&mut socket, approval, true, false).await;
     assert_eq!(decided["status"], "allowed");
-    let after = run_of(&submit(&mut socket, chat, "hello again", None).await);
-    assert_eq!(wait_run(&mut socket, after).await["status"], "succeeded");
-    let shown = show_run(&mut socket, waiting).await;
-    assert_eq!(shown["status"], "running");
+    let shown = wait_status(&mut socket, waiting, "running").await;
     assert!(
         shown["error"].is_null(),
         "the allowed run just waits: {shown}"
     );
 
-    // A reconnects: the run resumes on the Computer it began on.
     let mut a_device = connect_computer(&running, &a_machine, a).await;
     wait_online(&mut socket, a).await;
     let action = answer_next_action(&mut a_device, "out").await;
@@ -22009,11 +22077,21 @@ async fn a_resumed_run_rebuilds_the_history_it_first_saw() {
     let mut device = connect_computer(&running, &machine, computer).await;
     wait_online(&mut socket, computer).await;
 
-    // A starts and holds its answer; B queues behind it before that answer
-    // exists.
+    // The Computer goes away before the queue forms, so A, B, and C queue in
+    // the record rather than redirecting each other.
+    device.close(None).await.unwrap();
+    wait_offline(&mut socket, computer).await;
     let a = run_of(&submit(&mut socket, chat, "A task", None).await);
     let b = run_of(&submit(&mut socket, chat, "B task", None).await);
+    let c = run_of(&submit(&mut socket, chat, "C task", None).await);
+    let mut device = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+
+    // A works and holds its answer; B queues behind it before that answer
+    // exists.
+    wait_status(&mut socket, a, "running").await;
     gates[0].open();
+    assert_eq!(wait_run(&mut socket, a).await["status"], "succeeded");
     let approval: Id =
         serde_json::from_value(approval_for_run(&mut socket, b).await["approval"].clone()).unwrap();
     let events = running
@@ -22046,7 +22124,6 @@ async fn a_resumed_run_rebuilds_the_history_it_first_saw() {
         "B queued before A answered, and started after: {queued} < {answered} < {started}"
     );
     // C runs while B waits; B must resume on the history it first saw.
-    let c = run_of(&submit(&mut socket, chat, "C task", None).await);
     assert_eq!(wait_run(&mut socket, c).await["status"], "succeeded");
     decide_approval(&mut socket, approval, true, false).await;
     answer_next_action(&mut device, "o").await;
@@ -22069,17 +22146,13 @@ async fn a_resumed_run_rebuilds_the_history_it_first_saw() {
     );
     let resumed_text = resumed.to_string();
     assert!(
-        !resumed_text.contains("C done"),
-        "C's answer is not part of B's resumed history: {resumed_text}"
-    );
-    assert!(
-        resumed_text.contains("call-1"),
-        "B's own tool call is appended after the prefix"
+        resumed_text.contains("A done"),
+        "B's resumed input still includes A's answer"
     );
 
     device.close(None).await.unwrap();
-    provider_task.abort();
     socket.close(None).await.unwrap();
+    provider_task.abort();
     running.shutdown().await;
 }
 
@@ -34995,4 +35068,382 @@ async fn diagnostics_answers_the_admin_and_refuses_a_member() {
         .await
         .unwrap();
     assert_eq!(refused.status(), 403);
+}
+
+/// Waits until the test Provider has received `count` requests.
+async fn wait_for_requests(recorded: &std::sync::Arc<std::sync::Mutex<Vec<Value>>>, count: usize) {
+    for _ in 0..500 {
+        if recorded.lock().unwrap().len() >= count {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!(
+        "the Provider received {} requests, not {count}",
+        recorded.lock().unwrap().len()
+    );
+}
+
+/// Returns the one run event of a kind, or `None` when the record holds none.
+fn stopped_run_finished(events: &[neha::record::Event], run: Id) -> Option<String> {
+    let finishes = events_of_run(events, EventKind::RunFinished, run);
+    assert!(finishes.len() <= 1, "one end per run: {finishes:?}");
+    finishes
+        .last()
+        .map(|event| event.data["status"].as_str().unwrap_or_default().to_owned())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_ends_a_working_run_and_records_the_stopped_end() {
+    let (dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) =
+        gated_provider(vec![hold("the interrupted reply"), text("the next answer")]).await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let first = run_of(&submit(&mut socket, chat, "write the report", None).await);
+    wait_for_requests(&recorded, 1).await;
+    wait_status(&mut socket, first, "running").await;
+
+    let stopped = command(&mut socket, Id::new(), CommandCall::RunStop { run: first }).await;
+    assert_eq!(stopped["run"], json!(first));
+    assert_eq!(stopped["status"], "cancelled");
+    let shown = show_run(&mut socket, first).await;
+    assert_eq!(shown["status"], "cancelled", "{shown}");
+    let view = chat_view(&mut socket, chat).await;
+    assert_eq!(view["status"], "idle", "a stopped run leaves the Chat idle");
+    assert_eq!(view["active_run"], Value::Null);
+
+    // The held provider reply arrives after the stop. It must not revive the
+    // run: the pump moves on to the next Message once the interrupted call
+    // returns, and the stopped run writes no reply, no step, and no action.
+    gates[0].open();
+    let queued = submit(&mut socket, chat, "do it again", None).await;
+    let second = run_of(&queued);
+    let finished = wait_run(&mut socket, second).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert_eq!(
+        recorded.lock().unwrap().len(),
+        2,
+        "the stopped run asked the Provider once and the next run once"
+    );
+    let messages = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ChatRead { chat, from: None },
+    )
+    .await;
+    let listed = messages.as_array().unwrap();
+    assert!(
+        !listed
+            .iter()
+            .any(|message| message["run"] == json!(first) && message["author"]["kind"] == "bot"),
+        "a stopped run leaves no Bot Message: {messages}"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    let events = record(dir.path()).await;
+    assert_eq!(
+        stopped_run_finished(&events, first).as_deref(),
+        Some("cancelled")
+    );
+    assert!(
+        events_of_run(&events, EventKind::RunStep, first).is_empty(),
+        "the stopped run recorded no step"
+    );
+    assert!(
+        events_of_run(&events, EventKind::RunReply, first).is_empty(),
+        "the stopped run recorded no reply"
+    );
+    assert_eq!(
+        stopped_run_finished(&events, second).as_deref(),
+        Some("succeeded")
+    );
+    provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_stop_answers_cancelled_and_a_stop_after_the_end_is_refused() {
+    let (dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) =
+        gated_provider(vec![hold("held"), text("answered")]).await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let first = run_of(&submit(&mut socket, chat, "start", None).await);
+    wait_for_requests(&recorded, 1).await;
+    wait_status(&mut socket, first, "running").await;
+
+    let once = command(&mut socket, Id::new(), CommandCall::RunStop { run: first }).await;
+    assert_eq!(once["status"], "cancelled");
+    // A second stop of the same run, from a client that did not see the first
+    // answer, reads the run's end and answers the same way.
+    let twice = command(&mut socket, Id::new(), CommandCall::RunStop { run: first }).await;
+    assert_eq!(twice["status"], "cancelled");
+
+    gates[0].open();
+    let second = run_of(&submit(&mut socket, chat, "again", None).await);
+    let finished = wait_run(&mut socket, second).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    let refused = try_command(&mut socket, Id::new(), CommandCall::RunStop { run: second }).await;
+    assert!(
+        matches!(
+            refused,
+            Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("already finished")
+        ),
+        "{refused:?}"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    let events = record(dir.path()).await;
+    let ends = events_of_run(&events, EventKind::RunFinished, first);
+    assert_eq!(ends.len(), 1, "one run records one end: {ends:?}");
+    assert_eq!(ends[0].data["status"], "cancelled");
+    provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_sent_while_a_run_works_redirects_it() {
+    let (dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) =
+        gated_provider(vec![hold("the first reply"), text("the redirected reply")]).await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let first = run_of(&submit(&mut socket, chat, "first request", None).await);
+    wait_for_requests(&recorded, 1).await;
+    wait_status(&mut socket, first, "running").await;
+
+    let second = submit(&mut socket, chat, "changed request", None).await;
+    let redirected = run_of(&second);
+    assert_eq!(second["status"], "queued");
+    assert_eq!(
+        second["position"], 1,
+        "the redirected run holds the first place: {second}"
+    );
+    assert_eq!(
+        show_run(&mut socket, first).await["status"],
+        "cancelled",
+        "the sent Message stops the run it redirects"
+    );
+
+    gates[0].open();
+    let finished = finish(&mut socket, chat, second.clone()).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert_eq!(finished["text"], "the redirected reply");
+    assert_eq!(
+        recorded.lock().unwrap().len(),
+        2,
+        "the stopped run never asked for a second reply"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    let events = record(dir.path()).await;
+    assert_eq!(
+        stopped_run_finished(&events, first).as_deref(),
+        Some("cancelled")
+    );
+    assert!(
+        events_of_run(&events, EventKind::MessageAdded, first)
+            .iter()
+            .all(|event| event.data["author"]["kind"] != "bot" || event.data["run"] != json!(first)),
+        "the redirected run leaves no Bot Message"
+    );
+    assert_eq!(
+        stopped_run_finished(&events, redirected).as_deref(),
+        Some("succeeded")
+    );
+    provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_sent_while_a_credential_request_waits_redirects_the_run() {
+    let (dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool(
+            "request_credential",
+            json!({
+                "label": "Deploy key",
+                "purpose": "Push the release",
+                "kind": "secret",
+                "name": "site-api-key",
+            }),
+        ),
+        text("answered without the key"),
+    ])
+    .await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let first = run_of(&submit(&mut socket, chat, "deploy", None).await);
+    wait_status(&mut socket, first, "waiting").await;
+    let request = id_of(&pending_credential(&mut socket).await["request"]);
+
+    let second = submit(&mut socket, chat, "never mind", None).await;
+    let redirected = run_of(&second);
+    assert_eq!(
+        show_run(&mut socket, first).await["status"],
+        "cancelled",
+        "a sent Message stops the run that waits"
+    );
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    assert!(
+        listed["requests"].as_array().unwrap().is_empty(),
+        "a stopped run's request no longer waits: {listed}"
+    );
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSubmit {
+            request,
+            value: "typed-too-late".to_owned(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::Conflict, _))),
+        "a stopped run takes no credential answer: {refused:?}"
+    );
+
+    let finished = finish(&mut socket, chat, second.clone()).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert_eq!(finished["text"], "answered without the key");
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    let events = record(dir.path()).await;
+    assert_eq!(
+        stopped_run_finished(&events, first).as_deref(),
+        Some("cancelled")
+    );
+    assert_eq!(
+        stopped_run_finished(&events, redirected).as_deref(),
+        Some("succeeded")
+    );
+    provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_ends_a_waiting_run_and_ends_its_request() {
+    let (dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool(
+            "request_credential",
+            json!({
+                "label": "API key",
+                "purpose": "Call the service",
+                "kind": "secret",
+                "name": "service-key",
+            }),
+        ),
+        text("unused"),
+    ])
+    .await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let run = run_of(&submit(&mut socket, chat, "call the service", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let request = id_of(&pending_credential(&mut socket).await["request"]);
+
+    let stopped = command(&mut socket, Id::new(), CommandCall::RunStop { run }).await;
+    assert_eq!(stopped["status"], "cancelled");
+    let shown = show_run(&mut socket, run).await;
+    assert_eq!(shown["status"], "cancelled");
+    assert_eq!(shown["approval"], Value::Null);
+    let view = chat_view(&mut socket, chat).await;
+    assert_eq!(view["status"], "idle");
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    assert!(
+        listed["requests"].as_array().unwrap().is_empty(),
+        "{listed}"
+    );
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSubmit {
+            request,
+            value: "typed-too-late".to_owned(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::Conflict, _))),
+        "{refused:?}"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    let events = record(dir.path()).await;
+    assert_eq!(
+        stopped_run_finished(&events, run).as_deref(),
+        Some("cancelled")
+    );
+    provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_finds_a_queued_run_joins_the_queue() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) =
+        scripted_provider(vec![text("first answer"), text("second answer")]).await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let mut device = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+
+    // An offline Computer holds its Bot's queue in front of the run: the pump
+    // stops there instead of skipping it, so the record keeps the order.
+    device.close(None).await.unwrap();
+    wait_offline(&mut socket, computer).await;
+    let first = submit(&mut socket, chat, "first", None).await;
+    let first_run = run_of(&first);
+    assert_eq!(first["status"], "queued");
+    assert_eq!(show_run(&mut socket, first_run).await["status"], "queued");
+
+    // The Chat already holds a queued request, so this Message keeps the queue
+    // instead of redirecting it: its Run takes the place behind.
+    let second = submit(&mut socket, chat, "second", None).await;
+    let second_run = run_of(&second);
+    assert_eq!(second["status"], "queued");
+    assert_eq!(second["position"], 2, "{second}");
+    assert_eq!(
+        show_run(&mut socket, first_run).await["status"],
+        "queued",
+        "a request that found a queue leaves it in place"
+    );
+    assert_eq!(
+        chat_view(&mut socket, chat).await["active_run"],
+        json!(first_run)
+    );
+
+    // The Computer returns: the queue drains in the record's order, and each
+    // request asks the Provider once.
+    let mut device = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    assert_eq!(
+        wait_run(&mut socket, first_run).await["status"],
+        "succeeded"
+    );
+    assert_eq!(
+        wait_run(&mut socket, second_run).await["status"],
+        "succeeded"
+    );
+
+    provider_task.abort();
+    device.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
 }

@@ -1136,7 +1136,7 @@ message: string, };
 /**
  * Where a run is: waiting, working, or how it ended.
  */
-export type RunStatus = "queued" | "running" | "waiting" | "succeeded" | "failed";
+export type RunStatus = "queued" | "running" | "waiting" | "succeeded" | "failed" | "cancelled";
 
 /**
  * The data of `neha.run.step`.

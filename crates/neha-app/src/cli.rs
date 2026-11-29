@@ -597,6 +597,11 @@ enum RunCommand {
         /// The run identifier.
         run: Id,
     },
+    /// Stop one run the caller started.
+    Stop {
+        /// The run identifier.
+        run: Id,
+    },
     /// Print the plan one run kept.
     Plan {
         /// The run identifier.
@@ -2777,7 +2782,12 @@ async fn chat(command: ChatCommand) -> Result<()> {
             if let Some(file) = uploaded {
                 println!("  file {} ({})", file.id, file.name);
             }
-            if status != "succeeded" {
+            if status == "cancelled" {
+                // The run was stopped, by this User in another client or by
+                // the Space: it did not fail, so the command reports it as
+                // stopped and exits normally.
+                println!("The run was stopped before it finished.");
+            } else if status != "succeeded" {
                 bail!("{}", text_of(&view, "error").unwrap_or("the run failed"));
             }
         }
@@ -2977,6 +2987,14 @@ async fn run_command(command: RunCommand) -> Result<()> {
             let result = client::command(&credential, CommandCall::RunShow { run }).await?;
             let stdout = std::io::stdout();
             write_run(&mut stdout.lock(), &result)?;
+        }
+        RunCommand::Stop { run } => {
+            let result = client::command(&credential, CommandCall::RunStop { run }).await?;
+            println!(
+                "Stopped run {} ({}).",
+                id_of(&result, "run")?,
+                text_of(&result, "status")?
+            );
         }
         RunCommand::Plan { run } => {
             let result = client::command(&credential, CommandCall::RunShow { run }).await?;
@@ -6560,6 +6578,28 @@ mod tests {
             } => assert_eq!(run, id),
             _ => panic!("run plan did not parse"),
         }
+    }
+
+    #[test]
+    fn the_run_stop_command_parses() {
+        let id = Id::new();
+        match parse(&["run", "stop", id.to_string().as_str()]) {
+            Top::Run {
+                command: RunCommand::Stop { run },
+            } => assert_eq!(run, id),
+            _ => panic!("run stop did not parse"),
+        }
+    }
+
+    #[test]
+    fn a_stopped_run_reads_as_stopped() {
+        let stopped = run_view("cancelled", None);
+        let mut shown = Vec::new();
+        write_run(&mut shown, &stopped).unwrap();
+        let shown = String::from_utf8(shown).unwrap();
+        assert!(shown.starts_with("Run "), "{shown}");
+        assert!(shown.contains(": cancelled"), "{shown}");
+        assert!(!shown.contains("error"), "{shown}");
     }
 
     #[test]

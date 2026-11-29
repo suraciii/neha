@@ -2023,13 +2023,13 @@ async fn a_download_needs_a_space_name_only_when_the_destination_is_implicit() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_second_message_waits_while_the_first_run_holds_the_bot() {
+async fn a_second_message_redirects_the_run_in_progress_and_prints_its_place() {
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path().join("home");
     let credential: PathBuf = directory.path().join("session").join("credential.json");
     let (base, script, provider_task) = scripted_provider().await;
-    // The test holds the first two runs open, so each Message sees the place
-    // the Space recorded for it instead of racing a timer.
+    // The test holds the runs open, so each Message sees the place the Space
+    // recorded for it instead of racing a timer.
     script.hold("First reply.");
     script.hold("Second reply.");
     script.say("Third reply.");
@@ -2051,21 +2051,25 @@ async fn a_second_message_waits_while_the_first_run_holds_the_bot() {
     );
     run(&home, &credential, &["bot", "create", "Scout"]);
 
+    // The first request starts and holds the Bot while the Provider answers.
     let (first, first_lines, _) = spawn_cli(&home, &credential, &["chat", "send", "first"]);
     let mut first_output = String::new();
     read_until(&first_lines, &mut first_output, "running");
+
+    // A Message sent while the Run works redirects it: the Run in progress
+    // ends stopped, and the new Message takes its place.
     let (second, second_lines, _) = spawn_cli(&home, &credential, &["chat", "send", "second"]);
     let mut second_output = String::new();
-    read_until(&second_lines, &mut second_output, "queued (position 2)");
+    read_until(&second_lines, &mut second_output, "queued (position 1)");
+    // The first Run's held reply lands and is discarded; the pump starts the
+    // redirected Run.
+    script.release();
+    read_until(&second_lines, &mut second_output, "running");
+
+    // A third Message redirects the second Run the same way.
     let (third, third_lines, _) = spawn_cli(&home, &credential, &["chat", "send", "third"]);
     let mut third_output = String::new();
-    read_until(&third_lines, &mut third_output, "queued (position 3)");
-
-    // The first run answers, the second run takes the Bot and waits, and the
-    // third Message moves up one place.
-    script.release();
-    read_until(&third_lines, &mut third_output, "waiting (position 2)");
-    // The second run answers, so the third run starts.
+    read_until(&third_lines, &mut third_output, "queued (position 1)");
     script.release();
 
     let (first_ok, first_output) = finish(first, first_lines, first_output);
@@ -2073,21 +2077,25 @@ async fn a_second_message_waits_while_the_first_run_holds_the_bot() {
     let (third_ok, third_output) = finish(third, third_lines, third_output);
 
     assert!(first_ok, "the first send failed:\n{first_output}");
+    // The first Run was stopped before it could answer, and the command says
+    // so without failing.
     assert!(
-        first_output.contains("queued (position 1)"),
+        first_output.contains("The run was stopped before it finished."),
         "{first_output}"
     );
-    assert!(first_output.contains("First reply."), "{first_output}");
+    assert!(first_output.contains("(cancelled)"), "{first_output}");
     assert!(second_ok, "the second send failed:\n{second_output}");
-    assert!(second_output.contains("Second reply."), "{second_output}");
-    assert!(third_ok, "the third send failed:\n{third_output}");
-    // The running run holds place 1, so the third Message joins at place 3 and
-    // moves up when the first run ends.
     assert!(
-        third_output.contains("waiting (position 2)"),
-        "{third_output}"
+        second_output.contains("The run was stopped before it finished."),
+        "{second_output}"
     );
+    assert!(third_ok, "the third send failed:\n{third_output}");
     assert!(third_output.contains("Third reply."), "{third_output}");
+    assert_eq!(
+        script.requests(),
+        3,
+        "three Runs asked the Provider once each"
+    );
 
     drop(server);
     provider_task.abort();

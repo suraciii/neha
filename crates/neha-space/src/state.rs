@@ -586,7 +586,7 @@ impl ChatRuns {
                 self.waiting.remove(&entry);
                 self.working.insert(entry);
             }
-            RunStatus::Succeeded | RunStatus::Failed => {
+            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => {
                 self.waiting.remove(&entry);
                 self.working.remove(&entry);
                 self.failed = status == RunStatus::Failed;
@@ -1171,13 +1171,21 @@ impl State {
         self.approvals.iter().find(|view| view.approval == approval)
     }
 
-    /// Returns the approvals the User may answer, oldest first.
+    /// Returns the approvals that still wait for their acting User.
+    ///
+    /// A stopped run ends the request that waited: its approval keeps its place
+    /// in the record but no longer waits, so no client can answer it.
     #[must_use]
     pub fn approvals_for(&self, acting: Id, chat: Option<Id>) -> Vec<&ApprovalView> {
         self.approvals
             .iter()
             .filter(|view| view.acting == acting && view.decided.is_none())
             .filter(|view| chat.is_none_or(|chat| view.chat == chat))
+            .filter(|view| {
+                self.runs.get(&view.run).is_some_and(|run| {
+                    run.status == RunStatus::Waiting && run.approval == Some(view.approval)
+                })
+            })
             .collect()
     }
 
@@ -1358,12 +1366,22 @@ impl State {
 
     /// Returns the credential requests the acting User still has to answer,
     /// oldest first.
+    ///
+    /// A request ends when its run does: a stopped run's request stays in the
+    /// record but no longer waits, so no client can answer it.
     #[must_use]
     pub fn vault_requests_for(&self, acting: Id) -> Vec<&VaultRequestView> {
         let mut requests: Vec<&VaultRequestView> = self
             .vault_requests
             .values()
-            .filter(|view| view.acting == acting && view.pending())
+            .filter(|view| {
+                view.acting == acting
+                    && view.pending()
+                    && self
+                        .runs
+                        .get(&view.run)
+                        .is_some_and(|run| run.status == RunStatus::Waiting)
+            })
             .collect();
         requests.sort_by_key(|view| view.seq);
 
@@ -1381,6 +1399,15 @@ impl State {
             .vault_requests
             .values()
             .filter(|view| view.acting == acting && view.chat == chat)
+            // A request whose run ended shows only when it was answered: an
+            // unanswered one ends with its run and takes no answer.
+            .filter(|view| {
+                !view.pending()
+                    || self
+                        .runs
+                        .get(&view.run)
+                        .is_some_and(|run| run.status == RunStatus::Waiting)
+            })
             .collect();
         requests.sort_by_key(|view| view.seq);
 
@@ -1633,6 +1660,29 @@ impl State {
             .iter()
             .filter(|file| file.chat == chat && file.seq > after)
             .collect()
+    }
+
+    /// Returns the runs of a Chat that still hold it: queued, running, or
+    /// waiting, in the record's order.
+    ///
+    /// A finished or stopped run holds nothing. A send that redirects a Chat
+    /// reads this list to find the work in progress and the queue behind it.
+    #[must_use]
+    pub fn chat_active_runs(&self, chat: Id) -> Vec<&RunView> {
+        let mut runs: Vec<&RunView> = self
+            .runs
+            .values()
+            .filter(|run| {
+                run.chat == chat
+                    && matches!(
+                        run.status,
+                        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+                    )
+            })
+            .collect();
+        runs.sort_by_key(|run| run.seq);
+
+        runs
     }
 
     /// Returns the runs of a Bot that wait in its queue or work, in the
