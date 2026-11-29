@@ -1,6 +1,5 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import qrcode from "qrcode-generator";
-import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
 import { ProtocolError } from "./lib/ws";
@@ -245,7 +244,7 @@ describe("Settings People", () => {
     press(view, "Confirm revoke");
     await waitFor(() => expect(space.invitationRevokes).toEqual(["inv7"]));
     await waitFor(() =>
-      expect(element(view, ".page__note").textContent).toBe("Invitation revoked"),
+      expect(element(view, ".dialog__note").textContent).toBe("Invitation revoked"),
     );
     expect(view.container.textContent).not.toContain("Pending invitation");
   });
@@ -258,7 +257,7 @@ describe("Settings People", () => {
     // The answer's list moves the row to its new role, with the way back.
     await waitFor(() => expect(userRow(view, "Linus").textContent).toContain("Admin"));
     expect(rowButton(userRow(view, "Linus"), "Make Member")).toBeTruthy();
-    await waitFor(() => expect(element(view, ".page__note").textContent).toBe("Role saved"));
+    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Role saved"));
   });
 
   it("transfers the Space after a confirmation that names the User", async () => {
@@ -282,7 +281,9 @@ describe("Settings People", () => {
     await waitFor(() => expect(() => button(view, "Transfer Space")).toThrow());
     expect(() => button(view, "Make Admin")).toThrow();
     expect(button(view, "Create invitation")).toBeTruthy();
-    await waitFor(() => expect(element(view, ".page__note").textContent).toBe("Space transferred"));
+    await waitFor(() =>
+      expect(element(view, ".dialog__note").textContent).toBe("Space transferred"),
+    );
   });
 
   it("lets an Admin invite without offering role changes", async () => {
@@ -317,7 +318,7 @@ describe("Settings People", () => {
 
     expect(userRow(view, "Ada").textContent).toContain("(you)");
     expect(userRow(view, "Grace").textContent).toContain("Owner");
-    expect(view.container.querySelector(".page__error")).toBeNull();
+    expect(view.container.querySelector(".dialog__error")).toBeNull();
     // A Member neither sees nor asks for the invitation controls.
     expect(() => button(view, "Create invitation")).toThrow();
     expect(() => button(view, "Revoke")).toThrow();
@@ -371,7 +372,7 @@ describe("Settings People", () => {
     press(view, "Make Admin");
 
     await waitFor(() =>
-      expect(element(view, ".page__error").textContent).toContain(
+      expect(element(view, ".dialog__error").textContent).toContain(
         "Only the Space Owner can change roles.",
       ),
     );
@@ -386,7 +387,7 @@ describe("Settings People", () => {
     press(view, "Create invitation");
 
     await waitFor(() =>
-      expect(element(view, ".page__error").textContent).toContain(
+      expect(element(view, ".dialog__error").textContent).toContain(
         "Only the Space Owner or an Admin can manage invitations.",
       ),
     );
@@ -403,7 +404,7 @@ describe("Settings People", () => {
     press(view, "Confirm revoke");
 
     await waitFor(() =>
-      expect(element(view, ".page__error").textContent).toContain(
+      expect(element(view, ".dialog__error").textContent).toContain(
         "That record is no longer available.",
       ),
     );

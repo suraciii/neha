@@ -231,7 +231,7 @@ The Bot works in its own directory on the machine, `~/.neha/workspaces/<bot-id>`
 
 ## Manage a Bot in the browser
 
-The signed-in client shows your Bots in one roster. Choose a Bot to open its Chat, then choose the Bot's name in the Chat header to open its page. Settings is in the account menu at the foot of the roster.
+The signed-in client shows your Bots in one roster. Choose a Bot to open its Chat, then choose the Bot's name or picture in the Chat header to open its details panel. Settings is in the account menu at the foot of the roster.
 
 The roster offers New Bot. Name the Bot there and pick its Computer: the choice lists the Computers you own, and one that is offline cannot be picked. Leave the choice on its default and the Bot starts on its Space Computer. The client opens the new Bot's Chat when it is made, and a roster with no Bot offers the same action. The CLI makes one the same way:
 
@@ -240,13 +240,13 @@ target/debug/neha bot create "Scout Two"
 target/debug/neha bot create Runner --computer local
 ```
 
-The page shows the Bot's name, its picture drawn from that name, its Computer with its name, kind, sharing, and whether it is online, its Model and thinking level, and its access. Change the name there. Choose another Model or thinking level for the Bot; without one it uses the Space's default, and clearing one puts it back on that default. Move the Bot to another Computer you own from that page.
+The panel shows the Bot's name, its picture drawn from that name, its Computer with its name, kind, sharing, and whether it is online, its Model and thinking level, and its access. Change the name in the Info tab. Choose another Model or thinking level for the Bot; without one it uses the Space's default, and clearing one puts it back on that default. Move the Bot to another Computer you own from the Computer tab.
 
-For a Bot on a Local Computer, the page shows the folders the Bot may write and whether it has full access. Grant a folder there, or turn full access on: the page states the risk and asks you to confirm before anything changes. The page also lists the Bot's Ask and Allow rules, and you can add and remove them there.
+For a Bot on a Local Computer, the Computer tab shows the folders the Bot may write and whether it has full access. Grant a folder there, or turn full access on: the panel states the risk and asks you to confirm before anything changes. The Library tab lists the Bot's Ask and Allow rules, and you can add and remove them there.
 
 Settings shows the Space's Providers and Models, the catalog's state, and every Computer you own with its name, kind, sharing, and whether it is online. Create a Hosted Computer there, choosing its name and whether it is shared or exclusive, and make an exclusive one shared. Set the Space's default Model there.
 
-A Hosted Computer offers a reset in that list; it asks for confirmation first, and it clears every Bot's directory in the Computer's Workspace. A Bot moves on its own page.
+A Hosted Computer offers a reset in that list; it asks for confirmation first, and it clears every Bot's directory in the Computer's Workspace. A Bot moves on the details panel's Computer tab.
 
 The CLI does the same work. Read the ids from the lists, then rename a Bot and set the default Model:
 
@@ -357,8 +357,8 @@ The terminal's session lasts until it signs out; closing the terminal does not e
 - An unattended run's approval does not expire yet.
 - Group Chats, Boards, and search arrive in later milestones.
 - Removing a User or leaving a Space, resetting a forgotten password, sharing a Bot with another User, and managing devices and sessions come later.
-- The browser client covers joining, first-run setup, and one-to-one Chat with its live state, tool activity, and the Approvals that wait, plus the Bot page, Settings, and the Computers list. It does not show Groups, Tasks, or search. Notifications are available in an installed browser client on a public HTTPS origin; see [Notifications](notifications.md).
+- The browser client covers joining, first-run setup, and one-to-one Chat with its live state, tool activity, and the Approvals that wait, plus the Bot details panel, the Settings dialog, and the Computers section. It does not show Groups, Tasks, or search. Notifications are available in an installed browser client on a public HTTPS origin; see [Notifications](notifications.md).
 - The browser client downloads a File and opens no preview of it. Choosing a file card downloads the File.
-- The Bot's page shows a Bot's picture and who can use it. The picture is drawn from the Bot's name and a User cannot replace it; sharing a Bot with other Users comes later.
-- A Bot on a Hosted Computer does not ask before the actions its Computer runs, so its page offers no rule for those. It still lists and removes its rules for a skill's script or an MCP server's tool, which ask on either Computer.
+- The Bot's details panel shows a Bot's picture and who can use it. The picture is drawn from the Bot's name and a User cannot replace it; sharing a Bot with other Users comes later.
+- A Bot on a Hosted Computer does not ask before the actions its Computer runs, so its panel offers no rule for those. It still lists and removes its rules for a skill's script or an MCP server's tool, which ask on either Computer.
 - The browser client does not stream a reply. It shows a working state while the Run works, and one activity card starts collapsed. A Run with a plan shows a progress bar and the count of done lines in its title row, and the plan appears when the card expands. A Run without a plan keeps the state, the step, and the tools in use in its title row. An action appears when it starts and updates with its result, and a failed Run expands the card to its reason.

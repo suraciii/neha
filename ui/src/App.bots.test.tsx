@@ -415,7 +415,13 @@ describe("App bots", () => {
     await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Nova"));
 
     // The screen the User is on is the one history holds.
-    expect(history.state).toEqual({ chat: "h-made-1", view: "chats", section: null, bot: null });
+    expect(history.state).toEqual({
+      chat: "h-made-1",
+      view: "chats",
+      settings: false,
+      section: null,
+      bot: null,
+    });
 
     // A reload lands in the new Bot's Chat.
     cleanup();

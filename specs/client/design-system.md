@@ -44,7 +44,9 @@ A Bot's picture carries its color; the eleven picture colors each keep 3:1 again
 
 Schibsted Grotesk carries the interface; Noto Sans SC carries Chinese. Geist Mono is limited to code, commands, URLs, and machine data.
 
-Functional text keeps a 13px floor, and body text is 15px. The scale is role-named in [styles.css](../../ui/src/styles.css).
+Functional text keeps a 13px floor, and body text is 15px. A management surface's title uses the display step, and its sections use the title step; a full-screen sheet takes the title step for its title. A surface title never repeats its own value.
+
+The scale is role-named in [styles.css](../../ui/src/styles.css).
 
 #### Space
 
@@ -64,7 +66,11 @@ Motion explains a change; it never decorates. Hover and press feedback takes 140
 
 ### Layout
 
-One roster and one main area frame every signed-in surface. The product owns the narrow breakpoint; the visual breakpoints and shell sizes live in [styles.css](../../ui/src/styles.css). The setup steps fill the main area on a narrow viewport; the roster and Chat share that viewport after setup.
+One roster and one main area frame every signed-in surface. The Bot details panel is a surface of the main area, so the roster stays beside it.
+
+The Settings dialog covers the client, because it is the one surface a User MUST answer or close. It is a full-screen sheet on a narrow viewport.
+
+The product owns the narrow breakpoint; the visual breakpoints and shell sizes live in [styles.css](../../ui/src/styles.css). The setup steps fill the main area on a narrow viewport; the roster and Chat share that viewport after setup.
 
 ### Components
 
@@ -75,8 +81,10 @@ One roster and one main area frame every signed-in surface. The product owns the
 | Roster | Brand, New Bot, Bot rows, Plugins row, account menu | Empty, selected, waiting, working, unread | [Roster.tsx](../../ui/src/components/Roster.tsx) |
 | Roster row | Bot picture, name, latest Message, time, state | Idle, selected, waiting, working, unread | [Roster.tsx](../../ui/src/components/Roster.tsx) |
 | Account menu | Name, role, Settings, Sign out | Closed, open | [Roster.tsx](../../ui/src/components/Roster.tsx) |
-| Settings | Section list and the section screens | List, section, working, error | [SettingsPage.tsx](../../ui/src/components/SettingsPage.tsx) |
-| Chat header | Bot name, Computer kind, online state, attention | Online, offline, working, waiting, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
+| Bot details panel | Back, Bot picture and name, four tabs, label-value rows | Activity, Computer, Info, Library; working, failed, loading | [BotPanel.tsx](../../ui/src/components/BotPanel.tsx) |
+| Details row | Label, optional explanation, value or control | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/components/BotPanel.tsx) |
+| Settings dialog | Title, section list, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/components/SettingsDialog.tsx) |
+| Chat header | Bot picture, Bot name, Computer kind, online state, attention | Online, offline, working, waiting, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Attention pill | Button, waiting label, compact icon | Waiting | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Chat empty | Bot picture, heading, body, prompt chips | No Messages | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Bot picture | Shape, eyes, state dot | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/components/BotAvatar.tsx) |
@@ -100,6 +108,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 - Waiting: the roster row names the wait, the followed Run uses one header attention pill, and the stream shows one waiting Approval Card at a time.
 - Failure: one inline recovery line; no modal.
 - Narrow Chat: one surface at a time, with Back at the top and the composer at the foot.
+- Management: the Bot's details panel is surface of the main area with one tab at a time; the Settings dialog is modal and holds the keyboard until it closes.
 - Mobile: 40px primary controls, a 44px attachment row, and safe-area padding.
 - Mobile fields: form fields use at least 16px text so the browser does not zoom on focus.
 - Installed: the client fills the dynamic viewport and keeps the composer above the keyboard.
@@ -118,6 +127,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 - Do reuse an existing component and state.
 - Do keep one accent and one attention color.
 - Don't place a kicker or eyebrow above a heading.
+- Don't put a card inside a card: a details row is a hairline-separated line, and a dialog's section is not a raised block.
 - Don't show internal implementation copy: no cookie names, storage details, or protocol diagnostics; a File's size is user data.
 - Don't use monospace outside code, commands, URLs, and machine data.
 - Don't combine a border and a shadow on one surface.

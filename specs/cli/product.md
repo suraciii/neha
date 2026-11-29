@@ -147,9 +147,9 @@ A Hosted Bot has no file access to change: it starts in its own directory inside
 
 `neha bot set <bot> --model <model> --thinking <level>` changes the Bot's Model or level. A Model that cannot call tools refuses a run, and a level the Model does not accept is refused.
 
-`neha bot set <bot> --reset-model` puts the Bot back on the Space's default Model, and `--reset-thinking` puts it back on the Space's default level; the command prints `Space default` for each. A reset names no value: giving `--model` with `--reset-model`, or `--thinking` with `--reset-thinking`, is refused. The browser's [Bot page](../client/product.md#bots) does the same.
+`neha bot set <bot> --reset-model` puts the Bot back on the Space's default Model, and `--reset-thinking` puts it back on the Space's default level; the command prints `Space default` for each. A reset names no value: giving `--model` with `--reset-model`, or `--thinking` with `--reset-thinking`, is refused. The browser's [Bot details panel](../client/product.md#bots) does the same.
 
-`neha bot rename <bot> <name>` changes the Bot's name; the browser's [Bot page](../client/product.md#bots) does the same.
+`neha bot rename <bot> <name>` changes the Bot's name; the browser's [Bot details panel](../client/product.md#bots) does the same.
 
 The access commands below change a Local Bot's file access. Only the Bot's owner can change it, and the next run uses the new access. A Hosted Bot refuses a file-access change because its Workspace is its only write range.
 

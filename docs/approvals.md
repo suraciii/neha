@@ -139,5 +139,5 @@ A waiting approval does not block the Bot: a later request for the same Bot runs
 - The other actions that always ask, such as paying or filling a saved credential, are not available.
 - A Group approval, cancelling an approval, and undoing a decision are not available.
 - A Hosted Computer does not ask before the actions it runs yet, except before the first run of a skill's script and the first call of an MCP server's tool.
-- The Bot's page does not show approvals yet.
+- The Bot's details panel does not show approvals yet.
 - An independent reviewer of approvals is not available.

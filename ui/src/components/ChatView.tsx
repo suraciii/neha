@@ -456,7 +456,16 @@ export default function ChatView(props: ChatViewProps) {
         <button class="chat__back" type="button" onClick={props.onBack} aria-label={t("chat.back")}>
           <Icon name="chevron-left" size="sm" />
         </button>
-        <BotAvatar name={title()} />
+        <Show when={props.bot} fallback={<BotAvatar name={title()} />}>
+          <button
+            class="chat__avatar"
+            type="button"
+            aria-label={t("chat.openBot", { name: title() })}
+            onClick={props.onBot}
+          >
+            <BotAvatar name={title()} />
+          </button>
+        </Show>
         <div class="chat__titles">
           <h1>
             <Show when={props.bot} fallback={title()}>

@@ -26,20 +26,22 @@ A Bot's picture is drawn from its name: one shape of twenty-six and one color of
 
 A User cannot replace the picture. [Client](../client/design-system.md) owns the shapes, the colors, and how the client draws them.
 
-## The Bot's page
+## The Bot's details panel
 
-A Bot has a page with its name, picture, Computer, access, Model, and memory. The owner edits its name, Computer, access, and Model; its picture follows its name, and other Users read them. The owner views the memory entries and deletes any of them there; [Client](../client/product.md#memory) owns the page.
+A Bot has a details panel that the Chat header opens. The panel has four tabs: Activity, Computer, Info, and Library. The panel shows the Bot's name, picture, Computer, access, Model, skills, MCP servers, rules, memory, and current work, and [Client](../client/product.md#bots) owns how the panel shows them.
+
+The owner edits the Bot's name, Computer, access, and Model; its picture follows its name, and other Users read them. The owner views the memory entries and deletes any of them there; [Client](../client/product.md#memory) owns the panel.
 
 | Field | What it holds | Who changes it |
 | --- | --- | --- |
-| Name | The Bot's name | The owner, on the page or with `neha bot rename` |
+| Name | The Bot's name | The owner, on the panel or with `neha bot rename` |
 | Picture | The Bot's picture, which the client draws from its name | No one |
-| Computer | The Hosted or Local Computer it lives on | The owner, on the page or with `neha bot move` |
+| Computer | The Hosted or Local Computer it lives on | The owner, on the panel or with `neha bot move` |
 | Access | Who else can use the Bot, the folders it can write, whether it has full access, and its Ask and Allow rules | The owner |
 | Model | The Model it thinks with and its thinking level; the Space's default unless the owner chooses | The owner; an Admin sets the Space's default |
 | Memory | The entries it keeps, as `rule` and `note`, and the room each kind has left | The Bot writes its `note` entries; a User's words start a `rule`; the owner clears any entry |
 
-The page shows what the Bot can reach on its Computer: the granted folders, full access, and the Ask and Allow rules. [Computer](../computer/product.md#what-a-bot-can-do) owns the folders and full access, and [asking before an action](#asking-before-an-action) owns the rules.
+The Computer tab shows what the Bot can reach on its Computer: the granted folders and full access. The Library tab shows the Ask and Allow rules. [Computer](../computer/product.md#what-a-bot-can-do) owns the folders and full access, and [asking before an action](#asking-before-an-action) owns the rules.
 
 The owner chooses the Bot's Model and thinking level, and clears each back to the Space's default. A clear and a choice for the same field in one change are refused, so the result never depends on their order. [Model](../model/product.md) covers connecting Providers and choosing a Model.
 
@@ -183,7 +185,7 @@ An entry created by a request can be used only by the Bot that asked. An entry t
 
 ## Deleting a Bot
 
-The owner deletes a Bot. Its Chats, its memory, and its page go with it.
+The owner deletes a Bot. Its Chats, its memory, and its details go with it.
 
 Its Messages in Groups stay, showing the Bot's name as deleted.
 
@@ -191,7 +193,7 @@ Its Messages in Groups stay, showing the Bot's name as deleted.
 
 A User sets a Schedule or a Watcher by telling the Bot in a Chat or a Group. The Bot creates it.
 
-The Bot's page lists its Schedules and Watchers. The owner edits, pauses, or deletes each one there; telling the Bot in the Chat does the same.
+The Bot's details panel lists its Schedules and Watchers. The owner edits, pauses, or deletes each one there; telling the Bot in the Chat does the same.
 
 A Schedule or a Watcher starts the Bot's work. The Bot posts the result as a Message in the Chat or Group where the instruction was given, as it does for any request.
 
@@ -217,7 +219,7 @@ The owner shares a Bot as a template: a link that admits any User of the Space t
 - A Question, an unattended approval's expiry, a Group approval, and cancelling an approval are not yet available.
 - The built-in approval triggers other than the first use of a Local Computer are not yet available.
 - A Hosted Computer does not ask before an action yet.
-- The Bot's page does not show approvals yet.
+- The Bot's details panel does not show approvals yet.
 - An independent reviewer of approvals is not yet specified.
 - Group memory, its suggestions, and their approval are not yet available.
 - A template shared across Spaces is not yet specified.

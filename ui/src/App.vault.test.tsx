@@ -60,7 +60,7 @@ describe("App Vault settings", () => {
     expect(rows[1]?.textContent).toContain("Bots: Scout");
     expect(rows[1]?.textContent).not.toContain("Deploy key ·");
     // The section reads no value: it has no field to type or show one in.
-    expect(element(view, ".panel__body").querySelector("input")).toBeNull();
+    expect(element(view, ".settings__pane").querySelector("input")).toBeNull();
     expect(element(view, ".panel__note").textContent).toBe("A Vault entry's value is never shown.");
   });
 
@@ -71,7 +71,6 @@ describe("App Vault settings", () => {
     expect(panelText(view, "Vault")).toContain(
       "A Bot asks you for a credential in a Chat, and the entry appears here.",
     );
-    expect(element(view, ".panel__head .badge").textContent).toBe("0");
   });
 
   it("removes an entry after a second press", async () => {
@@ -90,8 +89,7 @@ describe("App Vault settings", () => {
     await waitFor(() => expect(space.vaultRemoves).toEqual(["e1"]));
     await waitFor(() => expect(view.container.querySelectorAll(".rows .row")).toHaveLength(0));
     expect(panelText(view, "Vault")).toContain("No Vault entries");
-    await waitFor(() => expect(element(view, ".page__note").textContent).toBe("Entry removed"));
-    expect(element(view, ".panel__head .badge").textContent).toBe("0");
+    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Entry removed"));
   });
 
   it("shows every User their own Vault", async () => {

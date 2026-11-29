@@ -48,8 +48,26 @@
   letter-spacing: -0.01em;
 }
 
-/* The Bot's name opens its page. It keeps the heading's type, and answers a
-   hover the way a link does. */
+/* The Bot's picture opens its details panel, as the name does. */
+.chat__avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  padding: 0;
+  border-radius: 50%;
+  transition: transform 140ms var(--ease-soft);
+}
+
+.chat__avatar:hover {
+  transform: translateY(-1px);
+}
+
+.chat__avatar:active {
+  transform: translateY(1px);
+}
+
+/* The Bot's name opens its details panel. It keeps the heading's type, and
+   answers a hover the way a link does. */
 .chat__name {
   max-width: 100%;
   overflow: hidden;
