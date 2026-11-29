@@ -166,23 +166,15 @@ A Message that arrives while earlier requests wait in the queue joins that queue
 
 A Run can be stopped without sending a Message. In the browser, choose Stop in the Chat header while the Bot works or waits: the Chat shows a quiet row that says the run stopped, and a new Run may start beside it. Stopping ends the run without a reply, and a run that only waits in the queue has nothing to stop.
 
-A script that keeps a run id can stop the run from the CLI; the id is the last line the CLI prints for a finished request, or the id another client shows:
+`neha run show <run>` prints a run's status, `position N` while it waits in the queue, and no position once it starts. A stopped run prints `cancelled` as its status.
 
-```text
-  run <run-id> (succeeded)
-```
-
-Read that run from the record:
-
-```bash
-target/debug/neha run show "$RUN_ID"
-```
-
-`neha run show` prints `position N` while the run waits in the queue, and no position once it starts. A stopped run prints `cancelled` as its status, and `neha run stop <run>` records that stopped end:
+A script that already knows a run's id can stop it from the CLI while it works or waits:
 
 ```bash
 target/debug/neha run stop "$RUN_ID"
 ```
+
+The command prints `Stopped run <id> (cancelled).` It refuses a run that already ended. `chat send` prints a run's id on its last line when the run finishes, so a script that stops a run needs the id from a client that showed it while the run was active; the browser's Stop control needs no id.
 
 A Run can keep a plan of the work the Bot means to do for the request. Print it with:
 

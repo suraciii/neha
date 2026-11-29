@@ -91,7 +91,7 @@ The stopped end is one event, and the command that started the run settles with 
 
 A stopped run's Approval or Credential request stops waiting: a client listing requests omits it, and a client answering it is refused. The record keeps the request and any answer it already carries.
 
-A run that only waits in the queue has no work to stop, so a Message sent to the Chat joins the queue and the Stop control does nothing. A stop for a run that already ended is refused. Sending the same stop again answers the run's stopped end, so the command runs once.
+A run that only waits in the queue has no work to stop, so a Message sent to the Chat joins the queue and the Chat offers no Stop control for it. A stop for a run that already ended is refused. Sending the same stop again answers the run's stopped end, so the command runs once.
 
 ## Approvals
 
