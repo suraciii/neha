@@ -91,6 +91,10 @@ A run that was working while the screen changed hands stands aside before its ne
 
 A reply is bound to the picture the run held when its request began: a screenshot the same reply takes does not count as its look.
 
+A reply whose run holds no picture binds the generation the screen had when its request began. A handoff during that request makes the reply stale like one made from an older picture.
+
+A screen-input action carries the generation its reply was decided from. The Space checks it under the screen's guard before dispatch, and the Computer refuses one the screen moved past: the action reports that the screen changed while it was ready.
+
 An answer the User gave while holding the screen is no approval to run: the wait records the approved call as not run, and a restart reads the same.
 
 A wait names the Computer the run pinned, so the release of that screen resumes the run after the Bot moved away.

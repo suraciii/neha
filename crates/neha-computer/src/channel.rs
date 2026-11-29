@@ -20,9 +20,12 @@ use crate::action::{Action, ActionStatus, ToolOutput};
 /// with a viewer's control of a screen: the Space tells the Computer which
 /// session holds the keyboard and mouse, and forwards that session's input.
 /// Version 8 adds the screen's held lease: a screen inside its reconnect grace
-/// keeps its desktop up and its Bot's screen actions paused. The Space and the
-/// Computer ship together, so a mismatch is an upgrade.
-pub const CHANNEL_VERSION: u32 = 8;
+/// keeps its desktop up and its Bot's screen actions paused. Version 9 adds the
+/// screen's handoff generation: the Space states it with every control notice,
+/// and a screen-input action carries the decision it was chosen from so the
+/// Computer refuses one the screen moved past. The Space and the Computer ship
+/// together, so a mismatch is an upgrade.
+pub const CHANNEL_VERSION: u32 = 9;
 
 /// The largest frame either end accepts, 64 MiB.
 pub const MAX_CHANNEL_FRAME_BYTES: usize = 64 * 1024 * 1024;
@@ -84,6 +87,16 @@ pub enum HostFrame {
         /// Absent from an older Space; a newer Computer then starts a root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         traceparent: Option<String>,
+        /// The screen's handoff generation the reply that asked this action
+        /// was decided from, for an action that changes a Bot's screen.
+        ///
+        /// The Space states it only for a screen-input action, and the Computer
+        /// refuses the action when the screen moved to another generation
+        /// before the action ran. It is absent for an action that does not
+        /// touch the screen, and in a frame a Space wrote before the field
+        /// existed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        screen_generation: Option<u64>,
     },
     /// Reads a file's bytes from the machine (a File take).
     Read {
@@ -156,6 +169,15 @@ pub enum HostFrame {
         /// stay paused.
         #[serde(default)]
         held: bool,
+        /// How many handoffs the screen has had: the generation a screen-input
+        /// action must name to run on it.
+        ///
+        /// Every claim, release, expiry, and move of the screen moves it. The
+        /// Computer refuses a screen-input action whose generation is older, so
+        /// a control change cannot land between the Space's check and the
+        /// action. A frame a Space wrote before the field existed carries 0.
+        #[serde(default)]
+        generation: u64,
     },
     /// Injects one input event a viewer sent while holding control.
     ///
@@ -410,8 +432,8 @@ mod tests {
     }
 
     #[test]
-    fn both_ends_are_pinned_to_version_seven_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 8);
+    fn both_ends_are_pinned_to_version_nine_and_a_64_mib_frame() {
+        assert_eq!(CHANNEL_VERSION, 9);
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
     }
 
@@ -430,6 +452,7 @@ mod tests {
                     access: super::AccessFrame::default(),
                     env: Vec::new(),
                     traceparent: None,
+                    screen_generation: None,
                 },
                 json!({
                     "type": "action",
@@ -449,6 +472,7 @@ mod tests {
                     access: super::AccessFrame::default(),
                     env: Vec::new(),
                     traceparent: None,
+                    screen_generation: None,
                 },
                 json!({
                     "type": "action",
@@ -469,6 +493,7 @@ mod tests {
                     access: super::AccessFrame::default(),
                     env: Vec::new(),
                     traceparent: None,
+                    screen_generation: None,
                 },
                 json!({
                     "type": "action",
@@ -488,6 +513,7 @@ mod tests {
                     access: super::AccessFrame::default(),
                     env: Vec::new(),
                     traceparent: None,
+                    screen_generation: None,
                 },
                 json!({
                     "type": "action",
@@ -509,6 +535,7 @@ mod tests {
                     access: super::AccessFrame::default(),
                     env: Vec::new(),
                     traceparent: None,
+                    screen_generation: None,
                 },
                 json!({
                     "type": "action",
@@ -520,6 +547,48 @@ mod tests {
                         "content": "#!/bin/sh\n",
                         "arguments": ["one", "two words"],
                     },
+                }),
+            ),
+            (
+                // A screen-input action names the generation its reply was
+                // decided from, so the Computer can refuse a stale one.
+                HostFrame::Action {
+                    id: 16,
+                    bot: "bot-1".to_owned(),
+                    action: WireAction::Screen {
+                        command: crate::screen_driver::ScreenCommand::Pointer {
+                            pointer: crate::screen_driver::Pointer::Click {
+                                x: 10,
+                                y: 20,
+                                button: 1,
+                                count: 1,
+                            },
+                        },
+                    },
+                    working_dir: None,
+                    access: super::AccessFrame::default(),
+                    env: Vec::new(),
+                    traceparent: None,
+                    screen_generation: Some(3),
+                },
+                json!({
+                    "type": "action",
+                    "id": 16,
+                    "bot": "bot-1",
+                    "action": {
+                        "kind": "screen",
+                        "command": {
+                            "kind": "pointer",
+                            "pointer": {
+                                "kind": "click",
+                                "x": 10,
+                                "y": 20,
+                                "button": 1,
+                                "count": 1,
+                            },
+                        },
+                    },
+                    "screen_generation": 3,
                 }),
             ),
             (
@@ -611,6 +680,7 @@ mod tests {
                     bot: "bot-1".to_owned(),
                     controlled: true,
                     held: true,
+                    generation: 0,
                 },
                 json!({
                     "type": "control_mode",
@@ -618,6 +688,7 @@ mod tests {
                     "bot": "bot-1",
                     "controlled": true,
                     "held": true,
+                    "generation": 0,
                 }),
             ),
             (
@@ -626,6 +697,7 @@ mod tests {
                     bot: "bot-1".to_owned(),
                     controlled: false,
                     held: true,
+                    generation: 0,
                 },
                 json!({
                     "type": "control_mode",
@@ -633,6 +705,7 @@ mod tests {
                     "bot": "bot-1",
                     "controlled": false,
                     "held": true,
+                    "generation": 0,
                 }),
             ),
             (
@@ -650,6 +723,7 @@ mod tests {
                     "bot": "bot-1",
                     "controlled": false,
                     "held": false,
+                    "generation": 0,
                 }),
             ),
             (
@@ -658,6 +732,7 @@ mod tests {
                     bot: "bot-1".to_owned(),
                     controlled: false,
                     held: false,
+                    generation: 0,
                 },
                 json!({
                     "type": "control_mode",
@@ -665,6 +740,7 @@ mod tests {
                     "bot": "bot-1",
                     "controlled": false,
                     "held": false,
+                    "generation": 0,
                 }),
             ),
             (
@@ -743,6 +819,7 @@ mod tests {
                     access: super::AccessFrame::default(),
                     env: Vec::new(),
                     traceparent: None,
+                    screen_generation: None,
                 },
                 json!({
                     "type": "action",
@@ -895,10 +972,40 @@ mod tests {
             access: super::AccessFrame::default(),
             env: Vec::new(),
             traceparent: Some(traceparent.to_owned()),
+            screen_generation: None,
         };
         let json = serde_json::to_value(&frame).unwrap();
         assert_eq!(json["traceparent"], traceparent);
         assert_eq!(serde_json::from_value::<HostFrame>(json).unwrap(), frame);
+    }
+
+    #[test]
+    fn a_frame_from_before_screen_generations_carries_none() {
+        // A Space written before screen generations sends neither an action's
+        // expected generation nor a control notice's; a newer Computer reads
+        // action as unknown and the notice as generation zero.
+        let action = serde_json::from_value::<HostFrame>(json!({
+            "type": "action",
+            "id": 3,
+            "bot": "bot-1",
+            "action": { "kind": "screen", "command": { "kind": "screenshot" } },
+        }))
+        .unwrap();
+        assert!(matches!(
+            action,
+            HostFrame::Action {
+                screen_generation: None,
+                ..
+            }
+        ));
+        let mode = serde_json::from_value::<HostFrame>(json!({
+            "type": "control_mode",
+            "session": "session-1",
+            "bot": "bot-1",
+            "controlled": false,
+        }))
+        .unwrap();
+        assert!(matches!(mode, HostFrame::ControlMode { generation: 0, .. }));
     }
 
     #[test]

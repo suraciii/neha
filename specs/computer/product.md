@@ -88,6 +88,8 @@ While a User holds a Bot's screen, that Bot yields before its next action: the a
 
 A Bot that decided from a picture older than the last change of control looks at the screen again before its next input action, even after I'm done.
 
+A Bot whose screen changed hands while it decided stands aside before its next input action, even when it had not looked yet.
+
 Control belongs to the User rather than to one client: a client that reconnects keeps it, and a screen returns to its Bots once no client has watched it for a while. Control is live: a restart of the Space gives every screen back at once.
 
 A Bot can ask the User to take control, for example to sign in. The card offers Take control and Not now. Take control waits for the User to hold the screen, and Not now continues the run without them.

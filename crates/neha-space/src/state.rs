@@ -1876,13 +1876,19 @@ impl State {
     /// Binds the reply the Model request now begins to the observation the run
     /// holds, for the dispatch of that reply's calls.
     ///
-    /// The run's last picture is the look the Model decides from; a run that
-    /// never took one binds to no picture. A screenshot the reply itself takes
-    /// reaches the run's observation only after the binding, so the picture it
-    /// makes does not count as the look the decision was made from.
-    pub fn begin_decision(&mut self, run: Id) {
-        let observation = self.run_observations.get(&run).copied();
-        self.run_decisions.insert(run, observation);
+    /// The run's last picture is the look the Model decides from. A run that
+    /// never took one binds the screen's generation at the request start, so a
+    /// handoff during that request still makes the reply stale; a screenshot
+    /// the reply itself takes reaches the run's observation only after the
+    /// binding, so the picture it makes does not count as the look the
+    /// decision was made from.
+    pub fn begin_decision(&mut self, run: Id, computer: Id, bot: Id) {
+        let observation = self
+            .run_observations
+            .get(&run)
+            .copied()
+            .unwrap_or_else(|| self.screen_generation(computer, bot));
+        self.run_decisions.insert(run, Some(observation));
     }
 
     /// Returns the observation one run's current Model decision was bound to.
@@ -1901,16 +1907,20 @@ impl State {
     /// bound to, not the picture the reply itself may have taken. A control
     /// change or a resume after the binding moved the screen under the decision,
     /// so an input action the reply asks for must wait for a fresh look. A
-    /// decision bound to no picture has no observation to be stale.
+    /// decision bound to no picture carries the generation the screen had when
+    /// its request began, so a handoff that happened while the Model prepared
+    /// the reply is stale like any other.
     #[must_use]
     pub fn screen_observation_is_stale(&self, run: Id, computer: Id, bot: Id) -> bool {
         // A record written before decisions were bound falls back to the run's
         // last picture, which is the same value while no screenshot of the
         // reply has finished.
-        let observed = match self.run_decisions.get(&run) {
-            Some(decision) => *decision,
-            None => self.run_observations.get(&run).copied(),
-        };
+        let observed = self
+            .run_decisions
+            .get(&run)
+            .copied()
+            .flatten()
+            .or_else(|| self.run_observations.get(&run).copied());
         observed.is_some_and(|observed| observed != self.screen_generation(computer, bot))
     }
 
@@ -6237,6 +6247,162 @@ mod tests {
         assert!(
             state.screen_observation_is_stale(run, computer, bot),
             "the delayed result keeps the generation the screenshot started at"
+        );
+    }
+
+    #[test]
+    fn a_decision_without_a_picture_binds_the_generation_it_started_at() {
+        let owner = Id::new();
+        let (computer, bot, chat) = (Id::new(), Id::new(), Id::new());
+        let run = Id::new();
+        let mut state = State::default();
+        let mut events = Vec::new();
+        let mut apply = |state: &mut State, event: Event| {
+            state.apply(&event).unwrap();
+            events.push(event);
+        };
+        apply(
+            &mut state,
+            event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "managed",
+                    "workspace": "/tmp/workspace",
+                }),
+                1,
+            ),
+        );
+        apply(
+            &mut state,
+            event(
+                EventKind::BotCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": chat,
+                }),
+                2,
+            ),
+        );
+        apply(
+            &mut state,
+            event(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+                3,
+            ),
+        );
+        apply(
+            &mut state,
+            event(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                serde_json::json!({"message": Id::new(), "chat": chat, "text": "click it"}),
+                4,
+            ),
+        );
+        apply(
+            &mut state,
+            acted_event(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                owner,
+                run_data(chat, bot, run),
+                5,
+            ),
+        );
+        apply(
+            &mut state,
+            acted_event(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                owner,
+                run_data(chat, bot, run),
+                6,
+            ),
+        );
+
+        // The run's first Model decision begins with no picture and no
+        // handoff yet: the generation it starts at is the one its reply is
+        // judged against.
+        state.begin_decision(run, computer, bot);
+        assert_eq!(state.run_decision(run), Some(0));
+        assert!(!state.screen_observation_is_stale(run, computer, bot));
+
+        // The User takes the screen, changes it, and gives it back while the
+        // Model prepares the reply: the reply was decided from a screen that
+        // changed hands.
+        for (action, seq) in [("claimed", 7), ("released", 8)] {
+            apply(
+                &mut state,
+                acted_event(
+                    EventKind::ScreenControl,
+                    Author::User(owner),
+                    owner,
+                    serde_json::json!({
+                        "session": "session-1",
+                        "bot": bot,
+                        "controller": owner,
+                        "action": action,
+                    }),
+                    seq,
+                ),
+            );
+        }
+        assert_eq!(state.screen_generation(computer, bot), 2);
+        assert!(
+            state.screen_observation_is_stale(run, computer, bot),
+            "a handoff during the request makes the decision stale"
+        );
+
+        // The reply records the binding it was decided at, so a restart that
+        // replays the record judges the same reply against the same screen.
+        apply(
+            &mut state,
+            acted_event(
+                EventKind::RunReply,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "content": null,
+                    "calls": [],
+                    "usage": null,
+                    "decision": 0,
+                }),
+                9,
+            ),
+        );
+        let mut replayed = State::default();
+        for event in &events {
+            replayed.apply(event).unwrap();
+        }
+        assert_eq!(replayed.run_decision(run), Some(0));
+        assert!(
+            replayed.screen_observation_is_stale(run, computer, bot),
+            "the replay reads the reply's binding and calls it stale"
+        );
+
+        // A run whose screen never changed hands keeps today's behavior: its
+        // first reply may act on the screen it decided from.
+        let quiet = Id::new();
+        replayed.begin_decision(quiet, computer, bot);
+        assert_eq!(
+            replayed.run_decision(quiet),
+            Some(2),
+            "a decision made after the handoff binds the generation it starts at"
+        );
+        assert!(
+            !replayed.screen_observation_is_stale(quiet, computer, bot),
+            "no later handoff leaves the decision fresh"
         );
     }
 

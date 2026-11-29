@@ -175,6 +175,8 @@ A held screen keeps its desktop up. While control is held, including the reconne
 
 The Computer's idle reaper keeps the desktop the User will come back to. The release or the end of the grace ends the hold, and normal idle reaping resumes.
 
+A grace whose end the record refuses is retried with a capped wait until the record takes it, so a store that recovers still frees the screen. The record holds one end and resumes each waiting run once.
+
 Control is live state: the Space holds it while it runs, carries it across a client reconnect, and returns every screen to its Bots when it restarts.
 
 Every change of a screen's control, and every wait or resume the change records, is one step under that screen's guard: one wait records one resume, and the Computer hears only the hold the record holds. A client that reconnects takes its account's waiting control back under the same guard, and a grace that already ended grants nothing.
@@ -182,6 +184,8 @@ Every change of a screen's control, and every wait or resume the change records,
 The record takes a control change before the Space applies it: a change the record refused changes nothing, and a retry records one transition.
 
 A screenshot records the change in force when it started: a result that lands after a later change is no fresher than the picture it took.
+
+The Space states a screen's handoff generation with every control notice. A screen-input action names the generation its reply was decided from, and the Computer refuses one the screen moved past before that action touches the desktop.
 
 A session's held keys and buttons belong to it: ending or replacing its control puts up only what it held, and another viewer's departure changes nothing. A key or button the channel cannot deliver ends that input session.
 

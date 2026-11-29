@@ -141,6 +141,15 @@ struct ControlState {
     /// the viewer's connection for the reconnect grace, so a desktop a User
     /// will come back to is not reaped under them.
     leases: HashSet<String>,
+    /// The handoff generation the Space last stated for each Bot's screen, by
+    /// Bot.
+    ///
+    /// A screen-input action names the generation its reply was decided from;
+    /// the Computer refuses it when the screen moved on. A Bot the Space never
+    /// stated a generation for is unknown, and its actions are not refused: a
+    /// channel that just started has heard no generation, and the Space checks
+    /// each action itself before it sends one.
+    generations: HashMap<String, u64>,
     /// The keys and pointer buttons this Computer injected for each
     /// controlling session and has not released, by session and Bot. A screen
     /// that is given back puts up only the keys and buttons of the session
@@ -157,7 +166,17 @@ impl ControlState {
     /// What that session still holds down is owed a release then; a stale
     /// release from a session a newer one replaced changes nothing and owes
     /// nothing. Another session's held input is never touched.
-    fn set(&mut self, session: &str, bot: &str, controlled: bool, held: bool) -> Option<String> {
+    fn set(
+        &mut self,
+        session: &str,
+        bot: &str,
+        controlled: bool,
+        held: bool,
+        generation: u64,
+    ) -> Option<String> {
+        // Every notice states the current generation, whatever it says about
+        // control: a newer one is the truth input is judged against.
+        self.generations.insert(bot.to_owned(), generation);
         if controlled {
             // A newer session that takes the Bot over replaces the old one,
             // which stops routing input: nothing else ever names it again.
@@ -206,6 +225,11 @@ impl ControlState {
     /// the grace.
     fn is_held(&self, bot: &str) -> bool {
         self.leases.contains(bot) || self.bots.contains_key(bot)
+    }
+
+    /// The handoff generation the Space last stated for one Bot's screen.
+    fn generation(&self, bot: &str) -> Option<u64> {
+        self.generations.get(bot).copied()
     }
 
     /// Records one key or button this Computer injected for one session's
@@ -293,6 +317,10 @@ const OUTBOUND_QUEUE_BYTES: usize = if cfg!(any(test, feature = "test-support"))
 /// The action touches nothing: the picture the Bot saw went stale when the
 /// User took over, and its input would race the User's.
 const USER_USING_SCREEN: &str = "the User is using the screen right now";
+
+/// The refusal a screen-input action gets when the screen changed hands after
+/// its reply was decided from the screen it names.
+const SCREEN_CHANGED_WHILE_READY: &str = "the screen changed while this action was ready";
 
 /// What a paired machine remembers between starts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1136,9 +1164,11 @@ async fn serve_channel(
                                 bot,
                                 controlled,
                                 held,
+                                generation,
                             }) => {
                                 apply_control_mode(
                                     &desktops, &controls, &session, &bot, controlled, held,
+                                    generation,
                                 );
                             }
                             Ok(HostFrame::Control {
@@ -1767,15 +1797,33 @@ fn apply_control_mode(
     bot: &str,
     controlled: bool,
     held: bool,
+    generation: u64,
 ) -> Vec<ControlEvent> {
     let ended = controls
         .lock()
         .ok()
-        .and_then(|mut controls| controls.set(session, bot, controlled, held));
+        .and_then(|mut controls| controls.set(session, bot, controlled, held, generation));
     match ended {
         Some(ended) => release_session(desktops, controls, &ended),
         None => Vec::new(),
     }
+}
+
+/// Whether a screen-input action names a generation the screen left behind.
+///
+/// The Space states the generation with the action; a Computer that never
+/// heard a generation for the Bot cannot judge the action and does not refuse
+/// it. A mismatch means the screen changed hands after the reply was decided,
+/// so its coordinates are stale.
+fn screen_input_is_stale(controls: &Controls, bot: &str, screen_generation: Option<u64>) -> bool {
+    let Some(expected) = screen_generation else {
+        return false;
+    };
+    controls
+        .lock()
+        .ok()
+        .and_then(|controls| controls.generation(bot))
+        .is_some_and(|current| current != expected)
 }
 
 /// Puts up every key and button one controlling session holds down, and
@@ -2206,6 +2254,7 @@ async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -> DeviceFra
             access,
             env,
             traceparent,
+            screen_generation,
         } => {
             // A screen action belongs to the daemon, which owns the desktops:
             // it never reaches a Bot's shell runtime.
@@ -2223,6 +2272,22 @@ async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -> DeviceFra
                         id,
                         status: ActionStatus::Failed,
                         output: ToolOutput::full(USER_USING_SCREEN),
+                        picture: None,
+                    };
+                }
+                // A screen that changed hands after the reply's decision moved
+                // its generation: the coordinates were chosen on a screen the
+                // User changed, so the action is refused before it touches the
+                // desktop and the run looks again. Only an input action names
+                // the generation it was decided from; a screenshot or a wait
+                // stays available for the fresh look.
+                if command.is_input()
+                    && screen_input_is_stale(context.controls, &bot, screen_generation)
+                {
+                    return DeviceFrame::Result {
+                        id,
+                        status: ActionStatus::Failed,
+                        output: ToolOutput::full(SCREEN_CHANGED_WHILE_READY),
                         picture: None,
                     };
                 }
@@ -3487,7 +3552,7 @@ pub mod test_support {
     /// Records that one session holds one Bot's screen.
     pub fn control(controls: &TestControls, session: &str, bot: &str) {
         if let Ok(mut state) = controls.0.lock() {
-            state.set(session, bot, true, true);
+            state.set(session, bot, true, true, 0);
         }
     }
 
@@ -3495,14 +3560,21 @@ pub mod test_support {
     /// session: the reconnect grace.
     pub fn control_held(controls: &TestControls, session: &str, bot: &str) {
         if let Ok(mut state) = controls.0.lock() {
-            state.set(session, bot, false, true);
+            state.set(session, bot, false, true, 0);
         }
     }
 
     /// Records that one Bot's screen is free again.
     pub fn control_released(controls: &TestControls, session: &str, bot: &str) {
         if let Ok(mut state) = controls.0.lock() {
-            state.set(session, bot, false, false);
+            state.set(session, bot, false, false, 0);
+        }
+    }
+
+    /// Records the screen generation the Space's last control notice stated.
+    pub fn control_generation(controls: &TestControls, bot: &str, generation: u64) {
+        if let Ok(mut state) = controls.0.lock() {
+            state.generations.insert(bot.to_owned(), generation);
         }
     }
 
@@ -4121,7 +4193,7 @@ mod tests {
     #[test]
     fn control_state_routes_input_only_for_the_controlled_session() {
         let mut controls = super::ControlState::default();
-        let _ = controls.set("session-1", "bot-1", true, true);
+        let _ = controls.set("session-1", "bot-1", true, true, 0);
         assert!(controls.routes("session-1", "bot-1"));
         assert!(!controls.routes("session-2", "bot-1"));
         assert!(!controls.routes("session-1", "bot-2"));
@@ -4132,19 +4204,19 @@ mod tests {
         // release from the session it replaced, and that stale release owes
         // the screen no release of its own.
         assert_eq!(
-            controls.set("session-2", "bot-1", true, true),
+            controls.set("session-2", "bot-1", true, true, 0),
             Some("session-1".to_owned()),
             "a newer session ends the control the older one had"
         );
         assert_eq!(
-            controls.set("session-1", "bot-1", false, false),
+            controls.set("session-1", "bot-1", false, false, 0),
             None,
             "a stale release ends nothing"
         );
         assert!(controls.routes("session-2", "bot-1"));
         assert!(controls.is_held("bot-1"));
 
-        let _ = controls.set("session-2", "bot-1", false, false);
+        let _ = controls.set("session-2", "bot-1", false, false, 0);
         assert!(!controls.is_held("bot-1"));
         assert!(!controls.routes("session-2", "bot-1"));
     }
@@ -4152,13 +4224,13 @@ mod tests {
     #[test]
     fn a_held_screen_lease_outlives_its_viewer_and_ends_on_release() {
         let mut controls = super::ControlState::default();
-        let _ = controls.set("session-1", "bot-1", true, true);
+        let _ = controls.set("session-1", "bot-1", true, true, 0);
         assert!(controls.is_held("bot-1"));
 
         // The viewer left inside the grace: input routes nowhere, but the
         // screen still belongs to its User, so the desktop must stay up and
         // the Bot's screen actions stay paused.
-        let _ = controls.set("session-1", "bot-1", false, true);
+        let _ = controls.set("session-1", "bot-1", false, true, 0);
         assert!(!controls.routes("session-1", "bot-1"));
         assert!(
             controls.is_held("bot-1"),
@@ -4166,7 +4238,7 @@ mod tests {
         );
 
         // The release or the end of the grace gives the screen back.
-        let _ = controls.set("session-1", "bot-1", false, false);
+        let _ = controls.set("session-1", "bot-1", false, false, 0);
         assert!(!controls.is_held("bot-1"));
 
         // A frame written before the lease field carried no truth about it:
@@ -4185,7 +4257,59 @@ mod tests {
                 bot: "bot-1".to_owned(),
                 controlled: false,
                 held: false,
+                generation: 0,
             }
+        );
+    }
+
+    #[test]
+    fn a_control_notice_states_the_generation_screen_input_is_judged_against() {
+        let controls = super::Controls::default();
+        assert_eq!(
+            controls.lock().unwrap().generation("bot-1"),
+            None,
+            "a Bot the Space never stated a generation for is unknown"
+        );
+        let desktops = Desktops::new(std::env::temp_dir(), DesktopSettings::default());
+        let _ =
+            super::apply_control_mode(&desktops, &controls, "session-1", "bot-1", true, true, 1);
+        assert_eq!(controls.lock().unwrap().generation("bot-1"), Some(1));
+        let _ =
+            super::apply_control_mode(&desktops, &controls, "session-1", "bot-1", false, false, 3);
+        assert_eq!(
+            controls.lock().unwrap().generation("bot-1"),
+            Some(3),
+            "a release states the generation after the handoff it recorded"
+        );
+    }
+
+    #[test]
+    fn a_screen_input_is_stale_only_against_a_generation_the_worker_heard() {
+        let controls = super::Controls::default();
+        assert!(
+            !super::screen_input_is_stale(&controls, "bot-1", Some(3)),
+            "a generation the worker never heard cannot judge the action"
+        );
+        super::apply_control_mode(
+            &Desktops::new(std::env::temp_dir(), DesktopSettings::default()),
+            &controls,
+            "session-1",
+            "bot-1",
+            true,
+            true,
+            3,
+        );
+        assert!(
+            !super::screen_input_is_stale(&controls, "bot-1", Some(3)),
+            "the generation the screen holds lets the action run"
+        );
+        assert!(
+            super::screen_input_is_stale(&controls, "bot-1", Some(2)),
+            "an older generation is a screen that changed hands"
+        );
+        assert!(
+            !super::screen_input_is_stale(&controls, "bot-1", None),
+            "an action that names no generation is not judged"
         );
     }
 
@@ -4197,7 +4321,7 @@ mod tests {
         let controls = super::Controls::default();
         let desktops = Desktops::new(std::env::temp_dir(), DesktopSettings::default());
         assert!(
-            super::apply_control_mode(&desktops, &controls, "session-1", "bot-1", true, true)
+            super::apply_control_mode(&desktops, &controls, "session-1", "bot-1", true, true, 0)
                 .is_empty(),
             "taking control owes no release"
         );
@@ -4227,7 +4351,7 @@ mod tests {
         // The desktop never started in this test, so the releases are only
         // returned; a running desktop receives the same events.
         assert_eq!(
-            super::apply_control_mode(&desktops, &controls, "session-1", "bot-1", false, true),
+            super::apply_control_mode(&desktops, &controls, "session-1", "bot-1", false, true, 0),
             [
                 ControlEvent::Key {
                     keysym: 0xffe1,
@@ -4241,7 +4365,7 @@ mod tests {
             "the held Shift and button go up, and the letter already up is not released again"
         );
         assert!(
-            super::apply_control_mode(&desktops, &controls, "session-1", "bot-1", false, true)
+            super::apply_control_mode(&desktops, &controls, "session-1", "bot-1", false, true, 0)
                 .is_empty(),
             "one release is owed and sent once"
         );
@@ -4257,7 +4381,8 @@ mod tests {
         // not put up the controller's key or button.
         let controls = super::Controls::default();
         let desktops = Desktops::new(std::env::temp_dir(), DesktopSettings::default());
-        let _ = super::apply_control_mode(&desktops, &controls, "controller", "bot-1", true, true);
+        let _ =
+            super::apply_control_mode(&desktops, &controls, "controller", "bot-1", true, true, 0);
         controls.lock().unwrap().record_input(
             "controller",
             "bot-1",
@@ -4284,7 +4409,8 @@ mod tests {
     fn a_new_controller_releases_only_the_session_it_replaced() {
         let controls = super::Controls::default();
         let desktops = Desktops::new(std::env::temp_dir(), DesktopSettings::default());
-        let _ = super::apply_control_mode(&desktops, &controls, "session-1", "bot-1", true, true);
+        let _ =
+            super::apply_control_mode(&desktops, &controls, "session-1", "bot-1", true, true, 0);
         controls.lock().unwrap().record_input(
             "session-1",
             "bot-1",
@@ -4296,7 +4422,7 @@ mod tests {
         // A newer session takes the screen: only the session it replaced owes
         // its held input, and the new session starts with nothing down.
         assert_eq!(
-            super::apply_control_mode(&desktops, &controls, "session-2", "bot-1", true, true),
+            super::apply_control_mode(&desktops, &controls, "session-2", "bot-1", true, true, 0),
             [ControlEvent::Button {
                 button: 1,
                 pressed: false,
@@ -4329,8 +4455,8 @@ mod tests {
         let controls = super::Controls::default();
         {
             let mut state = controls.lock().unwrap();
-            let _ = state.set("session-1", "bot-1", true, true);
-            let _ = state.set("session-2", "bot-2", true, true);
+            let _ = state.set("session-1", "bot-1", true, true, 0);
+            let _ = state.set("session-2", "bot-2", true, true, 0);
             state.record_input(
                 "session-1",
                 "bot-1",

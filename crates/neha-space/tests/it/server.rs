@@ -39686,6 +39686,7 @@ async fn a_viewer_takes_control_and_only_its_input_reaches_the_computer() {
             bot: held_bot,
             controlled,
             held: leased,
+            ..
         } => {
             assert_eq!(held, session);
             assert_eq!(held_bot, bot.to_string());
@@ -39908,6 +39909,7 @@ async fn control_ends_when_the_grace_passes() {
             bot: freed_bot,
             controlled,
             held,
+            ..
         } => {
             assert_eq!(freed, session);
             assert_eq!(freed_bot, bot.to_string());
@@ -40007,6 +40009,118 @@ async fn an_expiry_the_record_refuses_is_retried_and_wakes_the_run() {
     assert_eq!(
         notices, 0,
         "the Computer hears the end the retry recorded once"
+    );
+    assert!(
+        matches!(action, WireAction::Screen { .. }),
+        "the resumed run looks at the screen again: {action:?}"
+    );
+    send_device(
+        &mut device,
+        DeviceFrame::Result {
+            id,
+            status: ActionStatus::Succeeded,
+            output: ToolOutput::full("screenshot 2x2 (a JPEG)"),
+            picture: Some(worker_picture()),
+        },
+    )
+    .await;
+    let changes = await_screen_control_events(&running, 2).await;
+    assert_eq!(
+        changes.len(),
+        2,
+        "the claim and exactly one expiry: {changes:?}"
+    );
+    assert_eq!(changes[1]["action"], "expired");
+    assert_eq!(changes[1]["session"], json!(session));
+    assert_eq!(changes[1]["controller"], changes[0]["controller"]);
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert_eq!(
+        run_events(&running, run, EventKind::RunResumed).await.len(),
+        1,
+        "the one expiry resumes the run"
+    );
+
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+// A brief store outage must not leave an unattended lease held: the expiry
+// keeps being scheduled with a capped backoff until the record takes it, and
+// when the store recovers it records one expiry, tells the Computer once, and
+// resumes the waiting run once.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_expiry_heals_after_a_store_outage_outlasts_the_old_attempt_budget() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    neha_space::test_support::server::set_control_grace(&running, Duration::from_millis(300));
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (base, provider_task, _recorded) = scripted_provider_recording(vec![
+        // The first run answers the first screen use with a lasting allow.
+        tool("screenshot", json!({})),
+        text("set up"),
+        // The second run's reply stands aside while the User holds the screen;
+        // its resume looks again before it acts.
+        tool("screenshot", json!({})),
+        tool("screenshot", json!({})),
+        text("done"),
+    ])
+    .await;
+    let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+
+    let setup = run_of(&submit(&mut socket, chat, "look once", None).await);
+    let approval = approval_for_run(&mut socket, setup).await;
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval_id, true, true).await;
+    answer_screen_picture(&mut device).await;
+    assert_eq!(wait_run(&mut socket, setup).await["status"], "succeeded");
+
+    // The User takes the screen, and the next run stands aside before it acts.
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    let (session, _) = next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected the control state, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, true).await;
+    let run = run_of(&submit(&mut socket, chat, "look again", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+
+    // The store refuses more expiry appends in a row than the old retry budget
+    // allowed, then recovers: the timer must keep trying and heal the lease.
+    for _ in 0..7 {
+        running
+            .test_fields()
+            .store
+            .refuse_next_append_matching_for_test("screen.control:");
+    }
+    viewer.close(None).await.unwrap();
+    expect_held_through_grace(&mut device, &session).await;
+
+    // The retry records the one end, and the Computer hears it once: the next
+    // action to reach the desktop is the resumed run's fresh look.
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode {
+            session: freed,
+            controlled,
+            held,
+            ..
+        } => {
+            assert_eq!(freed, session);
+            assert!(!controlled);
+            assert!(!held, "an expired grace frees the screen");
+        }
+        other => panic!("expected the control to end, got {other:?}"),
+    }
+    let mut notices = 0_u32;
+    let (id, action) = loop {
+        match next_host_frame(&mut device).await {
+            HostFrame::ControlMode { .. } => notices += 1,
+            HostFrame::Action { id, action, .. } => break (id, action),
+            other => panic!("expected the resumed run's action, got {other:?}"),
+        }
+    };
+    assert_eq!(
+        notices, 0,
+        "the Computer hears the end the recovered retry recorded once"
     );
     assert!(
         matches!(action, WireAction::Screen { .. }),
@@ -43755,6 +43869,305 @@ async fn a_two_call_reply_never_clicks_from_the_picture_it_took() {
             .is_some_and(|text| text.contains("Take a fresh screenshot"))),
         "the click the reply took from its own picture is recorded as not run: {steps:?}"
     );
+
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+// A first reply whose screen changed hands while the Model prepared it must
+// not input: the run has no picture, so its decision binds the generation the
+// request began at, and the two handoffs make the reply stale.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_reply_is_stale_after_a_handoff_while_it_waited() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        // The first reply is held while the User takes the screen and gives it
+        // back, then asks to click.
+        hold_tools(&[("left_click", json!({"x": 10, "y": 20}))]),
+        // The resume looks again before it acts.
+        tool("screenshot", json!({})),
+        text("done"),
+    ])
+    .await;
+    let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+
+    // The Bot starts its first decision with no picture and no handoff.
+    let run = run_of(&submit(&mut socket, chat, "click it", None).await);
+    wait_for_requests(&recorded, 1).await;
+    wait_status(&mut socket, run, "running").await;
+
+    // The User takes the screen, changes the desktop, and gives it back while
+    // the reply is in flight.
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode {
+            controlled,
+            generation,
+            ..
+        } => {
+            assert!(controlled);
+            assert_eq!(generation, 1, "the claim is the screen's first handoff");
+        }
+        other => panic!("expected the control state, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, true).await;
+    send_viewer(
+        &mut viewer,
+        json!({"type": "input", "event": {"kind": "pointer", "x": 100, "y": 120}}),
+    )
+    .await;
+    match next_control(&mut device).await {
+        HostFrame::Control {
+            event: ControlEvent::Pointer { .. },
+            ..
+        } => {}
+        other => panic!("expected the User's pointer move, got {other:?}"),
+    }
+    release(&mut viewer).await;
+    expect_control_state(&mut viewer, false).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode {
+            controlled,
+            generation,
+            ..
+        } => {
+            assert!(!controlled);
+            assert_eq!(generation, 2, "the release is the screen's second handoff");
+        }
+        other => panic!("expected the control to end, got {other:?}"),
+    }
+
+    // The held reply arrives with a click the handoff invalidated: it never
+    // starts, the run stands aside, and its resume looks before it acts.
+    gates[0].open();
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(approval["tool"], "screenshot", "{approval}");
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval_id, true, true).await;
+    answer_screen_picture(&mut device).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    let started: Vec<String> = started_actions(&running, run)
+        .await
+        .iter()
+        .map(|event| event.data["tool"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(
+        started,
+        ["screenshot"],
+        "the stale first reply's click never starts: {started:?}"
+    );
+    let replies = run_events(&running, run, EventKind::RunReply).await;
+    assert_eq!(
+        replies[0].data["decision"],
+        json!(0),
+        "the reply records the generation its decision began at: {replies:?}"
+    );
+    let waits = run_events(&running, run, EventKind::RunWaiting).await;
+    assert_eq!(waits.len(), 1, "the run stood aside once: {waits:?}");
+    assert_eq!(waits[0].data["reason"], "control");
+    assert_eq!(
+        waits[0].data["decision"],
+        json!(0),
+        "the wait parks the decision the handoff made stale: {waits:?}"
+    );
+    let resumed = run_events(&running, run, EventKind::RunResumed).await;
+    assert_eq!(resumed.len(), 1, "the free screen resumes the run once");
+    assert!(
+        resumed[0].data["instruction"]
+            .as_str()
+            .is_some_and(|text| text.contains("take a fresh screenshot")),
+        "the resume asks the Bot to look again: {resumed:?}"
+    );
+    let steps = run_events(&running, run, EventKind::RunStep).await;
+    let skipped: Vec<&Value> = steps
+        .iter()
+        .filter_map(|event| event.data["skipped"].as_array())
+        .flatten()
+        .collect();
+    assert!(
+        skipped.iter().any(|skip| skip["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("Take a fresh screenshot"))),
+        "the click is recorded as not run: {steps:?}"
+    );
+    let changes = await_screen_control_events(&running, 2).await;
+    assert_eq!(changes.len(), 2, "the claim and the release: {changes:?}");
+    viewer.close(None).await.ok();
+
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+// A first reply with no handoff behind it acts on the screen as before: the
+// generation it names is the one the screen holds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_reply_with_no_handoff_clicks_as_before() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, _recorded) = scripted_provider_recording(vec![
+        tool("left_click", json!({"x": 10, "y": 20})),
+        text("done"),
+    ])
+    .await;
+    let (_bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+
+    let run = run_of(&submit(&mut socket, chat, "click it", None).await);
+    // The first screen use of the run asks once; the click then runs.
+    let approval = approval_for_run(&mut socket, run).await;
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval_id, true, true).await;
+
+    let (id, action, generation) = match next_host_frame(&mut device).await {
+        HostFrame::Action {
+            id,
+            action,
+            screen_generation,
+            ..
+        } => (id, action, screen_generation),
+        other => panic!("expected the first reply's click, got {other:?}"),
+    };
+    assert!(
+        matches!(
+            action,
+            WireAction::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Pointer { .. },
+            }
+        ),
+        "the click reaches the Computer: {action:?}"
+    );
+    assert_eq!(
+        generation,
+        Some(0),
+        "the click names the generation its reply was decided from"
+    );
+    send_device(
+        &mut device,
+        DeviceFrame::Result {
+            id,
+            status: ActionStatus::Succeeded,
+            output: ToolOutput::full("clicked"),
+            picture: None,
+        },
+    )
+    .await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    let started: Vec<String> = started_actions(&running, run)
+        .await
+        .iter()
+        .map(|event| event.data["tool"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(started, ["left_click"], "{started:?}");
+
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+// A handoff that lands after the loop's generation check but before the
+// action's dispatch must not let the old input reach the Computer: the Space's
+// final read under the screen's guard refuses it, the run stands aside, and it
+// looks again before any later input.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handoff_after_the_generation_check_stops_the_input_at_dispatch() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        // The first run answers the first screen use with a lasting allow.
+        tool("screenshot", json!({})),
+        text("set up"),
+        // The second run looks once, then the Provider holds a reply with two
+        // input calls until the test interleaves a claim and a release.
+        tool("screenshot", json!({})),
+        hold_tools(&[
+            ("left_click", json!({"x": 10, "y": 20})),
+            ("type", json!({"text": "hello"})),
+        ]),
+        // The resume looks again; a later decision may act.
+        tool("screenshot", json!({})),
+        text("done"),
+    ])
+    .await;
+    let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+
+    let setup = run_of(&submit(&mut socket, chat, "look once", None).await);
+    let approval = approval_for_run(&mut socket, setup).await;
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval_id, true, true).await;
+    answer_screen_picture(&mut device).await;
+    assert_eq!(wait_run(&mut socket, setup).await["status"], "succeeded");
+
+    // The run looks once, and the Provider holds its input reply.
+    let run = run_of(&submit(&mut socket, chat, "look again", None).await);
+    answer_screen_picture(&mut device).await;
+    wait_for_requests(&recorded, 3).await;
+    wait_status(&mut socket, run, "running").await;
+
+    // The pause point is immediately after the loop's generation check: the
+    // check passes while the screen is free, then a whole control cycle
+    // completes before the action's dispatch.
+    let (reached, release_check) =
+        neha_space::test_support::server::pause_after_screen_check_for_test(bot);
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    next_screen_open(&mut device).await;
+    gates[0].open();
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the run reaches the generation check and pauses");
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected the control state, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, true).await;
+    release(&mut viewer).await;
+    expect_control_state(&mut viewer, false).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(!controlled),
+        other => panic!("expected the control to end, got {other:?}"),
+    }
+    release_check.notify_one();
+
+    // The click never reaches the Computer; the run stands aside on its second
+    // input call and its resume looks again before any later input.
+    let look = answer_screen_picture(&mut device).await;
+    assert!(
+        matches!(
+            look,
+            WireAction::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+            }
+        ),
+        "the next action to reach the Computer is the fresh look: {look:?}"
+    );
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    let finished = run_events(&running, run, EventKind::ActionFinished).await;
+    let click = finished
+        .iter()
+        .find(|event| event.data["tool"] == json!("left_click"))
+        .expect("the click's result is recorded");
+    assert_eq!(click.data["status"], "failed", "{click:?}");
+    assert!(
+        click.data["output"]
+            .as_str()
+            .is_some_and(|text| text.contains("the screen changed while this action was ready")),
+        "the refused click names why it did not run: {click:?}"
+    );
+    let started: Vec<String> = started_actions(&running, run)
+        .await
+        .iter()
+        .map(|event| event.data["tool"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(
+        started,
+        ["screenshot", "left_click", "screenshot"],
+        "the click is refused at dispatch and the type never starts: {started:?}"
+    );
+    let waits = run_events(&running, run, EventKind::RunWaiting).await;
+    assert_eq!(waits.len(), 1, "the run stood aside once: {waits:?}");
+    let resumed = run_events(&running, run, EventKind::RunResumed).await;
+    assert_eq!(resumed.len(), 1, "the free screen resumes the run once");
+    viewer.close(None).await.ok();
 
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }

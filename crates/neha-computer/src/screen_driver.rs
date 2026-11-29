@@ -106,6 +106,22 @@ pub enum ScreenCommand {
     },
 }
 
+impl ScreenCommand {
+    /// Whether this action changes the screen's keyboard or mouse.
+    ///
+    /// Only such an action depends on the picture the Model decided from, so
+    /// only it is refused when the screen changed hands since that decision.
+    /// A screenshot, a pointer reading, and a wait change nothing and stay
+    /// available to a run that must look again.
+    #[must_use]
+    pub fn is_input(&self) -> bool {
+        matches!(
+            self,
+            Self::Pointer { .. } | Self::Type { .. } | Self::Key { .. }
+        )
+    }
+}
+
 /// Why a screen action did not run.
 #[derive(Debug, thiserror::Error)]
 pub enum DriverError {

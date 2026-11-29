@@ -138,10 +138,19 @@ impl RemoteRuntime {
     }
 }
 
-impl ComputerRuntime for RemoteRuntime {
-    // The trait promises a `Send` future; `async fn` would not state that.
+impl RemoteRuntime {
+    /// Runs one action, naming the screen generation a screen-input action was
+    /// decided from.
+    ///
+    /// The Space reads the run's decision and refuses a stale input itself;
+    /// the generation travels with the action so the Computer can refuse one
+    /// whose screen changed between that read and the action's execution.
     #[allow(clippy::manual_async_fn)]
-    fn execute(&self, action: Action) -> impl std::future::Future<Output = ActionResult> + Send {
+    pub fn execute_at(
+        &self,
+        action: Action,
+        screen_generation: Option<u64>,
+    ) -> impl std::future::Future<Output = ActionResult> + Send {
         async move {
             // The picture a result may carry belongs to this action alone, and
             // only the built-in screenshot makes one. The kind is read before
@@ -163,13 +172,14 @@ impl ComputerRuntime for RemoteRuntime {
             let env = self.env.lock().map(|env| env.clone()).unwrap_or_default();
             let answer = tokio::time::timeout(
                 self.timeout,
-                self.link.act(
+                self.link.act_screen(
                     id,
                     self.bot,
                     action,
                     self.working_dir.as_deref(),
                     &access,
                     &env,
+                    screen_generation,
                 ),
             )
             .await;
@@ -206,6 +216,14 @@ impl ComputerRuntime for RemoteRuntime {
             self.keep_picture(screenshot, result.status, picture);
             result
         }
+    }
+}
+
+impl ComputerRuntime for RemoteRuntime {
+    // The trait promises a `Send` future; `async fn` would not state that.
+    #[allow(clippy::manual_async_fn)]
+    fn execute(&self, action: Action) -> impl std::future::Future<Output = ActionResult> + Send {
+        self.execute_at(action, None)
     }
 
     #[allow(clippy::manual_async_fn)]

@@ -1761,7 +1761,7 @@ async fn control_release(
         released.is_some(),
         "the screen's guard holds the control the release planned on"
     );
-    notify_control_change(context.links, &change);
+    notify_control_change(context.links, context.state, &change);
     drop(ordering);
 
     Ok(Outcome {
@@ -11060,7 +11060,6 @@ async fn bot_move(
     };
     let mut drafts = Vec::new();
     if let Some(control) = &ended.control {
-        crate::server::notify_control_moved(context.links, control, bot);
         drafts.push(crate::server::control_moved_draft(control, bot));
     }
     drafts.extend(resumed);
@@ -11082,6 +11081,11 @@ async fn bot_move(
         .await?;
         events.extend(recorded.events);
         events.sort_by_key(|event| event.seq);
+    }
+    // The record holds the end this move caused, so the Computer hears the
+    // generation that end left on its screen.
+    if let Some(control) = &ended.control {
+        crate::server::notify_control_moved(context.links, context.state, control, bot);
     }
     let committed = events.last().map(|event| event.seq);
     drop(guards);
@@ -15438,6 +15442,52 @@ async fn finish_completion(
 /// Wraps a run's runtime so the run token never reaches the Model or the
 /// record, even when a shell command prints its environment.
 ///
+/// The refusal the Space gives a screen-input action whose screen changed
+/// hands after the reply that asked for it was decided.
+const SCREEN_CHANGED_WHILE_READY: &str = "the screen changed while this action was ready";
+
+#[cfg(any(test, feature = "test-support"))]
+type ScreenCheckPause = (
+    std::sync::Arc<tokio::sync::Notify>,
+    std::sync::Arc<tokio::sync::Notify>,
+);
+
+#[cfg(any(test, feature = "test-support"))]
+static SCREEN_CHECK_PAUSES: std::sync::Mutex<
+    Option<std::collections::HashMap<Id, ScreenCheckPause>>,
+> = std::sync::Mutex::new(None);
+
+/// Installs a pause after a run's next screen-input generation check; returns
+/// (reached, release).
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn pause_after_screen_check_for_test(bot: Id) -> ScreenCheckPause {
+    let pause = (
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    );
+    SCREEN_CHECK_PAUSES
+        .lock()
+        .expect("screen check pause lock")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(bot, pause.clone());
+    pause
+}
+
+/// Waits after a run's screen-input generation check, when a test installed a
+/// pause.
+#[cfg(any(test, feature = "test-support"))]
+async fn pause_after_screen_check(bot: Id) {
+    let pause = SCREEN_CHECK_PAUSES
+        .lock()
+        .expect("screen check pause lock")
+        .as_mut()
+        .and_then(|pauses| pauses.remove(&bot));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
 /// It also serves the tool calls the Space answers itself: a skill's body
 /// comes from the record, and a skill's script goes to the Computer as one
 /// delivered action.
@@ -16544,6 +16594,38 @@ impl RedactingRuntime<'_> {
     }
 }
 
+impl RedactingRuntime<'_> {
+    /// Returns the screen generation one action's reply was decided from, when
+    /// the action changes a Bot's screen.
+    fn screen_input_generation(&self, action: &neha_computer::Action) -> Option<u64> {
+        let neha_computer::Action::Screen { command } = action else {
+            return None;
+        };
+        if !command.is_input() {
+            return None;
+        }
+        self.state
+            .lock()
+            .ok()
+            .and_then(|state| state.run_decision(self.run))
+    }
+
+    /// Returns whether the screen moved past one action's decided generation.
+    ///
+    /// The final read happens under the screen's control guard, which every
+    /// claim, release, expiry, and restatement takes: a control change is
+    /// ordered before this check or after the whole dispatch. The action then
+    /// carries the generation it was checked at, so the Computer refuses it
+    /// if a change lands in the moment before it executes.
+    async fn screen_input_is_stale(&self, expected: u64) -> bool {
+        let _ordering = self.screens.lock_control(self.computer, self.bot).await;
+        match self.state.lock() {
+            Ok(state) => state.screen_generation(self.computer, self.bot) != expected,
+            Err(_) => true,
+        }
+    }
+}
+
 impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
     #[allow(clippy::manual_async_fn)]
     fn execute(
@@ -16551,6 +16633,17 @@ impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
         action: neha_computer::Action,
     ) -> impl std::future::Future<Output = neha_computer::ActionResult> + Send {
         async move {
+            // The last word on a screen input belongs to the screen's guard: a
+            // handoff that landed after the loop's generation check means the
+            // action must not run, so it fails here instead of reaching the
+            // Computer with an old decision. An action that never runs records
+            // no Vault use.
+            let screen_generation = self.screen_input_generation(&action);
+            if let Some(expected) = screen_generation
+                && self.screen_input_is_stale(expected).await
+            {
+                return neha_computer::ActionResult::failed(SCREEN_CHANGED_WHILE_READY);
+            }
             // One selection decides the environment, the audit, and the
             // scrubber of this action: the Vault may have changed since the
             // one before it.
@@ -16566,7 +16659,7 @@ impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
                     "the Vault's use could not be recorded: {error}"
                 ));
             }
-            let result = self.inner.execute(action).await;
+            let result = self.inner.execute_screen(action, screen_generation).await;
 
             self.finalize_result(result, &selection)
         }
@@ -16688,7 +16781,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
     // count as the look the Model decided from.
     fn begin_decision(&self) {
         if let Ok(mut state) = self.state.lock() {
-            state.begin_decision(self.run);
+            state.begin_decision(self.run, self.computer, self.bot);
         }
     }
 
@@ -16708,7 +16801,17 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
             && self.state.lock().is_ok_and(|state| {
                 state.screen_observation_is_stale(self.run, self.computer, self.bot)
             });
-        async move { (controlled || stale).then_some(Yield::Control) }
+        #[cfg(any(test, feature = "test-support"))]
+        let bot = self.bot;
+        async move {
+            // A test pauses here with the generation check already made, so a
+            // claim and a release can complete before the action's dispatch.
+            #[cfg(any(test, feature = "test-support"))]
+            if screen_input {
+                pause_after_screen_check(bot).await;
+            }
+            (controlled || stale).then_some(Yield::Control)
+        }
     }
 
     fn standing_aside(&self) -> Option<Yield> {
@@ -17408,17 +17511,23 @@ impl RunRuntime {
             Self::Remote(runtime) => runtime.take_picture(),
         }
     }
-}
 
-impl ComputerRuntime for RunRuntime {
-    // The trait promises a `Send` future; `async fn` would not state that.
+    /// Runs one action, naming the screen generation a screen-input action was
+    /// decided from.
+    ///
+    /// The generation reaches a real Computer's channel; a Computer the Space
+    /// runs in its own process has no screen to judge it against.
     #[allow(clippy::manual_async_fn)]
-    fn execute(&self, action: Action) -> impl std::future::Future<Output = ActionResult> + Send {
+    fn execute_screen(
+        &self,
+        action: Action,
+        screen_generation: Option<u64>,
+    ) -> impl std::future::Future<Output = ActionResult> + Send {
         async move {
             let started = std::time::Instant::now();
             let result = match self {
                 Self::Managed(runtime) => runtime.execute(action).await,
-                Self::Remote(runtime) => runtime.execute(action).await,
+                Self::Remote(runtime) => runtime.execute_at(action, screen_generation).await,
             };
             crate::metrics::install().action(
                 &format!("{:?}", result.status).to_lowercase(),
@@ -17426,6 +17535,14 @@ impl ComputerRuntime for RunRuntime {
             );
             result
         }
+    }
+}
+
+impl ComputerRuntime for RunRuntime {
+    // The trait promises a `Send` future; `async fn` would not state that.
+    #[allow(clippy::manual_async_fn)]
+    fn execute(&self, action: Action) -> impl std::future::Future<Output = ActionResult> + Send {
+        self.execute_screen(action, None)
     }
 
     #[allow(clippy::manual_async_fn)]

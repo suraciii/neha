@@ -4180,7 +4180,8 @@ async fn serve_viewer(
                 #[cfg(any(test, feature = "test-support"))]
                 pause_inherit(held_computer).await;
                 if controls_now && let Some(link) = server.links.link(computer) {
-                    notify_control_mode(&link, &session, bot, true, true);
+                    let generation = screen_generation(&server.state, held_computer, bot);
+                    notify_control_mode(&link, &session, bot, true, true, generation);
                 }
                 drop(ordering);
                 controls_now
@@ -4294,7 +4295,7 @@ async fn serve_viewer(
                                         claimed.is_ok(),
                                         "the screen's guard holds the claim it planned on"
                                     );
-                                    notify_control_change(&server.links, &change);
+                                    notify_control_change(&server.links, &server.state, &change);
                                     drop(ordering);
                                     pointer.reset();
                                     flushing = false;
@@ -4338,7 +4339,16 @@ async fn serve_viewer(
                                     if server.screens.controls(&session)
                                         && let Some(link) = server.links.link(held_computer)
                                     {
-                                        notify_control_mode(&link, &session, held_bot, true, true);
+                                        let generation =
+                                            screen_generation(&server.state, held_computer, held_bot);
+                                        notify_control_mode(
+                                            &link,
+                                            &session,
+                                            held_bot,
+                                            true,
+                                            true,
+                                            generation,
+                                        );
                                     }
                                     drop(ordering);
                                     pointer.reset();
@@ -4383,7 +4393,7 @@ async fn serve_viewer(
                                                 applied.is_some(),
                                                 "the screen's guard holds the control it planned on"
                                             );
-                                            notify_control_change(&server.links, &change);
+                                            notify_control_change(&server.links, &server.state, &change);
                                             if resumed {
                                                 resumed_bot = Some(change.bot());
                                             }
@@ -4633,7 +4643,13 @@ async fn end_session(server: &Arc<SpaceServer>, session: &str) {
     let grace = closed.grace.inspect(|grace| {
         // The control the session held waits for its account: the Computer is
         // told the screen is held, so its desktop stays up through the grace.
-        notify_control_grace(&server.links, grace.computer, &grace.session, grace.bot);
+        notify_control_grace(
+            &server.links,
+            &server.state,
+            grace.computer,
+            &grace.session,
+            grace.bot,
+        );
     });
     drop(ordering);
     let Some(grace) = grace else {
@@ -4643,12 +4659,24 @@ async fn end_session(server: &Arc<SpaceServer>, session: &str) {
     tokio::spawn(async move { wait_out_grace(server, grace).await });
 }
 
-/// The retries one failed expiry append gets before the grace stays held.
-const GRACE_EXPIRY_ATTEMPTS: u32 = 4;
-
 /// The wait before a failed expiry append is tried again; each later attempt
-/// waits twice as long.
-const GRACE_EXPIRY_BACKOFF: Duration = Duration::from_millis(100);
+/// waits twice as long, up to [`GRACE_EXPIRY_MAX_BACKOFF`].
+const GRACE_EXPIRY_BACKOFF: Duration = if cfg!(any(test, feature = "test-support")) {
+    Duration::from_millis(5)
+} else {
+    Duration::from_millis(100)
+};
+
+/// The longest wait between two attempts to record an ended grace.
+///
+/// A store that is down must not busy-loop the timer, and a store that comes
+/// back must still heal the lease: the retry never gives up, it only slows
+/// down.
+const GRACE_EXPIRY_MAX_BACKOFF: Duration = if cfg!(any(test, feature = "test-support")) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_secs(3)
+};
 
 /// Waits out one screen's reconnect grace and gives the screen back when its
 /// account did not return.
@@ -4658,13 +4686,16 @@ const GRACE_EXPIRY_BACKOFF: Duration = Duration::from_millis(100);
 ///
 /// A record that refuses the end leaves the control held in both places: the
 /// timer tries again under the screen's guard, re-reading the lease so it
-/// records one end even when another path settled it meanwhile. Only a budget
-/// of failed attempts leaves the screen held, and the give-up is logged.
+/// records one end even when another path settled it meanwhile. It keeps
+/// trying with a capped backoff until the lease is settled, so a store that
+/// recovers after an outage still records the one end; there is one timer per
+/// grace, and it ends when the lease does.
 ///
 /// The timer holds no reference across its wait, so a Space that stops is not
 /// kept alive by a grace it will not serve: the wait is in the record and the
 /// next process recovers it.
 async fn wait_out_grace(server: std::sync::Weak<SpaceServer>, grace: crate::screens::ControlGrace) {
+    let mut backoff = GRACE_EXPIRY_BACKOFF;
     'grace: loop {
         let deadline = match server.upgrade() {
             Some(server) => server.screens.grace_deadline(grace.computer, grace.bot),
@@ -4677,21 +4708,22 @@ async fn wait_out_grace(server: std::sync::Weak<SpaceServer>, grace: crate::scre
         if let Some(wait) = deadline.checked_duration_since(now) {
             tokio::time::sleep(wait).await;
         }
-        let Some(server) = server.upgrade() else {
-            return;
-        };
-        let mut attempts = 0_u32;
         loop {
-            let ordering = server.screens.lock_control(grace.computer, grace.bot).await;
+            // Each attempt upgrades the timer's weak reference, so the timer
+            // never keeps a stopped Space alive across its wait.
+            let Some(active) = server.upgrade() else {
+                return;
+            };
+            let ordering = active.screens.lock_control(grace.computer, grace.bot).await;
             let now = std::time::Instant::now();
             let Some(change) =
-                server
+                active
                     .screens
                     .expire_intent(grace.computer, grace.bot, grace.controller, now)
             else {
                 // Either the grace was extended by a reconnection or the
                 // control ended some other way; both leave nothing to do.
-                let again = server
+                let again = active
                     .screens
                     .grace_deadline(grace.computer, grace.bot)
                     .is_some();
@@ -4699,44 +4731,39 @@ async fn wait_out_grace(server: std::sync::Weak<SpaceServer>, grace: crate::scre
                 if !again {
                     return;
                 }
+                backoff = GRACE_EXPIRY_BACKOFF;
                 continue 'grace;
             };
             // The record takes the end and the resumes it settles before the
             // live grace ends or the Computer hears it: a store failure leaves
             // the control held, and a retry records one end.
             let settled =
-                commands::control_resume_drafts(&server.state, change.computer(), change.bot());
-            match record_control_change(&server, &change, settled).await {
+                commands::control_resume_drafts(&active.state, change.computer(), change.bot());
+            match record_control_change(&active, &change, settled).await {
                 Ok(resumed) => {
                     let expired =
-                        server
+                        active
                             .screens
                             .expire(grace.computer, grace.bot, grace.controller, now);
                     debug_assert!(
                         expired.is_some(),
                         "the screen's guard holds the grace it planned on"
                     );
-                    notify_control_change(&server.links, &change);
+                    notify_control_change(&active.links, &active.state, &change);
                     drop(ordering);
                     if resumed {
-                        server.runs.enqueue(&server, change.bot());
+                        active.runs.enqueue(&active, change.bot());
                     }
                     return;
                 }
                 Err(error) => {
                     drop(ordering);
-                    attempts = attempts.saturating_add(1);
-                    if attempts > GRACE_EXPIRY_ATTEMPTS {
-                        // The record and the live table agree the screen is
-                        // held, so leaving it alone is coherent: the User's
-                        // screen stays theirs until someone releases it.
-                        eprintln!(
-                            "neha: cannot record an ended screen grace after {attempts} attempts; the screen stays held: {error}"
-                        );
-                        return;
-                    }
-                    eprintln!("neha: cannot record an ended screen grace, trying again: {error}");
-                    tokio::time::sleep(GRACE_EXPIRY_BACKOFF.saturating_mul(attempts)).await;
+                    eprintln!(
+                        "neha: cannot record an ended screen grace; the screen stays held until the record takes it: {error}"
+                    );
+                    drop(active);
+                    tokio::time::sleep(backoff).await;
+                    backoff = backoff.saturating_mul(2).min(GRACE_EXPIRY_MAX_BACKOFF);
                     // The retry re-reads the lease under the guard: a release or
                     // a reconnection in between ends its work here.
                 }
@@ -4803,11 +4830,15 @@ pub(crate) async fn resume_control_if_free(server: &Arc<SpaceServer>, run: Id) {
 /// learn the change too.
 pub(crate) fn notify_control_change(
     links: &crate::computer_link::ComputerLinks,
+    state: &Mutex<crate::state::State>,
     change: &crate::screens::ControlChange,
 ) {
     let Some(link) = links.link(change.computer()) else {
         return;
     };
+    // The record took the change before this notice, so the generation it
+    // carries is the one the action's dispatch is judged against.
+    let generation = screen_generation(state, change.computer(), change.bot());
     // A claim holds the screen; a release or an expired grace frees it.
     notify_control_mode(
         &link,
@@ -4815,20 +4846,31 @@ pub(crate) fn notify_control_change(
         change.bot(),
         change.controlled(),
         change.controlled(),
+        generation,
     );
+}
+
+/// Returns one screen's handoff generation as the record holds it.
+fn screen_generation(state: &Mutex<crate::state::State>, computer: Id, bot: Id) -> u64 {
+    state
+        .lock()
+        .map(|state| state.screen_generation(computer, bot))
+        .unwrap_or(0)
 }
 
 /// Tells one Computer that a Bot's move ended the control of the screen it
 /// left.
 pub(crate) fn notify_control_moved(
     links: &crate::computer_link::ComputerLinks,
+    state: &Mutex<crate::state::State>,
     control: &crate::screens::EndedControl,
     bot: Id,
 ) {
     let Some(link) = links.link(control.computer) else {
         return;
     };
-    notify_control_mode(&link, &control.session, bot, false, false);
+    let generation = screen_generation(state, control.computer, bot);
+    notify_control_mode(&link, &control.session, bot, false, false, generation);
 }
 
 /// Tells one Computer that a screen is held for its User inside the reconnect
@@ -4839,6 +4881,7 @@ pub(crate) fn notify_control_moved(
 /// stay paused until the release or the end of the grace.
 pub(crate) fn notify_control_grace(
     links: &crate::computer_link::ComputerLinks,
+    state: &Mutex<crate::state::State>,
     computer: Id,
     session: &str,
     bot: Id,
@@ -4846,7 +4889,8 @@ pub(crate) fn notify_control_grace(
     let Some(link) = links.link(computer) else {
         return;
     };
-    notify_control_mode(&link, session, bot, false, true);
+    let generation = screen_generation(state, computer, bot);
+    notify_control_mode(&link, session, bot, false, true, generation);
 }
 
 /// Tells one Computer that a session holds, or no longer holds, its screen.
@@ -4860,12 +4904,14 @@ fn notify_control_mode(
     bot: Id,
     controlled: bool,
     held: bool,
+    generation: u64,
 ) {
     let _ = link.notify_control(HostFrame::ControlMode {
         session: session.to_owned(),
         bot: bot.to_string(),
         controlled,
         held,
+        generation,
     });
 }
 
@@ -4973,7 +5019,7 @@ async fn end_lost_input(
         released.is_some(),
         "the screen's guard holds the control the loss planned on"
     );
-    notify_control_change(&server.links, &change);
+    notify_control_change(&server.links, &server.state, &change);
     drop(ordering);
 
     LostInputEnd::Ended(resumed.then_some(change.bot()))
@@ -5579,11 +5625,13 @@ async fn restate_controls(
         let Some(now) = server.screens.held_screen(computer, held.bot) else {
             continue;
         };
+        let generation = screen_generation(&server.state, computer, held.bot);
         let sent = link.notify_control(HostFrame::ControlMode {
             session: now.session,
             bot: held.bot.to_string(),
             controlled: now.controlled,
             held: true,
+            generation,
         });
         drop(ordering);
         if !sent {
@@ -7798,6 +7846,12 @@ pub mod test_support {
     /// recorded; returns (reached, release).
     pub fn pause_wait_before_record_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
         crate::commands::pause_wait_before_record_for_test(bot)
+    }
+
+    /// Installs a pause after a run's next screen generation check; returns
+    /// (reached, release).
+    pub fn pause_after_screen_check_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+        crate::commands::pause_after_screen_check_for_test(bot)
     }
 
     /// Returns how many callers wait for one Bot's admit lock.

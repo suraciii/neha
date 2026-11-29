@@ -296,6 +296,28 @@ impl ComputerLink {
         access: &neha_computer::channel::AccessFrame,
         env: &[(String, String)],
     ) -> Answer {
+        self.act_screen(id, bot, action, working_dir, access, env, None)
+            .await
+    }
+
+    /// Runs one action, naming the screen generation a screen-input action was
+    /// decided from.
+    ///
+    /// The Computer refuses the action when its screen moved past that
+    /// generation before the action ran, so a control change between the
+    /// Space's final check and the action's execution can never let stale
+    /// input reach the desktop.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn act_screen(
+        &self,
+        id: u64,
+        bot: Id,
+        action: Action,
+        working_dir: Option<&str>,
+        access: &neha_computer::channel::AccessFrame,
+        env: &[(String, String)],
+        screen_generation: Option<u64>,
+    ) -> Answer {
         self.request(
             id,
             HostFrame::Action {
@@ -306,6 +328,7 @@ impl ComputerLink {
                 access: access.clone(),
                 env: env.to_vec(),
                 traceparent: crate::diagnostics::current_traceparent(),
+                screen_generation,
             },
         )
         .await
@@ -923,6 +946,7 @@ mod tests {
                 access: Default::default(),
                 env: Vec::new(),
                 traceparent: None,
+                screen_generation: None,
             }
         );
 
