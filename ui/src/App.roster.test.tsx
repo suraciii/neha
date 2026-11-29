@@ -153,6 +153,34 @@ describe("App roster", () => {
     await drain();
   });
 
+  it("keeps one line under the name: a state replaces the preview", async () => {
+    // The row keeps its two-line anatomy: the line under the name is the
+    // Chat's one state when it has one, and the latest Message otherwise. A
+    // row that stacked both would grow past the reference's height.
+    space.chats = [space.chat, space.otherChat];
+    const view = await openChat();
+    record("neha.run.started", { chat: "h2", run: "r2", bot: "b2", command: "c2", message: "m2" });
+
+    await waitFor(() =>
+      expect(rosterRow(view, "Quill").querySelector(".roster__state")).toBeTruthy(),
+    );
+    const working = rosterRow(view, "Quill");
+    expect(working.querySelector(".roster__preview")).toBeNull();
+
+    // The idle row beside it carries the preview, not a state.
+    const idle = rosterRow(view, "Scout");
+    expect(idle.querySelector(".roster__preview")).toBeTruthy();
+    expect(idle.querySelector(".roster__state")).toBeNull();
+
+    // The Run ends, so the state line goes and the preview line returns.
+    record("neha.run.finished", { run: "r2", status: "succeeded", reply: null, usage: null });
+    await waitFor(() =>
+      expect(rosterRow(view, "Quill").querySelector(".roster__state")).toBeNull(),
+    );
+    expect(rosterRow(view, "Quill").querySelector(".roster__preview")).toBeTruthy();
+    await drain();
+  });
+
   it("opens the Chat a Bot names when this page has not read it yet", async () => {
     // The roster lists a Bot whose Chat this page does not carry: the Space
     // still names the Chat, so the row offers to start it and the read opens it.

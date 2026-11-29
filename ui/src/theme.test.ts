@@ -124,14 +124,14 @@ const PICTURE_COLORS = [
   "--bav-c-black",
   "--bav-c-blue",
   "--bav-c-brown",
-  "--bav-c-cyan",
+  "--bav-c-teal",
   "--bav-c-gray",
   "--bav-c-green",
   "--bav-c-magenta",
   "--bav-c-orange",
   "--bav-c-red",
   "--bav-c-violet",
-  "--bav-c-yellow",
+  "--bav-c-amber",
 ];
 
 // The semantic roles that carry no hue, so the chrome stays one neutral grey

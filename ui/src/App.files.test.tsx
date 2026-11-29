@@ -268,12 +268,14 @@ describe("App with Files", () => {
 
     const view = renderApp();
     await waitFor(() => expect(space.handlers).not.toBeNull());
+    // Another client's User Message: the row keeps its preview line, because
+    // only a Bot reply takes the row's one state line.
     space.handlers?.onEvent?.({
       seq: "3",
       kind: "neha.message.added",
       version: 1,
       at: "2026-01-01T00:00:01.000Z",
-      author: { kind: "bot", id: "b1" },
+      author: { kind: "user", id: "u1" },
       data: { chat: "h2", text: "new live", file: null, run: null },
     });
 
@@ -318,12 +320,14 @@ describe("App with Files", () => {
       data: { bot: "b1", chat: "h1", owner: "u1", computer: "p1" },
     });
     await waitFor(() => expect(release).toBeDefined());
+    // Another client's User Message keeps the row's preview line; a Bot reply
+    // would state the unread instead.
     space.handlers?.onEvent?.({
       seq: "4",
       kind: "neha.message.added",
       version: 1,
       at: "2026-01-01T00:00:02.000Z",
-      author: { kind: "bot", id: "b1" },
+      author: { kind: "user", id: "u1" },
       data: { chat: "h2", text: "new live", file: null, run: null },
     });
     release?.();
