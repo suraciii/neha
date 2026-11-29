@@ -103,6 +103,12 @@ const TEXT_PAIRS: [string, string][] = [
   // ink on the accent's wash.
   ["--bg", "--ink"],
   ["--ink", "--accent-soft"],
+  // The selected roster row fills with the accent's soft step, and the row
+  // draws its name, state, and meta text on it: every one of those roles keeps
+  // the floor on the selected fill too.
+  ["--ink-2", "--accent-soft"],
+  ["--ink-4", "--accent-soft"],
+  ["--accent-2", "--accent-soft"],
 ];
 
 // A boundary or a focus ring: 3:1 is the floor.

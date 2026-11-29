@@ -38,19 +38,19 @@ Neutral monochrome: a near-white ground, black ink, and a neutral grotesk. The c
 
 The client draws one palette of neutral roles in two themes. The light theme is a near-white ground with black ink, white raised surfaces, and neutral hairlines; the dark theme turns the same roles over into a near-black ground, light ink, and hairlines raised just enough to see.
 
-The chrome carries no hue. Every surface, line, and text token keeps the same value in its three channels, and the only saturated colors are a Bot's picture and the danger and success marks. The accent and the attention state are the ink itself, so a focus ring, a selected row, and a waiting mark stay neutral.
+The chrome carries no hue. Every neutral surface, line, and text role keeps the same value in its three channels; the danger and success marks and a Bot's picture are the only saturated colors. The accent and the attention state are the ink itself, so a focus ring, a selected row, and a waiting mark stay neutral.
 
 Components use semantic tokens, not raw colors, and carry no theme-specific rule: one token list decides both themes. The client names the resolved theme on the document root as `data-theme`, and the stylesheet sets `color-scheme` from it, so native controls, scrollbars, and the caret draw in the same theme.
 
 Body text and placeholders keep at least 4.5:1 contrast in both themes, and the boundary of a form field keeps at least 3:1 against its surface. Each text role keeps the floor on every surface it appears on. A boundary that indicates focus keeps at least 3:1 against the surface behind it.
 
-A Bot's picture carries its color; the eleven picture colors each keep 3:1 against the ground of the theme they stand on.
+A Bot's picture carries its color; the eleven picture colors each keep 3:1 against the ground of the theme they stand on. That promise is measured on the ground: a selected row's fill is a text surface, so the picture on that fill is outside it.
 
 #### Typography
 
 Inter carries the interface; Noto Sans SC carries Chinese. Geist Mono is limited to code, commands, URLs, and machine data.
 
-Functional text keeps a 13px floor, and body text is 14px. Names and values use the body step at medium weight; previews and labels use the functional step.
+Functional text keeps a 13px floor, and body text is 14px. A details row draws its label and value on the body step, at medium and regular weight; a roster name is body-step medium. A Chat author and the roster's meta text use the functional step, at semibold and regular weight.
 
 A management surface's title uses the display step, and its sections use the title step; a full-screen sheet takes the title step for its title. A surface title never repeats its own value.
 
@@ -153,13 +153,13 @@ These patterns state composition; behavior is in [product.md](product.md).
 
 | Group | Contract | Source |
 | --- | --- | --- |
-| Color | Neutral near-white or near-black ground, black or light ink, one semantic role list per theme; no hue in the chrome; 4.5:1 body and placeholder contrast; 3:1 form-field boundary. | `--ground`, `--ink`, `--accent`, `--control-line` in [styles.css](../../ui/src/styles.css) |
+| Color | Neutral near-white or near-black ground, black or light ink, one semantic role list per theme; no hue in the neutral roles; 4.5:1 body, placeholder, and selected-row text contrast; 3:1 form-field boundary. | `--ground`, `--ink`, `--accent`, `--control-line` in [styles.css](../../ui/src/styles.css) |
 | Theme | System follows the device; Light and Dark pin the client; both themes stand behind one token list, and no component carries a theme-specific rule. | `data-theme` in [styles.css](../../ui/src/styles.css), the pre-paint script in [theme-boot.js](../../ui/public/theme-boot.js) |
 | Type | 13px functional floor; 14px body; role-named scale. | `--font-*`, `--text-*` in [styles.css](../../ui/src/styles.css) |
 | Space | 4px scale; the shared steps are tokens. | `--sp-*` in [styles.css](../../ui/src/styles.css) |
 | Radius | Chat bubbles 18px; raised cards and panels 12–14px; fields and File cards 10px; controls 8–10px; pills for small controls. | `--r-*` in [styles.css](../../ui/src/styles.css) |
 | Elevation | Border or shadow, not both; no default card shadow. | `--line`, `--line-strong`, `--control-line` in [styles.css](../../ui/src/styles.css) |
-| Picture | Eleven colors, each 3:1 on the ground; the shape and the eyes come from the name. | `--bav-c-*` in [styles.css](../../ui/src/styles.css) |
+| Picture | Eleven colors, each 3:1 on the ground (not on a selected fill); the shape and the eyes come from the name. | `--bav-c-*` in [styles.css](../../ui/src/styles.css) |
 | Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [styles.css](../../ui/src/styles.css) |
 | Touch | 40px primary controls; 36px compact language switch. | [styles.css](../../ui/src/styles.css) |
 | Breakpoints | 900px product boundary; 1280px Computer panel boundary; 1080, 560, and 360px visual breakpoints. | [product.md](product.md), [ComputerPanel.tsx](../../ui/src/components/ComputerPanel.tsx), [styles.css](../../ui/src/styles.css) |
