@@ -1271,6 +1271,19 @@ pub struct State {
     screen_generations: HashMap<(Id, Id), u64>,
     /// The handoff generation each run last took a screenshot at.
     run_observations: HashMap<Id, u64>,
+    /// The handoff generation each run's current Model decision was bound to,
+    /// by run.
+    ///
+    /// The binding is the run's last picture when the Model request began, or
+    /// none when it had no picture. A screenshot the reply itself takes does
+    /// not move it, and only a later Model request binds a newer observation.
+    run_decisions: HashMap<Id, Option<u64>>,
+    /// The handoff generation each screenshot action started at, by action.
+    ///
+    /// A screenshot's result can land after a handoff; the picture shows the
+    /// screen as it was when the action started, so the run's observation
+    /// records that generation rather than the one in force at the result.
+    screenshot_generations: HashMap<Id, u64>,
     /// The Computer each Bot moved from most recently.
     ///
     /// The end of a moved screen's control belongs to the screen the Bot left,
@@ -1860,19 +1873,45 @@ impl State {
             .unwrap_or(0)
     }
 
+    /// Binds the reply the Model request now begins to the observation the run
+    /// holds, for the dispatch of that reply's calls.
+    ///
+    /// The run's last picture is the look the Model decides from; a run that
+    /// never took one binds to no picture. A screenshot the reply itself takes
+    /// reaches the run's observation only after the binding, so the picture it
+    /// makes does not count as the look the decision was made from.
+    pub fn begin_decision(&mut self, run: Id) {
+        let observation = self.run_observations.get(&run).copied();
+        self.run_decisions.insert(run, observation);
+    }
+
+    /// Returns the observation one run's current Model decision was bound to.
+    ///
+    /// `None` is a decision the run had no picture for, and a run with no
+    /// binding yet has none either.
+    #[must_use]
+    pub fn run_decision(&self, run: Id) -> Option<u64> {
+        self.run_decisions.get(&run).copied().flatten()
+    }
+
     /// Returns whether one run's last picture of its screen is older than the
     /// screen's current handoff generation.
     ///
-    /// The run records the generation in force when its last successful
-    /// built-in screenshot's picture was recorded. A control change or a
-    /// resume after it moved the screen under the picture, so an input action
-    /// the run's reply chose from those coordinates must wait for a fresh
-    /// look. A run that never took a picture has no observation to be stale.
+    /// The comparison uses the observation the run's current Model decision was
+    /// bound to, not the picture the reply itself may have taken. A control
+    /// change or a resume after the binding moved the screen under the decision,
+    /// so an input action the reply asks for must wait for a fresh look. A
+    /// decision bound to no picture has no observation to be stale.
     #[must_use]
     pub fn screen_observation_is_stale(&self, run: Id, computer: Id, bot: Id) -> bool {
-        self.run_observations
-            .get(&run)
-            .is_some_and(|observed| *observed != self.screen_generation(computer, bot))
+        // A record written before decisions were bound falls back to the run's
+        // last picture, which is the same value while no screenshot of the
+        // reply has finished.
+        let observed = match self.run_decisions.get(&run) {
+            Some(decision) => *decision,
+            None => self.run_observations.get(&run).copied(),
+        };
+        observed.is_some_and(|observed| observed != self.screen_generation(computer, bot))
     }
 
     /// Returns whether one step's reply was recorded before the handoff its
@@ -2712,6 +2751,14 @@ impl Projection for State {
                 run.approval = None;
                 run.vault_request = None;
                 run.waiting = None;
+                // A finished run never resumes, so its live decision binding
+                // and the screenshots it never finished are dead weight.
+                self.run_decisions.remove(&data.run);
+                if let Some(run) = self.runs.get(&data.run) {
+                    for action in &run.actions {
+                        self.screenshot_generations.remove(&action.id);
+                    }
+                }
                 self.resume_notes.remove(&data.run);
                 self.handoff_runs.remove(&data.run);
                 self.handoff_since.remove(&data.run);
@@ -2771,6 +2818,7 @@ impl Projection for State {
                     self.mcp_calls
                         .insert((run.bot, acting, server, data.tool.clone()));
                 }
+                let screenshot = data.server.is_none() && data.tool == tools::SCREENSHOT;
                 run.actions.push(ActionView {
                     id: data.action,
                     step: data.step,
@@ -2788,6 +2836,20 @@ impl Projection for State {
                     error: None,
                     image: None,
                 });
+                // Every action carries the observation its reply was decided
+                // from: a restart replays the binding the dispatch checks
+                // against.
+                self.run_decisions.insert(data.run, data.decision);
+                // A screenshot shows the screen as it was when the action
+                // started, so the generation it records is the one in force now
+                // and not the one a later result lands at.
+                if screenshot {
+                    let pair = run.computer.map(|computer| (computer, run.bot));
+                    if let Some(pair) = pair {
+                        let generation = self.screen_generations.get(&pair).copied().unwrap_or(0);
+                        self.screenshot_generations.insert(data.action, generation);
+                    }
+                }
             }
             EventData::ActionFinished(data) => {
                 let run = self
@@ -2823,11 +2885,15 @@ impl Projection for State {
                     // when the step completes.
                     self.handoff_observed.insert(data.run);
                 }
-                // The picture shows the screen as the generation at this
-                // point holds it: a later control change or resume makes it
-                // stale, whichever step the picture belonged to.
+                // The picture shows the screen as the generation it was taken
+                // at holds it: a screenshot whose result lands after a control
+                // change or resume keeps the look it took, so the change makes
+                // it stale.
+                let started_at = self.screenshot_generations.remove(&data.action);
                 if screenshot && let Some(pair) = pair {
-                    let generation = self.screen_generations.get(&pair).copied().unwrap_or(0);
+                    let generation = started_at
+                        .or_else(|| self.screen_generations.get(&pair).copied())
+                        .unwrap_or(0);
                     self.run_observations.insert(data.run, generation);
                 }
             }
@@ -2835,6 +2901,10 @@ impl Projection for State {
                 if !self.runs.contains_key(&data.run) {
                     return Err("a reply must belong to a started run".to_owned());
                 }
+                // The reply records the observation the Model decided from, so
+                // its dispatch and a replay judge the screen against the same
+                // look.
+                self.run_decisions.insert(data.run, data.decision);
                 self.reply_seqs.insert((data.run, data.step), event.seq);
                 self.replies.entry(data.run).or_default().push(data);
             }
@@ -2917,6 +2987,10 @@ impl Projection for State {
                 if !data.skipped.is_empty() {
                     self.wait_skips.insert(data.run, data.skipped.clone());
                 }
+                // The card parks the reply its action belongs to, so the
+                // allowed resume rechecks the screen against the observation
+                // the Model decided from.
+                self.run_decisions.insert(data.run, data.decision);
                 self.follow_run(data.run);
             }
             EventData::ApprovalDecided(data) => {
@@ -3479,6 +3553,10 @@ impl Projection for State {
                 let answering = data.answer.is_some();
                 // The Bot writes the wait it stood aside with; the acting
                 // User writes the answer.
+                let bot_wait = match (author, acting) {
+                    (Author::Bot(bot), Some(user)) => bot == run.bot && user == run.acting,
+                    _ => false,
+                } && !answering;
                 match (author, acting, answering) {
                     (Author::Bot(bot), Some(user), false)
                         if bot == run.bot && user == run.acting => {}
@@ -3568,6 +3646,12 @@ impl Projection for State {
                 // the resume reads them at their positions.
                 if !data.skipped.is_empty() {
                     self.wait_skips.insert(data.run, data.skipped.clone());
+                }
+                // The Bot's wait parks the reply its screen-input calls belong
+                // to, so a resume rechecks the screen against the observation
+                // the Model decided from.
+                if bot_wait {
+                    self.run_decisions.insert(data.run, data.decision);
                 }
                 self.follow_run(data.run);
             }
@@ -5840,8 +5924,25 @@ mod tests {
         assert_eq!(state.screen_generation(computer, bot), 2);
 
         // A successful built-in screenshot records the generation its picture
-        // was taken at, so it is the fresh look the screen needs.
-        let started = |action: Id, tool: &str, seq: i64| {
+        // was taken at, and the reply after it binds the look the Model now
+        // decides from.
+        let reply = |decision: Option<u64>, seq: i64| {
+            acted_event(
+                EventKind::RunReply,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "content": null,
+                    "calls": [],
+                    "usage": null,
+                    "decision": decision,
+                }),
+                seq,
+            )
+        };
+        let started = |action: Id, tool: &str, decision: Option<u64>, seq: i64| {
             acted_event(
                 EventKind::ActionStarted,
                 Author::Bot(bot),
@@ -5856,6 +5957,7 @@ mod tests {
                     "skill": null,
                     "script": null,
                     "script_sha256": null,
+                    "decision": decision,
                 }),
                 seq,
             )
@@ -5881,37 +5983,52 @@ mod tests {
                 seq,
             )
         };
-        let first = Id::new();
-        apply(&mut state, started(first, "screenshot", 9));
-        apply(
-            &mut state,
-            finished(first, "screenshot", Some("digest"), 10),
-        );
+        // The first decision saw no picture; its reply takes the first one.
+        apply(&mut state, reply(None, 9));
         assert!(
             !state.screen_observation_is_stale(run, computer, bot),
-            "the picture matches the generation the screen is at"
+            "a decision bound to no picture has no observation to be stale"
+        );
+        let first = Id::new();
+        apply(&mut state, started(first, "screenshot", None, 10));
+        apply(
+            &mut state,
+            finished(first, "screenshot", Some("digest"), 11),
+        );
+        // Only the next Model request binds the picture the screenshot took.
+        apply(&mut state, reply(Some(2), 12));
+        assert!(
+            !state.screen_observation_is_stale(run, computer, bot),
+            "the next decision binds the picture at the generation it was taken"
         );
 
         // A handoff after the picture makes it stale; another action's
         // picture never is a look at the screen.
-        apply(&mut state, control("claimed", 11));
+        apply(&mut state, control("claimed", 13));
         assert!(state.screen_observation_is_stale(run, computer, bot));
         let read = Id::new();
-        apply(&mut state, started(read, "read_file", 12));
-        apply(&mut state, finished(read, "read_file", Some("other"), 13));
+        apply(&mut state, started(read, "read_file", Some(2), 14));
+        apply(&mut state, finished(read, "read_file", Some("other"), 15));
         assert!(
             state.screen_observation_is_stale(run, computer, bot),
             "only the built-in screenshot observes the screen"
         );
+        // A screenshot the same reply takes does not refresh the decision it
+        // was made without: only a later Model request binds the new look.
         let second = Id::new();
-        apply(&mut state, started(second, "screenshot", 14));
+        apply(&mut state, started(second, "screenshot", Some(2), 16));
         apply(
             &mut state,
-            finished(second, "screenshot", Some("fresh"), 15),
+            finished(second, "screenshot", Some("fresh"), 17),
         );
         assert!(
+            state.screen_observation_is_stale(run, computer, bot),
+            "the reply's own screenshot does not move the binding"
+        );
+        apply(&mut state, reply(Some(3), 18));
+        assert!(
             !state.screen_observation_is_stale(run, computer, bot),
-            "a look taken after the change is fresh again"
+            "a later decision binds the fresh look"
         );
 
         // A resume that ends a wait for control is a handoff too: the picture
@@ -5922,8 +6039,8 @@ mod tests {
                 EventKind::RunWaiting,
                 Author::Bot(bot),
                 owner,
-                serde_json::json!({"run": run, "reason": "control"}),
-                16,
+                serde_json::json!({"run": run, "reason": "control", "decision": 3}),
+                19,
             ),
         );
         apply(
@@ -5937,7 +6054,7 @@ mod tests {
                     "reason": "control",
                     "instruction": AFTER_CONTROL_NOTE,
                 }),
-                17,
+                20,
             ),
         );
         assert!(
@@ -5958,7 +6075,7 @@ mod tests {
                     "kind": "hosted",
                     "workspace": "/tmp/other",
                 }),
-                18,
+                21,
             ),
         );
         let left = state.screen_generation(computer, bot);
@@ -5969,10 +6086,10 @@ mod tests {
                 EventKind::BotMoved,
                 Author::User(owner),
                 serde_json::json!({"bot": bot, "from": computer, "to": other}),
-                19,
+                22,
             ),
         );
-        apply(&mut state, control("moved", 20));
+        apply(&mut state, control("moved", 23));
         assert_eq!(
             state.screen_generation(computer, bot),
             left + 1,
@@ -5997,6 +6114,130 @@ mod tests {
             );
         }
         assert!(replayed.screen_observation_is_stale(run, computer, bot));
+    }
+
+    #[test]
+    fn a_screenshot_that_lands_after_a_handoff_keeps_the_look_it_took() {
+        let owner = Id::new();
+        let (computer, bot, chat) = (Id::new(), Id::new(), Id::new());
+        let run = Id::new();
+        let mut state = State::default();
+        bot_chat(&mut state, owner, bot, chat, computer);
+        apply_run(
+            &mut state,
+            EventKind::RunQueued,
+            bot,
+            owner,
+            run_data(chat, bot, run),
+            4,
+        );
+        apply_run(
+            &mut state,
+            EventKind::RunStarted,
+            bot,
+            owner,
+            run_data(chat, bot, run),
+            5,
+        );
+        let control = |action: &str, seq: i64| {
+            acted_event(
+                EventKind::ScreenControl,
+                Author::User(owner),
+                owner,
+                serde_json::json!({
+                    "session": "session-1",
+                    "bot": bot,
+                    "controller": owner,
+                    "action": action,
+                }),
+                seq,
+            )
+        };
+        state.apply(&control("claimed", 6)).unwrap();
+        state.apply(&control("released", 7)).unwrap();
+        // The decision saw no picture; its screenshot starts at generation 2.
+        state
+            .apply(&acted_event(
+                EventKind::RunReply,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "content": null,
+                    "calls": [],
+                    "usage": null,
+                    "decision": null,
+                }),
+                8,
+            ))
+            .unwrap();
+        let action = Id::new();
+        state
+            .apply(&acted_event(
+                EventKind::ActionStarted,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "action": action,
+                    "tool": "screenshot",
+                    "server": null,
+                    "arguments": {},
+                    "skill": null,
+                    "script": null,
+                    "script_sha256": null,
+                    "decision": null,
+                }),
+                9,
+            ))
+            .unwrap();
+        // The result lands after another handoff, at generation 3.
+        state.apply(&control("claimed", 10)).unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::ActionFinished,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "action": action,
+                    "tool": "screenshot",
+                    "server": null,
+                    "status": "succeeded",
+                    "output": "",
+                    "truncated": false,
+                    "omitted_bytes": 0,
+                    "error": null,
+                    "image": "digest",
+                }),
+                11,
+            ))
+            .unwrap();
+        // The next request binds the look the run took (generation 2), not the
+        // generation its result landed at (3): the picture is stale.
+        state
+            .apply(&acted_event(
+                EventKind::RunReply,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 2,
+                    "content": null,
+                    "calls": [],
+                    "usage": null,
+                    "decision": 2,
+                }),
+                12,
+            ))
+            .unwrap();
+        assert!(
+            state.screen_observation_is_stale(run, computer, bot),
+            "the delayed result keeps the generation the screenshot started at"
+        );
     }
 
     #[test]

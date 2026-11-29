@@ -89,6 +89,8 @@ A run that resumes after a User held its screen does not run the Computer calls 
 
 A run that was working while the screen changed hands stands aside before its next input action, even with no wait recorded for it: its resume reads the same sentence.
 
+A reply is bound to the picture the run held when its request began: a screenshot the same reply takes does not count as its look.
+
 An answer the User gave while holding the screen is no approval to run: the wait records the approved call as not run, and a restart reads the same.
 
 A wait names the Computer the run pinned, so the release of that screen resumes the run after the Bot moved away.

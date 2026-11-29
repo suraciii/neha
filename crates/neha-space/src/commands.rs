@@ -15363,6 +15363,14 @@ async fn record_standing_aside(
         "reason": wait_reason,
         "text": text,
     });
+    // The wait parks the reply the run stood aside in: the resume rechecks the
+    // screen against the observation the Model decided from.
+    data["decision"] = json!(
+        state
+            .lock()
+            .ok()
+            .and_then(|state| state.run_decision(pending.run))
+    );
     // The calls the step skipped before it stood aside resume at their
     // positions, so they are recorded with the wait.
     if !skipped.is_empty() {
@@ -16675,6 +16683,15 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
         self.inner.take_picture()
     }
 
+    // The loop asks before a Model request: the reply it produces is bound to
+    // the picture the run holds now, so a screenshot inside that reply cannot
+    // count as the look the Model decided from.
+    fn begin_decision(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.begin_decision(self.run);
+        }
+    }
+
     // The loop asks before an action would start: while a User holds the
     // Bot's screen, nothing the Bot does may land on it, so the run stands
     // aside and the action waits for the resume. A screen whose handoff
@@ -17585,6 +17602,18 @@ impl RunLog<'_> {
         }))
     }
 
+    /// The observation the run's current Model decision was bound to.
+    ///
+    /// It travels in the reply and in the events that park or start its calls,
+    /// so a restart resumes the same screen binding. `None` is a decision the
+    /// run had no picture for.
+    fn decision(&self) -> Option<u64> {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|state| state.run_decision(self.run))
+    }
+
     /// Appends one run command and streams its events to subscribers.
     ///
     /// The Bot's gate is held across the read of the run's status and the
@@ -17904,6 +17933,7 @@ async fn approve_mcp(
         // server's tool, not the built-in one: the Space cannot judge what it
         // changes, and the card names no caution.
         "cautions": Vec::<Caution>::new(),
+        "decision": recorder.log.decision(),
     });
     add_approval_skips(&mut data, skipped, handoff);
     recorder
@@ -18000,6 +18030,7 @@ impl Recorder for RunRecorder<'_> {
                         "content": content,
                         "calls": calls,
                         "usage": usage,
+                        "decision": self.log.decision(),
                     }),
                 )],
                 step,
@@ -18253,6 +18284,7 @@ impl Recorder for RunRecorder<'_> {
             "grant_folder": grant.as_ref().map(|(folder, _)| folder.clone()),
             "cwd": self.log.cwd.clone(),
             "cautions": cautions(&call.tool),
+            "decision": self.log.decision(),
         });
         add_approval_skips(&mut data, skipped, handoff);
         self.log
@@ -18385,6 +18417,7 @@ impl Recorder for RunRecorder<'_> {
                     "script": script.map(|script| script.name.as_str()),
                     "script_sha256": script.map(|script| script.sha256.as_str()),
                     "skipped": skipped,
+                    "decision": self.log.decision(),
                 }),
             )])
             .await
@@ -18459,6 +18492,7 @@ impl Recorder for RunRecorder<'_> {
                 "reason": neha::record::RunWaitReason::Takeover,
                 "text": text,
                 "request": request,
+                "decision": self.log.decision(),
             });
             // The calls the step skipped before the request resume at their
             // positions; the wait records them with the served result.
@@ -24264,6 +24298,7 @@ mod tests {
                 refused: None,
             }],
             usage: None,
+            decision: None,
         };
         let action = crate::state::ActionView {
             id: Id::new(),
@@ -24339,6 +24374,7 @@ mod tests {
                 refused: None,
             }],
             usage: None,
+            decision: None,
         };
         let action = crate::state::ActionView {
             id: Id::new(),
@@ -24404,6 +24440,7 @@ mod tests {
                 recorded_call("call-3", "type", json!({"text": "hi"})),
             ],
             usage: None,
+            decision: None,
         };
         let screenshot = crate::state::ActionView {
             id: Id::new(),
@@ -24487,6 +24524,7 @@ mod tests {
                 refused: Some("the tool \"plan\" is not offered".to_owned()),
             }],
             usage: None,
+            decision: None,
         };
         let action = crate::state::ActionView {
             id: Id::new(),

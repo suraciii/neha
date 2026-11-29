@@ -29,6 +29,10 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   const [attempt, setAttempt] = createSignal(0);
   const [controlled, setControlled] = createSignal(false);
   const [claiming, setClaiming] = createSignal(false);
+  // I'm done asks the Space to give the screen back; the panel keeps the
+  // confirmed control until the Space says it did, so a refused release shows
+  // its error and leaves the control to retry.
+  const [releasing, setReleasing] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   let host: HTMLDivElement | undefined;
   let screen: Screen | null = null;
@@ -63,9 +67,10 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   }
 
   function giveBack() {
+    if (untrack(releasing)) return;
+    setError(null);
+    setReleasing(true);
     screen?.release();
-    setControlled(false);
-    setClaiming(false);
   }
 
   // Leaving the panel while holding the screen gives it back at once: a
@@ -102,11 +107,13 @@ export default function ScreenPanel(props: ScreenPanelProps) {
           if (next !== "live") {
             setControlled(false);
             setClaiming(false);
+            setReleasing(false);
           }
         },
         onControl: (next) => {
           setControlled(next);
           setClaiming(false);
+          setReleasing(false);
           if (next) {
             autoClaim = "done";
             props.onClaimed?.();
@@ -115,6 +122,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
         onError: (message) => {
           setError(message);
           setClaiming(false);
+          setReleasing(false);
           autoClaim = "done";
         },
       });
@@ -181,8 +189,13 @@ export default function ScreenPanel(props: ScreenPanelProps) {
               </button>
             }
           >
-            <button class="btn btn--quiet screen__action" type="button" onClick={giveBack}>
-              {t("screen.done")}
+            <button
+              class="btn btn--quiet screen__action"
+              type="button"
+              disabled={releasing()}
+              onClick={giveBack}
+            >
+              {releasing() ? t("screen.releasing") : t("screen.done")}
             </button>
           </Show>
         </Show>

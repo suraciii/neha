@@ -564,6 +564,17 @@ pub trait Runtime: ComputerRuntime {
         None
     }
 
+    /// Binds the reply one Model request now begins to the observation the run
+    /// holds, for the dispatch of that reply's calls.
+    ///
+    /// The loop calls this once before each ordinary Model request. The runtime
+    /// keeps the binding: a picture the reply's own screenshot takes does not
+    /// move it, so an input action the reply asks for is judged against the
+    /// observation the Model decided from, and a later request binds the newer
+    /// one. A run that continues a recorded reply recovers its binding from the
+    /// record instead of asking again.
+    fn begin_decision(&self);
+
     /// Returns why the Bot must stand aside before its next Computer action,
     /// when it must.
     ///
@@ -571,8 +582,8 @@ pub trait Runtime: ComputerRuntime {
     /// User holds ends without running or recording that action, and resumes
     /// from the record once the User is done. `screen_input` says the action
     /// changes the screen's keyboard or mouse; a screen that changed hands
-    /// since the run last observed it makes such an action stale even while no
-    /// User holds it.
+    /// since the run's current decision observed it makes such an action stale
+    /// even while no User holds it.
     fn yield_point(&self, screen_input: bool) -> impl Future<Output = Option<Yield>> + Send {
         let _ = screen_input;
         std::future::ready(None)
@@ -751,6 +762,9 @@ where
                 if recorder.cancelled().await {
                     return Ok(RunOutcome::Cancelled);
                 }
+                // The reply this request produces is bound to the observation
+                // the run holds now, before any of its actions runs.
+                runtime.begin_decision();
                 let reply = loop {
                     match model
                         .complete(ModelRequest {
@@ -1850,6 +1864,8 @@ mod tests {
         fn take_picture(&self) -> Option<Picture> {
             self.picture.clone()
         }
+
+        fn begin_decision(&self) {}
 
         #[allow(clippy::manual_async_fn)]
         fn yield_point(&self, screen_input: bool) -> impl Future<Output = Option<Yield>> + Send {

@@ -109,7 +109,17 @@ script_sha256?: string | null,
  * still reads every call's result at its position. The list is everything
  * skipped so far; the step's own record replaces it.
  */
-skipped?: Array<SkippedCall>, };
+skipped?: Array<SkippedCall>, 
+/**
+ * The observation the reply that asked this action was decided from: the
+ * handoff generation of the run's last picture when its Model request
+ * began.
+ *
+ * It is carried here so a restart replays the same staleness refusal. A
+ * screenshot the reply itself took does not move it, and a record written
+ * before the field existed has none.
+ */
+decision?: number | null, };
 
 /**
  * How a Bot's action ended.
@@ -271,7 +281,16 @@ skipped?: Array<SkippedCall>,
  * The resumed step does not run the Computer calls such a reply asked
  * for, and it records them as calls the run skipped.
  */
-handoff: boolean, };
+handoff: boolean, 
+/**
+ * The observation the waiting reply was decided from: the handoff
+ * generation of the run's last picture when its Model request began.
+ *
+ * The card parks the reply, so its resume rechecks the screen against the
+ * same binding. Absent when the run had no picture, and in a record
+ * written before the field existed.
+ */
+decision?: number | null, };
 
 /**
  * What an "Always allow" would cover.
@@ -1147,7 +1166,17 @@ calls: Array<RecordedCall>,
 /**
  * The usage the Model reported for the reply.
  */
-usage: Usage | null, };
+usage: Usage | null, 
+/**
+ * The observation the Model decided from: the handoff generation of the
+ * run's last picture when this reply's request began.
+ *
+ * Every screen-input action of the reply is judged against it, so a
+ * screenshot the same reply takes does not count as the look the decision
+ * was made from. Absent when the run had no picture, and in a record
+ * written before the field existed.
+ */
+decision?: number | null, };
 
 /**
  * The data of `neha.run.started`.
@@ -1248,7 +1277,16 @@ request?: string | null,
  * A step that waits after skipping a call records the skips here, so the
  * resume reads every call's result at its position.
  */
-skipped?: Array<SkippedCall>, };
+skipped?: Array<SkippedCall>, 
+/**
+ * The observation the waiting reply was decided from: the handoff
+ * generation of the run's last picture when its Model request began.
+ *
+ * The wait is where a run parks that reply, so its resume rechecks the
+ * screen against the same binding. A wait a User's answer records, and a
+ * record written before the field existed, carries none.
+ */
+decision?: number | null, };
 
 /**
  * The data of `neha.computer.control`.

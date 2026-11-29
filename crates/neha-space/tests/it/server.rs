@@ -1128,6 +1128,8 @@ enum ScriptedReply {
         name: String,
         arguments: Value,
     },
+    /// Tool calls the Provider sends only once the test opens the gate.
+    HoldTools(Vec<(String, Value)>),
     Tool {
         name: String,
         arguments: Value,
@@ -1197,7 +1199,9 @@ async fn gated_provider(
     for reply in &script {
         if matches!(
             reply,
-            ScriptedReply::Hold { .. } | ScriptedReply::HoldTool { .. }
+            ScriptedReply::Hold { .. }
+                | ScriptedReply::HoldTool { .. }
+                | ScriptedReply::HoldTools(_)
         ) {
             let (sender, receiver) = tokio::sync::watch::channel(false);
             gates.push(Gate(Arc::new(sender)));
@@ -1264,6 +1268,27 @@ async fn gated_provider(
                                 "arguments": serde_json::to_string(&arguments).unwrap(),
                             }
                         }]}}]});
+                        format!("data: {chunk}\n\ndata: [DONE]\n\n")
+                    }
+                    ScriptedReply::HoldTools(calls) => {
+                        let gate = waits[chosen].clone().expect("a Hold reply has a gate");
+                        wait_for_gate(gate).await;
+                        let tool_calls: Vec<Value> = calls
+                            .iter()
+                            .enumerate()
+                            .map(|(position, (name, arguments))| {
+                                json!({
+                                    "index": position,
+                                    "id": format!("call-{index}-{position}"),
+                                    "type": "function",
+                                    "function": {
+                                        "name": name,
+                                        "arguments": serde_json::to_string(arguments).unwrap(),
+                                    }
+                                })
+                            })
+                            .collect();
+                        let chunk = json!({"choices":[{"delta":{"tool_calls": tool_calls}}]});
                         format!("data: {chunk}\n\ndata: [DONE]\n\n")
                     }
                     ScriptedReply::Tool { name, arguments } => {
@@ -1420,6 +1445,16 @@ fn hold_tool(name: &str, arguments: Value) -> ScriptedReply {
         name: name.to_owned(),
         arguments,
     }
+}
+
+/// Tool calls the scripted Provider sends when the test opens its gate.
+fn hold_tools(calls: &[(&str, Value)]) -> ScriptedReply {
+    ScriptedReply::HoldTools(
+        calls
+            .iter()
+            .map(|(name, arguments)| ((*name).to_owned(), arguments.clone()))
+            .collect(),
+    )
 }
 
 fn tool(name: &str, arguments: Value) -> ScriptedReply {
@@ -39893,6 +39928,119 @@ async fn control_ends_when_the_grace_passes() {
     running.shutdown().await;
 }
 
+// A grace whose end the record refuses is tried again under the screen's
+// guard: the retry records the one expired change, tells the Computer once,
+// and wakes the run the grace held.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_expiry_the_record_refuses_is_retried_and_wakes_the_run() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    neha_space::test_support::server::set_control_grace(&running, Duration::from_millis(300));
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (base, provider_task, _recorded) = scripted_provider_recording(vec![
+        // The first run answers the first screen use with a lasting allow.
+        tool("screenshot", json!({})),
+        text("set up"),
+        // The second run's reply stands aside while the User holds the screen;
+        // its resume looks again before it acts.
+        tool("screenshot", json!({})),
+        tool("screenshot", json!({})),
+        text("done"),
+    ])
+    .await;
+    let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+
+    let setup = run_of(&submit(&mut socket, chat, "look once", None).await);
+    let approval = approval_for_run(&mut socket, setup).await;
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval_id, true, true).await;
+    answer_screen_picture(&mut device).await;
+    assert_eq!(wait_run(&mut socket, setup).await["status"], "succeeded");
+
+    // The User takes the screen, and the next run stands aside before it acts.
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    let (session, _) = next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected the control state, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, true).await;
+    let run = run_of(&submit(&mut socket, chat, "look again", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    assert!(
+        started_actions(&running, run).await.is_empty(),
+        "the action the Bot stood before never reached the Computer"
+    );
+
+    // The User leaves: the control waits out its grace, and the record refuses
+    // the end once.
+    running
+        .test_fields()
+        .store
+        .refuse_next_append_matching_for_test("screen.control:");
+    viewer.close(None).await.unwrap();
+    expect_held_through_grace(&mut device, &session).await;
+
+    // The retry records the one end, and the Computer hears it once: the next
+    // action to reach the desktop is the resumed run's fresh look.
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode {
+            session: freed,
+            controlled,
+            held,
+            ..
+        } => {
+            assert_eq!(freed, session);
+            assert!(!controlled);
+            assert!(!held, "an expired grace frees the screen");
+        }
+        other => panic!("expected the control to end, got {other:?}"),
+    }
+    let mut notices = 0_u32;
+    let (id, action) = loop {
+        match next_host_frame(&mut device).await {
+            HostFrame::ControlMode { .. } => notices += 1,
+            HostFrame::Action { id, action, .. } => break (id, action),
+            other => panic!("expected the resumed run's action, got {other:?}"),
+        }
+    };
+    assert_eq!(
+        notices, 0,
+        "the Computer hears the end the retry recorded once"
+    );
+    assert!(
+        matches!(action, WireAction::Screen { .. }),
+        "the resumed run looks at the screen again: {action:?}"
+    );
+    send_device(
+        &mut device,
+        DeviceFrame::Result {
+            id,
+            status: ActionStatus::Succeeded,
+            output: ToolOutput::full("screenshot 2x2 (a JPEG)"),
+            picture: Some(worker_picture()),
+        },
+    )
+    .await;
+    let changes = await_screen_control_events(&running, 2).await;
+    assert_eq!(
+        changes.len(),
+        2,
+        "the claim and exactly one expiry: {changes:?}"
+    );
+    assert_eq!(changes[1]["action"], "expired");
+    assert_eq!(changes[1]["session"], json!(session));
+    assert_eq!(changes[1]["controller"], changes[0]["controller"]);
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert_eq!(
+        run_events(&running, run, EventKind::RunResumed).await.len(),
+        1,
+        "the one expiry resumes the run"
+    );
+
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
 /// The events of one run and kind, oldest first.
 async fn run_events(running: &Running, run: Id, kind: EventKind) -> Vec<neha::record::Event> {
     running
@@ -43286,6 +43434,569 @@ async fn a_click_from_a_picture_the_user_changed_never_reaches_the_computer() {
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
+// The decision binding lives in the record: the card and the reply carry the
+// observation the Model decided from, so a restart between the claim and the
+// approval resumes the same stale refusal.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approved_click_stays_stale_across_a_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let (supervisor, tokens, supervisor_task) = worker_supervisor().await;
+    let running = start_with_worker_config(
+        test_home(directory.path()),
+        0,
+        Some(neha_space::workers::WorkerConfig::for_test(
+            supervisor.clone(),
+            "supervisor-secret",
+            false,
+            Duration::from_secs(3600),
+        )),
+    )
+    .await
+    .unwrap();
+    let invite = running.invite.clone().expect("a fresh Space invites");
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (base, provider_task, _recorded) = scripted_provider_recording(vec![
+        // The first run answers the first screen use with a lasting allow.
+        tool("screenshot", json!({})),
+        text("set up"),
+        // The second run looks once, then replies with a picture and a click
+        // whose lasting rule the test removes.
+        tool("screenshot", json!({})),
+        tools(&[
+            ("screenshot", json!({})),
+            ("left_click", json!({"x": 10, "y": 20})),
+        ]),
+        // The resumed run looks again, and a later decision clicks.
+        tool("screenshot", json!({})),
+        tool("left_click", json!({"x": 10, "y": 20})),
+        text("done"),
+    ])
+    .await;
+    let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
+    let computer: Id = serde_json::from_value(shown["computer"]["id"].clone()).unwrap();
+
+    let setup = run_of(&submit(&mut socket, chat, "look once", None).await);
+    let approval = approval_for_run(&mut socket, setup).await;
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval_id, true, true).await;
+    answer_screen_picture(&mut device).await;
+    assert_eq!(wait_run(&mut socket, setup).await["status"], "succeeded");
+
+    // Removing the click's lasting rule makes the click ask for itself.
+    let rules = approvals_of(&mut socket, bot).await;
+    let click_rule: Id = serde_json::from_value(
+        rules
+            .iter()
+            .find(|rule| rule["tool"] == json!("left_click"))
+            .expect("the click rule")["rule"]
+            .clone(),
+    )
+    .unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RuleRemove { rule: click_rule },
+    )
+    .await;
+
+    // The run looks once, then replies with a picture and a click; the click
+    // asks.
+    let run = run_of(&submit(&mut socket, chat, "look again", None).await);
+    answer_screen_picture(&mut device).await;
+    answer_screen_picture(&mut device).await;
+    wait_status(&mut socket, run, "waiting").await;
+    let card = approval_for_run(&mut socket, run).await;
+    assert_eq!(card["tool"], "left_click", "{card}");
+
+    // The User takes the screen and gives it back while the card waits.
+    let mut viewer = open_viewer(&running, bot, &token).await;
+    next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected the control state, got {other:?}"),
+    }
+    release(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(!controlled),
+        other => panic!("expected the control to end, got {other:?}"),
+    }
+    viewer.close(None).await.ok();
+
+    // The Space restarts; the card and the claim are in the record.
+    let root = running.server_home();
+    tokens.lock().unwrap().clear();
+    socket.close(None).await.unwrap();
+    device.close(None).await.ok();
+    running.shutdown().await;
+    let restarted = start_with_worker_config(
+        test_home(&root),
+        0,
+        Some(neha_space::workers::WorkerConfig::for_test(
+            supervisor,
+            "supervisor-secret",
+            false,
+            Duration::from_secs(3600),
+        )),
+    )
+    .await
+    .unwrap();
+    let mut socket = open_socket(&restarted, &token).await;
+    let mut device = connect_worker(&restarted, &tokens, computer).await;
+    let card = approval_for_run(&mut socket, run).await;
+    assert_eq!(
+        card["tool"], "left_click",
+        "the card survives the restart: {card}"
+    );
+    let approval_id: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval_id, true, false).await;
+
+    // The resumed approved click is refused against the screen the record
+    // shows, the run looks again, and a later decision clicks.
+    answer_screen_picture(&mut device).await;
+    let click = answer_screen_text(&mut device, "clicked").await;
+    assert!(
+        matches!(
+            click,
+            WireAction::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Pointer { .. },
+            }
+        ),
+        "the later decision's click reaches the Computer: {click:?}"
+    );
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    let started: Vec<(i64, String)> = started_actions(&restarted, run)
+        .await
+        .iter()
+        .map(|event| {
+            (
+                event.data["step"].as_i64().unwrap_or_default(),
+                event.data["tool"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        started,
+        [
+            (1, "screenshot".to_owned()),
+            (2, "screenshot".to_owned()),
+            (3, "screenshot".to_owned()),
+            (4, "left_click".to_owned()),
+        ],
+        "the approved click from the reply's own picture never starts: {started:?}"
+    );
+    let waits = run_events(&restarted, run, EventKind::RunWaiting).await;
+    assert_eq!(waits.len(), 1, "the run stood aside once: {waits:?}");
+    let approvals = requested_approvals(&restarted, run).await;
+    assert_eq!(
+        approvals.len(),
+        1,
+        "the card is recorded once: {approvals:?}"
+    );
+    assert_eq!(
+        approvals[0].data["decision"],
+        json!(0),
+        "the card keeps the observation its reply was decided from: {approvals:?}"
+    );
+    let steps = run_events(&restarted, run, EventKind::RunStep).await;
+    let skipped: Vec<&Value> = steps
+        .iter()
+        .filter_map(|event| event.data["skipped"].as_array())
+        .flatten()
+        .collect();
+    assert!(
+        skipped.iter().any(|skip| skip["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("Take a fresh screenshot"))),
+        "the approved click is recorded as not run: {steps:?}"
+    );
+
+    finish_worker(
+        &mut socket,
+        device,
+        provider_task,
+        supervisor_task,
+        restarted,
+    )
+    .await;
+}
+
+// A reply that takes its own picture and then clicks must not click from that
+// picture: the Model chose the coordinates before it saw the shot. The binding
+// is the observation the request began with, so a take-control cycle before
+// the reply makes the click stale even though the reply's own screenshot runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_two_call_reply_never_clicks_from_the_picture_it_took() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        // The first run answers the first screen use with a lasting allow.
+        tool("screenshot", json!({})),
+        text("set up"),
+        // The second run looks once, then the Provider holds its next reply, a
+        // picture and a click in one decision, until the User has taken the
+        // screen and given it back.
+        tool("screenshot", json!({})),
+        hold_tools(&[
+            ("screenshot", json!({})),
+            ("left_click", json!({"x": 10, "y": 20})),
+        ]),
+        // The resume looks again; a later decision clicks from that picture.
+        tool("screenshot", json!({})),
+        tool("left_click", json!({"x": 10, "y": 20})),
+        text("done"),
+    ])
+    .await;
+    let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+
+    let setup = run_of(&submit(&mut socket, chat, "look once", None).await);
+    let approval = approval_for_run(&mut socket, setup).await;
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval_id, true, true).await;
+    answer_screen_picture(&mut device).await;
+    assert_eq!(wait_run(&mut socket, setup).await["status"], "succeeded");
+
+    // The run looks at the screen, and the Provider holds the two-call reply.
+    let run = run_of(&submit(&mut socket, chat, "look again", None).await);
+    answer_screen_picture(&mut device).await;
+    wait_for_requests(&recorded, 4).await;
+    wait_status(&mut socket, run, "running").await;
+    assert_eq!(
+        started_actions(&running, run).await.len(),
+        1,
+        "only the first look has run so far"
+    );
+
+    // The User takes the screen, changes the desktop, and gives it back while
+    // the reply is still in flight.
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected the control state, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, true).await;
+    send_viewer(
+        &mut viewer,
+        json!({"type": "input", "event": {"kind": "pointer", "x": 100, "y": 120}}),
+    )
+    .await;
+    match next_control(&mut device).await {
+        HostFrame::Control {
+            event: ControlEvent::Pointer { .. },
+            ..
+        } => {}
+        other => panic!("expected the User's pointer move, got {other:?}"),
+    }
+    release(&mut viewer).await;
+    expect_control_state(&mut viewer, false).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(!controlled),
+        other => panic!("expected the control to end, got {other:?}"),
+    }
+
+    // The held reply arrives: its screenshot runs, and its click is stale
+    // because the Model decided before seeing the picture. Nothing else of the
+    // reply reaches the Computer.
+    gates[0].open();
+    let shot = answer_screen_picture(&mut device).await;
+    assert!(
+        matches!(shot, WireAction::Screen { .. }),
+        "the held reply's screenshot runs: {shot:?}"
+    );
+    // The resume looks again, and a later decision's click reaches the desktop.
+    answer_screen_picture(&mut device).await;
+    let click = answer_screen_text(&mut device, "clicked").await;
+    assert!(
+        matches!(
+            click,
+            WireAction::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Pointer { .. },
+            }
+        ),
+        "the later decision's click reaches the Computer: {click:?}"
+    );
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    let started: Vec<(i64, String)> = started_actions(&running, run)
+        .await
+        .iter()
+        .map(|event| {
+            (
+                event.data["step"].as_i64().unwrap_or_default(),
+                event.data["tool"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        started,
+        [
+            (1, "screenshot".to_owned()),
+            (2, "screenshot".to_owned()),
+            (3, "screenshot".to_owned()),
+            (4, "left_click".to_owned()),
+        ],
+        "only the look runs inside the refused reply; a later decision clicks: {started:?}"
+    );
+    let waits = run_events(&running, run, EventKind::RunWaiting).await;
+    assert_eq!(waits.len(), 1, "the run stood aside once: {waits:?}");
+    let resumed = run_events(&running, run, EventKind::RunResumed).await;
+    assert_eq!(resumed.len(), 1);
+    let steps = run_events(&running, run, EventKind::RunStep).await;
+    let skipped: Vec<&Value> = steps
+        .iter()
+        .filter_map(|event| event.data["skipped"].as_array())
+        .flatten()
+        .collect();
+    assert!(
+        skipped.iter().any(|skip| skip["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("Take a fresh screenshot"))),
+        "the click the reply took from its own picture is recorded as not run: {steps:?}"
+    );
+
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+// A screenshot's result can land after the screen changed hands. The picture
+// shows the screen as it was when the screenshot started, so the click a later
+// decision makes from it is stale.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delayed_screenshot_result_is_not_fresher_than_its_picture() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        // The first run answers the first screen use with a lasting allow.
+        tool("screenshot", json!({})),
+        text("set up"),
+        // The second run looks; its result is answered only after the User's
+        // cycle.
+        tool("screenshot", json!({})),
+        // The click this look decides is stale.
+        tool("left_click", json!({"x": 10, "y": 20})),
+        // The resume looks again; a later decision clicks from that picture.
+        tool("screenshot", json!({})),
+        tool("left_click", json!({"x": 10, "y": 20})),
+        text("done"),
+    ])
+    .await;
+    let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+
+    let setup = run_of(&submit(&mut socket, chat, "look once", None).await);
+    let approval = approval_for_run(&mut socket, setup).await;
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval_id, true, true).await;
+    answer_screen_picture(&mut device).await;
+    assert_eq!(wait_run(&mut socket, setup).await["status"], "succeeded");
+
+    // The run looks, and its screenshot's result is held back.
+    let run = run_of(&submit(&mut socket, chat, "look again", None).await);
+    let (action_id, _) = match next_host_frame(&mut device).await {
+        HostFrame::Action { id, action, .. } => (id, action),
+        other => panic!("expected the screenshot, got {other:?}"),
+    };
+    wait_for_requests(&recorded, 3).await;
+
+    // The User takes the screen, changes the desktop, and gives it back while
+    // the screenshot's result is still on its way.
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected the control state, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, true).await;
+    release(&mut viewer).await;
+    expect_control_state(&mut viewer, false).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(!controlled),
+        other => panic!("expected the control to end, got {other:?}"),
+    }
+
+    // The delayed picture is the look the run took before the cycle, not the
+    // generation its result landed at.
+    send_device(
+        &mut device,
+        DeviceFrame::Result {
+            id: action_id,
+            status: ActionStatus::Succeeded,
+            output: ToolOutput::full("screenshot 2x2 (a JPEG)"),
+            picture: Some(worker_picture()),
+        },
+    )
+    .await;
+    // The click that picture decided is refused; the resume looks again and a
+    // later decision clicks.
+    answer_screen_picture(&mut device).await;
+    let click = answer_screen_text(&mut device, "clicked").await;
+    assert!(
+        matches!(
+            click,
+            WireAction::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Pointer { .. },
+            }
+        ),
+        "the later decision's click reaches the Computer: {click:?}"
+    );
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    let started: Vec<(i64, String)> = started_actions(&running, run)
+        .await
+        .iter()
+        .map(|event| {
+            (
+                event.data["step"].as_i64().unwrap_or_default(),
+                event.data["tool"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        started,
+        [
+            (1, "screenshot".to_owned()),
+            (3, "screenshot".to_owned()),
+            (4, "left_click".to_owned()),
+        ],
+        "the click from the delayed picture never starts; the later decision's does: {started:?}"
+    );
+    let waits = run_events(&running, run, EventKind::RunWaiting).await;
+    assert_eq!(waits.len(), 1, "the run stood aside once: {waits:?}");
+
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+// The same across an approval: a two-call reply's click that parked for the
+// User is refused when the screen changed while the card waited, and the run
+// looks again before it acts.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approved_two_call_reply_does_not_click_from_the_picture_it_took() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (base, provider_task, _recorded) = scripted_provider_recording(vec![
+        // The first run answers the first screen use with a lasting allow.
+        tool("screenshot", json!({})),
+        text("set up"),
+        // The second run looks once, then asks for a picture and a click in
+        // one reply; the click's lasting rule is removed below.
+        tool("screenshot", json!({})),
+        tools(&[
+            ("screenshot", json!({})),
+            ("left_click", json!({"x": 10, "y": 20})),
+        ]),
+        // The resume after the refused click looks again, and a later
+        // decision clicks from that picture.
+        tool("screenshot", json!({})),
+        tool("left_click", json!({"x": 10, "y": 20})),
+        text("done"),
+    ])
+    .await;
+    let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+
+    let setup = run_of(&submit(&mut socket, chat, "look once", None).await);
+    let approval = approval_for_run(&mut socket, setup).await;
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval_id, true, true).await;
+    answer_screen_picture(&mut device).await;
+    assert_eq!(wait_run(&mut socket, setup).await["status"], "succeeded");
+
+    // Removing the click's lasting rule makes the click ask for itself.
+    let rules = approvals_of(&mut socket, bot).await;
+    let click_rule: Id = serde_json::from_value(
+        rules
+            .iter()
+            .find(|rule| rule["tool"] == json!("left_click"))
+            .expect("the click rule")["rule"]
+            .clone(),
+    )
+    .unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RuleRemove { rule: click_rule },
+    )
+    .await;
+
+    // The run looks once, then replies with a picture and a click: the
+    // picture runs under its rule, and the click asks.
+    let run = run_of(&submit(&mut socket, chat, "look again", None).await);
+    answer_screen_picture(&mut device).await;
+    answer_screen_picture(&mut device).await;
+    wait_status(&mut socket, run, "waiting").await;
+    let card = approval_for_run(&mut socket, run).await;
+    assert_eq!(card["tool"], "left_click", "{card}");
+    let approval_id: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+
+    // The User takes the screen, changes it, and gives it back while the card
+    // waits; then allows the click.
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected the control state, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, true).await;
+    release(&mut viewer).await;
+    expect_control_state(&mut viewer, false).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(!controlled),
+        other => panic!("expected the control to end, got {other:?}"),
+    }
+    decide_approval(&mut socket, approval_id, true, false).await;
+
+    // The approved click is stale: it never starts, the run stands aside, and
+    // the resume looks again.
+    let _look = answer_screen_picture(&mut device).await;
+    let click = answer_screen_text(&mut device, "clicked").await;
+    assert!(
+        matches!(
+            click,
+            WireAction::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Pointer { .. },
+            }
+        ),
+        "only the later decision's click reaches the Computer: {click:?}"
+    );
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    let started: Vec<(i64, String)> = started_actions(&running, run)
+        .await
+        .iter()
+        .map(|event| {
+            (
+                event.data["step"].as_i64().unwrap_or_default(),
+                event.data["tool"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        started,
+        [
+            (1, "screenshot".to_owned()),
+            (2, "screenshot".to_owned()),
+            (3, "screenshot".to_owned()),
+            (4, "left_click".to_owned()),
+        ],
+        "the approved click from the reply's own picture never starts: {started:?}"
+    );
+    let waits = run_events(&running, run, EventKind::RunWaiting).await;
+    assert_eq!(waits.len(), 1, "the run stood aside once: {waits:?}");
+    let steps = run_events(&running, run, EventKind::RunStep).await;
+    let skipped: Vec<&Value> = steps
+        .iter()
+        .filter_map(|event| event.data["skipped"].as_array())
+        .flatten()
+        .collect();
+    assert!(
+        skipped.iter().any(|skip| skip["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("Take a fresh screenshot"))),
+        "the approved click is recorded as not run: {steps:?}"
+    );
+
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
 // The same across an approval: a click the User allowed after the screen
 // changed must be caught at dispatch too, and the run looks again before it
 // acts.
@@ -43414,15 +44125,18 @@ async fn an_approved_click_from_a_picture_the_user_changed_never_reaches_the_com
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
-// A run with no control activity keeps acting on the picture it took: the
+// A run with no control activity keeps acting on the picture it took: a
+// screenshot and a click in one reply run as they always did, because the
 // durable generation only stands a run aside when a handoff moved the screen.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_with_no_control_activity_never_stands_aside() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     let mut socket = admin_socket(&running, &invite).await;
     let (base, provider_task, _recorded) = scripted_provider_recording(vec![
-        tool("screenshot", json!({})),
-        tool("left_click", json!({"x": 10, "y": 20})),
+        tools(&[
+            ("screenshot", json!({})),
+            ("left_click", json!({"x": 10, "y": 20})),
+        ]),
         text("done"),
     ])
     .await;

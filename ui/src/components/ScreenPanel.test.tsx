@@ -88,9 +88,50 @@ describe("the screen panel's controls", () => {
     expect(view.container.textContent).toContain("The Bot is paused until you are done.");
 
     fireEvent.click(control(view));
+    flush();
     expect(current().screen.release).toHaveBeenCalledTimes(1);
+    // The panel keeps the Space's confirmed control until the Space says the
+    // release landed, and shows the release in progress.
+    expect(control(view).textContent).toBe("Releasing…");
+    expect(control(view).disabled).toBe(true);
+    expect(view.container.querySelector(".screen__control")?.textContent).toBe(
+      "You have the screen",
+    );
     flush(() => current().callbacks.onControl(false));
     expect(control(view).textContent).toBe("Take control");
+  });
+
+  it("keeps the screen after a refused release and gives it back on a retry", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    flush(() => current().callbacks.onControl(true));
+    expect(control(view).textContent).toBe("I'm done");
+
+    // The Space refuses the release: the panel stays in the confirming state,
+    // shows the error, and offers the release again.
+    fireEvent.click(control(view));
+    flush();
+    expect(current().screen.release).toHaveBeenCalledTimes(1);
+    expect(control(view).textContent).toBe("Releasing…");
+    flush(() => current().callbacks.onError("the screen could not be given back"));
+    expect(control(view).textContent).toBe("I'm done");
+    expect(control(view).disabled).toBe(false);
+    expect(view.container.querySelector(".screen__note--error")?.textContent).toContain(
+      "the screen could not be given back",
+    );
+    expect(view.container.querySelector(".screen__control")?.textContent).toBe(
+      "You have the screen",
+    );
+
+    // The retry succeeds, and only the Space's word clears the control.
+    fireEvent.click(control(view));
+    flush();
+    expect(current().screen.release).toHaveBeenCalledTimes(2);
+    expect(control(view).textContent).toBe("Releasing…");
+    flush(() => current().callbacks.onControl(false));
+    expect(control(view).textContent).toBe("Take control");
+    expect(view.container.querySelector(".screen__control")?.textContent).toBe("Watching");
+    expect(view.container.querySelector(".screen__note--error")).toBeNull();
   });
 
   it("shows a refused claim instead of claiming the screen", async () => {

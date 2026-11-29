@@ -2463,6 +2463,7 @@ mod tests {
             answer: None,
             request: Some(request_id),
             skipped: Vec::new(),
+            decision: None,
         };
 
         assert_eq!(
@@ -2497,6 +2498,7 @@ mod tests {
                 answer: None,
                 request: None,
                 skipped: Vec::new(),
+                decision: None,
             })
         );
         let answered = serde_json::json!({
@@ -2515,6 +2517,7 @@ mod tests {
                 answer: Some(TakeoverAnswer::NotNow),
                 request: Some(request_id),
                 skipped: Vec::new(),
+                decision: None,
             })
         );
         let accepted = serde_json::json!({
@@ -2533,6 +2536,7 @@ mod tests {
                 answer: Some(TakeoverAnswer::TakeControl),
                 request: Some(request_id),
                 skipped: Vec::new(),
+                decision: None,
             })
         );
         // A record written before requests had an identity still reads: the
@@ -4732,6 +4736,15 @@ pub struct ActionStarted {
     /// skipped so far; the step's own record replaces it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<SkippedCall>,
+    /// The observation the reply that asked this action was decided from: the
+    /// handoff generation of the run's last picture when its Model request
+    /// began.
+    ///
+    /// It is carried here so a restart replays the same staleness refusal. A
+    /// screenshot the reply itself took does not move it, and a record written
+    /// before the field existed has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<u64>,
 }
 
 impl ActionStarted {
@@ -4887,6 +4900,15 @@ pub struct RunReply {
     /// The usage the Model reported for the reply.
     #[serde(default)]
     pub usage: Option<Usage>,
+    /// The observation the Model decided from: the handoff generation of the
+    /// run's last picture when this reply's request began.
+    ///
+    /// Every screen-input action of the reply is judged against it, so a
+    /// screenshot the same reply takes does not count as the look the decision
+    /// was made from. Absent when the run had no picture, and in a record
+    /// written before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<u64>,
 }
 
 /// The largest number of entries one plan holds.
@@ -5071,6 +5093,14 @@ pub struct RunWaiting {
     /// resume reads every call's result at its position.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<SkippedCall>,
+    /// The observation the waiting reply was decided from: the handoff
+    /// generation of the run's last picture when its Model request began.
+    ///
+    /// The wait is where a run parks that reply, so its resume rechecks the
+    /// screen against the same binding. A wait a User's answer records, and a
+    /// record written before the field existed, carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<u64>,
 }
 
 impl RunWaiting {
@@ -5424,6 +5454,14 @@ pub struct ApprovalRequested {
     /// for, and it records them as calls the run skipped.
     #[serde(default)]
     pub handoff: bool,
+    /// The observation the waiting reply was decided from: the handoff
+    /// generation of the run's last picture when its Model request began.
+    ///
+    /// The card parks the reply, so its resume rechecks the screen against the
+    /// same binding. Absent when the run had no picture, and in a record
+    /// written before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<u64>,
 }
 
 /// The wire shape of `neha.approval.requested`.
@@ -5497,6 +5535,14 @@ pub(crate) struct ApprovalRequestedWire {
     /// Whether the waiting reply was made before a User held the screen.
     #[serde(default)]
     pub handoff: bool,
+    /// The observation the waiting reply was decided from: the handoff
+    /// generation of the run's last picture when its Model request began.
+    ///
+    /// The card parks the reply, so its resume rechecks the screen against the
+    /// same binding. Absent when the run had no picture, and in a record
+    /// written before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<u64>,
     /// The cautions this record wrote, in the version-12 vocabulary.
     #[serde(default)]
     pub cautions: Option<Vec<Caution>>,
@@ -5556,6 +5602,7 @@ impl TryFrom<ApprovalRequestedWire> for ApprovalRequested {
             grant_folder: wire.grant_folder,
             skipped: wire.skipped,
             handoff: wire.handoff,
+            decision: wire.decision,
             cautions,
         })
     }

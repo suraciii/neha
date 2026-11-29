@@ -4643,17 +4643,29 @@ async fn end_session(server: &Arc<SpaceServer>, session: &str) {
     tokio::spawn(async move { wait_out_grace(server, grace).await });
 }
 
+/// The retries one failed expiry append gets before the grace stays held.
+const GRACE_EXPIRY_ATTEMPTS: u32 = 4;
+
+/// The wait before a failed expiry append is tried again; each later attempt
+/// waits twice as long.
+const GRACE_EXPIRY_BACKOFF: Duration = Duration::from_millis(100);
+
 /// Waits out one screen's reconnect grace and gives the screen back when its
 /// account did not return.
 ///
 /// One loss starts one timer, and the timer re-reads the deadline: a viewer
 /// that reconnects clears it, and a later loss sets a new one.
 ///
+/// A record that refuses the end leaves the control held in both places: the
+/// timer tries again under the screen's guard, re-reading the lease so it
+/// records one end even when another path settled it meanwhile. Only a budget
+/// of failed attempts leaves the screen held, and the give-up is logged.
+///
 /// The timer holds no reference across its wait, so a Space that stops is not
 /// kept alive by a grace it will not serve: the wait is in the record and the
 /// next process recovers it.
 async fn wait_out_grace(server: std::sync::Weak<SpaceServer>, grace: crate::screens::ControlGrace) {
-    loop {
+    'grace: loop {
         let deadline = match server.upgrade() {
             Some(server) => server.screens.grace_deadline(grace.computer, grace.bot),
             None => return,
@@ -4668,51 +4680,66 @@ async fn wait_out_grace(server: std::sync::Weak<SpaceServer>, grace: crate::scre
         let Some(server) = server.upgrade() else {
             return;
         };
-        let ordering = server.screens.lock_control(grace.computer, grace.bot).await;
-        let now = std::time::Instant::now();
-        let Some(change) =
-            server
-                .screens
-                .expire_intent(grace.computer, grace.bot, grace.controller, now)
-        else {
-            // Either the grace was extended by a reconnection or the control
-            // ended some other way; both leave nothing to do.
-            let again = server
-                .screens
-                .grace_deadline(grace.computer, grace.bot)
-                .is_some();
-            drop(ordering);
-            if !again {
-                return;
-            }
-            continue;
-        };
-        // The record takes the end and the resumes it settles before the live
-        // grace ends or the Computer hears it: a store failure leaves the
-        // control waiting, and the next attempt records one end.
-        let settled =
-            commands::control_resume_drafts(&server.state, change.computer(), change.bot());
-        match record_control_change(&server, &change, settled).await {
-            Ok(resumed) => {
-                let expired =
-                    server
-                        .screens
-                        .expire(grace.computer, grace.bot, grace.controller, now);
-                debug_assert!(
-                    expired.is_some(),
-                    "the screen's guard holds the grace it planned on"
-                );
-                notify_control_change(&server.links, &change);
+        let mut attempts = 0_u32;
+        loop {
+            let ordering = server.screens.lock_control(grace.computer, grace.bot).await;
+            let now = std::time::Instant::now();
+            let Some(change) =
+                server
+                    .screens
+                    .expire_intent(grace.computer, grace.bot, grace.controller, now)
+            else {
+                // Either the grace was extended by a reconnection or the
+                // control ended some other way; both leave nothing to do.
+                let again = server
+                    .screens
+                    .grace_deadline(grace.computer, grace.bot)
+                    .is_some();
                 drop(ordering);
-                if resumed {
-                    server.runs.enqueue(&server, change.bot());
+                if !again {
+                    return;
                 }
-                return;
-            }
-            Err(error) => {
-                eprintln!("neha: cannot record an ended screen grace: {error}");
-                drop(ordering);
-                return;
+                continue 'grace;
+            };
+            // The record takes the end and the resumes it settles before the
+            // live grace ends or the Computer hears it: a store failure leaves
+            // the control held, and a retry records one end.
+            let settled =
+                commands::control_resume_drafts(&server.state, change.computer(), change.bot());
+            match record_control_change(&server, &change, settled).await {
+                Ok(resumed) => {
+                    let expired =
+                        server
+                            .screens
+                            .expire(grace.computer, grace.bot, grace.controller, now);
+                    debug_assert!(
+                        expired.is_some(),
+                        "the screen's guard holds the grace it planned on"
+                    );
+                    notify_control_change(&server.links, &change);
+                    drop(ordering);
+                    if resumed {
+                        server.runs.enqueue(&server, change.bot());
+                    }
+                    return;
+                }
+                Err(error) => {
+                    drop(ordering);
+                    attempts = attempts.saturating_add(1);
+                    if attempts > GRACE_EXPIRY_ATTEMPTS {
+                        // The record and the live table agree the screen is
+                        // held, so leaving it alone is coherent: the User's
+                        // screen stays theirs until someone releases it.
+                        eprintln!(
+                            "neha: cannot record an ended screen grace after {attempts} attempts; the screen stays held: {error}"
+                        );
+                        return;
+                    }
+                    eprintln!("neha: cannot record an ended screen grace, trying again: {error}");
+                    tokio::time::sleep(GRACE_EXPIRY_BACKOFF.saturating_mul(attempts)).await;
+                    // The retry re-reads the lease under the guard: a release or
+                    // a reconnection in between ends its work here.
+                }
             }
         }
     }

@@ -181,6 +181,8 @@ Every change of a screen's control, and every wait or resume the change records,
 
 The record takes a control change before the Space applies it: a change the record refused changes nothing, and a retry records one transition.
 
+A screenshot records the change in force when it started: a result that lands after a later change is no fresher than the picture it took.
+
 A session's held keys and buttons belong to it: ending or replacing its control puts up only what it held, and another viewer's departure changes nothing. A key or button the channel cannot deliver ends that input session.
 
 A Bot asks for control with a takeover request. The User takes control or declines, and the Bot continues either way.
