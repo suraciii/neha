@@ -36,9 +36,15 @@ Warm paper, forest green, and an editorial grotesk. The client reads as a calm i
 
 #### Color
 
-The client uses a warm paper ground, a forest accent, and an amber attention color. Components use semantic tokens, not raw colors. Body text and placeholders keep at least 4.5:1 contrast, and the boundary of a form field keeps at least 3:1 against its surface.
+The client draws one palette of semantic roles in two themes. The light theme uses a warm paper ground, a forest accent, and an amber attention color. The dark theme uses a warm near-black ground and draws the same forest accent, amber attention, and the rest of the role list for it.
 
-A Bot's picture carries its color; the eleven picture colors each keep 3:1 against the ground.
+Components use semantic tokens, not raw colors, and carry no theme-specific rule: one token list decides both themes. The client names the resolved theme on the document root as `data-theme`, and the stylesheet sets `color-scheme` from it, so native controls, scrollbars, and the caret draw in the same theme.
+
+Body text and placeholders keep at least 4.5:1 contrast in both themes, and the boundary of a form field keeps at least 3:1 against its surface. Each text role keeps the floor on every surface it appears on. A boundary that indicates focus keeps at least 3:1 against the surface behind it.
+
+Contrast is the WCAG 2.1 relative-luminance ratio between two token values; the token test computes it from the values in [styles.css](../../ui/src/styles.css).
+
+A Bot's picture carries its color; the eleven picture colors each keep 3:1 against the ground of the theme they stand on.
 
 #### Typography
 
@@ -86,6 +92,7 @@ The product owns the narrow breakpoint and the Computer panel's breakpoint; the 
 | Bot details panel | Back, Bot picture and name, four tabs, label-value rows | Activity, Computer, Info, Library; working, failed, loading | [BotPanel.tsx](../../ui/src/components/BotPanel.tsx) |
 | Details row | Label, optional explanation, value or control | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/components/BotPanel.tsx) |
 | Settings dialog | Title, section list, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/components/SettingsDialog.tsx) |
+| Appearance section | Heading, three theme choices with the theme in effect | System, Light, Dark | [SettingsDialog.tsx](../../ui/src/components/SettingsDialog.tsx) |
 | Chat header | Bot picture, Bot name, Computer kind, online state, attention | Online, offline, working, waiting, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Attention pill | Button, waiting label, compact icon | Waiting | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Chat empty | Bot picture, heading, body, prompt chips | No Messages | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
@@ -121,6 +128,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 
 ### Accessibility
 
+- The theme is the User's choice for the browser; Light and Dark do not depend on the device's preference.
 - Focus shows a visible indicator with at least 3:1 contrast.
 - A control answers a press with a pressed state.
 - Primary touch controls meet the 40px target; the compact language switch uses its 36px target.
@@ -143,7 +151,8 @@ These patterns state composition; behavior is in [product.md](product.md).
 
 | Group | Contract | Source |
 | --- | --- | --- |
-| Color | Warm paper, forest accent, amber attention; semantic roles; 4.5:1 body and placeholder contrast; 3:1 form-field boundary. | `--ground`, `--accent`, `--attention`, `--control-line` in [styles.css](../../ui/src/styles.css) |
+| Color | Warm paper or warm near-black ground, forest accent, amber attention; one semantic role list per theme; 4.5:1 body and placeholder contrast; 3:1 form-field boundary. | `--ground`, `--accent`, `--attention`, `--control-line` in [styles.css](../../ui/src/styles.css) |
+| Theme | System follows the device; Light and Dark pin the client; both themes stand behind one token list, and no component carries a theme-specific rule. | `data-theme` in [styles.css](../../ui/src/styles.css), the pre-paint script in [theme-boot.js](../../ui/public/theme-boot.js) |
 | Type | 13px functional floor; 15px body; role-named scale. | `--font-*`, `--text-*` in [styles.css](../../ui/src/styles.css) |
 | Space | 4px scale; the shared steps are tokens. | `--sp-*` in [styles.css](../../ui/src/styles.css) |
 | Radius | Raised cards 12–16px; File card 10px; controls 8–10px; pills for small controls. | [styles.css](../../ui/src/styles.css) |
