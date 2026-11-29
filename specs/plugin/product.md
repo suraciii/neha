@@ -64,13 +64,13 @@ Only an Admin reads a package page.
 
 ## Browsing packages
 
-An operator configures the package indexes a Space reads. A package index is an HTTPS directory with an `index.json` at its base that lists packages. An Admin's Browse tab lists the packages those indexes offer, and states when a page leaves some out.
+An operator configures the package indexes a Space reads. A package index is an HTTPS directory with an `index.json` at its base that lists packages. An Admin's Browse tab lists the packages those indexes offer.
 
 Browse groups the packages by category and searches names, descriptions, and keywords. It states when a page leaves packages out, so a large index is not mistaken for a short one.
 
 Selecting a package reads it before the install, and its page states what it would bring, as an install report does.
 
-Installing from Browse verifies the archive against the digest the index states, then pins the package's content the page showed. A package that changed after the page, in content or source, is refused. The installed page names the index the package came from.
+Installing from Browse verifies the archive against the digest the index states, then pins the package's content the page showed. A package that changed after the page, in content or source, is refused. The installed page states the source address the package came from.
 
 An index that answers with an error is listed with the reason, and another index still lists its packages.
 

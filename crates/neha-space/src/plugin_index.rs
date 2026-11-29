@@ -92,6 +92,63 @@ pub fn parse_base(raw: &str) -> Result<String, String> {
     Ok(base_parts(raw)?.0)
 }
 
+/// Returns the comparison key that decides whether two bases name one index.
+///
+/// A base keeps the spelling its operator wrote, and that spelling is the
+/// address the Space fetches. Two spellings can still address one document, so
+/// the configuration compares keys: a percent-encoded unreserved byte is
+/// decoded (`%7E` is `~`), and every remaining escape uses uppercase hex. A
+/// reserved escape stays an escape, because `%2F` and `/` need not name one
+/// path to the server.
+pub fn base_key(base: &str) -> String {
+    let characters: Vec<char> = base.chars().collect();
+    let mut key = String::with_capacity(base.len());
+    let mut index = 0;
+    while index < characters.len() {
+        if characters[index] == '%'
+            && index + 2 < characters.len()
+            && let (Some(high), Some(low)) = (
+                hex_value(characters[index + 1]),
+                hex_value(characters[index + 2]),
+            )
+        {
+            let byte = high << 4 | low;
+            let decoded = byte as char;
+            if decoded.is_ascii_alphanumeric() || matches!(decoded, '-' | '.' | '_' | '~') {
+                key.push(decoded);
+            } else {
+                key.push('%');
+                for nibble in [high, low] {
+                    key.push(
+                        std::char::from_digit(u32::from(nibble), 16)
+                            .unwrap()
+                            .to_ascii_uppercase(),
+                    );
+                }
+            }
+            index += 3;
+            continue;
+        }
+        // A malformed escape is not an escape. Its `%` becomes a byte no
+        // base text can carry, because parse_base refuses control characters
+        // and an encoded `%00` stays the three characters `%00`. A plain
+        // `%` here could collide with a valid escape sequence that follows.
+        if characters[index] == '%' {
+            key.push('\u{0}');
+        } else {
+            key.push(characters[index]);
+        }
+        index += 1;
+    }
+
+    key
+}
+
+/// Returns one hexadecimal digit's value.
+fn hex_value(character: char) -> Option<u8> {
+    character.to_digit(16).map(|value| value as u8)
+}
+
 /// Returns one base's normalized text, parsed address, and trimmed path.
 fn base_parts(raw: &str) -> Result<(String, Url, String), String> {
     if raw.is_empty() || raw.len() > MAX_BASE_BYTES || raw.chars().any(char::is_control) {
@@ -702,7 +759,8 @@ mod tests {
 
     use super::{
         CachedIndex, INDEX_CACHE_TTL, IndexDocument, MAX_BROWSE_PACKAGES, MAX_INDEX_PACKAGES,
-        PluginIndexCache, base_parts, browse, parse_base, parse_document, resolve_archive,
+        PluginIndexCache, base_key, base_parts, browse, parse_base, parse_document,
+        resolve_archive,
     };
 
     /// A digest an index may name.
@@ -1149,6 +1207,36 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn a_base_key_decides_when_two_spellings_name_one_index() {
+        // An encoded unreserved byte names the same address.
+        assert_eq!(
+            base_key("https://packages.example.com/%7E"),
+            base_key("https://packages.example.com/~")
+        );
+        // An escape keeps one case; a reserved byte stays an escape, because
+        // the two need not name one path to the server.
+        assert_eq!(
+            base_key("https://packages.example.com/a%2fb"),
+            base_key("https://packages.example.com/a%2Fb")
+        );
+        assert_ne!(
+            base_key("https://packages.example.com/a%2Fb"),
+            base_key("https://packages.example.com/a/b")
+        );
+        // A malformed escape is not one, so two of them stay distinct paths.
+        assert_ne!(
+            base_key("https://packages.example.com/team%zz"),
+            base_key("https://packages.example.com/team%yy")
+        );
+        // A malformed escape stays apart from a valid escape that spells the
+        // same following text.
+        assert_ne!(
+            base_key("https://packages.example.com/a%2%46b"),
+            base_key("https://packages.example.com/a%2Fb")
+        );
     }
 
     #[test]

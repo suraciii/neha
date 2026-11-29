@@ -191,11 +191,22 @@ impl PluginsSettings {
         // One parser decides what a base is, for the configuration and for
         // every fetch: a base the configuration stores is one the Space can
         // read, and the stored form is the one cache entries are keyed by.
+        // Two spellings of one address are one index: the key decodes the
+        // escapes that name the same byte, while the stored base keeps the
+        // spelling its operator wrote for the fetch. Naming one index twice
+        // would show it and its packages twice on Browse.
         let mut normalized = Vec::with_capacity(indexes.len());
+        let mut seen = std::collections::HashSet::with_capacity(indexes.len());
         for index in indexes {
-            normalized.push(crate::plugin_index::parse_base(&index).map_err(|reason| {
+            let base = crate::plugin_index::parse_base(&index).map_err(|reason| {
                 ConfigError::Invalid(format!("a plugins.indexes entry {reason}"))
-            })?);
+            })?;
+            if !seen.insert(crate::plugin_index::base_key(&base)) {
+                return Err(ConfigError::Invalid(format!(
+                    "plugins.indexes names `{base}` more than once"
+                )));
+            }
+            normalized.push(base);
         }
 
         Ok(PluginsConfig {
@@ -696,6 +707,74 @@ mod tests {
             [
                 "https://packages.example.com/team",
                 "https://index.example.com"
+            ]
+        );
+    }
+
+    #[test]
+    fn plugins_indexes_names_each_index_once() {
+        // A trailing slash and an encoded unreserved byte are two spellings
+        // that name one address; each pair is refused.
+        for pair in [
+            [
+                "https://packages.example.com/team/",
+                "https://packages.example.com/team",
+            ],
+            [
+                "https://packages.example.com/%7E",
+                "https://packages.example.com/~",
+            ],
+        ] {
+            let (_dir, home) = home_with(&format!(
+                "[plugins]\nindexes = [\"{}\", \"{}\"]\n",
+                pair[0], pair[1]
+            ));
+
+            let error = Config::load(&home).unwrap_err();
+
+            assert!(matches!(error, ConfigError::Invalid(_)), "{error}");
+            let message = error.to_string();
+            assert!(message.contains("more than once"), "{message}");
+            // The refusal names the base the operator must remove.
+            assert!(message.contains(pair[1]), "{message}");
+        }
+    }
+
+    #[test]
+    fn two_malformed_escapes_stay_two_indexes() {
+        // A server can serve different documents at these addresses, and the
+        // malformed escapes must not compare equal.
+        let (_dir, home) = home_with(
+            "[plugins]\nindexes = [\"https://packages.example.com/team%zz\", \"https://packages.example.com/team%yy\"]\n",
+        );
+
+        let plugins = plugins(&home);
+
+        assert_eq!(
+            plugins.indexes,
+            [
+                "https://packages.example.com/team%zz",
+                "https://packages.example.com/team%yy"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_malformed_escape_stays_apart_from_a_valid_one() {
+        // The first path has a malformed escape and then `%46`; the second has
+        // the reserved escape `%2F`. A server serves different documents for
+        // them, and they must be two indexes.
+        let (_dir, home) = home_with(
+            "[plugins]\nindexes = [\"https://packages.example.com/a%2%46b\", \"https://packages.example.com/a%2Fb\"]\n",
+        );
+
+        let plugins = plugins(&home);
+
+        assert_eq!(
+            plugins.indexes,
+            [
+                "https://packages.example.com/a%2%46b",
+                "https://packages.example.com/a%2Fb"
             ]
         );
     }

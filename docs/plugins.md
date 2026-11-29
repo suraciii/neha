@@ -203,7 +203,8 @@ The Space reads the index with a 30 second timeout and a 5 MiB body limit, and
 keeps it for one hour. An `archive` is a path under the index's base of plain
 relative segments, and the Space verifies its bytes against `sha256` before it
 reads the package. An index is served over HTTPS; a Space on this machine may
-read a loopback index over plain HTTP. At most eight indexes are read.
+read a loopback index over plain HTTP. At most eight indexes are read, and each
+base is named once.
 
 An Admin opens Integrations and the Browse tab to see the packages the indexes
 offer, to search them, and to install one after reading what it would bring.
