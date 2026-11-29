@@ -103,6 +103,12 @@ const TEXT_PAIRS: [string, string][] = [
   // ink on the accent's wash.
   ["--bg", "--ink"],
   ["--ink", "--accent-soft"],
+  // The selected roster row fills with the accent's soft step, and the row
+  // draws its name, state, and meta text on it: every one of those roles keeps
+  // the floor on the selected fill too.
+  ["--ink-2", "--accent-soft"],
+  ["--ink-4", "--accent-soft"],
+  ["--accent-2", "--accent-soft"],
 ];
 
 // A boundary or a focus ring: 3:1 is the floor.
@@ -127,6 +133,53 @@ const PICTURE_COLORS = [
   "--bav-c-violet",
   "--bav-c-yellow",
 ];
+
+// The semantic roles that carry no hue, so the chrome stays one neutral grey
+// family in both themes.
+const NEUTRAL_TOKENS = [
+  "--ground",
+  "--bg",
+  "--raised",
+  "--sunken",
+  "--sidebar",
+  "--ink",
+  "--ink-2",
+  "--ink-3",
+  "--ink-4",
+  "--line",
+  "--line-soft",
+  "--line-strong",
+  "--control-line",
+  "--accent",
+  "--accent-2",
+  "--accent-soft",
+  "--accent-line",
+  "--accent-wash",
+  "--attention",
+  "--attention-soft",
+  "--attention-line",
+  "--attention-ink",
+];
+
+// Every colour literal a token value spells: a plain colour, or the colour
+// inside an overlay or shadow shorthand.
+function colourLevels(value: string): [number, number, number][] {
+  const levels: [number, number, number][] = [];
+  for (const match of value.matchAll(
+    /#([0-9a-fA-F]{6})\b|rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/g,
+  )) {
+    if (match[1]) {
+      levels.push([
+        Number.parseInt(match[1].slice(0, 2), 16),
+        Number.parseInt(match[1].slice(2, 4), 16),
+        Number.parseInt(match[1].slice(4, 6), 16),
+      ]);
+    } else {
+      levels.push([Number(match[2]), Number(match[3]), Number(match[4])]);
+    }
+  }
+  return levels;
+}
 
 const palettes: [string, Record<string, string>][] = [
   ["light", light],
@@ -175,6 +228,58 @@ describe("the theme's palette", () => {
           contrast(palette[picture]!, palette["--ground"]!),
           `${name}: ${picture} on the ground`,
         ).toBeGreaterThanOrEqual(3);
+      }
+    }
+  });
+
+  it("keeps every chrome colour neutral in both themes", () => {
+    // The visual system is neutral monochrome: a grey carries the same value in
+    // all three channels, within the two levels display antialiasing adds. The
+    // overlays and shadows are neutral too, so no warm paper, olive, or forest
+    // tint can survive in the chrome of either theme.
+    const NEUTRAL = [
+      ...NEUTRAL_TOKENS,
+      "--ink-hover",
+      "--ink-hover-soft",
+      "--scrim",
+      "--shadow-pop",
+      "--dialog-shadow",
+    ];
+    for (const [name, palette] of palettes) {
+      for (const token of NEUTRAL) {
+        const value = palette[token];
+        expect(value, `${name}: ${token} is a colour`).toBeTruthy();
+        const levels = colourLevels(value!);
+        expect(levels.length, `${name}: ${token} spells a colour`).toBeGreaterThan(0);
+        for (const [red, green, blue] of levels) {
+          const spread = Math.max(red, green, blue) - Math.min(red, green, blue);
+          expect(spread, `${name}: ${token} is neutral (${value})`).toBeLessThanOrEqual(2);
+        }
+      }
+    }
+  });
+
+  it("keeps saturated colour for the picture and the semantic marks only", () => {
+    // A Bot's picture and the danger/success marks are the only chromatic
+    // values: the accent, the attention state, every surface, and every line
+    // are neutral. A new warm token cannot land without failing here.
+    const CHROMATIC = new Set([
+      ...PICTURE_COLORS,
+      "--danger",
+      "--danger-soft",
+      "--danger-line",
+      "--success",
+    ]);
+    for (const [name, palette] of palettes) {
+      for (const [token, value] of Object.entries(palette)) {
+        if (CHROMATIC.has(token)) continue;
+        for (const [red, green, blue] of colourLevels(value)) {
+          const spread = Math.max(red, green, blue) - Math.min(red, green, blue);
+          expect(
+            spread,
+            `${name}: ${token} keeps the chrome neutral (${value})`,
+          ).toBeLessThanOrEqual(2);
+        }
       }
     }
   });
