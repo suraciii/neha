@@ -172,6 +172,10 @@ describe("the search surface", () => {
   it("opens from the roster and from Cmd/Ctrl+K, and Escape closes it", async () => {
     const view = await openChat();
     const entry = await openSearch(view);
+    // The entry is a button that names the surface it opens, not a field that
+    // takes a query; the surface itself reads the query.
+    expect(entry.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(entry.getAttribute("aria-keyshortcuts")).toBe("Meta+K Control+K");
     expect(document.activeElement).toBe(element(view, ".search__input"));
 
     press("Escape");

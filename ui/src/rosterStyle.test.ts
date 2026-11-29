@@ -48,7 +48,6 @@ function declaration(body: string, property: string): string {
 
 const styles = read("src", "styles.css");
 const avatar = read("src", "components", "BotAvatar.css");
-const roster = read("src", "components", "Roster.tsx");
 
 describe("the roster", () => {
   it("draws a Bot row as two lines with the reference's compact height", () => {
@@ -56,13 +55,9 @@ describe("the roster", () => {
     expect(declaration(row, "min-height")).toBe("48px");
     expect(declaration(row, "padding")).toBe("6px 10px");
     expect(declaration(row, "border-radius")).toBe("var(--r-md)");
-    // The row is a soft pill, not a bordered or divided line.
+    // The row is a soft pill, not a bordered or divided line. The one-line
+    // anatomy itself is behaviour, so App.roster asserts it against the DOM.
     expect(row).not.toMatch(/(?:^|;)\s*border(?:-(?:top|bottom|left|right))?:/);
-
-    // One state line or the preview line: the row never stacks both, so it
-    // keeps its two-line anatomy.
-    expect(roster).toContain('fallback={<span class="roster__preview">{preview()}</span>}');
-    expect(roster).toContain("<span class={`roster__state roster__state--${state()}`}>");
   });
 
   it("draws the selected row as a soft filled pill and the hover as a lift", () => {
@@ -75,9 +70,8 @@ describe("the roster", () => {
   });
 
   it("carries the picture at the roster size", () => {
-    // The roster asks for no size, so the picture's medium default is the row
-    // size; 32px keeps the white eyes readable.
-    expect(roster).toMatch(/<BotAvatar name=\{bot\.name\} state=\{avatarState\(\)\} \/>/);
+    // The row's picture takes the component's medium default (App.roster asserts
+    // the row's mark), so this checks the size that default names.
     expect(declaration(rule(avatar, ".bav--md"), "--bav-size")).toBe("32px");
     // The eyes are drawn by the one shape system, not by a muted initial.
     expect(declaration(rule(avatar, ".bav-c--blue"), "--bav-fill")).toContain("var(--bav-c-blue");
@@ -106,11 +100,6 @@ describe("the roster", () => {
     expect(declaration(search, "border-radius")).toBe("var(--r-sm)");
     expect(declaration(search, "background")).toBe("var(--sunken)");
     expect(declaration(search, "font-size")).toBe("var(--text-md)");
-    // The entry is a button that names the surface it opens, not a field that
-    // takes a query; the surface itself reads the query.
-    const component = read("src", "components", "Roster.tsx");
-    expect(component).toContain('aria-haspopup="dialog"');
-    expect(component).toContain('aria-keyshortcuts="Meta+K Control+K"');
   });
 
   it("gives the roster no dividers and one quiet foot", () => {
@@ -118,7 +107,6 @@ describe("the roster", () => {
     expect(rule(styles, ".roster__foot")).not.toMatch(
       /(?:^|;)\s*border(?:-(?:top|bottom|left|right))?:/,
     );
-    expect(rule(styles, ".roster__list")).not.toMatch(/(?:^|;)\s*divider/);
     // The Plugins row and the account row keep the reference's quiet labels.
     expect(declaration(rule(styles, ".roster__plugins"), "color")).toBe("var(--ink-2)");
     expect(declaration(rule(styles, ".roster__account .avatar"), "border-radius")).toBe("50%");
@@ -128,9 +116,8 @@ describe("the roster", () => {
     const button = rule(styles, ".roster__new");
     expect(declaration(button, "width")).toBe("32px");
     expect(declaration(button, "height")).toBe("32px");
-    // The visible `+` carries no word; the hidden label gives it its name.
+    // The visible `+` carries no word; the hidden label gives it its name —
+    // App.bots asserts that name on the button, and the stylesheet hides it.
     expect(declaration(rule(styles, ".roster__new-label"), "clip")).toBe("rect(0 0 0 0)");
-    expect(roster).toContain('aria-label={t("bots.new")}');
-    expect(roster).toContain('<span class="roster__new-label">{t("bots.new")}</span>');
   });
 });

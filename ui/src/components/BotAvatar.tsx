@@ -78,8 +78,8 @@ export function botColour(name: string): BotColour {
 }
 
 // The shape the picture draws. The shapes are drawn in a 32-unit box, so the
-// same geometry holds at every size; the cloud is a union of circles, which is
-// why it is the one group rather than one element.
+// same geometry holds at every size; the three traced outlines follow the
+// reference chart's rounded triangle, lobed cloud, and organic blob.
 function shapeArt(shape: BotShape) {
   switch (shape) {
     case "circle":
@@ -88,7 +88,7 @@ function shapeArt(shape: BotShape) {
       return (
         <path
           class="bav__shape"
-          d="M17.2 1.3C26 1.3 31.3 7.8 31.3 16.1C31.3 24.4 25.2 30.9 15.9 30.7C7.2 30.5 1.2 24.4 1.4 16.3C1.6 8.2 8.6 1.3 17.2 1.3Z"
+          d="M31.75 16.59L31.75 18.67L31.38 20.69L30.64 22.66L29.57 24.43L28.19 26.01L26.64 27.36L24.9 28.48L23.05 29.26L21.09 29.72L18.24 29.71L14.51 29.26L11.79 28.69L10.09 28.03L8.41 27.24L6.74 26.34L5.17 25.23L3.68 23.9L2.38 22.36L1.25 20.6L0.47 18.68L0.02 16.6L0.02 14.51L0.47 12.43L1.25 10.5L2.38 8.75L3.62 7.14L4.99 5.7L6.5 4.47L8.15 3.45L9.86 2.62L11.63 1.95L13.45 1.4L15.32 0.95L17.22 0.84L19.14 1.06L20.99 1.57L22.75 2.37L24.42 3.33L26 4.46L27.46 5.74L28.82 7.18L29.95 8.81L30.85 10.62L31.41 12.53L31.64 14.55Z"
         />
       );
     case "squircle":
@@ -99,7 +99,7 @@ function shapeArt(shape: BotShape) {
       return (
         <path
           class="bav__shape"
-          d="M17.36 3.16L30.04 27.04Q31.4 29.6 28.5 29.6L3.5 29.6Q0.6 29.6 1.96 27.04L14.64 3.16Q16 0.6 17.36 3.16Z"
+          d="M29.72 20.83L31.06 24.11L31.46 26.57L30.93 28.22L29.77 29.38L28 30.05L21.51 30.39L10.31 30.39L3.82 30.05L2.05 29.38L0.94 28.2L0.5 26.51L0.5 24.78L0.94 23.01L2.29 20.33L4.53 16.73L5.87 14.44L6.33 13.44L7.54 11.24L9.51 7.82L11.04 5.33L12.14 3.77L13.49 2.54L15.1 1.64L16.72 1.64L18.33 2.54L19.68 3.77L20.78 5.33L22.91 8.8L26.08 14.17L28.01 17.44L28.7 18.6Z"
         />
       );
     case "hexagon":
@@ -111,15 +111,10 @@ function shapeArt(shape: BotShape) {
       );
     case "cloud":
       return (
-        <g class="bav__shape">
-          <circle cx="11.6" cy="10.4" r="7" />
-          <circle cx="20.6" cy="9.8" r="7.6" />
-          <circle cx="8.4" cy="17.2" r="6" />
-          <circle cx="24.2" cy="16.6" r="6.4" />
-          <circle cx="12.4" cy="22.2" r="5.6" />
-          <circle cx="19.8" cy="22.6" r="5.4" />
-          <circle cx="16" cy="16.4" r="6.6" />
-        </g>
+        <path
+          class="bav__shape"
+          d="M31.43 17L31.63 18.25L31.63 19.51L31.44 20.76L31.05 21.96L30.47 23.09L29.68 24.06L28.66 24.88L27.58 25.54L26.42 26.07L25.09 26.22L23.57 26.01L21.57 26.58L19.07 27.93L16.86 28.61L14.92 28.61L13.1 28.16L11.41 27.26L9.93 26.91L8.64 27.11L7.37 27.11L6.09 26.91L4.48 26.02L2.55 24.44L1.25 23.1L0.58 22L0.14 20.82L-0.06 19.55L0.39 17.73L1.49 15.36L2.49 13.75L3.39 12.89L4.07 11.41L4.53 9.33L5.44 7.41L6.78 5.64L8.47 4.31L10.51 3.42L12.62 3.19L14.8 3.62L16.34 4.08L17.26 4.56L18.75 4.76L20.82 4.7L22.39 4.8L23.47 5.06L24.89 5.87L26.67 7.22L27.81 8.98L28.32 11.16L28.91 12.72L29.59 13.67L30.28 14.7L30.97 15.81Z"
+        />
       );
     case "drop":
       return (

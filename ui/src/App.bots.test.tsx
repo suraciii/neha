@@ -92,7 +92,8 @@ describe("App bots", () => {
     const view = await openBotsList();
 
     expect(element(view, ".side-empty__title").textContent).toBe("No Bots yet");
-    expect(pressed(view, "New Bot")).toBeTruthy();
+    // The `+` shows no word, so its accessible name is what a reader hears.
+    expect(pressed(view, "New Bot")?.getAttribute("aria-label")).toBe("New Bot");
 
     // The form takes the list's place, and asks for the name alone.
     await openNewBot(view, "");
