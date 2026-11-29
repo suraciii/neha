@@ -4,7 +4,7 @@ import { runInNewContext } from "node:vm";
 
 import { describe, expect, it, vi } from "vitest";
 
-const SHELL = "neha-shell-v5";
+const SHELL = "neha-shell-v6";
 const SHELL_HTML = '<!doctype html><div id="root"></div><script src="/assets/app.js"></script>';
 const LAST_GOOD = "<!doctype html><p>last good shell</p>";
 
@@ -251,6 +251,13 @@ describe("the installed shell worker", () => {
       },
     });
     expect(answered).toBe(false);
+  });
+
+  it("keeps the theme that applies before the first paint in the installed shell", () => {
+    // The shell's HTML loads the pre-paint script by a stable name, so an
+    // installed client that opens offline must find it in the cache.
+    const source = readFileSync(resolve(process.cwd(), "public", "sw.js"), "utf8");
+    expect(source).toContain('"/theme-boot.js"');
   });
 
   it("revalidates a stable shell resource", async () => {

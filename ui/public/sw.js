@@ -6,7 +6,7 @@
  * served from the cache first, and a stable name revalidates.
  */
 
-const SHELL = "neha-shell-v5";
+const SHELL = "neha-shell-v6";
 
 // Web Push payloads carry what happened, not a sentence: the device picks the
 // words for its own language. The page's locale is not available here.
@@ -121,6 +121,7 @@ self.addEventListener("install", (event) => {
       await precache(cache, [
         "/manifest.webmanifest",
         "/sprite.svg",
+        "/theme-boot.js",
         "/fonts/GeistMono-latin.woff2",
         "/fonts/NotoSansSC-subset.woff2",
         "/fonts/SchibstedGrotesk-latin.woff2",
