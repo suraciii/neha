@@ -84,6 +84,8 @@ On a Local Computer, the User who touches its own keyboard or mouse takes contro
 
 A Bot can ask the User to take control, for example to sign in.
 
+The browser client shows this panel as the third column of a wide Chat. It states the Computer's name, kind, status, sharing, and Workspace, and the Chat's current work. It shows no live screen and offers no Watch, Take control, or I'm done control; [client](../client/product.md#the-computer-panel) owns the column and its [Gaps](../client/product.md#gaps) name the rest.
+
 ## Permissions
 
 A Local Computer that declares screen-control support reports the operating-system permissions its screen actions need. A Computer whose screen actions require no operating-system permission reports an empty list, and a Hosted Computer reports no operating-system permission.

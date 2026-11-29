@@ -1,5 +1,6 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { t } from "../i18n";
+import { planProgress, runFailure, usedTools } from "../lib/run";
 import type { FileSummary, PlanState, RunActivity, ToolAction } from "../types";
 import BotAvatar from "./BotAvatar";
 import FileCard from "./FileCard";
@@ -34,15 +35,6 @@ function planStateOf(state: PlanState): string {
   return t("chat.activity.plan.pending");
 }
 
-// The tools the Run used, each named once, in the order it used them.
-function toolsOf(actions: ToolAction[]): string {
-  const names: string[] = [];
-  for (const action of actions) {
-    if (!names.includes(action.tool)) names.push(action.tool);
-  }
-  return names.join(", ");
-}
-
 // What the followed Run is doing: one live row the User can open. It never
 // shows a tool's arguments; it names the state, the plan and its progress or
 // the step and tools, how each action ended, and the Files the Run produced. It
@@ -59,11 +51,13 @@ export default function ActivityCard(props: ActivityCardProps) {
   );
 
   const expanded = () => opened();
-  // The plan the Run holds now. Its entries are the whole list, oldest first,
-  // so the count and the bar follow the record's newest write.
+  // The plan the Run holds now, and how far it has come. Its entries are the
+  // whole list, oldest first, so the count and the bar follow the record's
+  // newest write; the Computer panel reads the same count.
   const plan = () => props.activity.plan;
-  const done = () => plan().filter((entry) => entry.state === "done").length;
-  const total = () => plan().length;
+  const progress = () => planProgress(plan());
+  const done = () => progress().done;
+  const total = () => progress().total;
   // The share of the bar to fill. A plan with no entry has nothing to show, so
   // the bar only renders for one with entries.
   const percent = () => (total() === 0 ? 0 : Math.round((done() / total()) * 100));
@@ -80,11 +74,7 @@ export default function ActivityCard(props: ActivityCardProps) {
     return step > 0 ? `${label} · ${t("chat.activity.step", { count: step })}` : label;
   };
   // Why the Run failed: its own reason, else the last action that failed.
-  const reason = () => {
-    if (props.activity.error) return props.activity.error;
-    const failed = props.activity.actions.filter((action) => action.status === "failed");
-    return failed.length > 0 ? (failed[failed.length - 1]?.error ?? null) : null;
-  };
+  const reason = () => runFailure(props.activity);
 
   return (
     <article
@@ -117,7 +107,7 @@ export default function ActivityCard(props: ActivityCardProps) {
         <span class="activity__title">{title()}</span>
         <Show
           when={total() > 0}
-          fallback={<span class="activity__tools">{toolsOf(props.activity.actions)}</span>}
+          fallback={<span class="activity__tools">{usedTools(props.activity.actions)}</span>}
         >
           <span
             class="activity__progress"

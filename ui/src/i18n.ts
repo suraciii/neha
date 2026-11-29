@@ -419,6 +419,14 @@ const en = {
   "computer.sharing.exclusive": "Exclusive",
   "computer.space": "Space Computer",
 
+  // The Chat's Computer panel: the third column a wide viewport shows beside
+  // the conversation. Its screen frame is a placeholder until screen streaming
+  // arrives, and the note names the controls that arrive with it.
+  "computer.panel.title": "Computer",
+  "computer.panel.live": "The live screen is not available yet.",
+  "computer.panel.arrive": "Watch, Take control, and I'm done arrive with screen streaming.",
+  "computer.work.title": "Current work",
+
   "bot.loading": "Loading the Bot…",
   "bot.section.name": "Name",
   "bot.section.computer": "Computer",
@@ -1118,6 +1126,14 @@ const zh: Record<MessageKey, string> = {
   "computer.sharing.shared": "共享",
   "computer.sharing.exclusive": "独占",
   "computer.space": "Space Computer",
+
+  // The Chat's Computer panel: the third column a wide viewport shows beside
+  // the conversation. Its screen frame is a placeholder until screen streaming
+  // arrives, and the note names the controls that arrive with it.
+  "computer.panel.title": "Computer",
+  "computer.panel.live": "屏幕预览还不可用。",
+  "computer.panel.arrive": "屏幕显示可用后，Watch、Take control 和 I'm done 才能使用。",
+  "computer.work.title": "正在做的事",
 
   "bot.loading": "正在加载 Bot…",
   "bot.section.name": "名称",

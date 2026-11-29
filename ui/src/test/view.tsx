@@ -201,6 +201,21 @@ export function mobile() {
   });
 }
 
+// The client on a viewport wide enough for the Chat's Computer panel: the three
+// columns the panel needs. The narrow query still answers no, so only the
+// panel's own breakpoint moves.
+export function desktop() {
+  Object.defineProperty(window, "matchMedia", {
+    writable: true,
+    value: (query: string) => ({
+      matches: query.includes("min-width: 1280px"),
+      media: query,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }),
+  });
+}
+
 // Starts the fake Space clean before each test and cleans the view after it.
 export function useView() {
   beforeAll(() => {
