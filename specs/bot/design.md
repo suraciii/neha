@@ -93,7 +93,13 @@ A reply is bound to the picture the run held when its request began: a screensho
 
 A reply whose run holds no picture binds the generation the screen had when its request began. A handoff during that request makes the reply stale like one made from an older picture.
 
+A run that never took a picture keeps that generation across requests: asking the Model again is not a look at the screen.
+
 A screen-input action carries the generation its reply was decided from. The Space checks it under the screen's guard before dispatch, and the Computer refuses one the screen moved past: the action reports that the screen changed while it was ready.
+
+A screen input the dispatch refuses for a screen that changed hands leaves the run owing a fresh screenshot. The action's result records the requirement, so a restart refuses the same inputs.
+
+Only a new decision that binds a successful built-in screenshot at the screen's current generation ends the requirement. A failed screenshot clears nothing.
 
 An answer the User gave while holding the screen is no approval to run: the wait records the approved call as not run, and a restart reads the same.
 

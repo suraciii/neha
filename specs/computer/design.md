@@ -185,7 +185,11 @@ The record takes a control change before the Space applies it: a change the reco
 
 A screenshot records the change in force when it started: a result that lands after a later change is no fresher than the picture it took.
 
-The Space states a screen's handoff generation with every control notice. A screen-input action names the generation its reply was decided from, and the Computer refuses one the screen moved past before that action touches the desktop.
+A screen's handoff generation counts its control transitions: each claim, release, expiry, and move. The Space states it with every control notice, and a reconnection restates it for every screen a User holds.
+
+A screen-input action names the generation its reply was decided from. The Space checks it under the screen's guard before dispatch, and the Computer refuses one the screen moved past.
+
+A resume moves no generation: the control transition that freed the screen already counted it, so the Space and its Computer judge an action by the same number.
 
 A session's held keys and buttons belong to it: ending or replacing its control puts up only what it held, and another viewer's departure changes nothing. A key or button the channel cannot deliver ends that input session.
 

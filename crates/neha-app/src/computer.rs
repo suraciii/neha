@@ -30,7 +30,8 @@ use neha_computer::channel::AccessFrame;
 use neha_computer::{
     ActionResult, ActionStatus, CHANNEL_VERSION, ComputerRuntime as _, ControlEvent,
     DesktopSettings, Desktops, DeviceFrame, HeldInput, HostFrame, LocalRuntime,
-    MAX_CHANNEL_FRAME_BYTES, MAX_SCREEN_FRAME_BYTES, ScreenDriver, ToolOutput, WirePicture,
+    MAX_CHANNEL_FRAME_BYTES, MAX_SCREEN_FRAME_BYTES, SCREEN_CHANGED_WHILE_READY, ScreenDriver,
+    ToolOutput, WirePicture,
 };
 use rand::RngExt as _;
 use serde::{Deserialize, Serialize};
@@ -317,10 +318,6 @@ const OUTBOUND_QUEUE_BYTES: usize = if cfg!(any(test, feature = "test-support"))
 /// The action touches nothing: the picture the Bot saw went stale when the
 /// User took over, and its input would race the User's.
 const USER_USING_SCREEN: &str = "the User is using the screen right now";
-
-/// The refusal a screen-input action gets when the screen changed hands after
-/// its reply was decided from the screen it names.
-const SCREEN_CHANGED_WHILE_READY: &str = "the screen changed while this action was ready";
 
 /// What a paired machine remembers between starts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1811,19 +1808,15 @@ fn apply_control_mode(
 
 /// Whether a screen-input action names a generation the screen left behind.
 ///
-/// The Space states the generation with the action; a Computer that never
-/// heard a generation for the Bot cannot judge the action and does not refuse
-/// it. A mismatch means the screen changed hands after the reply was decided,
-/// so its coordinates are stale.
+/// The Space states the generation with the action; the Computer compares it
+/// with the one its last control notice carried.
 fn screen_input_is_stale(controls: &Controls, bot: &str, screen_generation: Option<u64>) -> bool {
-    let Some(expected) = screen_generation else {
-        return false;
-    };
-    controls
+    let known = controls
         .lock()
         .ok()
-        .and_then(|controls| controls.generation(bot))
-        .is_some_and(|current| current != expected)
+        .and_then(|controls| controls.generation(bot));
+
+    neha_computer::screen_input_is_stale(known, screen_generation)
 }
 
 /// Puts up every key and button one controlling session holds down, and

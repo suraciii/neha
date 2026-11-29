@@ -21,7 +21,7 @@ use crate::action::{Action, ActionStatus, ToolOutput};
 /// session holds the keyboard and mouse, and forwards that session's input.
 /// Version 8 adds the screen's held lease: a screen inside its reconnect grace
 /// keeps its desktop up and its Bot's screen actions paused. Version 9 adds the
-/// screen's handoff generation: the Space states it with every control notice,
+/// screen's control generation: the Space states it with every control notice,
 /// and a screen-input action carries the decision it was chosen from so the
 /// Computer refuses one the screen moved past. The Space and the Computer ship
 /// together, so a mismatch is an upgrade.
@@ -35,6 +35,30 @@ pub const MAX_CHANNEL_FRAME_BYTES: usize = 64 * 1024 * 1024;
 /// A screen message is a piece of a compressed picture, never a File: a viewer
 /// that falls behind gets more, smaller updates rather than one huge message.
 pub const MAX_SCREEN_FRAME_BYTES: usize = 8 * 1024 * 1024;
+
+/// Whether a screen input was decided from a generation the Computer left
+/// behind.
+///
+/// The Space states the generation with the action; a Computer that never heard
+/// one for the Bot cannot judge the action and does not refuse it. A mismatch
+/// means the screen changed hands after the reply was decided, so its
+/// coordinates are stale.
+#[must_use]
+pub fn screen_input_is_stale(known: Option<u64>, expected: Option<u64>) -> bool {
+    match (expected, known) {
+        (Some(expected), Some(known)) => known != expected,
+        _ => false,
+    }
+}
+
+/// The refusal a screen-input action reports when the screen changed hands
+/// after the reply that asked for it was decided.
+///
+/// The Space gives it to an input whose generation the screen moved past, and
+/// the Computer gives it to one that arrives after its own notice of the
+/// change. The Bot reads it as the action's result, so it says what to do
+/// next: the run looks at the screen again before any later input.
+pub const SCREEN_CHANGED_WHILE_READY: &str = "the screen changed while this action was ready, so it did not run. Take a fresh screenshot, then decide again.";
 
 /// The file access a Bot has on its Computer.
 ///
@@ -87,7 +111,7 @@ pub enum HostFrame {
         /// Absent from an older Space; a newer Computer then starts a root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         traceparent: Option<String>,
-        /// The screen's handoff generation the reply that asked this action
+        /// The screen's control generation the reply that asked this action
         /// was decided from, for an action that changes a Bot's screen.
         ///
         /// The Space states it only for a screen-input action, and the Computer
@@ -169,13 +193,15 @@ pub enum HostFrame {
         /// stay paused.
         #[serde(default)]
         held: bool,
-        /// How many handoffs the screen has had: the generation a screen-input
-        /// action must name to run on it.
+        /// How many control transitions the screen has had: the generation a
+        /// screen-input action must name to run on it.
         ///
-        /// Every claim, release, expiry, and move of the screen moves it. The
-        /// Computer refuses a screen-input action whose generation is older, so
-        /// a control change cannot land between the Space's check and the
-        /// action. A frame a Space wrote before the field existed carries 0.
+        /// Every claim, release, expiry, and move of the screen moves it; a
+        /// resume of a run moves nothing, so the Space and the Computer judge
+        /// an action by the same number. The Computer refuses a screen-input
+        /// action whose generation differs from the last one stated, so a
+        /// control change cannot land between the Space's check and the action.
+        /// A frame a Space wrote before the field existed carries 0.
         #[serde(default)]
         generation: u64,
     },

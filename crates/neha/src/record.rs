@@ -1252,6 +1252,7 @@ mod tests {
                 omitted_bytes: 0,
                 error: None,
                 image: Some(image.clone()),
+                observation_required: false,
             })
         );
 
@@ -1272,6 +1273,7 @@ mod tests {
                 omitted_bytes: 0,
                 error: None,
                 image: None,
+                observation_required: false,
             })
         );
         let mut absent = older;
@@ -1281,6 +1283,17 @@ mod tests {
             panic!("a finished action decodes to its data");
         };
         assert_eq!(data.image, None);
+        assert!(!data.observation_required, "an old record owes nothing");
+
+        // A refusal records the requirement it leaves; the field is the only
+        // source a restart reads.
+        let mut refused = absent;
+        refused["observation_required"] = serde_json::json!(true);
+        let EventData::ActionFinished(data) = EventKind::ActionFinished.decode(&refused).unwrap()
+        else {
+            panic!("a refused action decodes to its data");
+        };
+        assert!(data.observation_required);
     }
 
     #[test]
@@ -4789,6 +4802,15 @@ pub struct ActionFinished {
     /// A record written before an action could make a picture has none.
     #[serde(default)]
     pub image: Option<String>,
+    /// Whether the run still owes a fresh screenshot after this action.
+    ///
+    /// The Space sets this when dispatch refuses a screen input whose screen
+    /// changed hands: asking the Model again is not a look at the screen, so
+    /// every later screen input of the run waits until a successful built-in
+    /// screenshot and a new decision bind it. A record written before the
+    /// field existed never owes one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub observation_required: bool,
 }
 
 /// The data of `neha.run.context`.

@@ -15439,13 +15439,6 @@ async fn finish_completion(
     Ok(Finished::Completed(completion.events))
 }
 
-/// Wraps a run's runtime so the run token never reaches the Model or the
-/// record, even when a shell command prints its environment.
-///
-/// The refusal the Space gives a screen-input action whose screen changed
-/// hands after the reply that asked for it was decided.
-const SCREEN_CHANGED_WHILE_READY: &str = "the screen changed while this action was ready";
-
 #[cfg(any(test, feature = "test-support"))]
 type ScreenCheckPause = (
     std::sync::Arc<tokio::sync::Notify>,
@@ -15488,6 +15481,9 @@ async fn pause_after_screen_check(bot: Id) {
     }
 }
 
+/// Wraps a run's runtime so the run token never reaches the Model or the
+/// record, even when a shell command prints its environment.
+///
 /// It also serves the tool calls the Space answers itself: a skill's body
 /// comes from the record, and a skill's script goes to the Computer as one
 /// delivered action.
@@ -16610,18 +16606,32 @@ impl RedactingRuntime<'_> {
             .and_then(|state| state.run_decision(self.run))
     }
 
-    /// Returns whether the screen moved past one action's decided generation.
+    /// Returns whether one screen input must not run, reading the screen's
+    /// control guard.
     ///
-    /// The final read happens under the screen's control guard, which every
-    /// claim, release, expiry, and restatement takes: a control change is
-    /// ordered before this check or after the whole dispatch. The action then
-    /// carries the generation it was checked at, so the Computer refuses it
-    /// if a change lands in the moment before it executes.
-    async fn screen_input_is_stale(&self, expected: u64) -> bool {
+    /// The final read happens under the guard, which every claim, release,
+    /// expiry, move, and restatement takes: a control change is ordered before
+    /// this check or after the whole dispatch. A run that already owes a fresh
+    /// screenshot refuses every input whatever the generation comparison says,
+    /// and a decision the screen moved past is refused too. The action then
+    /// carries the generation it was checked at, so the Computer refuses it if
+    /// a change lands in the moment before it executes.
+    async fn screen_input_is_refused(&self, expected: Option<u64>) -> bool {
         let _ordering = self.screens.lock_control(self.computer, self.bot).await;
-        match self.state.lock() {
-            Ok(state) => state.screen_generation(self.computer, self.bot) != expected,
-            Err(_) => true,
+        let Ok(state) = self.state.lock() else {
+            return true;
+        };
+        if state.observation_required(self.run) {
+            return true;
+        }
+        expected
+            .is_some_and(|expected| state.screen_generation(self.computer, self.bot) != expected)
+    }
+
+    /// Records that one run owes a fresh screenshot after a refused input.
+    fn require_observation(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.require_observation(self.run);
         }
     }
 }
@@ -16636,13 +16646,19 @@ impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
             // The last word on a screen input belongs to the screen's guard: a
             // handoff that landed after the loop's generation check means the
             // action must not run, so it fails here instead of reaching the
-            // Computer with an old decision. An action that never runs records
-            // no Vault use.
+            // Computer with an old decision. The refusal leaves the run owing a
+            // fresh screenshot: asking the Model again is not a look at the
+            // screen. An action that never runs records no Vault use.
             let screen_generation = self.screen_input_generation(&action);
-            if let Some(expected) = screen_generation
-                && self.screen_input_is_stale(expected).await
-            {
-                return neha_computer::ActionResult::failed(SCREEN_CHANGED_WHILE_READY);
+            let screen_input = matches!(
+                &action,
+                neha_computer::Action::Screen { command } if command.is_input()
+            );
+            if screen_input && self.screen_input_is_refused(screen_generation).await {
+                self.require_observation();
+                return neha_computer::ActionResult::failed(
+                    neha_computer::SCREEN_CHANGED_WHILE_READY,
+                );
             }
             // One selection decides the environment, the audit, and the
             // scrubber of this action: the Vault may have changed since the
@@ -16798,9 +16814,10 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
         let controlled = self.screens.controlled(self.computer, self.bot);
         let stale = !controlled
             && screen_input
-            && self.state.lock().is_ok_and(|state| {
-                state.screen_observation_is_stale(self.run, self.computer, self.bot)
-            });
+            && self
+                .state
+                .lock()
+                .is_ok_and(|state| state.screen_input_is_stale(self.run, self.computer, self.bot));
         #[cfg(any(test, feature = "test-support"))]
         let bot = self.bot;
         async move {
@@ -17731,6 +17748,17 @@ impl RunLog<'_> {
             .and_then(|state| state.run_decision(self.run))
     }
 
+    /// Whether the run owes a fresh screenshot after the action being
+    /// recorded.
+    ///
+    /// Dispatch sets the requirement when it refuses a stale screen input, and
+    /// the record carries it so a restart refuses every later input the same.
+    fn observation_required(&self) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|state| state.observation_required(self.run))
+    }
+
     /// Appends one run command and streams its events to subscribers.
     ///
     /// The Bot's gate is held across the read of the run's status and the
@@ -18597,6 +18625,7 @@ impl Recorder for RunRecorder<'_> {
                 "omitted_bytes": output.omitted_bytes,
                 "error": error,
                 "image": image,
+                "observation_required": self.log.observation_required(),
             }),
         ));
         // A served takeover request records its wait in the same append as

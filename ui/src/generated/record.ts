@@ -53,7 +53,17 @@ error: string | null,
  * The picture's bytes live in the Space's Blob store under this digest.
  * A record written before an action could make a picture has none.
  */
-image: string | null, };
+image: string | null, 
+/**
+ * Whether the run still owes a fresh screenshot after this action.
+ *
+ * The Space sets this when dispatch refuses a screen input whose screen
+ * changed hands: asking the Model again is not a look at the screen, so
+ * every later screen input of the run waits until a successful built-in
+ * screenshot and a new decision bind it. A record written before the
+ * field existed never owes one.
+ */
+observation_required?: boolean, };
 
 /**
  * The data of `neha.action.started`.
