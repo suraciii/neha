@@ -14,8 +14,10 @@ import type { ErrorCode } from "./generated/error";
 import type { Account, Role } from "./generated/identity";
 import type {
   ActionStatus,
+  ApprovalScope,
   Author,
   CardData,
+  Caution,
   ComputerSharing,
   MemoryKind,
   MemoryScope,
@@ -23,7 +25,6 @@ import type {
   PlanEntry,
   PlanState,
   RunStatus,
-  Undoability,
   VaultBots,
   VaultKind,
   ApprovalReason as WireApprovalReason,
@@ -63,9 +64,11 @@ import type { Usage } from "./generated/usage";
 export type {
   Account,
   ActionStatus,
+  ApprovalScope,
   Author,
   CatalogRefresh as CatalogRefreshResult,
   CatalogStatus,
+  Caution,
   ChatStatus,
   ChatView as Chat,
   ClientFrame,
@@ -93,7 +96,6 @@ export type {
   SessionView as Session,
   StepView as RunStepView,
   ThinkingLevel,
-  Undoability as Undoable,
   Usage,
   UserView as User,
   VaultBots,
@@ -239,8 +241,18 @@ export interface Approval {
   // No rule could judge this action's form, so the Space asked instead.
   ambiguous?: boolean | null;
   rule?: string | null;
-  undoable?: Undoability | null;
-  lasting_scope?: string | null;
+  // The cautions the User reads before allowing the action. A record written
+  // before the cautions list carries none, and the client shows no caution.
+  cautions?: Caution[] | null;
+  // What an Always allow would cover; a missing field is a Space that does not
+  // say, and null is a Space that says no lasting rule can be made. A
+  // pre-upgrade Space sends the old sentence as a bare string, which the card
+  // shows verbatim rather than guessing at.
+  lasting_scope?: ApprovalScope | string | null;
+  // The MCP server the action's tool belongs to, when it belongs to one.
+  // The record names it by identifier; a card treats a tool as the server's
+  // when this is set, whatever its name says.
+  server?: string | null;
   cwd?: string | null;
   computer?: string | null;
   acting?: string | null;

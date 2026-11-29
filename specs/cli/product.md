@@ -238,7 +238,7 @@ A `run_skill_script` rule names the skill and the script it matches. An MCP serv
 
 `neha rule list` and the line `neha rule add` prints distinguish those identities. A server's tool rule shows the server's name. A skill's script rule shows the skill's name and the script's file name.
 
-At a terminal, `neha chat send` shows a waiting approval with whether the action can be undone and, when the card offers it, for a rule, what Always allow covers.
+At a terminal, `neha chat send` shows a waiting approval with the cautions the Space records and, when the card offers it, for a rule, what Always allow covers.
 
 An ambiguous form gives the reason `a form no rule can judge`, not a rule the User set. When the action cannot make a lasting rule, the card shows no Always allow and no scope.
 

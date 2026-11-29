@@ -31,15 +31,33 @@ A Card has a kind. Neha provides six kinds, and a Plugin can add more.
 | App | An interactive tool from an MCP server | Uses it |
 | Credential request | A Vault entry a Bot asks for | Saves a value or declines |
 
-An Approval card names one action of one run. It shows the action's tool and its server when it calls one, a summary, why the Bot asks, and whether the action can be undone: `shell` or `write_file` is not undoable, and every other action is unknown.
+An Approval card names one action of one run. Its heading is a sentence about the Bot, such as "Allow Ada to run a command on your computer?". The client derives that sentence from the action's tool and the reason the Bot asks.
+
+The card shows the action's tool, the summary the Space bounded, the directory the action lands in when the Run named one, why the Bot asks, and the cautions the Space names about the action.
+
+A caution is one of:
+
+| Caution | What it says |
+| --- | --- |
+| `not_undoable` | The action cannot be undone. |
+| `changes_security` | The action changes sign-in or security settings. |
+| `shares_data` | The action shares data outside this Chat. |
+
+The Space names a caution when it can judge the action. The built-in tools that name `not_undoable` are `shell`, `write_file`, and `run_skill_script`; an action it cannot judge names none. A card with no caution shows none, and it never says that the action's undoability is unknown.
+
+An action of an MCP server is not judged by a built-in tool's name, whatever the server calls its tool, and the Space's summary names the server it belongs to.
 
 An ambiguous form gives the reason `a form no rule can judge`, not a rule the User set.
 
 The summary escapes control characters and says how many bytes it leaves out when it is longer than 4096 bytes.
 
-When a rule asks and the action can make a lasting rule, the card shows what Always allow covers: the shell prefix, the file directory, the Workspace root, the whole tool, or the one script.
+When a rule asks and the action can make a lasting rule, the card shows what Always allow covers. It names the shell prefix, the file directory, the Workspace root, the whole tool, one script, one server's tool, or the folder a grant writes in.
 
-It offers Allow, Always allow, and Deny. The first use of a Local Computer shows no Always allow.
+The client words that range in the reader's language. The recorded prefix, path, server name, or folder keeps the spelling the Space gave it.
+
+It offers Allow once, Always allow, and Deny. The first use of a Local Computer shows no Always allow.
+
+A card that the User answered shows its outcome in place of its actions: Action approved or Action denied.
 
 After first use, an approval for a folder the owner has not granted offers Always allow, which grants that folder for later runs, only when a grant can store the folder. [Bot design](../../bot/design.md#approvals) states which folders a grant can store. That reason also names the first action of a Local Computer, whose card shows no Always allow.
 

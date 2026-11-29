@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Approval } from "../types";
-import { escapeControls, isLongSummary, localScope, parentOf, undoableOf } from "./approvals";
+import { cautionsOf, escapeControls, localScope, parentOf } from "./approvals";
 
 // An approval whose summary is prose for the User, not a tool-prefixed action.
 const shell: Approval = {
@@ -16,18 +16,29 @@ const shell: Approval = {
   rule: null,
 };
 
-const scopeShell = (command: string) => ({ key: "chat.approval.scope.shell", params: { command } });
-const scopeFiles = (path: string) => ({ key: "chat.approval.scope.files", params: { path } });
-const scopeRoot = { key: "chat.approval.scope.root", params: {} };
+const scopeShell = (prefix: string) => ({ key: "approval.scope.shell", params: { prefix } });
+const scopeFiles = (path: string) => ({ key: "approval.scope.files", params: { path } });
+const scopeRoot = { key: "approval.scope.root", params: {} };
 
 describe("approvals", () => {
-  it("takes the Space's word on undoing, else the tool's habit", () => {
-    expect(undoableOf({ ...shell, undoable: "unknown" })).toBe("unknown");
-    expect(undoableOf({ ...shell, tool: "read_file", undoable: "no" })).toBe("no");
-    expect(undoableOf(shell)).toBe("no");
-    expect(undoableOf({ ...shell, tool: "write_file" })).toBe("no");
-    expect(undoableOf({ ...shell, tool: "read_file" })).toBe("unknown");
-    expect(undoableOf({ ...shell, tool: "list_files" })).toBe("unknown");
+  it("shows the cautions the Space names, and invents none", () => {
+    expect(cautionsOf({ ...shell, cautions: ["not_undoable", "shares_data"] })).toEqual([
+      "not_undoable",
+      "shares_data",
+    ]);
+    // The client never derives a caution from the tool: a record that names
+    // none shows none, whatever the tool.
+    expect(cautionsOf({ ...shell, cautions: [] })).toEqual([]);
+    expect(cautionsOf({ ...shell, tool: "write_file" })).toEqual([]);
+    expect(cautionsOf(shell)).toEqual([]);
+    // A caution written by a later build is dropped rather than shown as an
+    // identifier the reader cannot understand.
+    expect(
+      cautionsOf({
+        ...shell,
+        cautions: ["not_undoable", "changes_everything"],
+      } as unknown as Approval),
+    ).toEqual(["not_undoable"]);
   });
 
   it("derives the scope an Always allow would cover, as the Space does", () => {
@@ -77,13 +88,6 @@ describe("approvals", () => {
     expect(parentOf("logs/deep/a.txt")).toBe("logs/deep");
     expect(parentOf("/etc/passwd")).toBe("/etc");
     expect(parentOf("/passwd")).toBe("/");
-  });
-
-  it("folds only a long summary", () => {
-    expect(isLongSummary("printf hi")).toBe(false);
-    expect(isLongSummary("a".repeat(241))).toBe(true);
-    expect(isLongSummary("one\ntwo\nthree")).toBe(false);
-    expect(isLongSummary("one\ntwo\nthree\nfour")).toBe(true);
   });
 
   it("shows control characters as escapes and keeps whitespace", () => {

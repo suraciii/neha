@@ -79,7 +79,7 @@ One rail, one sidebar, and one main area frame every signed-in surface. The prod
 | Chat empty | Bot picture, heading, body, prompt chips | No Messages | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Bot picture | Shape, eyes, state dot | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/components/BotAvatar.tsx) |
 | Message | User and Bot alignment, dayline, File card | Text, File, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
-| Approval | Heading, tool, summary, reason, scope, actions | Waiting, allowed, denied | [ApprovalCard.tsx](../../ui/src/components/ApprovalCard.tsx) |
+| Approval | Heading, tool, summary, directory, cautions, reason, scope, actions | Waiting, approved, denied | [ApprovalCard.tsx](../../ui/src/components/ApprovalCard.tsx) |
 | Composer | Input, attach, send, attachment row | Empty, attached, disabled | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Attachment | File icon, name, size, remove | Attached | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | File card | Download link, name, size, download icon | Ready, metadata pending | [FileCard.tsx](../../ui/src/components/FileCard.tsx) |

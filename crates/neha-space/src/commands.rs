@@ -22,11 +22,11 @@ use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
-    APP_CARD_KIND, ActionStatus as RecordedActionStatus, ApprovalReason, Author, CardData,
-    Compacted, ComputerSharing, Event, EventDraft, EventKind, FULL_ACCESS_CONSENT_VERSION,
-    FileAdded, MAX_FILE_NAME_BYTES, MAX_PLUGIN_SOURCE_BYTES, McpTransport, MemoryAdded,
-    MemoryAnswered, PlanState, RuleEffect, RunPlanned, SkillLibrary, SkillScript, Undoability,
-    valid_script_name,
+    APP_CARD_KIND, ActionStatus as RecordedActionStatus, ApprovalReason, ApprovalScope, Author,
+    CardData, Caution, Compacted, ComputerSharing, Event, EventDraft, EventKind,
+    FULL_ACCESS_CONSENT_VERSION, FileAdded, MAX_FILE_NAME_BYTES, MAX_PLUGIN_SOURCE_BYTES,
+    McpTransport, MemoryAdded, MemoryAnswered, PlanState, RuleEffect, RunPlanned, SkillLibrary,
+    SkillScript, valid_script_name,
 };
 use neha::seq::Seq;
 use neha::surface::{
@@ -15551,9 +15551,13 @@ async fn approve_mcp(
                 "script": null,
                 "script_sha256": null,
                 "rule": rule,
-                "lasting_scope": format!("this tool of {server_name}"),
+                "lasting_scope": { "server": { "server": server_name } },
                 "grant_folder": null,
-                "undoable": neha::record::Undoability::No,
+                "cwd": null,
+                // A server names its own tools, so a tool called `shell` is
+                // the server's tool, not the built-in one: the Space cannot
+                // judge what it changes, and the card names no caution.
+                "cautions": Vec::<Caution>::new(),
             }),
         )])
         .await?;
@@ -15788,7 +15792,9 @@ impl Recorder for RunRecorder<'_> {
                     grant
                         .as_ref()
                         .filter(|(folder, _)| persistable_grant(folder))
-                        .map(|(folder, scope)| format!("{scope} under {folder}"))
+                        .map(|(folder, _)| ApprovalScope::Grant {
+                            folder: folder.clone(),
+                        })
                 }
             }
             ApprovalReason::FirstUseLocal => None,
@@ -15829,7 +15835,8 @@ impl Recorder for RunRecorder<'_> {
                     "rule": rule,
                     "lasting_scope": lasting_scope,
                     "grant_folder": grant.as_ref().map(|(folder, _)| folder.clone()),
-                    "undoable": undoability(&call.tool),
+                    "cwd": self.log.cwd.clone(),
+                    "cautions": cautions(&call.tool),
                 }),
             )])
             .await?;
@@ -16683,21 +16690,20 @@ fn ambiguous_path_at(path: &str, rules: &[RuleView], cwd: Option<&str>) -> bool 
     })
 }
 
-/// What an "Always allow" would cover, in words a User reads.
+/// What an "Always allow" would cover, as the tests read it.
 #[cfg(test)]
-fn lasting_scope(call: &LoopCall) -> Option<String> {
+fn lasting_scope(call: &LoopCall) -> Option<ApprovalScope> {
     lasting_scope_at(call, None)
 }
 
-fn lasting_scope_at(call: &LoopCall, cwd: Option<&str>) -> Option<String> {
+fn lasting_scope_at(call: &LoopCall, cwd: Option<&str>) -> Option<ApprovalScope> {
     match call.tool.as_str() {
         neha_loop::tools::RUN_SKILL_SCRIPT => {
             let (skill, script) = script_fields(call);
-            Some(format!(
-                "the script {} of skill {}",
-                sanitize_text(script?),
-                sanitize_text(skill?)
-            ))
+            Some(ApprovalScope::Script {
+                skill: sanitize_text(skill?),
+                script: sanitize_text(script?),
+            })
         }
         neha_loop::tools::SHELL => {
             let command = call
@@ -16707,38 +16713,40 @@ fn lasting_scope_at(call: &LoopCall, cwd: Option<&str>) -> Option<String> {
                 .unwrap_or_default();
             let word = command.split_whitespace().next()?;
 
-            Some(format!(
-                "shell commands starting with \"{}\"",
-                sanitize_text(word)
-            ))
+            Some(ApprovalScope::Shell {
+                prefix: sanitize_text(word),
+            })
         }
         neha_loop::tools::READ_FILE
         | neha_loop::tools::WRITE_FILE
         | neha_loop::tools::LIST_FILES => {
             let scope = lasting_rule_path_at(&call.arguments, cwd)?;
-
-            Some(file_scope(&sanitize_text(&scope)))
+            if scope == "." {
+                Some(ApprovalScope::Root {})
+            } else {
+                Some(ApprovalScope::Files {
+                    path: sanitize_text(&scope),
+                })
+            }
         }
-        _ => Some(format!("all {} actions", call.tool)),
+        _ => Some(ApprovalScope::Tool {
+            tool: call.tool.clone(),
+        }),
     }
 }
 
-/// Names a path scope for a User.
-fn file_scope(prefix: &str) -> String {
-    if prefix == "." {
-        "files in the Workspace root".to_owned()
-    } else {
-        format!("files under \"{prefix}\"")
-    }
-}
-
-/// Whether the User can undo the action after allowing it.
-fn undoability(tool: &str) -> Undoability {
+/// The cautions the User reads before allowing the action.
+///
+/// The tools that change the machine carry the caution that the action cannot
+/// be undone. Every other tool carries no caution: whether an action changes
+/// sign-in or security settings, or shares data outside the Chat, is not
+/// derivable from the tool alone.
+fn cautions(tool: &str) -> Vec<Caution> {
     match tool {
         neha_loop::tools::SHELL
         | neha_loop::tools::WRITE_FILE
-        | neha_loop::tools::RUN_SKILL_SCRIPT => Undoability::No,
-        _ => Undoability::Unknown,
+        | neha_loop::tools::RUN_SKILL_SCRIPT => vec![Caution::NotUndoable],
+        _ => Vec::new(),
     }
 }
 
@@ -19581,7 +19589,7 @@ mod tests {
                 "reason": "rule",
                 "rule": null,
                 "lasting_scope": null,
-                "undoable": "no",
+                "cautions": ["not_undoable"],
             }),
             seq,
         ));
@@ -20723,7 +20731,7 @@ mod tests {
 
     #[test]
     fn the_lasting_path_scope_is_computed_once() {
-        use super::{lasting_rule_path, lasting_scope};
+        use super::{ApprovalScope, lasting_rule_path, lasting_scope};
 
         // The helper is the only implementation: the card's scope and the
         // rule's scope come from it.
@@ -20749,8 +20757,10 @@ mod tests {
             json!({"path": " logs/x"}),
         ));
         assert_eq!(
-            card.as_deref(),
-            Some("files under \"logs\""),
+            card,
+            Some(ApprovalScope::Files {
+                path: "logs".to_owned()
+            }),
             "the card names the same scope the rule derives"
         );
         assert_eq!(

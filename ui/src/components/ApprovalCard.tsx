@@ -1,10 +1,11 @@
-import { createSignal, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 
-import { t } from "../i18n";
-import { escapeControls, isLongSummary, localScope, undoableOf } from "../lib/approvals";
-import type { Approval } from "../types";
+import { type MessageKey, t } from "../i18n";
+import { cautionsOf, escapeControls, isLongSummary, localScope } from "../lib/approvals";
+import type { Approval, ApprovalScope, Caution } from "../types";
 import BotAvatar from "./BotAvatar";
 import Icon from "./Icon";
+import "./ApprovalCard.css";
 
 interface ApprovalCardProps {
   approval: Approval;
@@ -14,13 +15,97 @@ interface ApprovalCardProps {
   onDecide: (approval: Approval, allow: boolean, lasting: boolean) => void;
 }
 
+// The built-in tools whose action runs a command on the Computer.
+const COMMAND_TOOLS = new Set(["shell", "run_skill_script"]);
+
+// The built-in tools whose action reaches a file.
+const FILE_TOOLS = new Set(["read_file", "write_file", "list_files"]);
+
+// The three cautions the card can show, each with the sentence the reader
+// reads beside it. The record owns the vocabulary; the card owns the words.
+const CAUTIONS: Record<Caution, MessageKey> = {
+  not_undoable: "approval.caution.notUndoable",
+  changes_security: "approval.caution.changesSecurity",
+  shares_data: "approval.caution.sharesData",
+};
+
+// The sentence the card opens with. It is about the Bot and what it asks to
+// do. A tool a server owns is named by the server's identity, whatever the
+// tool is called; the built-in tools are judged by their own names.
+function headlineOf(approval: Approval): MessageKey {
+  if (approval.server) return "approval.headline.callTool";
+  if (COMMAND_TOOLS.has(approval.tool)) {
+    return approval.reason === "first_use_local"
+      ? "approval.headline.runCommandOnComputer"
+      : "approval.headline.runCommand";
+  }
+  if (FILE_TOOLS.has(approval.tool)) return "approval.headline.accessFiles";
+  if (approval.reason === "first_use_local") return "approval.headline.useYourComputer";
+  return "approval.headline.doThis";
+}
+
+// The phrase an Always allow covers, worded for the reader. The Space names the
+// range as data, so the words around the command, path, or server name are the
+// reader's language; the value itself keeps the Space's spelling.
+function scopeText(scope: ApprovalScope | string): string {
+  // A pre-upgrade Space sends the old sentence as a bare string; a record the
+  // Space upgraded keeps a sentence it could not read as `legacy`. Both are
+  // shown as the Space wrote them, never guessed at.
+  if (typeof scope === "string") return escapeControls(scope);
+  if ("legacy" in scope) return escapeControls(scope.legacy);
+  if ("root" in scope) return t("approval.scope.root");
+  if ("shell" in scope)
+    return t("approval.scope.shell", { prefix: escapeControls(scope.shell.prefix) });
+  if ("files" in scope)
+    return t("approval.scope.files", { path: escapeControls(scope.files.path) });
+  if ("tool" in scope) return t("approval.scope.tool", { tool: escapeControls(scope.tool.tool) });
+  if ("script" in scope)
+    return t("approval.scope.script", {
+      script: escapeControls(scope.script.script),
+      skill: escapeControls(scope.script.skill),
+    });
+  if ("server" in scope)
+    return t("approval.scope.server", { server: escapeControls(scope.server.server) });
+  return t("approval.scope.grant", { folder: escapeControls(scope.grant.folder) });
+}
+
+// Whether the User answered this card. The record spells an unanswered card
+// in two ways — an absent answer and an empty one — so both count as waiting.
+function isWaiting(approval: Approval): boolean {
+  return approval.decided !== true && approval.decided !== false;
+}
+
 // One action a Bot waits to run until the User answers.
 export default function ApprovalCard(props: ApprovalCardProps) {
   const [expanded, setExpanded] = createSignal(false);
-  const allowed = () => props.approval.decided === true;
-  const denied = () => props.approval.decided === false;
-  // The first use of the User's machine comes first, as the CLI tells it; an
-  // ambiguous action has no rule behind it, so it cannot claim one.
+
+  // The tool names an MCP server chose are external text: the card shows
+  // their control and bidi characters as escapes, as it does a summary, and
+  // the heading wraps them.
+  const tool = () => escapeControls(props.approval.tool);
+
+  // The question the card asks. It names the Bot and what it wants to do.
+  const headline = () => t(headlineOf(props.approval), { name: props.botName, tool: tool() });
+
+  // Whether the action belongs to an MCP server rather than a built-in tool.
+  const server = () => Boolean(props.approval.server);
+
+  // The action's summary, in the Space's own words and with its own bound: a
+  // summary over 4096 bytes says how many bytes it left out, and that sentence
+  // must reach the reader rather than a raw argument the Space did not send.
+  const summary = () => escapeControls(props.approval.summary);
+  const long = () => isLongSummary(props.approval.summary);
+  const folded = () => long() && !expanded();
+
+  // The directory the run works in, when the list named one: the action lands
+  // there, so the card names it next to the action it belongs to. The Space
+  // spells the directory it normalized, and a last name that ends in a space
+  // is its own directory, so the card shows the recorded spelling exactly.
+  const cwd = () => props.approval.cwd || null;
+
+  // Why the Bot asks. The first use of the User's own Computer comes first,
+  // whatever else is true; an ambiguous action has no rule behind it, so it
+  // cannot claim one.
   const reason = () =>
     props.approval.reason === "first_use_local"
       ? t("chat.approval.reason.firstUse", { name: props.botName })
@@ -33,59 +118,64 @@ export default function ApprovalCard(props: ApprovalCardProps) {
             : props.approval.ambiguous
               ? t("chat.approval.reason.ambiguous")
               : t("chat.approval.reason.rule");
-  const undo = () =>
-    t(
-      undoableOf(props.approval) === "no"
-        ? "chat.approval.undo.none"
-        : "chat.approval.undo.unknown",
-    );
-  // What an Always allow would cover. null, or an empty string, is the Space
-  // saying that no lasting rule can come from this action; only a Space that
-  // says nothing at all leaves this page to name what it can see.
+
+  // What an Always allow would cover. A null scope is the Space saying that
+  // no lasting rule can come from this action; a missing one is a Space that
+  // does not say, which leaves this page to name what it can see.
   const scope = () => {
     const approval = props.approval;
     if (
-      (approval.reason !== "rule" &&
-        approval.reason !== "grant" &&
-        approval.reason !== "first_script_run" &&
-        approval.reason !== "first_mcp_call") ||
-      approval.lasting_scope === null
+      approval.reason !== "rule" &&
+      approval.reason !== "grant" &&
+      approval.reason !== "first_script_run" &&
+      approval.reason !== "first_mcp_call"
     )
       return null;
     if (approval.lasting_scope !== undefined) {
-      // The Space's own words, spelled as the record spells them: a folder it
-      // names can end in a space, and tidying the sentence here would name
-      // another folder than the answer covers. An empty scope names none.
-      const said = approval.lasting_scope;
-      return said ? t("chat.approval.lastingScope", { scope: said }) : null;
+      // null is the Space saying no lasting rule can be made; an empty
+      // sentence is a pre-upgrade record spelling the same thing, and an
+      // empty range would offer an answer that covers nothing.
+      if (approval.lasting_scope === null) return null;
+      if (typeof approval.lasting_scope === "string") {
+        return approval.lasting_scope === ""
+          ? null
+          : t("approval.scope", { scope: scopeText(approval.lasting_scope) });
+      }
+      if ("legacy" in approval.lasting_scope && approval.lasting_scope.legacy === "") return null;
+      return t("approval.scope", { scope: scopeText(approval.lasting_scope) });
     }
     const local = localScope(approval);
-    return local ? t("chat.approval.lastingScope", { scope: t(local.key, local.params) }) : null;
+    return local ? t("approval.scope", { scope: t(local.key, local.params) }) : null;
   };
-  const long = () => isLongSummary(props.approval.summary);
-  const folded = () => long() && !expanded();
-  // The directory the run works in, when it named one: the action lands there,
-  // so the card names it next to the action it belongs to. The Space records
-  // the directory it normalized, and a last name that ends in a space is its
-  // own directory, so the card shows the recorded spelling exactly.
-  const cwd = () => props.approval.cwd || null;
+
+  // What the answer was. The card shows the outcome in place of its actions.
+  const outcome = () => {
+    if (props.approval.decided === true) return t("approval.outcome.allowed");
+    if (props.approval.decided === false) return t("approval.outcome.denied");
+    return null;
+  };
 
   return (
-    <article
-      class="msg msg--bot approval"
-      aria-live="polite"
-      data-approval={props.approval.approval}
-    >
-      <BotAvatar name={props.botName} size="sm" />
-      <div class="msg__body">
-        <div class="approval__head">
-          <b>{props.botName}</b>
-          <span>{t("chat.approval.heading")}</span>
+    <article class="approval" aria-live="polite" data-approval={props.approval.approval}>
+      <header class="approval__head">
+        <BotAvatar name={props.botName} size="sm" />
+        <div class="approval__head-text">
+          <h3>{headline()}</h3>
+          <Show when={server()}>
+            <p class="approval__source">{t("approval.server")}</p>
+          </Show>
         </div>
-        <span class="approval__tool mono">{props.approval.tool}</span>
-        <code class={`approval__summary ${folded() ? "approval__summary--folded" : ""}`}>
-          {escapeControls(props.approval.summary)}
-        </code>
+      </header>
+
+      {/* The action's identity: its tool, the summary the Space bounded, and
+          the directory it lands in. The tool stays visible, because a server
+          may name a tool after a built-in one and the summary may repeat its
+          tool's name. */}
+      <div class="approval__action">
+        <p class="approval__tool mono">{tool()}</p>
+        <pre class={`approval__summary${folded() ? " approval__summary--folded" : ""}`}>
+          {summary()}
+        </pre>
         <Show when={long()}>
           <button
             class="link-btn approval__expand"
@@ -93,57 +183,67 @@ export default function ApprovalCard(props: ApprovalCardProps) {
             aria-expanded={expanded() ? "true" : "false"}
             onClick={() => setExpanded(!expanded())}
           >
-            {expanded() ? t("chat.approval.showLess") : t("chat.approval.showFull")}
+            {expanded() ? t("approval.showLess") : t("approval.showFull")}
           </button>
         </Show>
         <Show when={cwd()}>
-          {(path) => <p class="approval__cwd">{t("chat.approval.cwd", { path: path() })}</p>}
-        </Show>
-        <p class="approval__reason">{reason()}</p>
-        <p class="approval__undo">{undo()}</p>
-        <Show
-          when={!allowed() && !denied()}
-          fallback={
-            <p
-              class={`approval__verdict ${denied() ? "approval__verdict--denied" : ""}`}
-              role="status"
-            >
-              <Icon name={allowed() ? "check" : "x"} size="sm" />
-              {allowed() ? t("chat.approval.allowed") : t("chat.approval.denied")}
-            </p>
-          }
-        >
-          <Show when={scope()}>{(line) => <p class="approval__scope">{line()}</p>}</Show>
-          <div class="approval__actions">
-            <button
-              class="btn btn--primary"
-              type="button"
-              disabled={props.pending}
-              onClick={() => props.onDecide(props.approval, true, false)}
-            >
-              {t("chat.approval.allowOnce")}
-            </button>
-            <Show when={scope()}>
-              <button
-                class="btn btn--quiet"
-                type="button"
-                disabled={props.pending}
-                onClick={() => props.onDecide(props.approval, true, true)}
-              >
-                {t("chat.approval.alwaysAllow")}
-              </button>
-            </Show>
-            <button
-              class="btn btn--danger"
-              type="button"
-              disabled={props.pending}
-              onClick={() => props.onDecide(props.approval, false, false)}
-            >
-              {t("chat.approval.deny")}
-            </button>
-          </div>
+          {(path) => <p class="approval__cwd">{t("approval.cwd", { path: path() })}</p>}
         </Show>
       </div>
+
+      <Show when={cautionsOf(props.approval).length > 0}>
+        <ul class="approval__cautions">
+          <For each={cautionsOf(props.approval)}>
+            {(caution) => <li class="approval__caution">{t(CAUTIONS[caution])}</li>}
+          </For>
+        </ul>
+      </Show>
+
+      <p class="approval__reason">{reason()}</p>
+
+      <Show when={scope()}>{(line) => <p class="approval__scope">{line()}</p>}</Show>
+
+      <Show
+        when={outcome() === null}
+        fallback={
+          <p
+            class={`approval__outcome ${props.approval.decided === false ? "approval__outcome--denied" : ""}`}
+            role="status"
+          >
+            <Icon name={props.approval.decided === false ? "x" : "check"} size="sm" />
+            {outcome()}
+          </p>
+        }
+      >
+        <div class="approval__actions">
+          <button
+            class="btn btn--primary"
+            type="button"
+            disabled={props.pending || !isWaiting(props.approval)}
+            onClick={() => props.onDecide(props.approval, true, false)}
+          >
+            {t("chat.approval.allowOnce")}
+          </button>
+          <Show when={scope()}>
+            <button
+              class="btn btn--quiet"
+              type="button"
+              disabled={props.pending || !isWaiting(props.approval)}
+              onClick={() => props.onDecide(props.approval, true, true)}
+            >
+              {t("chat.approval.alwaysAllow")}
+            </button>
+          </Show>
+          <button
+            class="btn btn--danger"
+            type="button"
+            disabled={props.pending || !isWaiting(props.approval)}
+            onClick={() => props.onDecide(props.approval, false, false)}
+          >
+            {t("chat.approval.deny")}
+          </button>
+        </div>
+      </Show>
     </article>
   );
 }

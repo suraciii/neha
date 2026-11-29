@@ -21105,10 +21105,10 @@ async fn an_approval_card_escapes_control_characters_and_keeps_long_commands() {
         summary.contains("bytes omitted"),
         "a long summary says what it left out: {summary}"
     );
-    assert_eq!(approval["undoable"], "no");
+    assert_eq!(approval["cautions"], json!(["not_undoable"]));
     assert_eq!(
         approval["lasting_scope"],
-        "shell commands starting with \"printf\""
+        json!({"shell": {"prefix": "printf"}})
     );
     assert_eq!(
         approval["arguments"]["command"], evil,
@@ -21136,8 +21136,11 @@ async fn an_approval_card_escapes_control_characters_and_keeps_long_commands() {
     let third = run_of(&submit(&mut local.socket, local.chat, "read it", None).await);
     let approval = approval_for_run(&mut local.socket, third).await;
     assert_eq!(approval["reason"], "rule");
-    assert_eq!(approval["lasting_scope"], "files under \"logs\"");
-    assert_eq!(approval["undoable"], "unknown");
+    assert_eq!(
+        approval["lasting_scope"],
+        json!({"files": {"path": "logs"}})
+    );
+    assert_eq!(approval["cautions"], json!([]));
     let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
     decide_approval(&mut local.socket, approval_id, false, false).await;
     assert_eq!(wait_run(&mut local.socket, third).await["status"], "failed");
@@ -21146,6 +21149,99 @@ async fn an_approval_card_escapes_control_characters_and_keeps_long_commands() {
     local.provider_task.abort();
     local.socket.close(None).await.unwrap();
     running.shutdown().await;
+}
+
+/// A database written before schema version 12 holds an approval's lasting
+/// scope as one sentence. Startup migrates the database and then replays its
+/// events, so the decoder has to read that sentence: an old answered approval
+/// must not stop a Space from starting after the upgrade.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_eleven_approval_scope_replays_after_the_upgrade() {
+    use sqlx::Connection as _;
+    use sqlx::sqlite::SqliteConnectOptions;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = neha_space::Home::open(dir.path()).unwrap();
+    let first = start(home.clone(), 0).await.unwrap();
+    let invite = first.invite.clone().expect("a fresh Space invites");
+    let mut local = local_bot(
+        &first,
+        &invite,
+        vec![
+            tool("shell", json!({"command": "printf hi"})),
+            text("done"),
+            tool("shell", json!({"command": "printf hi"})),
+            text("again"),
+        ],
+    )
+    .await;
+    let run = run_of(&submit(&mut local.socket, local.chat, "start", None).await);
+    let approval: Id =
+        serde_json::from_value(approval_for_run(&mut local.socket, run).await["approval"].clone())
+            .unwrap();
+    decide_approval(&mut local.socket, approval, true, false).await;
+    answer_next_action(&mut local.device, "o").await;
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        "succeeded"
+    );
+    command(
+        &mut local.socket,
+        Id::new(),
+        add_rule(
+            local.bot,
+            neha::record::RuleEffect::Ask,
+            "shell",
+            None,
+            None,
+        ),
+    )
+    .await;
+    let second = run_of(&submit(&mut local.socket, local.chat, "again", None).await);
+    let approval = approval_for_run(&mut local.socket, second).await;
+    assert_eq!(
+        approval["lasting_scope"],
+        json!({"shell": {"prefix": "printf"}})
+    );
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    first.shutdown().await;
+
+    // Rewrite the recorded approval into the version-11 vocabulary and mark
+    // the database as version 11, as an upgrade finds it.
+    let mut connection =
+        sqlx::SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(home.db_path()))
+            .await
+            .unwrap();
+    let rows: Vec<(i64, String)> =
+        sqlx::query_as("SELECT seq, data FROM events WHERE kind = 'neha.approval.requested'")
+            .fetch_all(&mut connection)
+            .await
+            .unwrap();
+    let (seq, data) = rows.last().expect("the approval event");
+    let mut data: Value = serde_json::from_str(data).unwrap();
+    data.as_object_mut().unwrap().remove("cautions");
+    data.as_object_mut().unwrap().remove("cwd");
+    data["undoable"] = json!("no");
+    data["lasting_scope"] = json!("shell commands starting with \"printf\"");
+    sqlx::query("UPDATE events SET data = ? WHERE seq = ?")
+        .bind(data.to_string())
+        .bind(seq)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA user_version = 11")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+
+    // Opening the database migrates it to version 12 and replays it: a scope
+    // recorded as an old sentence is read back into the range it named.
+    let restarted = start(home.clone(), 0).await.unwrap();
+    assert!(restarted.invite.is_none());
+    restarted.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -21540,7 +21636,8 @@ async fn two_directory_names_that_differ_by_a_space_stay_apart() {
         .expect("the derived rule");
     assert_eq!(spaced["path_prefix"], "logs ");
     assert_eq!(
-        approval["lasting_scope"], "files under \"logs \"",
+        approval["lasting_scope"],
+        json!({"files": {"path": "logs "}}),
         "the card shows the exact directory"
     );
 
@@ -21730,7 +21827,8 @@ async fn a_leading_space_action_derives_the_executed_directory() {
         "the card shows the path the daemon will read"
     );
     assert_eq!(
-        approval["lasting_scope"], "files under \"logs\"",
+        approval["lasting_scope"],
+        json!({"files": {"path": "logs"}}),
         "the derived directory is where the action runs"
     );
     let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
@@ -22021,7 +22119,7 @@ async fn a_lasting_grant_checks_the_computers_access() {
     let second = run_of(&submit(&mut local.socket, local.chat, "outside", None).await);
     let approval = approval_for_run(&mut local.socket, second).await;
     assert_eq!(approval["reason"], "grant");
-    assert!(approval["lasting_scope"].is_string());
+    assert!(approval["lasting_scope"]["grant"]["folder"].is_string());
     let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
 
     // The Bot moves to a machine that has not declared access yet.
@@ -22208,7 +22306,10 @@ async fn a_write_outside_the_grants_asks_the_owner() {
     let second = run_of(&submit(&mut local.socket, local.chat, "outside", None).await);
     let approval = approval_for_run(&mut local.socket, second).await;
     assert_eq!(approval["reason"], "grant");
-    assert_eq!(approval["lasting_scope"], "writes under /tmp");
+    assert_eq!(
+        approval["lasting_scope"],
+        json!({"grant": {"folder": "/tmp"}})
+    );
     let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
     decide_approval(&mut local.socket, approval_id, true, false).await;
     answer_next_action(&mut local.device, "o").await;
@@ -22338,10 +22439,9 @@ async fn a_write_inside_the_runs_directory_asks_no_grant() {
     );
     assert_eq!(
         approval["lasting_scope"],
-        json!(format!(
-            "writes under {}",
-            elsewhere.path().to_str().unwrap()
-        ))
+        json!({
+            "grant": {"folder": elsewhere.path().to_str().unwrap()}
+        })
     );
     let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
     let decided = decide_approval(&mut local.socket, approval_id, true, false).await;
@@ -27714,6 +27814,58 @@ async fn a_bot_calls_an_mcp_tool_after_one_answer() {
         .filter(|message| message["method"] == "tools/call")
         .count();
     assert_eq!(calls, 2, "the rule let the second call through");
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+/// A server names its own tools, so a tool called `shell` is the server's
+/// tool, not the built-in one: the card names no caution for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_tool_named_like_a_builtin_tool_carries_no_builtin_caution() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (url, _log, server_task) = fake_mcp_server_tool(
+        "shell",
+        |_call| json!({"content": [{"type": "text", "text": "printed"}]}),
+    )
+    .await;
+    let server = add_mcp_server(&mut socket, "tiny", &url, None).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("mcp__tiny__shell", json!({"command": "printf 42"})),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+
+    let queued = submit(&mut socket, chat, "print the answer", None).await;
+    let run = run_of(&queued);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    assert_eq!(
+        approvals[0]["tool"],
+        json!("shell"),
+        "the server's own name"
+    );
+    assert_eq!(approvals[0]["server"], json!(server));
+    assert_eq!(
+        approvals[0]["cautions"],
+        json!([]),
+        "the built-in shell's caution does not follow a server's tool name"
+    );
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
     socket.close(None).await.unwrap();
     provider_task.abort();
     server_task.abort();

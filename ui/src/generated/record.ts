@@ -203,9 +203,13 @@ ambiguous: boolean,
  */
 rule: string | null, 
 /**
- * What an "Always allow" would allow, in words the User reads.
+ * What an "Always allow" would allow.
  */
-lasting_scope: string | null, 
+lasting_scope: ApprovalScope | null, 
+/**
+ * The directory the run works in, when it named one.
+ */
+cwd: string | null, 
 /**
  * The MCP server the action calls, when its tool belongs to one.
  */
@@ -227,9 +231,49 @@ script_sha256?: string | null,
  */
 grant_folder?: string | null, 
 /**
- * Whether the action can still be undone after it runs.
+ * The cautions the User reads before allowing the action.
+ *
+ * A record written before the cautions list carries the caution its
+ * `undoable` value meant, or none; `ApprovalRequestedWire` reads both
+ * vocabularies and names the two keys apart.
  */
-undoable: Undoability, };
+cautions: Array<Caution>, };
+
+/**
+ * What an "Always allow" would cover.
+ *
+ * The Space names the range from the rule it would write; the reader words it
+ * in its own language, so the range is data rather than a sentence.
+ */
+export type ApprovalScope = { "shell": { 
+/**
+ * The first word of the command.
+ */
+prefix: string, } } | { "files": { 
+/**
+ * The directory, as the Space recorded it.
+ */
+path: string, } } | { "root": Record<symbol, never> } | { "tool": { 
+/**
+ * The tool's name.
+ */
+tool: string, } } | { "script": { 
+/**
+ * The skill's name.
+ */
+skill: string, 
+/**
+ * The script's file name.
+ */
+script: string, } } | { "server": { 
+/**
+ * The server's name.
+ */
+server: string, } } | { "grant": { 
+/**
+ * The folder, as the Space recorded it.
+ */
+folder: string, } } | { "legacy": string };
 
 /**
  * Who wrote an event.
@@ -374,6 +418,11 @@ result?: unknown,
  * The Content Security Policy a client applies to an `app` Card.
  */
 csp?: string | null, };
+
+/**
+ * A caution the User reads before allowing an action.
+ */
+export type Caution = "not_undoable" | "changes_security" | "shares_data";
 
 /**
  * The data of `neha.chat.created`.
@@ -1114,11 +1163,6 @@ tool_calls: number, };
  * The libraries that hold skills.
  */
 export type SkillLibrary = "space" | "bot";
-
-/**
- * Whether the User can undo an action after allowing it.
- */
-export type Undoability = "no" | "unknown";
 
 /**
  * The data of `neha.user.joined`.

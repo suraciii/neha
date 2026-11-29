@@ -15,9 +15,9 @@ use rand::RngExt as _;
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
-    ActionStatus, ApprovalReason, Author, CardData, ComputerSharing, Event, EventData,
-    FULL_ACCESS_CONSENT_VERSION, McpScope, McpTransport, PlanEntry, PlanState, RuleEffect,
-    RunReply, SkillLibrary, Undoability,
+    ActionStatus, ApprovalReason, ApprovalScope, Author, CardData, Caution, ComputerSharing, Event,
+    EventData, FULL_ACCESS_CONSENT_VERSION, McpScope, McpTransport, PlanEntry, PlanState,
+    RuleEffect, RunReply, SkillLibrary,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -835,8 +835,8 @@ pub struct ApprovalView {
     pub ambiguous: bool,
     /// The rule that asked, when a rule did.
     pub rule: Option<Id>,
-    /// What an "Always allow" would allow, in words the User reads.
-    pub lasting_scope: Option<String>,
+    /// What an "Always allow" would allow.
+    pub lasting_scope: Option<ApprovalScope>,
     /// The MCP server the action calls, when its tool belongs to one.
     pub server: Option<Id>,
     /// The skill the action runs when its tool is `run_skill_script`.
@@ -849,8 +849,8 @@ pub struct ApprovalView {
     pub grant_folder: Option<String>,
     /// The directory the run works in, when it named one.
     pub cwd: Option<String>,
-    /// Whether the action can still be undone after it runs.
-    pub undoable: Undoability,
+    /// The cautions the User reads before allowing the action.
+    pub cautions: Vec<Caution>,
     /// The answer, once the acting User gave one.
     pub decided: Option<bool>,
     /// The cursor of `approval.requested`.
@@ -2456,7 +2456,7 @@ impl Projection for State {
                     script_sha256: data.script_sha256,
                     grant_folder: data.grant_folder,
                     cwd,
-                    undoable: data.undoable,
+                    cautions: data.cautions,
                     decided: None,
                     seq: event.seq,
                 });
@@ -3601,7 +3601,7 @@ mod tests {
                 "reason": "rule",
                 "rule": null,
                 "lasting_scope": null,
-                "undoable": "no",
+                "cautions": ["not_undoable"],
             })
         };
         assert!(
@@ -3817,7 +3817,7 @@ mod tests {
                         "reason": "rule",
                         "rule": null,
                         "lasting_scope": null,
-                        "undoable": "no",
+                        "cautions": ["not_undoable"],
                     }),
                     seq + 3,
                 ))
@@ -4547,7 +4547,7 @@ mod tests {
             "reason": "rule",
             "rule": null,
             "lasting_scope": null,
-            "undoable": "no",
+            "cautions": ["not_undoable"],
         })
     }
 

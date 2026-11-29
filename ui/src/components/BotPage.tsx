@@ -322,9 +322,8 @@ export default function BotPage(props: BotPageProps) {
         }),
       );
     }
-    if (rule.command_prefix)
-      parts.push(t("chat.approval.scope.shell", { command: rule.command_prefix }));
-    if (rule.path_prefix) parts.push(t("chat.approval.scope.files", { path: rule.path_prefix }));
+    if (rule.command_prefix) parts.push(t("approval.scope.shell", { prefix: rule.command_prefix }));
+    if (rule.path_prefix) parts.push(t("approval.scope.files", { path: rule.path_prefix }));
     return parts.length === 0 ? t("bot.rules.scope.all", { tool: rule.tool }) : parts.join(" · ");
   }
 

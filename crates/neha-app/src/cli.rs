@@ -5398,6 +5398,53 @@ enum LastingScope {
     Named(String),
 }
 
+/// The English sentence a recorded range reads as in a terminal.
+///
+/// The record names the range rather than a sentence, so the browser can word
+/// it in the reader's language; the CLI is English and words it here.
+fn scope_text(scope: &Value) -> Option<String> {
+    // A Space from before the upgrade sends the range as one sentence.
+    if let Some(said) = scope.as_str() {
+        return (!said.is_empty()).then(|| said.to_owned());
+    }
+    let kind = scope.as_object()?;
+    if let Some(shell) = kind.get("shell") {
+        let prefix = shell.get("prefix")?.as_str()?;
+        return Some(format!("shell commands starting with \"{prefix}\""));
+    }
+    if let Some(files) = kind.get("files") {
+        let path = files.get("path")?.as_str()?;
+        return Some(format!("files under \"{path}\""));
+    }
+    if kind.contains_key("root") {
+        return Some("files in the Workspace root".to_owned());
+    }
+    if let Some(text) = kind.get("legacy") {
+        return text
+            .as_str()
+            .filter(|said| !said.is_empty())
+            .map(str::to_owned);
+    }
+    if let Some(tool) = kind.get("tool") {
+        let tool = tool.get("tool")?.as_str()?;
+        return Some(format!("all {tool} actions"));
+    }
+    if let Some(script) = kind.get("script") {
+        let name = script.get("script")?.as_str()?;
+        let skill = script.get("skill")?.as_str()?;
+        return Some(format!("the script {name} of skill {skill}"));
+    }
+    if let Some(server) = kind.get("server") {
+        let server = server.get("server")?.as_str()?;
+        return Some(format!("this tool of {server}"));
+    }
+    if let Some(grant) = kind.get("grant") {
+        let folder = grant.get("folder")?.as_str()?;
+        return Some(format!("writes under {folder}"));
+    }
+    None
+}
+
 /// One approval as the interactive prompt shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ApprovalCard {
@@ -5411,8 +5458,8 @@ struct ApprovalCard {
     reason: String,
     /// Whether no rule can judge the action, so the reason cannot name one.
     ambiguous: bool,
-    /// Whether the Space says the action can be undone, when it says.
-    undoable: Option<String>,
+    /// The cautions the Space named for the action.
+    cautions: Vec<String>,
     /// What an Always allow would cover, as the Space said or left out.
     lasting_scope: LastingScope,
     /// The directory the run works in, when it named one.
@@ -5430,14 +5477,21 @@ impl ApprovalCard {
             summary: approval["summary"].as_str().unwrap_or_default().to_owned(),
             reason: text_of(approval, "reason")?.to_owned(),
             ambiguous: approval["ambiguous"].as_bool().unwrap_or(false),
-            undoable: approval["undoable"].as_str().map(str::to_owned),
+            cautions: approval["cautions"]
+                .as_array()
+                .map(|cautions| {
+                    cautions
+                        .iter()
+                        .filter_map(|caution| caution.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default(),
             lasting_scope: match approval.get("lasting_scope") {
                 None => LastingScope::Missing,
                 Some(Value::Null) => LastingScope::Unavailable,
-                Some(Value::String(scope)) if !scope.is_empty() => {
-                    LastingScope::Named(scope.clone())
-                }
-                Some(_) => LastingScope::Unavailable,
+                Some(scope) => scope_text(scope)
+                    .map(LastingScope::Named)
+                    .unwrap_or(LastingScope::Unavailable),
             },
             arguments: approval.get("arguments").cloned().unwrap_or(Value::Null),
             cwd: approval["cwd"].as_str().map(str::to_owned),
@@ -5449,20 +5503,22 @@ impl ApprovalCard {
         self.always_scope().is_some()
     }
 
-    /// Returns the card's line about undoing the action.
+    /// Returns the card's lines about the cautions the Space named.
     ///
-    /// The Space names the undoability; when that field is missing this falls
-    /// back to the tool: a shell command or a write can change the machine and
-    /// is not undoable, while a read may leak data and is not called safe.
-    fn undo_text(&self) -> &'static str {
-        match self.undoable.as_deref() {
-            Some("no") => "This action cannot be undone.",
-            Some("unknown") => "It is not known whether this action can be undone.",
-            _ => match self.tool.as_str() {
-                "shell" | "write_file" => "This action cannot be undone.",
-                _ => "It is not known whether this action can be undone.",
-            },
-        }
+    /// The Space names the cautions; a record written before the cautions list
+    /// names none, and the card then shows no caution. The CLI does not derive
+    /// a caution from the tool, because a tool alone cannot say what an action
+    /// changes or shares.
+    fn caution_texts(&self) -> Vec<&'static str> {
+        self.cautions
+            .iter()
+            .filter_map(|caution| match caution.as_str() {
+                "not_undoable" => Some("This action cannot be undone."),
+                "changes_security" => Some("This action changes sign-in or security settings."),
+                "shares_data" => Some("This action shares data outside this chat."),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Returns what an Always allow would cover, when the prompt offers it.
@@ -5568,15 +5624,22 @@ impl ApprovalCard {
             .map(|scope| format!("\n  Always allow covers: {scope}"))
             .unwrap_or_default();
 
+        // One line per caution, and none at all when the Space names none.
+        let cautions = self
+            .caution_texts()
+            .iter()
+            .map(|caution| format!("\n  {caution}"))
+            .collect::<String>();
+
         format!(
-            "Approval {} for {}{}{}\n  reason: {}{}\n  {}",
+            "Approval {} for {}{}{}\n  reason: {}{}{}",
             self.approval,
             escape_text(&self.tool),
             summary,
             cwd,
             self.reason_text(),
             scope,
-            self.undo_text()
+            cautions
         )
     }
 }
@@ -6033,7 +6096,7 @@ mod tests {
             summary: "printf approved > proof.txt".to_owned(),
             reason: reason.to_owned(),
             ambiguous: false,
-            undoable: None,
+            cautions: Vec::new(),
             lasting_scope: LastingScope::Missing,
             cwd: None,
             arguments: json!({"command": "printf approved > proof.txt"}),
@@ -7469,10 +7532,6 @@ mod tests {
             "{rendered}"
         );
         assert!(rendered.contains("reason: a rule you set"), "{rendered}");
-        assert!(
-            rendered.contains("This action cannot be undone."),
-            "{rendered}"
-        );
         assert_eq!(rule.options(), "[a]llow / [A]lways allow / [d]eny / [q]uit");
 
         let first_use = approval_card("shell", "first_use_local");
@@ -7488,6 +7547,59 @@ mod tests {
     }
 
     #[test]
+    fn a_card_words_every_recorded_range() {
+        let card = |scope: serde_json::Value| {
+            let view = json!({
+                "approval": Id::new(),
+                "tool": "read_file",
+                "summary": "read_file: notes.txt",
+                "reason": "rule",
+                "lasting_scope": scope,
+                "arguments": {"path": "notes.txt"},
+            });
+            ApprovalCard::from_view(&view).unwrap()
+        };
+
+        // The root is a range like the rest, and a record written before the
+        // structure carries the sentence it stated.
+        assert_eq!(
+            card(json!({"root": {}})).always_scope(),
+            Some("files in the Workspace root".to_owned())
+        );
+        assert_eq!(
+            card(json!({"legacy": "reads go under /work"})).always_scope(),
+            Some("reads go under /work".to_owned())
+        );
+        assert_eq!(
+            card(json!({"tool": {"tool": "shell"}})).always_scope(),
+            Some("all shell actions".to_owned())
+        );
+        assert_eq!(
+            card(json!({"script": {"skill": "notes", "script": "run.sh"}})).always_scope(),
+            Some("the script run.sh of skill notes".to_owned())
+        );
+        assert_eq!(
+            card(json!({"server": {"server": "docs"}})).always_scope(),
+            Some("this tool of docs".to_owned())
+        );
+        assert_eq!(
+            card(json!({"grant": {"folder": "/tmp"}})).always_scope(),
+            Some("writes under /tmp".to_owned())
+        );
+        // A Space from before the upgrade sends the range as one sentence, and
+        // a fresh CLI has to read it as the range it names.
+        assert_eq!(
+            card(json!("shell commands starting with \"printf\"")).always_scope(),
+            Some("shell commands starting with \"printf\"".to_owned())
+        );
+        // An empty scope names no range, so it offers no Always allow.
+        let empty = card(json!(""));
+        assert_eq!(empty.always_scope(), None);
+        assert!(!empty.options().contains("Always allow"));
+        assert_eq!(card(json!({"legacy": ""})).always_scope(), None);
+    }
+
+    #[test]
     fn a_card_reads_the_space_view_fields() {
         let view = json!({
             "approval": Id::new(),
@@ -7495,13 +7607,13 @@ mod tests {
             "summary": "printf hi",
             "reason": "rule",
             "ambiguous": true,
-            "undoable": "no",
-            "lasting_scope": "shell commands starting with \"printf\"",
+            "cautions": ["not_undoable"],
+            "lasting_scope": {"shell": {"prefix": "printf"}},
             "arguments": {"command": "printf hi"},
         });
         let card = ApprovalCard::from_view(&view).unwrap();
         assert!(card.ambiguous);
-        assert_eq!(card.undoable.as_deref(), Some("no"));
+        assert_eq!(card.cautions, vec!["not_undoable".to_owned()]);
         assert_eq!(
             card.lasting_scope,
             LastingScope::Named("shell commands starting with \"printf\"".to_owned())
@@ -7564,67 +7676,49 @@ mod tests {
     }
 
     #[test]
-    fn a_card_says_whether_the_action_can_be_undone() {
-        // The Space's undoable field wins over what the tool looks like.
+    fn a_card_shows_the_cautions_the_space_names() {
+        // The Space names the cautions; the tool alone cannot say what an
+        // action changes or shares.
         let mut card = approval_card("read_file", "rule");
-        card.undoable = Some("no".to_owned());
+        card.cautions = vec!["not_undoable".to_owned()];
+        let rendered = card.render();
+        assert!(
+            rendered.contains("This action cannot be undone."),
+            "{rendered}"
+        );
+
+        let mut card = approval_card("shell", "rule");
+        card.cautions = vec![
+            "not_undoable".to_owned(),
+            "changes_security".to_owned(),
+            "shares_data".to_owned(),
+        ];
         let rendered = card.render();
         assert!(
             rendered.contains("This action cannot be undone."),
             "{rendered}"
         );
         assert!(
-            !rendered.contains("It is not known whether this action can be undone."),
+            rendered.contains("This action changes sign-in or security settings."),
             "{rendered}"
         );
+        assert!(
+            rendered.contains("This action shares data outside this chat."),
+            "{rendered}"
+        );
+        // The cautions come after the tool, summary, and reason.
+        let reason = rendered.find("reason:").expect("the card names a reason");
+        let caution = rendered
+            .find("This action cannot be undone.")
+            .expect("the card names the caution");
+        assert!(reason < caution, "{rendered}");
 
-        let mut card = approval_card("shell", "rule");
-        card.undoable = Some("unknown".to_owned());
-        let rendered = card.render();
-        assert!(
-            rendered.contains("It is not known whether this action can be undone."),
-            "{rendered}"
-        );
-        assert!(
-            !rendered.contains("This action cannot be undone."),
-            "{rendered}"
-        );
-
-        // A missing field falls back to the tool.
-        for tool in ["shell", "write_file"] {
-            let rendered = approval_card(tool, "rule").render();
-            assert!(
-                rendered.contains("This action cannot be undone."),
-                "{tool}: {rendered}"
-            );
-            assert!(
-                !rendered.contains("It is not known whether this action can be undone."),
-                "{tool}: {rendered}"
-            );
-            // The line comes after the tool, summary, and reason.
-            let reason = rendered.find("reason:").expect("the card names a reason");
-            let undo = rendered
-                .find("This action cannot be undone.")
-                .expect("the card names the undo state");
-            assert!(reason < undo, "{tool}: {rendered}");
-        }
-        for tool in ["read_file", "list_files"] {
-            let rendered = approval_card(tool, "rule").render();
-            assert!(
-                rendered.contains("It is not known whether this action can be undone."),
-                "{tool}: {rendered}"
-            );
-            assert!(
-                !rendered.contains("This action cannot be undone."),
-                "{tool}: {rendered}"
-            );
-        }
-        // A tool this CLI does not know is not called safe either.
-        assert!(
-            approval_card("future_tool", "rule")
-                .render()
-                .contains("It is not known whether this action can be undone.")
-        );
+        // A record written before the cautions list names none, and the card
+        // then shows no caution.
+        let rendered = approval_card("shell", "rule").render();
+        assert!(!rendered.contains("cannot be undone"), "{rendered}");
+        assert!(!rendered.contains("security settings"), "{rendered}");
+        assert!(!rendered.contains("outside this chat"), "{rendered}");
     }
 
     #[test]
@@ -7789,7 +7883,7 @@ mod tests {
             "summary": "printf hi",
             "reason": "rule",
             "ambiguous": false,
-            "undoable": "no",
+            "cautions": ["not_undoable"],
             "lasting_scope": null,
             "arguments": {"command": "printf hi"},
         });

@@ -1461,7 +1461,7 @@ mod tests {
                         "rule": null,
                         "lasting_scope": null,
                         "grant_folder": null,
-                        "undoable": "no",
+                        "cautions": ["not_undoable"],
                     }),
                 ),
                 &state,
