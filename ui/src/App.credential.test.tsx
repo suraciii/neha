@@ -73,12 +73,15 @@ describe("App with credential requests", () => {
     expect(input.autocomplete).toBe("off");
     expect(input.value).toBe("");
 
-    // The Chat waits for the answer, so the composer takes no Message.
+    // The Chat waits for the answer. The composer stays live: a Message sent
+    // now redirects the Run instead of being refused.
     await waitFor(() =>
       expect(element(view, ".chat__attention-long").textContent).toBe("Waiting for your answer"),
     );
-    expect(element(view, ".composer__closed").textContent).toBe("Scout waits for your answer.");
-    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(true);
+    expect(element(view, ".composer__redirect").textContent).toBe(
+      "Sending a Message redirects Scout.",
+    );
+    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
   });
 
   it("sends the typed value once and then shows the verdict", async () => {
@@ -156,9 +159,11 @@ describe("App with credential requests", () => {
     await waitFor(() => expect(view.container.querySelectorAll(".credential")).toHaveLength(1));
     expect(card(view)).toContain("Site API key");
     // The Chat waits on the answer, and the request is one item needing
-    // attention until the User gives it.
+    // attention until the User gives it. The composer is live throughout.
     await waitFor(() =>
-      expect(element(view, ".composer__closed").textContent).toBe("Scout waits for your answer."),
+      expect(element(view, ".composer__redirect").textContent).toBe(
+        "Sending a Message redirects Scout.",
+      ),
     );
     await waitFor(() =>
       expect(view.container.querySelector(".roster__state")?.textContent).toBe(

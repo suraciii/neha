@@ -103,6 +103,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "chat_read",
   "message_send",
   "run_show",
+  "run_stop",
   "approval_list",
   "approval_decide",
   "model_default",

@@ -445,6 +445,12 @@ export interface Decision {
   status: "allowed" | "denied";
 }
 
+// What a stop answers: the Run it ended and the end it recorded.
+export interface RunStopResult {
+  run: string;
+  status: "cancelled";
+}
+
 // What the Chat shows while its run has not finished.
 export interface RunProgress {
   status: "queued" | "running";
@@ -484,6 +490,9 @@ export interface RunActivity {
   files: string[];
   // Why the Run failed, when it did.
   error: string | null;
+  // Whether the acting User stopped the Run. A stopped Run keeps one quiet row
+  // where its work showed, so the end is visible and never a silent reset.
+  stopped?: boolean;
 }
 
 // How many entries of a Run's plan are done, out of all of them. A Chat list row

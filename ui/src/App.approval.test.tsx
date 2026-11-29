@@ -610,8 +610,10 @@ describe("App with approvals", () => {
     // The answered approval leaves the attention list, and the roster row keeps
     // saying that the one that still waits waits.
     expect(element(view, ".roster__state").textContent).toContain("Waiting for you");
-    // The Run that was allowed works, so the composer takes no Message.
-    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(true);
+    // The Run that was allowed works. The composer stays live, so a Message
+    // sent now redirects that Run.
+    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
+    expect(view.container.querySelector(".composer__redirect")).toBeTruthy();
     expect(view.container.querySelector(".composer__queue")).toBeNull();
   });
 

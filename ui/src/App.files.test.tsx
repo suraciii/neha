@@ -177,11 +177,11 @@ describe("App with Files", () => {
 
     submit(view);
     await waitFor(() => expect(view.container.querySelector(".file-card")).toBeTruthy());
-    // The Message is accepted at once: its Run waits, and the composer takes no
-    // second Message until the Run is done.
+    // The Message is accepted at once and its Run waits. The composer stays
+    // live: a Message sent now redirects that Run.
     await waitFor(() => expect(queueText(view)).toBe("Waiting in the queue"));
-    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(true);
-    expect(element<HTMLButtonElement>(view, ".composer__attach").disabled).toBe(true);
+    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
+    expect(element<HTMLButtonElement>(view, ".composer__attach").disabled).toBe(false);
     finishRun("r1");
     await waitFor(() => expect(queueText(view)).toBeUndefined());
     await waitFor(() =>
@@ -402,14 +402,14 @@ describe("App with Files", () => {
     space.runs["r9"] = { status: "queued", position: 3 };
     const view = await openChat();
 
-    // A waiting Run is unfinished: its place shows, and the composer takes no
-    // second Message while it waits.
+    // A waiting Run is unfinished: its place shows, and the composer stays
+    // live so a new Message can redirect it.
     await waitFor(() => expect(queueText(view)).toBe("Waiting behind 2 requests"));
     expect(view.container.querySelector(".activity")).toBeNull();
-    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(true);
-    expect(element<HTMLButtonElement>(view, ".composer__attach").disabled).toBe(true);
-    // The queue place says why, so the composer adds nothing else.
-    expect(view.container.querySelector(".composer__closed")).toBeNull();
+    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
+    expect(element<HTMLButtonElement>(view, ".composer__attach").disabled).toBe(false);
+    // The queue place says enough; the composer adds no redirect line beside it.
+    expect(view.container.querySelector(".composer__redirect")).toBeNull();
 
     finishRun("r9");
     await waitFor(() => expect(queueText(view)).toBeUndefined());
@@ -446,8 +446,9 @@ describe("App with Files", () => {
     startRun("r1");
     await waitFor(() => expect(element(view, ".activity").textContent).toContain("Working"));
     expect(queueText(view)).toBeUndefined();
-    // The Chat works, so the composer takes no second Message.
-    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(true);
+    // The Chat works, and the composer stays live: sending redirects the Run.
+    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
+    expect(view.container.querySelector(".composer__redirect")).toBeTruthy();
 
     finishRun("r1", reply("m2", "h1", "r1", "Here is the answer."));
     await waitFor(() => expect(view.container.querySelector(".activity")).toBeNull());
@@ -606,7 +607,7 @@ describe("App with Files", () => {
     expect(card).not.toContain("theirs.txt");
   });
 
-  it("takes no second Message while a Run is unfinished", async () => {
+  it("sends a second Message while a Run is unfinished so it redirects", async () => {
     const view = await openChat();
     type(view, "first");
     submit(view);
@@ -614,13 +615,16 @@ describe("App with Files", () => {
     startRun("r1");
     await waitFor(() => expect(element(view, ".activity")).toBeTruthy());
 
-    // The Chat works, so the composer takes no second Message.
-    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(true);
-    expect(element<HTMLButtonElement>(view, ".composer__attach").disabled).toBe(true);
+    // The Chat works, and its composer stays live: the second Message reaches
+    // the Space, which redirects the Run it interrupts.
+    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
+    expect(element<HTMLButtonElement>(view, ".composer__attach").disabled).toBe(false);
+    type(view, "second");
     submit(view);
-    await drain();
-    expect(space.asked.filter((name) => name === "message_send")).toHaveLength(1);
-    expect(space.sent).toHaveLength(1);
+    await waitFor(() =>
+      expect(space.asked.filter((name) => name === "message_send")).toHaveLength(2),
+    );
+    expect(space.sent).toHaveLength(2);
 
     finishRun("r1", reply("m2", "h1", "r1", "the answer"));
     await waitFor(() => expect(view.container.textContent).toContain("the answer"));
@@ -631,16 +635,16 @@ describe("App with Files", () => {
     expect(element<HTMLButtonElement>(view, ".composer__attach").disabled).toBe(false);
   });
 
-  it("keeps what the reader wrote while the composer is closed", async () => {
+  it("keeps what the reader wrote while a Run of the Chat works", async () => {
     // The Chat holds a Message, so its Run's activity shows beside it.
     space.messages.push({ ...request("m1", "h1", "r7", "please work"), run: null });
     const view = await openChat();
     type(view, "a draft");
 
-    // Another client's Run works in this Chat, so the composer closes.
+    // Another client's Run works in this Chat; the composer stays live.
     record("neha.run.started", { chat: "h1", run: "r7", bot: "b1", command: "c7", message: "m7" });
     await waitFor(() => expect(element(view, ".activity")).toBeTruthy());
-    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(true);
+    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
     expect(element<HTMLTextAreaElement>(view, "textarea").value).toBe("a draft");
 
     record("neha.run.finished", {

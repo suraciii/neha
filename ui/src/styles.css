@@ -1229,8 +1229,9 @@ code,
   font-size: var(--text-sm);
 }
 
-/* The composer takes no second Message while the Chat works, so it says why. */
-.composer__closed {
+/* The composer stays live while the Chat works or waits: a sent Message
+   redirects the Run, and the line says so. */
+.composer__redirect {
   margin: 0 2px 6px;
   color: var(--ink-3);
   font-size: var(--text-sm);

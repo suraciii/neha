@@ -67,6 +67,7 @@ import type {
   Rule,
   RunActivity,
   RunProgress,
+  RunStopResult,
   RunView,
   SendOutcome,
   SendResult,
@@ -114,9 +115,11 @@ function rank(step: RunStep): number {
   return step === "queued" ? 0 : step === "running" ? 1 : 2;
 }
 
-// How the followed Run ended: whether it failed, and why.
+// How the followed Run ended: whether it failed or was stopped, and why it
+// failed.
 interface RunOutcome {
   failed: boolean;
+  stopped: boolean;
   error: string | null;
 }
 
@@ -126,17 +129,25 @@ interface RunOutcome {
 // sibling Run that ends never takes the Chat's state with it.
 interface ChatRuns {
   active: Record<string, RunStep>;
-  last: "succeeded" | "failed" | null;
+  last: "succeeded" | "failed" | "stopped" | null;
 }
 
 function outcomeOf(status: RunView["status"], error: string | null): RunOutcome {
-  return { failed: status === "failed", error: status === "failed" ? error : null };
+  return {
+    failed: status === "failed",
+    stopped: status === "cancelled",
+    error: status === "failed" ? error : null,
+  };
 }
 
 // How the record says a Run ended, from the events that name it.
 function outcomeFrom(data: Record<string, unknown>): RunOutcome {
   const error = typeof data.error === "string" ? data.error : null;
-  return { failed: data.status === "failed", error: data.status === "failed" ? error : null };
+  return {
+    failed: data.status === "failed",
+    stopped: data.status === "cancelled",
+    error: data.status === "failed" ? error : null,
+  };
 }
 
 // How the record says one action ended. An action that ran past its time limit
@@ -202,6 +213,25 @@ function failActivity(
   };
 }
 
+// A stopped Run keeps one quiet row in the stream, so its end is visible and
+// never a silent reset. It has no error: nothing failed.
+function stopActivity(
+  current: RunActivity | null,
+  run: string,
+  plan: PlanEntry[] = [],
+): RunActivity {
+  const mine = current && current.run === run ? current : null;
+  return {
+    run,
+    step: mine?.step ?? 0,
+    actions: mine ? mine.actions.map((action) => ({ ...action })) : [],
+    plan: (mine ? mine.plan : plan).map((entry) => ({ ...entry })),
+    files: mine ? [...mine.files] : [],
+    error: null,
+    stopped: true,
+  };
+}
+
 // A Bot's memory before a page reads one: no entry, and no room to show. A page
 // reads the entries and the limits together, so it never renders this.
 function emptyMemories(): MemoryList {
@@ -233,6 +263,8 @@ interface State {
   activeComputer: Computer | null;
   // A command (upload or send) is in flight; the composer waits for it.
   submitting: boolean;
+  // The followed Run's stop is on its way to the Space.
+  stopping: boolean;
   // The followed Run waits; the Chat shows the place it holds.
   queue: RunProgress | null;
   // What each Chat is doing, from the Space's projection and the record's
@@ -306,6 +338,7 @@ function emptyState(): State {
     activeBot: null,
     activeComputer: null,
     submitting: false,
+    stopping: false,
     queue: null,
     runs: {},
     unread: {},
@@ -348,10 +381,13 @@ interface FrozenChat {
   approvals: Approval[];
   credentials: VaultRequest[];
   submitting: boolean;
+  stopping: boolean;
   status: ChatStatus;
   queue: RunProgress | null;
   busy: boolean;
+  canStop: boolean;
   activity: RunActivity | null;
+  stopped: RunActivity | null;
   deciding: string | null;
   answering: string | null;
   expired: Record<string, boolean>;
@@ -672,6 +708,10 @@ export default function App() {
   let calibrateEvents: RecordEvent[] | null = null;
   // The followed Run's tool activity, while it has any.
   const [activity, setActivity] = createSignal<RunActivity | null>(null);
+  // The stopped Run's quiet row, when the Chat on screen has one. It outlives
+  // the follow: the end it shows is the only trace the stream keeps of the
+  // work, and a new Run may take the live row beside it.
+  const [stoppedActivity, setStoppedActivity] = createSignal<RunActivity | null>(null);
   // The newest plan the record named for each Run, by Run. A plan belongs to one
   // Run and a Chat's row shows how much of its plan is done, so the page keeps
   // it for every Run it hears about, not only the one it follows.
@@ -705,10 +745,13 @@ export default function App() {
       approvals: [...state.approvals],
       credentials: [...state.credentials],
       submitting: state.submitting,
+      stopping: state.stopping,
       status: chatStatus(),
       queue: state.queue,
       busy: busyChat(),
+      canStop: canStop(),
       activity: shownActivity(),
+      stopped: stoppedActivity(),
       deciding: state.deciding,
       answering: state.answering,
       expired: expiredApprovals(),
@@ -1043,7 +1086,7 @@ export default function App() {
       const runs = draft.runs[chat] ?? { active: {}, last: null };
       draft.runs[chat] = runs;
       delete runs.active[run];
-      runs.last = outcome.failed ? "failed" : "succeeded";
+      runs.last = outcome.failed ? "failed" : outcome.stopped ? "stopped" : "succeeded";
     });
     // A snapshot names one Run for a Chat. Now that it ended, the Space's word
     // is read once more before the page decides the Chat has nothing left. The
@@ -1066,7 +1109,7 @@ export default function App() {
     if (active.includes("waiting")) return "waiting";
     if (active.length > 0) return "working";
     if (runs.last === "failed") return "failed";
-    if (runs.last === "succeeded") return "idle";
+    if (runs.last === "stopped" || runs.last === "succeeded") return "idle";
     return null;
   }
 
@@ -1209,7 +1252,10 @@ export default function App() {
 
   // The record says this Run ended. Only the Run still followed may settle the
   // Chat: a late answer about an earlier Run must not drop a newer one.
-  function finishFollowing(run: string, outcome: RunOutcome = { failed: false, error: null }) {
+  function finishFollowing(
+    run: string,
+    outcome: RunOutcome = { failed: false, stopped: false, error: null },
+  ) {
     settledRuns.add(run);
     const wasFollowing = isFollowing(run);
     if (wasFollowing) {
@@ -1227,11 +1273,18 @@ export default function App() {
     forgetPlan(run);
     if (!wasFollowing) return;
     update({ queue: null });
+    const current = activity();
     // A failed Run keeps one line in the stream, with its reason behind it; a
-    // Run that answered leaves its reply Message in place.
-    setActivity((current) =>
-      outcome.failed ? failActivity(current, run, outcome.error, plan) : null,
-    );
+    // stopped Run keeps a quiet line that says so; a Run that answered leaves
+    // its reply Message in place.
+    if (outcome.failed) {
+      setActivity(failActivity(current, run, outcome.error, plan));
+    } else if (outcome.stopped) {
+      setStoppedActivity(stopActivity(current, run, plan));
+      setActivity(null);
+    } else {
+      setActivity(null);
+    }
   }
 
   function isUnfinished(status: RunView["status"]): status is RunStep {
@@ -1268,10 +1321,13 @@ export default function App() {
     if (sent && isUnfinished(view.status)) applyPlanRead(view.plan ?? [], sent);
     const plan = plans()[view.id] ?? view.plan ?? [];
     // A Run that failed before its first step has no steps and no actions to
-    // restore, but it still has its plan and its reason to show.
-    if (steps.length === 0 && actions.length === 0 && !error && plan.length === 0) return;
-    setActivity((current) => {
-      if (current && current.run !== view.id) return current;
+    // restore, but it still has its plan and its reason to show. A stopped Run
+    // shows its row even when it did nothing at all.
+    const stopped = view.status === "cancelled";
+    if (steps.length === 0 && actions.length === 0 && !error && plan.length === 0 && !stopped) {
+      return;
+    }
+    const restore = (current: RunActivity | null): RunActivity => {
       const mine = current?.run === view.id ? current : null;
       // Each action keeps its own place in the card, so a newer word about one
       // replaces it there: the card names an action once.
@@ -1291,8 +1347,11 @@ export default function App() {
         plan: plan.map((entry) => ({ ...entry })),
         files: mine ? mine.files : [],
         error: error ?? mine?.error ?? null,
+        stopped,
       };
-    });
+    };
+    if (stopped) setStoppedActivity(restore(null));
+    else setActivity(restore);
   }
 
   onSettled(() => {
@@ -1747,7 +1806,7 @@ export default function App() {
         const owner = runChats.get(run);
         if (owner) {
           if (data.allow === true) holdRun(owner, run, "running");
-          else endRun(owner, run, { failed: true, error: null });
+          else endRun(owner, run, { failed: true, stopped: false, error: null });
         }
       }
       forgetAttention(approval);
@@ -1826,11 +1885,21 @@ export default function App() {
     });
   }
 
-  // Every approval one Run waited for stops needing attention with it.
+  // Every approval and credential request one Run waited for ends with it: a
+  // request ends when its run does, so its Card takes no answer.
   function forgetRunAttention(run: string) {
     setState((draft) => {
       for (const [id, waiting] of Object.entries(draft.pending)) {
         if (waiting.run === run) delete draft.pending[id];
+      }
+      draft.approvals = draft.approvals.filter(
+        (card) => card.run !== run || card.decided !== undefined,
+      );
+      draft.credentials = draft.credentials.filter(
+        (card) => card.run !== run || isRequestAnswered(card),
+      );
+      for (const [id, request] of Object.entries(draft.requests)) {
+        if (request.run === run) delete draft.requests[id];
       }
     });
   }
@@ -1841,15 +1910,18 @@ export default function App() {
     if (!chat) return;
     endRun(chat, run, outcome);
     forgetRunAttention(run);
-    // A Chat on screen that follows no Run of its own keeps the failure in its
-    // header and one line in its stream, but only once nothing else holds the
-    // Chat: a sibling Run that still works outranks the one that ended.
-    if (
-      outcome.failed &&
-      state.activeChat?.id === chat &&
-      !followed &&
-      projectRuns(chat) === "failed"
-    ) {
+    // A Chat on screen keeps a stopped Run's quiet row even when the page
+    // follows the Run that replaced it: a redirect may answer before its
+    // predecessor's end arrives, and the end is the only trace of the work.
+    if (state.activeChat?.id !== chat) return;
+    if (outcome.stopped) {
+      setStoppedActivity(stopActivity(activity(), run, planOf(run)));
+      return;
+    }
+    // A failure stays in the header and as one line in the stream, but only
+    // once nothing else holds the Chat: a sibling Run that still works
+    // outranks the one that ended.
+    if (!followed && outcome.failed && projectRuns(chat) === "failed") {
       setActivity((current) => failActivity(current, run, outcome.error, planOf(run)));
     }
   }
@@ -1925,6 +1997,33 @@ export default function App() {
       if (generation === runGeneration) update({ error: reason });
     } finally {
       if (generation === runGeneration) update({ deciding: null });
+    }
+  }
+
+  // Stops the followed Run. The record ends the Run as cancelled and settles
+  // the command that started it; a stop is never an approval answer, so it goes
+  // through its own command.
+  async function stopRun() {
+    const run = followed?.run;
+    if (!run || state.stopping) return;
+    const step = followedStep();
+    if (step !== "running" && step !== "waiting") return;
+    const generation = runGeneration;
+    update({ stopping: true, error: null });
+    try {
+      await commands.command<RunStopResult>("run_stop", { run });
+      if (generation !== runGeneration || settledRuns.has(run)) return;
+      // The event that carries the end may land after this answer; settling the
+      // Run here keeps the row visible either way.
+      finishFollowing(run, { failed: false, stopped: true, error: null });
+      queueRefresh();
+    } catch (reason) {
+      if (generation === runGeneration) {
+        update({ error: reason });
+        queueRefresh();
+      }
+    } finally {
+      if (generation === runGeneration) update({ stopping: false });
     }
   }
 
@@ -2020,7 +2119,7 @@ export default function App() {
     }
     // A declined request ends its Run, and the record writes the failure.
     const chat = runChats.get(held) ?? known?.chat;
-    if (chat) endRun(chat, held, { failed: true, error: null });
+    if (chat) endRun(chat, held, { failed: true, stopped: false, error: null });
     if (isFollowing(held)) clearFollowed();
   }
 
@@ -2999,6 +3098,7 @@ export default function App() {
     const generation = ++runGeneration;
     followed = null;
     setActivity(null);
+    setStoppedActivity(null);
     // The reader left the Chat that was open: no read of it is on its way, so
     // what the page kept live for it retires before the new Chat's read lands.
     if (state.activeChat) forgetLiveChat(state.activeChat.id);
@@ -3163,10 +3263,6 @@ export default function App() {
     const chat = state.activeChat;
     const bot = state.activeBot;
     if (!chat || !bot || state.submitting) return "failed";
-    // The Chat already works or waits for an answer, so its composer is closed.
-    // The card sends through this same boundary, so it is refused the same way:
-    // a Card must not be able to enqueue a second Run while the Bot is busy.
-    if (busyChat()) return "failed";
     if (!text && !file) return "failed";
     const generation = runGeneration;
 
@@ -3361,6 +3457,7 @@ export default function App() {
     runGeneration += 1;
     followed = null;
     setActivity(null);
+    setStoppedActivity(null);
     if (state.activeChat) forgetLiveChat(state.activeChat.id);
     update({
       activeChat: null,
@@ -4533,9 +4630,21 @@ export default function App() {
     return followedStep() === "running" ? shown : null;
   };
 
-  // The Chat on screen works or waits for an approval, so its composer takes no
-  // second Message until the Run is done.
+  // The Chat on screen works or waits for an approval: a Message sent now
+  // redirects that Run instead of waiting for it.
   const busyChat = () => holdsChat(chatStatus()) || state.queue !== null;
+
+  // A Run can be stopped while it works or waits. A queued Run has done nothing
+  // to stop, and a Run that ended has nothing left; neither shows a Stop.
+  const canStop = () => {
+    // Read a signal first: the followed Run lives outside one, so a control
+    // that only read it would never hear the Run arrive. The Chat's projection
+    // and the live card move whenever the follow does.
+    const runs = state.activeChat ? state.runs[state.activeChat.id] : undefined;
+    const live = activity();
+    const step = followedStep();
+    return !!runs && !!live && (step === "running" || step === "waiting");
+  };
 
   return (
     <Show when={ready()} fallback={<Boot />}>
@@ -4811,6 +4920,14 @@ export default function App() {
                         () => state.submitting,
                         (values) => values.submitting,
                       );
+                      const stopping = shown(
+                        () => state.stopping,
+                        (values) => values.stopping,
+                      );
+                      const stoppable = shown(
+                        () => canStop(),
+                        (values) => values.canStop,
+                      );
                       const status = shown(
                         () => chatStatus(),
                         (values) => values.status,
@@ -4826,6 +4943,10 @@ export default function App() {
                       const activity = shown(
                         () => shownActivity(),
                         (values) => values.activity,
+                      );
+                      const stopped = shown(
+                        () => stoppedActivity(),
+                        (values) => values.stopped,
                       );
                       const deciding = shown(
                         () => state.deciding,
@@ -4866,10 +4987,16 @@ export default function App() {
                             credentials={credentials()}
                             expired={expired()}
                             submitting={submitting()}
+                            stopping={stopping()}
                             status={status()}
                             queue={queue()}
                             busy={busy()}
+                            canStop={stoppable()}
+                            onStop={() => {
+                              if (!retiring()) void stopRun();
+                            }}
                             activity={activity()}
+                            stopped={stopped()}
                             focus={paneFocus()}
                             focusMessage={paneMessage()}
                             onFocused={() => {

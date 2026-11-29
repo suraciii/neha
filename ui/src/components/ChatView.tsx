@@ -51,11 +51,19 @@ interface ChatViewProps {
   status: ChatStatus;
   // The followed Run waits; the Chat shows the place it holds.
   queue: RunProgress | null;
-  // A Run of this Chat is active, whether or not this page follows it, so the
-  // composer takes no second Message while the Bot works.
+  // A Run of this Chat is active, whether or not this page follows it. The
+  // composer stays live: a Message sent now redirects that Run.
   busy: boolean;
+  // The followed Run works or waits, so it can be stopped.
+  canStop: boolean;
+  // The followed Run's stop is on its way to the Space.
+  stopping: boolean;
+  // Stops the followed Run. It answers no approval and sends no Message.
+  onStop: () => void;
   // The followed Run's tool activity, while it has any.
   activity: RunActivity | null;
+  // The last Run this Chat stopped, if any: one quiet row that shows the end.
+  stopped: RunActivity | null;
   // The card the User asked to see, an approval or a credential request, so the
   // Chat scrolls to it.
   focus: string | null;
@@ -365,10 +373,7 @@ export default function ChatView(props: ChatViewProps) {
   );
 
   const canSend = () =>
-    !props.submitting &&
-    !props.busy &&
-    !!props.bot &&
-    (props.draft.trim() !== "" || attachment() !== null);
+    !props.submitting && !!props.bot && (props.draft.trim() !== "" || attachment() !== null);
 
   // How many requests a waiting Run has ahead. A running Run shows the Bot
   // working instead, so the two never show together.
@@ -441,14 +446,9 @@ export default function ChatView(props: ChatViewProps) {
   const waitingLabel = () =>
     credentialWaiting() && !approvalWaiting() ? t("chat.waiting.credential") : t("chat.waiting");
 
-  // Why the composer takes no Message: the Run waits in the queue, waits for an
-  // answer, or works.
-  const closedReason = () =>
-    waitingForAnswer()
-      ? credentialWaiting() && !approvalWaiting()
-        ? t("chat.composer.waiting.credential", { name: title() })
-        : t("chat.composer.waiting", { name: title() })
-      : t("chat.composer.busy", { name: title() });
+  // What a Message sent now does while the Bot works or waits: it redirects the
+  // Run instead of joining a closed composer's queue.
+  const redirectReason = () => t("chat.composer.redirect", { name: title() });
 
   return (
     <section class="chat" aria-label={t("chat.aria", { name: title() })}>
@@ -515,6 +515,23 @@ export default function ChatView(props: ChatViewProps) {
             <Icon name="clock" size="sm" />
             <span class="chat__state-long">{t("chat.working")}</span>
           </span>
+        </Show>
+        <Show when={props.canStop}>
+          <button
+            class="chat__stop"
+            type="button"
+            aria-label={t("chat.stop.aria", { name: title() })}
+            title={t("chat.stop")}
+            disabled={props.stopping}
+            onClick={props.onStop}
+          >
+            <Show when={props.stopping} fallback={<Icon name="stop" size="sm" />}>
+              <Icon name="clock" size="sm" />
+            </Show>
+            <span class="chat__stop-label">
+              {props.stopping ? t("chat.stopping") : t("chat.stop")}
+            </span>
+          </button>
         </Show>
         <Show when={failed()}>
           <span
@@ -720,6 +737,18 @@ export default function ChatView(props: ChatViewProps) {
             )}
           </Show>
 
+          <Show when={props.stopped}>
+            {(stopped) => (
+              <ActivityCard
+                activity={stopped()}
+                botName={botName()}
+                files={props.files}
+                failed={false}
+                stopped={true}
+              />
+            )}
+          </Show>
+
           <Show when={props.activity}>
             {(activity) => (
               <ActivityCard
@@ -727,6 +756,7 @@ export default function ChatView(props: ChatViewProps) {
                 botName={botName()}
                 files={props.files}
                 failed={failed()}
+                stopped={false}
               />
             )}
           </Show>
@@ -751,9 +781,14 @@ export default function ChatView(props: ChatViewProps) {
             </div>
           )}
         </Show>
-        <Show when={props.busy}>
-          <p class={queueLabel() ? "composer__queue" : "composer__closed"} role="status">
-            {queueLabel() ?? closedReason()}
+        <Show when={queueLabel()}>
+          <p class="composer__queue" role="status">
+            {queueLabel()}
+          </p>
+        </Show>
+        <Show when={props.busy && !queueLabel()}>
+          <p class="composer__redirect" role="status">
+            {redirectReason()}
           </p>
         </Show>
         <textarea
@@ -767,7 +802,7 @@ export default function ChatView(props: ChatViewProps) {
               : t("chat.placeholder.empty")
           }
           value={props.draft}
-          disabled={!props.bot || props.busy}
+          disabled={!props.bot}
           onInput={(event) => props.onEdit(event.currentTarget.value)}
           onKeyDown={onKeyDown}
         />
@@ -778,7 +813,7 @@ export default function ChatView(props: ChatViewProps) {
               type="button"
               aria-label={t("chat.attach")}
               title={t("chat.attach")}
-              disabled={!props.bot || props.submitting || props.busy}
+              disabled={!props.bot || props.submitting}
               onClick={() => picker?.click()}
             >
               <Icon name="paperclip" size="sm" />
@@ -798,7 +833,7 @@ export default function ChatView(props: ChatViewProps) {
           ref={picker}
           type="file"
           hidden
-          disabled={!props.bot || props.submitting || props.busy}
+          disabled={!props.bot || props.submitting}
           onChange={pick}
         />
       </form>

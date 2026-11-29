@@ -91,6 +91,9 @@ interface Overrides {
   expired?: Record<string, boolean>;
   status?: ChatStatus;
   busy?: boolean;
+  canStop?: boolean;
+  stopping?: boolean;
+  onStop?: () => void;
   activity?: ChatViewProps["activity"];
   onSend?: ChatViewProps["onSend"];
   onDecide?: ChatViewProps["onDecide"];
@@ -121,7 +124,11 @@ function view(overrides: Overrides = {}) {
     status: overrides.status ?? ("idle" as ChatStatus),
     queue: null,
     busy: overrides.busy ?? false,
+    canStop: overrides.canStop ?? false,
+    stopping: overrides.stopping ?? false,
+    onStop: overrides.onStop ?? (() => undefined),
     activity: overrides.activity ?? null,
+    stopped: null,
     focus: null,
     focusMessage: null,
     onFocused: () => undefined,
@@ -223,12 +230,68 @@ describe("ChatView", () => {
     await waitFor(() => expect(input.value).toBe("keep me"));
   });
 
-  it("takes no Message while a Run works", () => {
-    const screen = view({ busy: true, status: "working" });
+  it("stays live while a Run works and says a Message redirects it", () => {
+    const screen = view({ busy: true, status: "working", canStop: true });
     const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
 
-    expect(input.disabled).toBe(true);
-    expect(element<HTMLButtonElement>(screen.container, ".composer__attach").disabled).toBe(true);
+    expect(input.disabled).toBe(false);
+    expect(element<HTMLButtonElement>(screen.container, ".composer__attach").disabled).toBe(false);
+    expect(screen.container.querySelector(".composer__redirect")?.textContent).toBe(
+      "Sending a Message redirects Scout.",
+    );
+    // A working Run offers Stop: the one control that ends it.
+    const stop = element<HTMLButtonElement>(screen.container, ".chat__stop");
+    expect(stop.textContent).toContain("Stop");
+    expect(stop.disabled).toBe(false);
+  });
+
+  it("shows Stop only while the followed Run can be stopped", () => {
+    const idle = view({ status: "idle" });
+    expect(idle.container.querySelector(".chat__stop")).toBeNull();
+
+    // A Run in the queue has done nothing yet, so the control it does not show
+    // is the one it must not offer.
+    const queued = view({ status: "working", busy: true });
+    expect(queued.container.querySelector(".chat__stop")).toBeNull();
+
+    const running = view({ status: "working", busy: true, canStop: true });
+    expect(running.container.querySelector(".chat__stop")).toBeTruthy();
+    running.unmount();
+
+    // A waiting Run can be stopped too, and the Stop control answers nothing.
+    const waiting = view({ status: "waiting", busy: true, canStop: true });
+    expect(waiting.container.querySelector(".chat__stop")).toBeTruthy();
+  });
+
+  it("sends the followed Run's stop once, and says it is stopping", () => {
+    let stops = 0;
+    const screen = view({
+      status: "working",
+      busy: true,
+      canStop: true,
+      onStop: () => {
+        stops += 1;
+      },
+    });
+    fireEvent.click(element(screen.container, ".chat__stop"));
+    expect(stops).toBe(1);
+
+    // A stop on its way takes no second press.
+    screen.unmount();
+    const waiting = view({
+      status: "waiting",
+      busy: true,
+      canStop: true,
+      stopping: true,
+      onStop: () => {
+        stops += 1;
+      },
+    });
+    const stop = element<HTMLButtonElement>(waiting.container, ".chat__stop");
+    expect(stop.textContent).toContain("Stopping");
+    expect(stop.disabled).toBe(true);
+    fireEvent.click(stop);
+    expect(stops).toBe(1);
   });
 
   it("names the Bot, the Computer kind, and the wait in the header", () => {
