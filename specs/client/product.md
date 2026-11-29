@@ -69,7 +69,7 @@ A Space with no Provider creates no Bot, so the roster offers no `+ New Bot` act
 | Plugins | The Integrations library, which reaches the Skills library |
 | The account menu | The User's name and role, Settings, and Sign out |
 
-The account menu signs this client out. Settings opens the Space's settings in a [dialog](#settings) that covers the client; its Close control and Escape leave it.
+The account menu signs this client out. Settings opens the Space's settings in a [dialog](#settings) that covers the client; its Close control and Escape leave it. The menu is a quiet popover over the roster: the User's name and role, then Settings and Sign out as quiet rows.
 
 Selecting a Bot opens its Chat, and the main area shows the selected Chat. A Bot whose Chat the client has not read yet offers `Start a Chat`, and selecting it opens the Chat the Bot names.
 
@@ -131,6 +131,8 @@ The roster's search field opens Search, and Cmd/Ctrl+K opens it.
 Search covers the newest matching Messages, Files, and Bots the User can read, grouped by kind. A User can widen the search to older matches. A File result is matched by its File name, and a Bot result by its name.
 
 The surface holds the query field, the narrowings, and the grouped results. The narrowings are one Bot, Messages with a File, and a time range. The query field names the kinds the search covers.
+
+Each kind is a quiet heading over hairline result rows.
 
 Each result shows where it is, who wrote it, when the record holds it, and the words that matched. Choosing a Message opens its Chat at the Message; a File opens the Message that carries it; a Bot opens its Chat.
 
@@ -216,6 +218,8 @@ On a viewport 1280 CSS pixels or wider, a Chat shows its Bot's Computer in a thi
 
 The panel states the Chat's current work: its state, the Run's step and tool or the Plan's progress, and the Bot the work belongs to.
 
+The panel is the reference's right column: one compact head line, the screen placed in a rounded frame, a centred caption under it, and then quiet section labels over hairline rows. It states the Computer's record on the functional step, and no row is a card.
+
 The panel shows no live screen and offers no Watch, Take control, or I'm done control. It states that the live screen is not available, and that those controls arrive with screen streaming.
 
 ## Tool activity
@@ -238,6 +242,8 @@ The roster lists the User's Bots, and a row opens that Bot's Chat.
 
 The roster offers **New Bot**: the User names the Bot and picks its Computer. The choice lists the Local Computers the User owns, and one that is offline cannot be picked. Without a choice the Bot starts on the User's Space Computer.
 
+The form opens as a compact raised sheet in the roster's list area, below the search field, with the name field, the Computer choice, and the ink primary action.
+
 The client opens the new Bot's Chat. [Bot](../bot/product.md#creating-a-bot) owns what a new Bot starts with, and [Computer](../computer/product.md#adding-a-local-computer) owns when a paired Computer is online.
 
 A roster with no Bot shows the same action.
@@ -246,7 +252,9 @@ The Chat header names the Bot, and choosing the name or the picture opens its de
 
 The panel is a surface of the main area, so the roster and the Chat stay behind it.
 
-The panel has four tabs, and one shows at a time. The arrow keys move along the tabs, and Home and End go to either end. A row states its label and its value, or the control that changes it; some rows add a sentence that says what the value means.
+The panel's head is one compact line with Back, the Bot's picture, its name, and its Computer. The panel has four quiet tab pills, and one shows at a time. The arrow keys move along the tabs, and Home and End go to either end.
+
+A row states its label and its value, or the control that changes it; some rows add a sentence that says what the value means. The rows are hairline-separated lines on the body step, and no tab puts a card inside the panel.
 
 | Tab | What it shows |
 | --- | --- |
@@ -309,7 +317,9 @@ The Skills view lists the skills the Space holds and the skills of the User's Bo
 
 The account menu opens the Space's settings in a dialog over the client. Every User reads them, and only an Admin changes them.
 
-The dialog shows one list of sections on the left and the chosen section on the right: Providers, Models, Computers, Vault, People, Devices, Catalog, Account, and Appearance. On a wide viewport it shows the section the User chose last while the page lives, and the first section when the page has none; the narrow sheet opens on its list.
+The dialog is a white sheet. It shows one quiet list of sections, each with its icon, on the left and the chosen section on the right: Providers, Models, Computers, Vault, People, Devices, Catalog, Account, and Appearance. The chosen list row is a soft filled pill, and the chosen section's title is a small semibold line over hairline rows.
+
+On a wide viewport it shows the section the User chose last while the page lives, and the first section when the page has none; the narrow sheet opens on its list.
 
 The dialog is modal. It states its role as `dialog`, marks itself `aria-modal`, and holds the keyboard while it is open: Tab and Shift and Tab stay on its own controls, and Escape closes it. It opens on its Close control, and the account menu that opened it takes the focus back when it closes.
 

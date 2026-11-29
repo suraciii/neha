@@ -1054,8 +1054,7 @@ code,
   z-index: 30;
   min-width: 208px;
   padding: 6px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-lg);
+  border-radius: var(--r-sm);
   background: var(--raised);
   box-shadow: var(--shadow-pop);
 }
@@ -1100,15 +1099,16 @@ code,
   background: var(--ink-hover-soft);
 }
 
-/* Naming a Bot, in the roster it is about to join. */
+/* Naming a Bot opens a compact sheet over the list: the raised surface and the
+   one soft shadow, with the ink primary action at its foot. */
 .roster__form {
   display: grid;
-  gap: var(--sp-3);
+  gap: 10px;
   margin: 0 2px var(--sp-2);
-  padding: 14px var(--sp-3);
-  border: 1px solid var(--line);
+  padding: 12px;
   border-radius: var(--r-md);
   background: var(--raised);
+  box-shadow: var(--shadow-pop);
 }
 
 .roster__form-actions {
@@ -1396,7 +1396,7 @@ code,
   max-width: 100%;
   margin-top: var(--sp-2);
   border: 1px solid var(--line);
-  border-radius: var(--r-lg);
+  border-radius: var(--r-xl);
   background: var(--raised);
   overflow: hidden;
 }
@@ -1423,7 +1423,7 @@ code,
   margin: var(--sp-2) 0 0;
   padding: 10px var(--sp-3);
   border: 1px solid var(--line);
-  border-radius: var(--r-lg);
+  border-radius: var(--r-xl);
   background: var(--raised);
   color: var(--ink-3);
   font-size: var(--text-sm);
@@ -1453,8 +1453,8 @@ code,
   display: flex;
   align-items: center;
   gap: var(--sp-3);
-  min-height: 64px;
-  padding: 10px 22px;
+  min-height: 56px;
+  padding: 8px 20px;
   border-bottom: 1px solid var(--line);
   background: var(--bg);
 }
@@ -1546,7 +1546,7 @@ code,
 }
 
 .row + .row {
-  border-top: 1px solid var(--line-soft);
+  border-top: 1px solid var(--line);
 }
 
 .row__text {
@@ -1596,7 +1596,7 @@ code,
 }
 
 .row__name {
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
   overflow-wrap: anywhere;
 }
 
@@ -2387,18 +2387,20 @@ textarea.library__script__content {
   background: var(--bg);
 }
 
+/* The panel's head is the Chat's compact line: the picture and the name, with
+   Back at the start. The name stays on the body step, never a display line. */
 .bot-panel .page__titles h1 {
-  font-size: var(--text-display);
+  font-size: var(--text-lg);
   line-height: 1.2;
-  font-weight: 500;
-  letter-spacing: -0.02em;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 /* The four sections of the Bot: one strip of tabs above one scrolling pane. */
 .bot-panel__tabs-wrap {
   width: min(100% - 44px, 720px);
   margin: 0 auto;
-  padding-top: var(--sp-5);
+  padding-top: var(--sp-4);
 }
 
 .bot-panel__tabs {
@@ -2406,29 +2408,30 @@ textarea.library__script__content {
   gap: var(--sp-1);
   min-width: 0;
   overflow-x: auto;
-  border-bottom: 1px solid var(--line);
 }
 
+/* The four tabs are the reference's quiet pills: a soft filled pill marks the
+   chosen one, as the roster's selected row does. No underline is drawn. */
 .bot-panel__tab {
-  margin-bottom: -1px;
-  padding: 10px 12px;
-  border-bottom: 2px solid transparent;
+  padding: 6px 12px;
+  border-radius: var(--r-sm);
   color: var(--ink-3);
   font-size: var(--text-md);
   font-weight: 500;
   white-space: nowrap;
   transition:
+    background-color 140ms var(--ease-soft),
     color 140ms var(--ease-soft),
-    border-color 140ms var(--ease-soft),
     transform 140ms var(--ease-soft);
 }
 
 .bot-panel__tab:hover {
+  background: var(--ink-hover-soft);
   color: var(--ink);
 }
 
 .bot-panel__tab.is-active {
-  border-bottom-color: var(--accent);
+  background: var(--accent-soft);
   color: var(--ink);
 }
 
@@ -2437,12 +2440,12 @@ textarea.library__script__content {
 }
 
 .bot-panel .page__body {
-  padding-top: var(--sp-5);
+  padding-top: var(--sp-4);
 }
 
 .bot-tabpanel {
   display: grid;
-  gap: var(--sp-7);
+  gap: var(--sp-6);
 }
 
 /* A pane that is not the chosen tab stays mounted, so switching tabs loses no
@@ -2458,10 +2461,10 @@ textarea.library__script__content {
 }
 
 .bot-section__title {
-  font-size: var(--text-title);
+  font-size: var(--text-lg);
   line-height: 1.3;
-  font-weight: 500;
-  letter-spacing: -0.015em;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .bot-section__sub {
@@ -2497,11 +2500,11 @@ textarea.library__script__content {
   grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
   gap: var(--sp-5);
   align-items: start;
-  padding: var(--sp-4) 0;
+  padding: 12px 0;
 }
 
 .detail-row + .detail-row {
-  border-top: 1px solid var(--line-soft);
+  border-top: 1px solid var(--line);
 }
 
 .detail-row__head {
@@ -2685,16 +2688,17 @@ textarea.library__script__content {
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-4);
-  padding: var(--sp-5) var(--sp-6);
-  border-bottom: 1px solid var(--line-soft);
+  padding: 10px var(--sp-5);
+  border-bottom: 1px solid var(--line);
 }
 
-/* The dialog's title is the one display line: its sections are body headings. */
+/* The dialog's title is a small semibold line: its sections are body headings,
+   and neither is drawn at display size. */
 .dialog__title {
-  font-size: var(--text-display);
+  font-size: var(--text-lg);
   line-height: 1.2;
-  font-weight: 500;
-  letter-spacing: -0.02em;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .dialog__close {
@@ -2840,7 +2844,7 @@ textarea.library__script__content {
 }
 
 .search__heading {
-  margin: 0 0 var(--sp-2);
+  margin: 0 0 6px;
   color: var(--ink-4);
   font-size: var(--text-sm);
   font-weight: 500;
@@ -2848,18 +2852,23 @@ textarea.library__script__content {
 
 .search__results {
   display: grid;
-  gap: 2px;
+  gap: 0;
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+/* A result is a hairline row, not a floating pill: the rules divide the
+   matches, and the row keeps the full width of the list. */
+.search__results > li + li {
+  border-top: 1px solid var(--line);
 }
 
 .search__row {
   display: grid;
   gap: 2px;
   width: 100%;
-  padding: 9px 10px;
-  border-radius: var(--r-sm);
+  padding: 10px 8px;
   text-align: left;
   transition: background-color 140ms var(--ease-soft);
 }
@@ -2909,10 +2918,11 @@ textarea.library__script__content {
   margin-top: var(--sp-4);
 }
 
-/* The list of sections beside the chosen one. */
+/* The list of sections beside the chosen one: quiet labels on the sheet's own
+   white surface, divided from the pane by one hairline. */
 .settings__body {
   display: grid;
-  grid-template-columns: 232px minmax(0, 1fr);
+  grid-template-columns: 224px minmax(0, 1fr);
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -2924,9 +2934,9 @@ textarea.library__script__content {
   gap: 2px;
   min-height: 0;
   overflow-y: auto;
-  padding: var(--sp-3) var(--sp-3) var(--sp-4);
-  border-right: 1px solid var(--line-soft);
-  background: var(--sunken);
+  padding: var(--sp-3);
+  border-right: 1px solid var(--line);
+  background: var(--raised);
 }
 
 .settings__item {
@@ -2975,7 +2985,7 @@ textarea.library__script__content {
   min-width: 0;
   overflow-x: hidden;
   overflow-y: auto;
-  padding: var(--sp-6) var(--sp-6) var(--sp-8);
+  padding: var(--sp-5) var(--sp-6) var(--sp-8);
 }
 
 /* A narrow viewport shows one pane at a time: Back returns to the list. */
@@ -3002,14 +3012,14 @@ textarea.library__script__content {
 .settings-section + .settings-section {
   margin-top: var(--sp-7);
   padding-top: var(--sp-6);
-  border-top: 1px solid var(--line-soft);
+  border-top: 1px solid var(--line);
 }
 
 .settings-section__title {
-  font-size: var(--text-title);
+  font-size: var(--text-lg);
   line-height: 1.25;
-  font-weight: 500;
-  letter-spacing: -0.02em;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .settings-section__meta {

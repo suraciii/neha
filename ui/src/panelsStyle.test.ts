@@ -1,0 +1,272 @@
+// The wide surfaces' stylesheet contract: the geometry the reference fixes for
+// the Computer panel, the Bot's details panel, the Settings sheet, the search
+// rows, the New Bot sheet, the account popover, and the App Card shell is
+// stated here so a quiet change to a number fails a fast test. The values are
+// measured live in a browser as well; jsdom has no layout, so the stylesheet
+// itself is what this test can check.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const ui = process.cwd();
+
+function read(...parts: string[]): string {
+  return readFileSync(resolve(ui, ...parts), "utf8");
+}
+
+// The declarations of one exact style rule. A selector may share a rule with
+// another, so the match must stand alone: it starts its line and the line does
+// not end in a comma.
+function rule(css: string, selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(`(?:^|\\n)${escaped} \\{`, "g");
+  for (let match = pattern.exec(css); match !== null; match = pattern.exec(css)) {
+    let cursor = match.index - 1;
+    while (cursor >= 0 && css[cursor] === "\n") cursor -= 1;
+    if (css[cursor] === ",") continue;
+    const open = css.indexOf("{", match.index);
+    const close = css.indexOf("}", open);
+    return css.slice(open + 1, close);
+  }
+  throw new Error(`no ${selector} rule`);
+}
+
+function declaration(body: string, property: string): string {
+  const match = body.match(new RegExp(`(?:^|;|\\s)${property}:\\s*([^;]+);`));
+  if (!match?.[1]) throw new Error(`no ${property} declaration`);
+  return match[1].trim();
+}
+
+// A restyled rule carries tokens, never a literal colour: one rule list draws
+// both themes.
+function expectTokensOnly(body: string, what: string) {
+  expect(body, `${what} carries no raw colour`).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(/i);
+}
+
+const styles = read("src", "styles.css");
+const computerCss = read("src", "components", "ComputerPanel.css");
+const computer = read("src", "components", "ComputerPanel.tsx");
+const botPanel = read("src", "components", "BotPanel.tsx");
+const settings = read("src", "components", "SettingsDialog.tsx");
+const search = read("src", "components", "SearchDialog.tsx");
+const appCard = read("src", "components", "AppCard.tsx");
+
+describe("the Chat's Computer panel", () => {
+  it("draws a compact head over the screen frame and its caption", () => {
+    // The panel is the reference's right column: one compact line at the top,
+    // then the frame, never a management banner.
+    expect(declaration(rule(computerCss, ".computer__head"), "min-height")).toBe("32px");
+    const title = rule(computerCss, ".computer__title");
+    expect(declaration(title, "font-size")).toBe("var(--text-sm)");
+    expect(declaration(title, "font-weight")).toBe("500");
+    expect(declaration(title, "color")).toBe("var(--ink-3)");
+
+    // The preview takes the reference's 8px corner on the light grey ground.
+    const screen = rule(computerCss, ".computer__screen");
+    expect(declaration(screen, "border-radius")).toBe("var(--r-sm)");
+    expect(declaration(screen, "background")).toBe("var(--sunken)");
+    expect(declaration(screen, "aspect-ratio")).toBe("16 / 10");
+
+    // The honest caption under the frame is centred and quiet.
+    const note = rule(computerCss, ".computer__note");
+    expect(declaration(note, "text-align")).toBe("center");
+    expect(declaration(note, "font-size")).toBe("var(--text-sm)");
+    expect(declaration(note, "color")).toBe("var(--ink-4)");
+  });
+
+  it("draws quiet section labels over hairline rows on the body step", () => {
+    const label = rule(computerCss, ".computer__section");
+    expect(declaration(label, "font-size")).toBe("var(--text-sm)");
+    expect(declaration(label, "font-weight")).toBe("500");
+    expect(declaration(label, "color")).toBe("var(--ink-4)");
+
+    // The facts are hairline rows, not a card: the row list opens with a rule
+    // and each following row repeats it.
+    expect(declaration(rule(computerCss, ".computer__facts"), "border-top")).toBe(
+      "1px solid var(--line)",
+    );
+    expect(declaration(rule(computerCss, ".computer__fact + .computer__fact"), "border-top")).toBe(
+      "1px solid var(--line)",
+    );
+    expect(declaration(rule(computerCss, ".computer__fact"), "padding")).toBe("8px 0");
+    const labelCell = rule(computerCss, ".computer__fact dt");
+    expect(declaration(labelCell, "font-size")).toBe("var(--text-sm)");
+    expect(declaration(labelCell, "color")).toBe("var(--ink-4)");
+    const valueCell = rule(computerCss, ".computer__fact dd");
+    expect(declaration(valueCell, "font-size")).toBe("var(--text-sm)");
+    expect(declaration(valueCell, "color")).toBe("var(--ink-2)");
+
+    // The section label names the group above the rows, and the work section
+    // keeps its own.
+    expect(computer).toContain('<h3 class="computer__section">{t("computer.panel.details")}</h3>');
+    expect(computer).toContain('t("computer.work.title")');
+  });
+
+  it("offers no control and no fake preview", () => {
+    // The frame is a placeholder; the panel holds no button, link, or media.
+    for (const forbidden of ["<button", "<a ", "<input", "<video", "<canvas", "<img"]) {
+      expect(computer, `the panel holds no ${forbidden}`).not.toContain(forbidden);
+    }
+    // The honest note stays, and the live frame stays a frame.
+    expect(computer).toContain('t("computer.panel.live")');
+    expect(computer).toContain('t("computer.panel.arrive")');
+    expect(declaration(rule(computerCss, ".computer"), "border-left")).toBe(
+      "1px solid var(--line)",
+    );
+  });
+});
+
+describe("the Bot details panel", () => {
+  it("keeps the head compact with a small semibold name", () => {
+    const head = rule(styles, ".page__head");
+    expect(declaration(head, "min-height")).toBe("56px");
+    expect(declaration(head, "padding")).toBe("8px 20px");
+    const name = rule(styles, ".bot-panel .page__titles h1");
+    expect(declaration(name, "font-size")).toBe("var(--text-lg)");
+    expect(declaration(name, "font-weight")).toBe("600");
+  });
+
+  it("draws the four tabs as the reference's quiet filled pills", () => {
+    // No underline: the chosen tab is the selected pill V3's roster uses.
+    expect(rule(styles, ".bot-panel__tabs")).not.toMatch(/border-bottom/);
+    const tab = rule(styles, ".bot-panel__tab");
+    expect(declaration(tab, "border-radius")).toBe("var(--r-sm)");
+    expect(declaration(tab, "font-size")).toBe("var(--text-md)");
+    expect(tab).not.toMatch(/border-bottom/);
+    const chosen = rule(styles, ".bot-panel__tab.is-active");
+    expect(declaration(chosen, "background")).toBe("var(--accent-soft)");
+    expect(declaration(chosen, "color")).toBe("var(--ink)");
+    // The tablist is the panel's own; its buttons keep the role the arrow keys
+    // move along.
+    expect(botPanel).toContain('role="tablist"');
+    expect(botPanel).toContain('role="tab"');
+    expect(botPanel).toContain("onTabKey(event, index())");
+  });
+
+  it("draws small section titles over label-value rows with hairlines", () => {
+    const title = rule(styles, ".bot-section__title");
+    expect(declaration(title, "font-size")).toBe("var(--text-lg)");
+    expect(declaration(title, "font-weight")).toBe("600");
+
+    expect(declaration(rule(styles, ".detail-row"), "padding")).toBe("12px 0");
+    expect(declaration(rule(styles, ".detail-row + .detail-row"), "border-top")).toBe(
+      "1px solid var(--line)",
+    );
+    const label = rule(styles, ".detail-row__label");
+    expect(declaration(label, "font-size")).toBe("var(--text-md)");
+    expect(declaration(label, "font-weight")).toBe("500");
+    const note = rule(styles, ".detail-row__note");
+    expect(declaration(note, "font-size")).toBe("var(--text-sm)");
+    expect(declaration(note, "color")).toBe("var(--ink-4)");
+    expect(declaration(rule(styles, ".detail-row__value"), "font-size")).toBe("var(--text-md)");
+  });
+});
+
+describe("the Settings dialog", () => {
+  it("draws a small semibold title and a quiet list on the white sheet", () => {
+    const title = rule(styles, ".dialog__title");
+    expect(declaration(title, "font-size")).toBe("var(--text-lg)");
+    expect(declaration(title, "font-weight")).toBe("600");
+
+    const nav = rule(styles, ".settings__nav");
+    expect(declaration(nav, "background")).toBe("var(--raised)");
+    expect(declaration(nav, "border-right")).toBe("1px solid var(--line)");
+    const item = rule(styles, ".settings__item");
+    expect(declaration(item, "font-size")).toBe("var(--text-md)");
+    expect(declaration(item, "border-radius")).toBe("var(--r-sm)");
+    const chosen = rule(styles, ".settings__item.is-active");
+    expect(declaration(chosen, "background")).toBe("var(--accent-soft)");
+    // Every section keeps an icon beside its quiet label.
+    expect(settings).toContain('<Icon name={entry.icon} size="sm" />');
+    expect(declaration(rule(styles, ".settings-section__title"), "font-weight")).toBe("600");
+  });
+
+  it("keeps the sheet's rows on the body step with hairlines", () => {
+    const row = rule(styles, ".row");
+    expect(declaration(row, "padding")).toBe("12px 0");
+    expect(declaration(rule(styles, ".row + .row"), "border-top")).toBe("1px solid var(--line)");
+    expect(declaration(rule(styles, ".row__name"), "font-size")).toBe("var(--text-md)");
+    expect(declaration(rule(styles, ".row__meta"), "color")).toBe("var(--ink-4)");
+    // The Appearance choices stay radios on the row's own line.
+    expect(settings).toContain('type="radio"');
+  });
+});
+
+describe("the Search surface", () => {
+  it("draws results as hairline rows under quiet kind headings", () => {
+    expect(declaration(rule(styles, ".search__results > li + li"), "border-top")).toBe(
+      "1px solid var(--line)",
+    );
+    const row = rule(styles, ".search__row");
+    expect(row).not.toMatch(/(?:^|;)\s*border-radius:/);
+    expect(declaration(row, "padding")).toBe("10px 8px");
+    const title = rule(styles, ".search__row-title");
+    expect(declaration(title, "font-size")).toBe("var(--text-md)");
+    expect(declaration(title, "font-weight")).toBe("500");
+    const meta = rule(styles, ".search__row-meta");
+    expect(declaration(meta, "font-size")).toBe("var(--text-sm)");
+    expect(declaration(meta, "color")).toBe("var(--ink-4)");
+    const heading = rule(styles, ".search__heading");
+    expect(declaration(heading, "font-size")).toBe("var(--text-sm)");
+    expect(declaration(heading, "font-weight")).toBe("500");
+
+    // A row carries the kind, place, author, and time: the one meta line the
+    // surface already drew stays.
+    expect(search).toContain('<span class="search__row-meta">{meta(group.kind, result)}</span>');
+    expect(search).toContain('<span class="search__row-title">');
+  });
+});
+
+describe("the New Bot sheet and the account popover", () => {
+  it("raises the New Bot form as a compact sheet with the ink primary", () => {
+    const form = rule(styles, ".roster__form");
+    expect(declaration(form, "border-radius")).toBe("var(--r-md)");
+    expect(declaration(form, "box-shadow")).toBe("var(--shadow-pop)");
+    expect(form).not.toMatch(/(?:^|;)\s*border:/);
+    // The sheet opens over the list: one soft shadow, no second edge.
+    expect(declaration(rule(styles, ".btn--primary"), "background")).toBe("var(--ink)");
+  });
+
+  it("draws the account menu as the reference's soft popover", () => {
+    const menu = rule(styles, ".roster__menu");
+    expect(declaration(menu, "border-radius")).toBe("var(--r-sm)");
+    expect(declaration(menu, "box-shadow")).toBe("var(--shadow-pop)");
+    expect(menu).not.toMatch(/(?:^|;)\s*border:/);
+    expect(declaration(rule(styles, ".roster__menu-item"), "font-size")).toBe("var(--text-sm)");
+  });
+});
+
+describe("the App Card shell", () => {
+  it("adopts the raised hairline card with the 14px corner", () => {
+    const card = rule(styles, ".app-card");
+    expect(declaration(card, "background")).toBe("var(--raised)");
+    expect(declaration(card, "border")).toBe("1px solid var(--line)");
+    expect(declaration(card, "border-radius")).toBe("var(--r-xl)");
+    // A kind the client cannot show keeps the same shell.
+    const placeholder = rule(styles, ".card-placeholder");
+    expect(declaration(placeholder, "border-radius")).toBe("var(--r-xl)");
+    expect(declaration(placeholder, "background")).toBe("var(--raised)");
+    // The Card's own document paints inside the shell; the wrapper owns only
+    // the edge and the surface.
+    expect(appCard).toContain('<div class="app-card" ref={container}>');
+    expect(appCard).toContain('class="app-card__frame"');
+  });
+});
+
+describe("both themes", () => {
+  it("draws every restyled surface from tokens alone", () => {
+    const surfaces = [
+      ["Computer panel", computerCss, [".computer", ".computer__screen", ".computer__note"]],
+      ["Bot details panel", styles, [".detail-row", ".bot-panel__tab.is-active"]],
+      ["Settings", styles, [".settings__nav", ".settings__item.is-active", ".row__name"]],
+      ["Search", styles, [".search__row", ".search__row-meta"]],
+      ["New Bot", styles, [".roster__form"]],
+      ["Account menu", styles, [".roster__menu"]],
+      ["App Card", styles, [".app-card", ".card-placeholder"]],
+    ] as const;
+    for (const [name, css, selectors] of surfaces) {
+      for (const selector of selectors)
+        expectTokensOnly(rule(css, selector), `${name} ${selector}`);
+    }
+  });
+});

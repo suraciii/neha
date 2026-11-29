@@ -84,7 +84,11 @@ On a Local Computer, the User who touches its own keyboard or mouse takes contro
 
 A Bot can ask the User to take control, for example to sign in.
 
-The browser client shows this panel as the third column of a wide Chat. It states the Computer's name, kind, status, sharing, and Workspace, and the Chat's current work. It shows no live screen; [client](../client/product.md#the-computer-panel) owns what the column shows and which controls it offers.
+The browser client shows this panel as the third column of a wide Chat. This section states the target above; the column is its current stand-in.
+
+The column draws the screen in a rounded frame whose placeholder says the live screen is not available yet, and a centred caption under it names the controls that arrive with screen streaming. It states the Computer's name, kind, status, sharing, and Workspace, and the Chat's current work, in quiet hairline rows.
+
+It offers none of the controls above. [client](../client/product.md#the-computer-panel) owns the column's anatomy and copy.
 
 ## Permissions
 
