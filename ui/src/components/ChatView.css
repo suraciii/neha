@@ -1,22 +1,35 @@
-/* The conversation: one reading column, a run of turns under one author line,
-   a bubble at the User's end, and the day the turns belong to. The component
-   owns these styles; the tokens they use live in styles.css. The composer keeps
-   its own rules in styles.css until its own redesign. */
+/* The conversation: one reading column of bubbles under centred time groups,
+   a compact header that carries the Bot's identity, and the single-line pill
+   composer. The component owns these styles and the tokens they use live in
+   styles.css. Two global rules stay there on purpose: the 16px field floor a
+   phone's browser needs to stop zooming a focused field, and the shared
+   press-feedback list every control joins. */
 
 .chat {
+  /* The reading column the stream, its bubbles, and the composer share. The
+     side gutters grow with the viewport; the column stops growing before the
+     line length stops reading. */
+  --chat-read: 720px;
+  --chat-gutter: 24px;
+  --chat-gap: 10px;
   height: 100%;
   display: flex;
   flex-direction: column;
   min-height: 0;
 }
 
+/* ---------------------------------------------------------------- head --- */
+
+/* The Chat's identity: a small picture, the Bot's name, and the quiet facts
+   beside it. The header is the one place the surface names its Bot, so the
+   stream itself never repeats an author row. */
 .chat__head {
   display: flex;
   align-items: center;
-  gap: var(--sp-3);
+  gap: 10px;
   flex: none;
-  min-height: 64px;
-  padding: 10px 22px;
+  min-height: 52px;
+  padding: 7px 20px;
   border-bottom: 1px solid var(--line);
   background: var(--bg);
 }
@@ -42,10 +55,10 @@
 
 .chat__titles h1 {
   min-width: 0;
-  font-size: var(--text-xl);
-  line-height: 1.2;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-size: var(--text-md);
+  line-height: 1.25;
+  font-weight: 500;
+  letter-spacing: -0.005em;
 }
 
 /* The Bot's picture opens its details panel, as the name does. */
@@ -96,8 +109,8 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 7px;
-  margin-top: 2px;
+  gap: 6px;
+  margin-top: 1px;
   color: var(--ink-4);
   font-size: var(--text-sm);
 }
@@ -109,15 +122,15 @@
   background: var(--ink-4);
 }
 
-/* The header names what the reader must act on: the wait, or the failure.
-   Working shows in the activity row alone, so the stream has one mark of work. */
+/* The header's marks and controls stay compact: the reference's header is one
+   quiet line, not a bar of filled pills. */
 .chat__attention {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex: none;
-  height: 30px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 9px;
   border: 1px solid var(--attention-line);
   border-radius: 999px;
   background: var(--attention-soft);
@@ -141,10 +154,10 @@
 .chat__state {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex: none;
-  height: 30px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 9px;
   border: 1px solid var(--accent-line);
   border-radius: 999px;
   background: var(--accent-soft);
@@ -165,16 +178,16 @@
   color: var(--danger);
 }
 
-/* The Stop control: one pill beside the header, shown only while the followed
-   Run works or waits. It is quiet, not destructive: it ends the User's own
-   request, and the record keeps the stopped end. */
+/* The Stop control: one small pill beside the header, shown only while the
+   followed Run works or waits. It is quiet, not destructive: it ends the
+   User's own request, and the record keeps the stopped end. */
 .chat__stop {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex: none;
-  height: 30px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 9px;
   border: 1px solid var(--control-line);
   border-radius: 999px;
   background: var(--raised);
@@ -205,16 +218,18 @@
   display: inline;
 }
 
-/* The stream is one reading column: the turns, the Approval Cards, the activity
-   row and the composer all share its width and its left edge. */
+/* -------------------------------------------------------------- stream --- */
+
+/* The stream is one reading column: the groups, the bubbles, the Cards, the
+   activity row and the composer all share its width and its centre. */
 .chat__stream {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: var(--sp-3);
+  gap: var(--chat-gap);
   min-height: 0;
   overflow-y: auto;
-  padding: 28px var(--sp-6) var(--sp-4);
+  padding: 22px var(--chat-gutter) 8px;
   scroll-behavior: smooth;
 }
 
@@ -222,8 +237,27 @@
 .chat__stream > .approval,
 .chat__stream > .activity,
 .chat__empty {
-  width: min(100%, 760px);
+  width: min(100%, var(--chat-read));
   margin-inline: auto;
+}
+
+/* The day a span of turns belongs to, and the time a group starts at. Both are
+   one centred quiet line: the reference states the time above a span of
+   Messages instead of repeating it on every row. */
+.chat__day,
+.chat__time {
+  display: flex;
+  justify-content: center;
+  margin: 10px 0 1px;
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat__stream > :first-child .chat__day,
+.chat__stream > :first-child .chat__time {
+  margin-top: 0;
 }
 
 /* A row the Chat retired keeps its Card's frame alive until the app answers the
@@ -251,14 +285,14 @@
 }
 
 .chat__empty-avatar .bav {
-  --bav-size: 44px;
+  --bav-size: 40px;
 }
 
 .chat__empty h2 {
-  font-size: clamp(24px, 3vw, 34px);
-  line-height: 1.1;
-  letter-spacing: -0.035em;
-  font-weight: 500;
+  font-size: var(--text-display);
+  line-height: 1.15;
+  letter-spacing: -0.015em;
+  font-weight: 600;
 }
 
 .chat__empty-text {
@@ -266,7 +300,7 @@
   margin-top: var(--sp-3);
   color: var(--ink-3);
   font-size: var(--text-md);
-  line-height: 1.6;
+  line-height: 1.55;
   text-wrap: pretty;
 }
 
@@ -274,33 +308,18 @@
   margin-top: var(--sp-5);
 }
 
-/* The day a run of turns belongs to. It separates the days without repeating
-   the date on every turn. */
-.chat__day {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-  margin: 10px 0 2px;
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
-}
+/* -------------------------------------------------------------- turns --- */
 
-.chat__day::before,
-.chat__day::after {
-  content: "";
-  flex: 1;
-  height: 1px;
-  background: var(--line-soft);
-}
-
-/* One turn: its author line, then what it says. A run of turns by one author
-   keeps the author line on the turn that starts it. */
+/* One turn: a bubble, and any Card the Message carries beside it. No author
+   row repeats what the header already says; the hidden label keeps the
+   author available to assistive tech, and the centred time group above the
+   span states when the turns arrived. */
 .chat__turn {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
 }
 
@@ -308,50 +327,16 @@
   align-items: flex-end;
 }
 
-.chat__author {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-}
-
-.chat__author .bav {
-  flex: none;
-}
-
-.chat__author-name {
-  min-width: 0;
-  color: var(--ink-2);
-  font-size: var(--text-sm);
-  font-weight: 600;
+.chat__author-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
+  clip: rect(0 0 0 0);
   white-space: nowrap;
-}
-
-.chat__author-time {
-  flex: none;
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
-}
-
-/* The Bot acted for the reader: one quiet marker, not a second heading. */
-.chat__acting {
-  flex: none;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--sunken);
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-  line-height: 1.5;
-  white-space: nowrap;
-}
-
-.chat__author--user {
-  justify-content: flex-end;
+  border: 0;
 }
 
 .chat__body {
@@ -359,35 +344,28 @@
   flex-direction: column;
   align-items: flex-start;
   gap: var(--sp-2);
+  width: 100%;
   min-width: 0;
-  max-width: min(100%, 640px);
 }
 
-/* A Bot's turn reads as the Bot's words: no bubble, aligned under its name. */
-.chat__turn--bot .chat__body {
-  padding-left: 34px;
-}
-
-/* The User's turn is the raised end of the conversation. */
 .chat__turn--user .chat__body {
   align-items: flex-end;
-  max-width: min(86%, 560px);
 }
 
-.chat__text-block {
-  min-width: 0;
-  padding: 9px 13px;
-  border-radius: var(--r-bubble);
-  background: var(--sunken);
-}
-
-/* The User's words are the raised end of the conversation: ink on the ground,
-   not a card on it. */
+/* A bubble is one turn's own surface: the reference's grey for the Bot and
+   black for the User (a light bubble in the dark theme, as the ink turns
+   over). A bubble takes at most a little under two thirds of the reading
+   column, so a long Message wraps instead of spanning the page. */
 .chat__bubble {
   min-width: 0;
-  padding: 9px 13px;
-  border: 1px solid var(--ink);
-  border-radius: var(--r-bubble) var(--r-bubble) 5px var(--r-bubble);
+  max-width: 64%;
+  padding: 10px 14px;
+  border-radius: var(--r-bubble);
+  background: var(--sunken);
+  color: var(--ink);
+}
+
+.chat__bubble--user {
   background: var(--ink);
   color: var(--bg);
 }
@@ -404,15 +382,36 @@
   overflow-wrap: anywhere;
 }
 
+/* A File a Message carries reads as an inline card inside the bubble: the
+   raised surface stays legible on either bubble colour. */
 .chat__bubble .file-card {
+  max-width: 100%;
   margin-top: var(--sp-2);
-  background: var(--sunken);
+  background: var(--raised);
+  border-color: var(--line);
 }
+
+.chat__turn--user .chat__bubble .file-card {
+  color: var(--ink);
+}
+
+/* The Bot acted for the reader: one quiet mark under the turn that starts a
+   run, not a second author row. */
+.chat__acting {
+  flex: none;
+  padding: 0 2px;
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------ compact --- */
 
 /* The boundary a Chat's compaction left: every Message above it still shows,
    and choosing the mark opens the summary the Model reads in their place. */
 .chat__compaction {
-  margin-top: var(--sp-3);
+  margin-top: var(--sp-2);
 }
 
 .chat__compacted {
@@ -478,9 +477,184 @@
   overflow-wrap: anywhere;
 }
 
+/* ------------------------------------------------------------ composer --- */
+
+/* The composer is the reference's single-line pill: attach on the left, the
+   field, and a circular send control on the right. A redirect or a queue place
+   shows as a small caption above it, only while there is something to say. It
+   sits in the same column as the stream's rows: the narrow block changes
+   `--chat-gutter` on `.chat` once, and both the stream's padding and this width
+   read it, so the pill's edges are the column's edges at every width. */
+.composer {
+  position: relative;
+  flex: none;
+  width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
+  margin: 0 auto calc(18px + env(safe-area-inset-bottom, 0px));
+}
+
+.composer__queue,
+.composer__redirect {
+  margin: 0 6px 6px;
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
+.composer__pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 50px;
+  padding: 5px 5px 5px 6px;
+  border: 1px solid var(--control-line);
+  border-radius: 999px;
+  background: var(--raised);
+  transition: border-color 140ms var(--ease-soft);
+}
+
+/* The pill's border is the field's focus indicator, so the field inside it
+   does not draw a second ring on top of it. */
+.composer:focus-within .composer__pill {
+  border-color: var(--accent-2);
+}
+
+.composer__input {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  min-height: 24px;
+  max-height: 132px;
+  padding: 7px 2px;
+  resize: none;
+  border: 0;
+  background: transparent;
+  font-size: var(--text-base);
+  line-height: 1.5;
+  /* The field grows with the lines the User writes, up to the pill's compact
+     ceiling; a browser without field sizing keeps the one-line pill. */
+  field-sizing: content;
+}
+
+.composer__input::placeholder {
+  color: var(--ink-4);
+}
+
+.composer:focus-within .composer__input {
+  outline: none;
+}
+
+.composer__input:disabled {
+  opacity: 0.55;
+}
+
+/* The attach control is the reference's `+`: ink on the pill, no surface of
+   its own until it is hovered. */
+.composer__attach {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  color: var(--ink);
+  transition:
+    background 140ms var(--ease-soft),
+    color 140ms var(--ease-soft),
+    transform 140ms var(--ease-soft);
+}
+
+.composer__attach:hover:not(:disabled) {
+  background: var(--sunken);
+}
+
+.composer__attach .icon {
+  width: 16px;
+  height: 16px;
+}
+
+/* The send control is a circle of ink at the pill's end; when it cannot send,
+   it turns into the quiet surface instead of a faded black. */
+.btn.composer__send {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  border: 0;
+  border-radius: 50%;
+  padding: 0;
+}
+
+.btn.composer__send:disabled {
+  opacity: 1;
+  background: var(--sunken);
+  color: var(--ink-4);
+}
+
+/* The keyboard hint belongs to the field for assistive tech; the reference's
+   pill shows no copy beside its controls. */
+.composer__hint {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* A File the composer picked, shown above the pill as a small chip. */
+.attachment {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 4px 6px;
+  padding: 3px 4px 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--raised);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+}
+
+.attachment__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment__size {
+  flex: none;
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
+.attachment__remove {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  color: var(--ink-3);
+}
+
+.attachment__remove:hover {
+  background: var(--sunken);
+  color: var(--ink);
+}
+
+/* ------------------------------------------------------------ narrowing --- */
+
 @media (max-width: 900px) {
   .chat__head {
-    padding-top: calc(10px + env(safe-area-inset-top, 0px));
+    gap: 8px;
+    padding-top: calc(7px + env(safe-area-inset-top, 0px));
+    padding-inline: var(--sp-3);
   }
 
   .chat__back {
@@ -489,17 +663,43 @@
     height: 40px;
   }
 
-  .chat__head {
-    gap: 10px;
-    padding-inline: var(--sp-3);
+  /* The narrow reading column keeps 14px gutters; the stream and the composer
+     both read the one token, so they stay on the same column. */
+  .chat {
+    --chat-gutter: 14px;
   }
 
   .chat__stream {
-    padding: var(--sp-5) 14px var(--sp-3);
+    padding: 16px var(--chat-gutter) 6px;
   }
 
   .chat__empty {
-    padding: 28px var(--sp-1) 48px;
+    padding: 24px var(--sp-1) 40px;
+  }
+
+  .composer {
+    margin-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* The controls meet the touch floor on a phone. */
+  .composer__attach {
+    width: 40px;
+    height: 40px;
+  }
+
+  .btn.composer__send {
+    width: 40px;
+    height: 40px;
+    min-height: 40px;
+  }
+
+  .attachment {
+    min-height: 44px;
+  }
+
+  .attachment__remove {
+    width: 40px;
+    height: 40px;
   }
 }
 
@@ -509,36 +709,28 @@
   }
 
   .chat__stop {
-    height: 36px;
-    padding: 0 12px;
+    height: 32px;
+    padding: 0 10px;
   }
 
   .chat__attention-short {
     display: inline;
   }
 
-  .chat__turn--bot .chat__body {
-    padding-left: 30px;
-  }
-
-  .chat__turn--user .chat__body {
-    max-width: 100%;
-  }
-
-  .chat__author {
-    gap: 6px;
+  .chat__bubble {
+    max-width: 86%;
   }
 }
 
 @media (max-width: 360px) {
   .chat__attention {
-    width: 30px;
+    width: 28px;
     padding: 0;
     justify-content: center;
   }
 
   .chat__stop {
-    width: 36px;
+    width: 32px;
     padding: 0;
     justify-content: center;
   }

@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 
 import { locale, t } from "../i18n";
 import { isWaitingApproval } from "../lib/approvals";
@@ -121,6 +121,12 @@ const suggestions = [
   "chat.suggestion.work",
   "chat.suggestion.plan",
 ] as const;
+
+// How long a silence may sit between two Messages before the stream opens a new
+// time group. The reference groups a span of turns under one centred time; a
+// lull is what makes the next span a new one. A Bot and the User answering each
+// other in a burst stay under one group.
+const TIME_GROUP_GAP_MS = 5 * 60 * 1000;
 
 // One row of the Chat's stream. The Message keeps the identity the reads gave
 // it, so a refresh that answers with the same record keeps the row — and the
@@ -460,6 +466,9 @@ export default function ChatView(props: ChatViewProps) {
   // What a Message sent now does while the Bot works or waits: it redirects the
   // Run instead of joining a closed composer's queue.
   const redirectReason = () => t("chat.composer.redirect", { name: title() });
+  // The field's hint is visually hidden, so the field names it: a stable id per
+  // mounted ChatView keeps the two tied together across a read.
+  const hintId = createUniqueId();
 
   return (
     <section class="chat" aria-label={t("chat.aria", { name: title() })}>
@@ -467,14 +476,14 @@ export default function ChatView(props: ChatViewProps) {
         <button class="chat__back" type="button" onClick={props.onBack} aria-label={t("chat.back")}>
           <Icon name="chevron-left" size="sm" />
         </button>
-        <Show when={props.bot} fallback={<BotAvatar name={title()} />}>
+        <Show when={props.bot} fallback={<BotAvatar name={title()} size="sm" />}>
           <button
             class="chat__avatar"
             type="button"
             aria-label={t("chat.openBot", { name: title() })}
             onClick={props.onBot}
           >
-            <BotAvatar name={title()} />
+            <BotAvatar name={title()} size="sm" />
           </button>
         </Show>
         <div class="chat__titles">
@@ -606,10 +615,25 @@ export default function ChatView(props: ChatViewProps) {
                 if (!before) return true;
                 return dayLabel(before.at, locale()) !== dayLabel(message.at, locale());
               };
+              // A time group opens a span of Messages under one centred time.
+              // The day's first Message opens the day and its first group; a
+              // lull since the last Message opens another, so a long
+              // conversation reads as a few spans, not one endless run.
+              const newGroup = () => {
+                const before = previous();
+                if (!before || newDay()) return true;
+                const from = Date.parse(before.at);
+                const to = Date.parse(message.at);
+                if (!Number.isFinite(from) || !Number.isFinite(to)) return false;
+                return to - from >= TIME_GROUP_GAP_MS;
+              };
               const isBot = () => message.author.kind === "bot";
-              // A run of turns by one author keeps one author line: the name
-              // and the time of the turn that starts it. The day's first turn
-              // starts a run too, because the day divider separates it.
+              // The Chat header names the Bot, so a Message carries no author
+              // row of its own. The hidden label keeps who wrote it available
+              // to assistive tech.
+              const author = () => (isBot() ? botName() : props.account.display_name);
+              // A run of turns by one author keeps one acting mark on the turn
+              // that starts it; the day's first turn starts a run too.
               const startsRun = () => {
                 const before = previous();
                 if (!before) return true;
@@ -628,40 +652,28 @@ export default function ChatView(props: ChatViewProps) {
                 >
                   <Show when={newDay()}>
                     <div class="chat__day">
-                      <span>{dayLabel(message.at, locale())}</span>
+                      <time datetime={message.at}>
+                        {dayLabel(message.at, locale())}
+                        {" · "}
+                        {timeOfDay(message.at)}
+                      </time>
+                    </div>
+                  </Show>
+                  <Show when={!newDay() && newGroup()}>
+                    <div class="chat__time">
+                      <time datetime={message.at}>{timeOfDay(message.at)}</time>
                     </div>
                   </Show>
                   <article
                     class={`chat__turn ${isBot() ? "chat__turn--bot" : "chat__turn--user"}`}
                     data-message={message.id}
                   >
-                    <Show when={startsRun()}>
-                      <Show
-                        when={isBot()}
-                        fallback={
-                          <div class="chat__author chat__author--user">
-                            <span class="chat__author-name">{props.account.display_name}</span>
-                            <time class="chat__author-time" datetime={message.at}>
-                              {timeOfDay(message.at)}
-                            </time>
-                          </div>
-                        }
-                      >
-                        <div class="chat__author">
-                          <BotAvatar name={botName()} size="sm" />
-                          <span class="chat__author-name">{botName()}</span>
-                          <time class="chat__author-time" datetime={message.at}>
-                            {timeOfDay(message.at)}
-                          </time>
-                          <Show when={message.acting === props.account.id}>
-                            <span class="chat__acting">{t("chat.acting")}</span>
-                          </Show>
-                        </div>
-                      </Show>
-                    </Show>
+                    <span class="chat__author-sr">{author()}</span>
                     <div class="chat__body">
                       <Show when={message.text || message.file}>
-                        <div class={isBot() ? "chat__text-block" : "chat__bubble"}>
+                        <div
+                          class={`chat__bubble ${isBot() ? "chat__bubble--bot" : "chat__bubble--user"}`}
+                        >
                           <Show when={message.text}>
                             <p class="chat__text">{message.text}</p>
                           </Show>
@@ -689,6 +701,9 @@ export default function ChatView(props: ChatViewProps) {
                         )}
                       </Show>
                     </div>
+                    <Show when={isBot() && startsRun() && message.acting === props.account.id}>
+                      <span class="chat__acting">{t("chat.acting")}</span>
+                    </Show>
                   </article>
                   {/* The boundary the Chat's compaction left. The stream
                       still shows every Message above it, and choosing the
@@ -798,37 +813,40 @@ export default function ChatView(props: ChatViewProps) {
             {redirectReason()}
           </p>
         </Show>
-        <textarea
-          ref={composer}
-          class="composer__input"
-          name="message"
-          rows={1}
-          placeholder={
-            props.bot
-              ? t("chat.placeholder", { name: props.bot.name })
-              : t("chat.placeholder.empty")
-          }
-          value={props.draft}
-          disabled={!props.bot}
-          onInput={(event) => props.onEdit(event.currentTarget.value)}
-          onKeyDown={onKeyDown}
-        />
-        <div class="composer__foot">
-          <div class="composer__tools">
-            <button
-              class="composer__attach"
-              type="button"
-              aria-label={t("chat.attach")}
-              title={t("chat.attach")}
-              disabled={!props.bot || props.submitting}
-              onClick={() => picker?.click()}
-            >
-              <Icon name="paperclip" size="sm" />
-            </button>
-            <span class="composer__hint">{t("chat.hint")}</span>
-          </div>
+        <div class="composer__pill">
           <button
-            class="btn btn--primary btn--icon-only"
+            class="composer__attach"
+            type="button"
+            aria-label={t("chat.attach")}
+            title={t("chat.attach")}
+            disabled={!props.bot || props.submitting}
+            onClick={() => picker?.click()}
+          >
+            <Icon name="plus" size="sm" />
+          </button>
+          <textarea
+            ref={composer}
+            class="composer__input"
+            name="message"
+            rows={1}
+            placeholder={
+              props.bot
+                ? t("chat.placeholder", { name: props.bot.name })
+                : t("chat.placeholder.empty")
+            }
+            value={props.draft}
+            disabled={!props.bot}
+            aria-describedby={hintId}
+            onInput={(event) => props.onEdit(event.currentTarget.value)}
+            onKeyDown={onKeyDown}
+          />
+          {/* The hint is for assistive tech only: the pill shows the field and
+              its two controls, as the reference does. */}
+          <span class="composer__hint" id={hintId}>
+            {t("chat.hint")}
+          </span>
+          <button
+            class="btn btn--primary btn--icon-only composer__send"
             type="submit"
             aria-label={t("chat.send")}
             disabled={!canSend()}

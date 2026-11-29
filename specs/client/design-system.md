@@ -66,7 +66,7 @@ Elevation uses a border or a shadow, not both. The client has no default card sh
 
 #### Shapes
 
-Cards and panels use 12–14px corners, fields use 10px, and controls use 8–10px. A Chat bubble is rounder at 18px, because it is a turn's own surface. Pills are limited to small controls, avatars, dots, and counts.
+Cards and panels use 12–14px corners, fields use 10px, and controls use 8–10px. A Chat bubble is rounder at 18px, because it is a turn's own surface. Pills are limited to the composer, small controls, avatars, dots, and counts.
 
 #### Motion
 
@@ -79,6 +79,8 @@ One roster and one main area frame every signed-in surface. The Bot details pane
 The Settings dialog covers the client, because it is the one surface a User MUST answer or close. It is a full-screen sheet on a narrow viewport.
 
 At 1280 CSS pixels and wider, the Chat adds the Computer panel as a third column beside the roster and the conversation. The panel keeps the shell's surface, border, and type, and it scrolls on its own; below the breakpoint it is absent and the conversation keeps the main area.
+
+The conversation keeps one reading column of at most 720 CSS pixels, centred with growing side gutters. The stream's bubbles and the composer share that column.
 
 The product owns the narrow breakpoint and the Computer panel's breakpoint; the visual breakpoints and shell sizes live in the client ([styles.css](../../ui/src/styles.css), [ComputerPanel.css](../../ui/src/components/ComputerPanel.css), [ComputerPanel.tsx](../../ui/src/components/ComputerPanel.tsx)). The setup steps fill the main area on a narrow viewport; the roster and Chat share that viewport after setup.
 
@@ -95,22 +97,39 @@ The product owns the narrow breakpoint and the Computer panel's breakpoint; the 
 | Details row | Label, optional explanation, value or control | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/components/BotPanel.tsx) |
 | Settings dialog | Title, section list, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/components/SettingsDialog.tsx) |
 | Appearance section | Heading, three theme choices with the chosen one marked | System, Light, Dark | [SettingsDialog.tsx](../../ui/src/components/SettingsDialog.tsx) |
-| Chat header | Bot picture, Bot name, Computer kind, online state, attention | Online, offline, working, waiting, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
+| Chat header | Bot picture and name, Computer kind, online state, state marks, Stop | Online, offline, working, waiting, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Attention pill | Button, waiting label, compact icon | Waiting | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Chat empty | Bot picture, heading, body, prompt chips | No Messages | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Bot picture | Shape, eyes, state dot | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/components/BotAvatar.tsx) |
-| Message | Author line, day divider, User and Bot alignment, File card | Text, File, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
-| Activity | Picture, state, plan progress or step, tools | Working, failed, expanded | [ActivityCard.tsx](../../ui/src/components/ActivityCard.tsx) |
+| Message | Grey Bot bubble at the start, ink User bubble at the end, File card, hidden author label | Text, File, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
+| Time group | Centred time above a span of Messages; a five-minute lull or the day's first span opens one, and the day's label carries that span's time | First span of a day, later span | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
+| Activity | Card shell, Bot picture, 14px medium title, state, plan progress or step, tools | Working, failed, stopped, expanded | [ActivityCard.tsx](../../ui/src/components/ActivityCard.tsx) |
 | Computer panel | Title, Bot picture and name, Computer rows, screen frame, note, current work | Loading, idle, working, waiting, failed | [ComputerPanel.tsx](../../ui/src/components/ComputerPanel.tsx) |
 | Search | Query field, narrowings, kind headings, result rows | Loading, empty, no match, failed; full-screen sheet on a narrow viewport | [SearchDialog.tsx](../../ui/src/components/SearchDialog.tsx) |
-| Approval | Heading, tool, summary, directory, cautions, reason, scope, actions, place | Waiting, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/components/ApprovalCard.tsx) |
-| Composer | Input, attach, send, attachment row | Empty, attached, disabled | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
+| Approval | Card shell, Bot picture, 14px semibold heading, tool, summary, directory, cautions, reason, scope, ink Allow once, quiet Always allow where a lasting rule applies, danger-outlined Deny, place | Waiting, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/components/ApprovalCard.tsx) |
+| Credential request | Card shell, Bot picture, entry title, purpose, entry name, warning, hidden field, Save and Not now | Waiting, saved, declined | [CredentialCard.tsx](../../ui/src/components/CredentialCard.tsx) |
+| Composer | Pill, attach control, field, circular send control, status caption, attachment chip | Empty, attached, disabled, redirect, queued | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Attachment | File icon, name, size, remove | Attached | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
-| File card | Download link, name, size, download icon | Ready, metadata pending | [FileCard.tsx](../../ui/src/components/FileCard.tsx) |
+| File card | Download link, name, size, download icon; a 10px row inside the Message bubble, with no shell or answers of its own | Ready, metadata pending | [FileCard.tsx](../../ui/src/components/FileCard.tsx) |
 | Package page | Back, icon, title, facts, preview image, contents rows | Compatible, incompatible, loading, failed | [PackageDetailView.tsx](../../ui/src/components/PackageDetailView.tsx) |
 | Browse list | Tabs, search, index warning, category groups, entry rows | Loading, empty, no match, index unavailable | [PluginBrowseView.tsx](../../ui/src/components/PluginBrowseView.tsx) |
 
 The Approval Card's fields and answers are owned by [the message specification](../messaging/message/product.md). This page owns their visual presentation.
+
+#### Conversation geometry
+
+The reference's conversation values the client applies:
+
+| Part | Value |
+| --- | --- |
+| Bubble | 18px corner; 10px 14px padding; at most 64% of the reading column, and 86% at 560px and narrower; no tail and no per-Message border |
+| Turn gap | 10px between Messages |
+| Reading column | 720px at most, centred with growing side gutters; the stream, its bubbles, and the composer share its edges at every width |
+| Time group | Centred, quaternary grey, 13px; a five-minute lull or the day's first span opens one, and the day's label carries that span's time |
+| Header | 52px minimum tall (53px measured with its hairline, 55px with a Chinese sub line); one line with a 14px medium name beside a 26px picture; the narrow header wraps to two lines and reaches up to 105px with its controls |
+| Composer | Full-round pill, 50px tall (52px on a phone), 1px `--control-line`; 36px ink send circle, 40px on a phone |
+| In-chat card | Raised surface, 1px `--line`, 14px corner; 14px semibold titles on the Approval and Credential cards, 14px medium on the activity title |
+| File card | 10px corner; a compact row inside the Message bubble, with no card shell or answers |
 
 ### Patterns
 
@@ -157,7 +176,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 | Theme | System follows the device; Light and Dark pin the client; both themes stand behind one token list, and no component carries a theme-specific rule. | `data-theme` in [styles.css](../../ui/src/styles.css), the pre-paint script in [theme-boot.js](../../ui/public/theme-boot.js) |
 | Type | 13px functional floor; 14px body; role-named scale. | `--font-*`, `--text-*` in [styles.css](../../ui/src/styles.css) |
 | Space | 4px scale; the shared steps are tokens. | `--sp-*` in [styles.css](../../ui/src/styles.css) |
-| Radius | Chat bubbles 18px; raised cards and panels 12–14px; fields and File cards 10px; controls 8–10px; pills for small controls. | `--r-*` in [styles.css](../../ui/src/styles.css) |
+| Radius | Chat bubbles 18px; the composer is a full-round pill; raised cards and panels 12–14px; fields and File cards 10px; controls 8–10px; pills for small controls. | `--r-*` in [styles.css](../../ui/src/styles.css) |
 | Elevation | Border or shadow, not both; no default card shadow. | `--line`, `--line-strong`, `--control-line` in [styles.css](../../ui/src/styles.css) |
 | Picture | Eleven colors, each 3:1 on the ground (not on a selected fill); the shape and the eyes come from the name. | `--bav-c-*` in [styles.css](../../ui/src/styles.css) |
 | Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [styles.css](../../ui/src/styles.css) |

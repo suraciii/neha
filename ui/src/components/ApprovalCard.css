@@ -2,11 +2,15 @@
    it carries, and the answer it takes. The component owns these styles; the
    tokens they use live in styles.css. */
 
+/* The card language of the reference's inline widgets: a white surface, one
+   hairline border, a 14px corner, a small semibold title, and the quiet body
+   under it. The Approval Card, the Credential request Card, and the activity
+   card share this shell. */
 .approval {
   min-width: 0;
-  padding: 14px 16px;
+  padding: 16px;
   border: 1px solid var(--line);
-  border-radius: var(--r-lg);
+  border-radius: var(--r-xl);
   background: var(--raised);
 }
 
@@ -196,4 +200,58 @@
   .approval__stack .btn {
     min-height: 40px;
   }
+}
+
+/* A credential request shares the Approval Card's shell and title: the entry's
+   name is the heading, the purpose and the warning are the body, and the field
+   and its two answers close the card. */
+.credential__purpose {
+  margin-top: 8px;
+  color: var(--ink-2);
+  font-size: var(--text-md);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.credential__entry {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: baseline;
+  margin-top: 10px;
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.credential__entry code {
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}
+
+.credential__warning {
+  margin-top: 8px;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.credential__form {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.credential__form .field {
+  gap: 6px;
+}
+
+/* A notification opens the Chat at its Card, which takes focus: the ring says
+   which Card the User landed on. */
+.credential:focus {
+  outline: 2px solid var(--attention);
+  outline-offset: 2px;
 }

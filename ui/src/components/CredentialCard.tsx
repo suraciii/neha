@@ -2,7 +2,7 @@ import { createSignal, Show } from "solid-js";
 
 import { t } from "../i18n";
 import type { VaultRequest } from "../types";
-import Avatar from "./Avatar";
+import BotAvatar from "./BotAvatar";
 import Icon from "./Icon";
 
 interface CredentialCardProps {
@@ -39,65 +39,70 @@ export default function CredentialCard(props: CredentialCardProps) {
 
   return (
     <article
-      class="msg msg--bot approval credential"
+      class="approval credential"
       aria-live="polite"
       data-request={props.request.request}
       tabindex={-1}
     >
-      <Avatar name={props.botName} small />
-      <div class="msg__body">
-        <div class="approval__head">
-          <b>{props.botName}</b>
-          <span>{t("chat.credential.heading")}</span>
+      {/* The card shares the Approval Card's shell and head: a small picture,
+          the entry's name as the title, and the line that says what is
+          wanted. The Chat header already names the Bot, so the card only
+          states what it asks. */}
+      <header class="approval__head">
+        <BotAvatar name={props.botName} size="sm" />
+        <div class="approval__head-text">
+          <h3>{props.request.label}</h3>
+          <p class="approval__source">
+            {props.botName} {t("chat.credential.heading")}
+          </p>
         </div>
-        <h3 class="credential__title">{props.request.label}</h3>
-        <p class="credential__purpose">{props.request.purpose}</p>
-        <p class="credential__entry">
-          <span>{t("chat.credential.entry")}</span>
-          <code class="mono">{props.request.name}</code>
-        </p>
-        <p class="credential__warning">{t("chat.credential.warning", { name: props.botName })}</p>
-        <Show
-          when={!saved() && !declined()}
-          fallback={
-            <p
-              class={`approval__verdict ${declined() ? "approval__verdict--denied" : ""}`}
-              role="status"
+      </header>
+      <p class="credential__purpose">{props.request.purpose}</p>
+      <p class="credential__entry">
+        <span>{t("chat.credential.entry")}</span>
+        <code class="mono">{props.request.name}</code>
+      </p>
+      <p class="credential__warning">{t("chat.credential.warning", { name: props.botName })}</p>
+      <Show
+        when={!saved() && !declined()}
+        fallback={
+          <p
+            class={`approval__outcome ${declined() ? "approval__outcome--denied" : ""}`}
+            role="status"
+          >
+            <Icon name={saved() ? "check" : "x"} size="sm" />
+            {saved() ? t("chat.credential.saved") : t("chat.credential.declined")}
+          </p>
+        }
+      >
+        <form class="credential__form" onSubmit={save}>
+          <label class="field">
+            <span class="field__label">{t("chat.credential.value")}</span>
+            <input
+              class="input"
+              name="vault_value"
+              type="password"
+              autocomplete="off"
+              spellcheck={false}
+              value={value()}
+              onInput={(event) => setValue(event.currentTarget.value)}
+            />
+          </label>
+          <div class="approval__actions">
+            <button class="btn btn--primary" type="submit" disabled={props.pending || blank()}>
+              {t("common.save")}
+            </button>
+            <button
+              class="btn btn--quiet"
+              type="button"
+              disabled={props.pending}
+              onClick={() => props.onDecline(props.request)}
             >
-              <Icon name={saved() ? "check" : "x"} size="sm" />
-              {saved() ? t("chat.credential.saved") : t("chat.credential.declined")}
-            </p>
-          }
-        >
-          <form class="credential__form" onSubmit={save}>
-            <label class="field">
-              <span class="field__label">{t("chat.credential.value")}</span>
-              <input
-                class="input"
-                name="vault_value"
-                type="password"
-                autocomplete="off"
-                spellcheck={false}
-                value={value()}
-                onInput={(event) => setValue(event.currentTarget.value)}
-              />
-            </label>
-            <div class="approval__actions">
-              <button class="btn btn--primary" type="submit" disabled={props.pending || blank()}>
-                {t("common.save")}
-              </button>
-              <button
-                class="btn btn--quiet"
-                type="button"
-                disabled={props.pending}
-                onClick={() => props.onDecline(props.request)}
-              >
-                {t("chat.credential.notNow")}
-              </button>
-            </div>
-          </form>
-        </Show>
-      </div>
+              {t("chat.credential.notNow")}
+            </button>
+          </div>
+        </form>
+      </Show>
     </article>
   );
 }
