@@ -319,10 +319,12 @@ describe("the phone sign-in page", () => {
     expect(declaration(media(styles, PHONE, ".auth__decor .auth__shape"), "position")).toBe(
       "absolute",
     );
-    // The form paints above the decoration, so its action always answers.
-    const card = media(styles, PHONE, ".auth__card");
-    expect(declaration(card, "position")).toBe("relative");
-    expect(declaration(card, "z-index")).toBe("1");
+    // The decoration sits in its own stacking context under the page content,
+    // so the form and its action always paint and answer their own press. The
+    // page keeps its normal containing block, so the locale switch stays at
+    // the page's corner.
+    expect(declaration(media(styles, PHONE, ".auth"), "isolation")).toBe("isolate");
+    expect(declaration(decor, "z-index")).toBe("-1");
 
     // Every offset is a plain pixel distance from its anchor, and each band
     // only reaches away from the form: a percentage or an inward offset would

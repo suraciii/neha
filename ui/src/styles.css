@@ -3546,6 +3546,7 @@ textarea.library__script__content {
      missing-link states keep their own words and the same readable steps. */
   .auth {
     position: relative;
+    isolation: isolate;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -3565,6 +3566,7 @@ textarea.library__script__content {
   .auth__decor {
     display: block;
     position: relative;
+    z-index: -1;
     flex: none;
     width: 100%;
     height: 0;
@@ -3660,10 +3662,7 @@ textarea.library__script__content {
     background: transparent;
   }
   .auth__card {
-    /* Above the decoration, so the ink action always paints and answers its
-       own press even if a future picture reaches its bounds. */
-    position: relative;
-    z-index: 1;
+    position: static;
     width: 100%;
     padding: 0;
     border: 0;
