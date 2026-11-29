@@ -14,6 +14,7 @@ import {
 import AuthView from "./components/AuthView";
 import BotPanel from "./components/BotPanel";
 import ChatView from "./components/ChatView";
+import ComputerPanel, { COMPUTER_PANEL_MEDIA } from "./components/ComputerPanel";
 import Icon from "./components/Icon";
 import IntegrationsView from "./components/IntegrationsView";
 import PackageDetailView from "./components/PackageDetailView";
@@ -28,6 +29,7 @@ import { isWaitingApproval, knownCautions, legacyCautions } from "./lib/approval
 import { attentionId } from "./lib/attention";
 import { readCard } from "./lib/cards";
 import { indexFiles, MAX_FILE_BYTES, MAX_FILE_LABEL, mediaTypeFor } from "./lib/files";
+import { planProgress } from "./lib/run";
 import { watchViewportHeight } from "./lib/viewport";
 import { Commands, ProtocolError } from "./lib/ws";
 import type {
@@ -540,6 +542,10 @@ export default function App() {
   const [authMode, setAuthMode] = createSignal<AuthMode>("login");
   const [authSecret, setAuthSecret] = createSignal("");
   const [isMobile, setIsMobile] = createSignal(false);
+  // Whether the viewport is wide enough for the Chat's Computer panel, the
+  // third column beside the roster and the conversation. Below it the panel is
+  // absent and the conversation keeps the whole main area.
+  const [isWide, setIsWide] = createSignal(false);
   // What the main area shows beside the roster: the Chats, a Bot's details, or
   // one of the two libraries the Plugins row reaches.
   const [view, setView] = createSignal<ShellView>("chats");
@@ -664,6 +670,8 @@ export default function App() {
   let previewLoad = 0;
   let mediaQuery: MediaQueryList | null = null;
   let onMediaChange: ((event: MediaQueryListEvent) => void) | null = null;
+  let wideQuery: MediaQueryList | null = null;
+  let onWideChange: ((event: MediaQueryListEvent) => void) | null = null;
   let onPopState: (() => void) | null = null;
   let stopViewport: (() => void) | null = null;
 
@@ -1363,6 +1371,13 @@ export default function App() {
       if (event.matches && state.activeChat) remember(screen(), true);
     };
     mediaQuery.addEventListener("change", onMediaChange);
+    // The Chat's Computer panel needs a third column's room. The page renders
+    // it only above the breakpoint, so the conversation keeps its full width
+    // below it.
+    wideQuery = window.matchMedia(COMPUTER_PANEL_MEDIA);
+    setIsWide(wideQuery.matches);
+    onWideChange = (event) => setIsWide(event.matches);
+    wideQuery.addEventListener("change", onWideChange);
     stopViewport = watchViewportHeight();
 
     onPopState = () => {
@@ -1396,6 +1411,7 @@ export default function App() {
       refreshTimer = null;
     }
     if (mediaQuery && onMediaChange) mediaQuery.removeEventListener("change", onMediaChange);
+    if (wideQuery && onWideChange) wideQuery.removeEventListener("change", onWideChange);
     if (onPopState) window.removeEventListener("popstate", onPopState);
     if (stopViewport) stopViewport();
     if (handoffTimer !== null) {
@@ -4511,18 +4527,24 @@ export default function App() {
   // The two library views the Plugins row reaches, and the account they render
   // with.
   const libraryView = () => view() === "integrations" || view() === "skills";
+  // The Chat surface on screen: the conversation, and on a wide viewport its
+  // Computer panel beside it. A Bot's details panel and the libraries take the
+  // main area instead, so the Chat is not the surface there.
+  const chatSurface = () => showChat() && !showManage() && !libraryView();
   const viewAccount = () => ({
     id: state.account?.id ?? "",
     displayName: state.account?.display_name ?? "",
     isAdmin: state.account?.is_admin === true,
   });
   // The shell's classes: the detail and setup surfaces main's layout gives the
-  // main area, plus the library shell a narrow viewport fills with the view.
+  // main area, plus the library shell a narrow viewport fills with the view and
+  // the Chat's own row the Computer panel joins.
   const shellClass = () => {
     const library = libraryView();
     const detail = showDetail() ? " app--detail" : "";
     const setup = showSetup() && !library ? " app--setup" : "";
-    return `app${detail}${setup}${library ? " app--library" : ""}`;
+    const chat = chatSurface() ? " app--chat" : "";
+    return `app${detail}${setup}${library ? " app--library" : ""}${chat}`;
   };
 
   // What each Chat is doing, for the roster row that names it.
@@ -4556,10 +4578,8 @@ export default function App() {
         // The record named this Run's plan: a cleared one carries no count,
         // whatever the cold answer said before.
         if (plan.length === 0) continue;
-        progress[chat.id] = {
-          done: plan.filter((entry) => entry.state === "done").length,
-          total: plan.length,
-        };
+        // The roster badge and the Chat's plan bar read one count rule.
+        progress[chat.id] = planProgress(plan);
       } else if (chat.active_run === working && chat.plan) {
         // The saved count names the run the Chat follows, so it stays with that
         // run even when the saved status is older than the live one.
@@ -5040,6 +5060,18 @@ export default function App() {
                       );
                     }}
                   </For>
+                  {/* The Chat's Computer panel: the third column a wide
+                      viewport adds beside the roster and the conversation. It
+                      shows the visible Chat's Computer and work, and its
+                      placeholder says what the client does not show yet. */}
+                  <Show when={chatSurface() && isWide()}>
+                    <ComputerPanel
+                      bot={state.activeBot}
+                      computer={state.activeComputer}
+                      status={chatStatus()}
+                      activity={activity()}
+                    />
+                  </Show>
                   <Show when={!showChat()}>
                     <Show
                       when={needsSetup()}

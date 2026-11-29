@@ -1,6 +1,7 @@
 import { createSignal, createTrackedEffect, For, onSettled, Show, untrack } from "solid-js";
 
 import { t } from "../i18n";
+import { computerKind, computerSharing } from "../lib/computer";
 import { formatBytes } from "../lib/files";
 import type {
   Account,
@@ -113,13 +114,6 @@ function nearestLevel(levels: ThinkingLevel[], want: string): ThinkingLevel | un
 function inUse(models: Model[], model: string): Model | undefined {
   if (model !== "") return models.find((known) => known.id === model);
   return defaultModel(models);
-}
-
-// Who may use a Computer, in the User's words.
-function sharingOf(computer: Computer): string {
-  return computer.sharing === "exclusive"
-    ? t("computer.sharing.exclusive")
-    : t("computer.sharing.shared");
 }
 
 // Two Computers can share a default name. Only then does the target carry its
@@ -275,9 +269,9 @@ export default function BotPanel(props: BotPanelProps) {
   const chosen = () => inUse(props.models, draft().model);
   const levels = () => accepted(chosen());
 
-  function computerKind(): string {
+  function kindLabel(): string {
     if (props.computer === null) return t("common.loading");
-    return props.computer.kind === "local" ? t("chat.localComputer") : t("chat.hostedComputer");
+    return computerKind(props.computer);
   }
 
   // The owner's name, when the Space names it: the User reading the panel, or
@@ -514,7 +508,7 @@ export default function BotPanel(props: BotPanelProps) {
               <div class="page__titles">
                 <h1>{bot().name}</h1>
                 <p class="page__sub">
-                  <span>{computerKind()}</span>
+                  <span>{kindLabel()}</span>
                   <Show when={props.computer}>
                     {(computer) => (
                       <>
@@ -669,11 +663,13 @@ export default function BotPanel(props: BotPanelProps) {
                       <span>{props.computer?.name ?? t("common.loading")}</span>
                     </Row>
                     <Row label={t("bot.computer.kind")}>
-                      <span>{computerKind()}</span>
+                      <span>{kindLabel()}</span>
                     </Row>
                     <Row label={t("bot.computer.sharing")}>
                       <span>
-                        {props.computer === null ? t("common.loading") : sharingOf(props.computer)}
+                        {props.computer === null
+                          ? t("common.loading")
+                          : computerSharing(props.computer.sharing)}
                       </span>
                     </Row>
                     <Row label={t("bot.computer.status")}>

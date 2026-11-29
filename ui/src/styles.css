@@ -930,6 +930,14 @@ code,
   background: var(--bg);
 }
 
+/* The Chat on a wide viewport: the conversation and its Computer panel share
+   the main area as one row. The page renders the panel only at 1280 CSS pixels
+   or wider (see ComputerPanel.tsx), so below it the row holds the conversation
+   alone and the Chat fills the main area as it did before. */
+.app--chat .main {
+  flex-direction: row;
+}
+
 /* ---------------------------------------------------------------- chat --- */
 
 /* One ChatView the page renders. A Chat the reader left keeps its view mounted
@@ -939,6 +947,7 @@ code,
 .chat-pane {
   display: flex;
   flex: 1;
+  min-width: 0;
   min-height: 0;
   flex-direction: column;
 }

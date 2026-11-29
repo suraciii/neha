@@ -1,0 +1,273 @@
+// The Chat's Computer panel: the third column a wide viewport shows beside the
+// roster and the conversation. It states what the record knows about the
+// visible Chat's Computer and work, and its screen frame says plainly that the
+// live screen and its controls are not here yet.
+import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { describe, expect, it, vi } from "vitest";
+
+import { setLocale } from "./i18n";
+import { space } from "./test/fakeSpace";
+import {
+  desktop,
+  drain,
+  element,
+  openBotPanel,
+  openChat,
+  record,
+  setViewWidth,
+  useView,
+  type View,
+} from "./test/view";
+import type { PlanEntry } from "./types";
+
+vi.mock("./lib/ws", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./lib/ws")>()),
+  Commands: (await import("./test/fakeSpace")).FakeCommands,
+}));
+
+// A Chat that holds a Message, so its Run's activity has a request to follow.
+function workingChat() {
+  space.messages.push({
+    id: "m1",
+    chat: "h1",
+    author: { kind: "user", id: "u1" },
+    acting: null,
+    text: "please work",
+    at: "2026-01-01T00:00:00.000Z",
+    seq: "1",
+    run: null,
+    file: null,
+  });
+}
+
+// A plan of `total` lines where the first `done` lines are done, the next is
+// being worked on, and the rest wait.
+function plan(total: number, done: number): PlanEntry[] {
+  return Array.from({ length: total }, (_, index) => ({
+    title: `Line ${index + 1}`,
+    state: index < done ? "done" : index === done ? "doing" : "pending",
+  }));
+}
+
+// What one fact row of the panel says, found by its label.
+function fact(view: View, label: string): string | null {
+  const row = Array.from(view.container.querySelectorAll<HTMLElement>(".computer__fact")).find(
+    (known) => known.querySelector("dt")?.textContent === label,
+  );
+  return row?.querySelector("dd")?.textContent ?? null;
+}
+
+// The panel's one state word, when it states one.
+function stateText(view: View): string {
+  return element(view, ".computer__state").textContent ?? "";
+}
+
+// The panel's current-work line, when it has one.
+function nowText(view: View): string {
+  return view.container.querySelector(".computer__now")?.textContent ?? "";
+}
+
+describe("the Chat's Computer panel", () => {
+  useView();
+
+  it("shows the Computer and the Chat's work beside the conversation", async () => {
+    desktop();
+    const view = await openChat();
+
+    // The shell says the Chat is the surface, and the panel is its third column.
+    expect(element(view, ".app").className).toContain("app--chat");
+    const panel = element(view, ".computer");
+    expect(panel.getAttribute("aria-labelledby")).toBe("computer-panel-title");
+    expect(element(view, "#computer-panel-title").textContent).toBe("Computer");
+    // The panel belongs to the Chat's Bot and says so.
+    expect(element(view, ".computer__bot-name").textContent).toBe("Scout");
+
+    // The facts are the record's, in the reader's words.
+    expect(fact(view, "Name")).toBe("Workstation");
+    expect(fact(view, "Kind")).toBe("Local Computer");
+    expect(fact(view, "Status")).toBe("Online");
+    expect(fact(view, "Sharing")).toBe("Shared");
+    expect(fact(view, "Workspace")).toBe("/w");
+    expect(stateText(view)).toBe("Not running");
+
+    // The screen frame is a placeholder and says what is not here.
+    const screen = element(view, ".computer__screen");
+    expect(screen.textContent).toContain("The live screen is not available yet.");
+    expect(element(view, ".computer__note").textContent).toBe(
+      "Watch, Take control, and I'm done arrive with screen streaming.",
+    );
+    // No control stands in the panel, and nothing pretends to show a screen. A
+    // fake control or preview would have to carry a role or a tab stop to be
+    // reachable, so those count too.
+    expect(
+      panel.querySelectorAll("button, a, input, textarea, select, [role='button'], [tabindex]")
+        .length,
+    ).toBe(0);
+    expect(panel.querySelectorAll("iframe, video, canvas, img, [role='img']").length).toBe(0);
+  });
+
+  it("shows a Hosted Computer and hides a Workspace the Space does not name", async () => {
+    desktop();
+    // The Bot works on the Space Computer, a Hosted one with its Workspace.
+    space.bot.computer = "p5";
+    const hosted = await openChat();
+    expect(fact(hosted, "Name")).toBe("Space Computer");
+    expect(fact(hosted, "Kind")).toBe("Hosted Computer");
+    expect(fact(hosted, "Workspace")).toBe("/hosted");
+
+    // A Local Computer's record names no Workspace, so the panel says nothing.
+    space.bot.computer = "p1";
+    space.computer.workspace = "";
+    cleanup();
+    const local = await openChat();
+    expect(fact(local, "Kind")).toBe("Local Computer");
+    expect(fact(local, "Workspace")).toBeNull();
+  });
+
+  it("shows an offline Computer as offline", async () => {
+    desktop();
+    space.computer.online = false;
+    const view = await openChat();
+    expect(fact(view, "Status")).toBe("Offline");
+    expect(view.container.querySelector(".computer__fact dd .state-text--online")).toBeNull();
+  });
+
+  it("shows the Run's plan progress while the Bot works", async () => {
+    workingChat();
+    desktop();
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(stateText(view)).toBe("Working"));
+
+    record("neha.run.planned", { run: "r1", step: 1, call: "call1", entries: plan(7, 3) });
+    await waitFor(() => expect(element(view, ".computer__count").textContent).toBe("3 / 7"));
+    const bar = element<HTMLElement>(view, ".computer__bar");
+    expect(bar.getAttribute("role")).toBe("progressbar");
+    expect(bar.getAttribute("aria-label")).toBe("Plan");
+    expect(bar.getAttribute("aria-valuemax")).toBe("7");
+    expect(bar.getAttribute("aria-valuenow")).toBe("3");
+    expect(bar.getAttribute("aria-valuetext")).toBe("3 of 7 done");
+    expect(element<HTMLElement>(view, ".computer__bar-fill").style.width).toBe("43%");
+    // The panel and the Chat's activity row read one count: both say 3 / 7.
+    expect(element(view, ".activity__count").textContent).toBe("3 / 7");
+
+    // The record replaces the plan, and the panel follows it.
+    record("neha.run.planned", { run: "r1", step: 1, call: "call1", entries: plan(7, 5) });
+    await waitFor(() => expect(element(view, ".computer__count").textContent).toBe("5 / 7"));
+    await drain();
+  });
+
+  it("names the Run's step and the tool it uses while it has no plan", async () => {
+    workingChat();
+    desktop();
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(stateText(view)).toBe("Working"));
+    expect(view.container.querySelector(".computer__now")).toBeNull();
+
+    record("neha.run.step", { run: "r1", step: 1, usage: null, tool_calls: [] });
+    await waitFor(() => expect(nowText(view)).toContain("Step 1"));
+    record("neha.action.started", {
+      run: "r1",
+      step: 1,
+      action: "act1",
+      tool: "shell",
+      arguments: { command: "printf hi" },
+    });
+    await waitFor(() => expect(nowText(view)).toContain("shell"));
+    expect(element(view, ".computer__tool").textContent).toBe("shell");
+
+    // An action that ended is no longer the current work.
+    record("neha.action.finished", {
+      run: "r1",
+      step: 1,
+      action: "act1",
+      status: "succeeded",
+      error: null,
+    });
+    await waitFor(() => expect(view.container.querySelector(".computer__tool")).toBeNull());
+    expect(nowText(view)).toContain("Step 1");
+  });
+
+  it("names a wait for the User and a failure", async () => {
+    desktop();
+    space.statuses.h1 = "waiting";
+    const waiting = await openChat();
+    expect(stateText(waiting)).toBe("Waiting for you");
+    cleanup();
+
+    space.statuses.h1 = "failed";
+    const failed = await openChat();
+    expect(stateText(failed)).toBe("Failed");
+  });
+
+  it("hides the panel below its breakpoint and keeps the conversation", async () => {
+    // The default test viewport answers no to the panel's query: it is below
+    // the wide breakpoint.
+    const view = await openChat();
+    expect(view.container.querySelector(".computer")).toBeNull();
+    // The conversation keeps the main area, its header, and its composer.
+    expect(element(view, ".chat__titles h1").textContent).toBe("Scout");
+    expect(element(view, "form.composer")).toBeTruthy();
+    expect(element(view, ".chat__stream")).toBeTruthy();
+    // The shell still calls the surface the Chat.
+    expect(element(view, ".app").className).toContain("app--chat");
+  });
+
+  it("adds and removes the panel as the window crosses its breakpoint", async () => {
+    desktop();
+    const view = await openChat();
+    // The Chat is a wide Chat: the panel is its third column.
+    const chat = element(view, ".chat");
+    const composer = element(view, "form.composer");
+    const input = element<HTMLTextAreaElement>(view, ".composer__input");
+    expect(element(view, ".computer")).toBeTruthy();
+    const draft = "half a message";
+    fireEvent.input(input, { target: { value: draft } });
+    await waitFor(() => expect(input.value).toBe(draft));
+
+    // The window narrows below the breakpoint: the panel leaves the DOM, and
+    // the Chat keeps its view, its composer, and the draft it held.
+    flush(() => setViewWidth(1279));
+    expect(view.container.querySelector(".computer")).toBeNull();
+    expect(element(view, ".chat")).toBe(chat);
+    expect(element(view, "form.composer")).toBe(composer);
+    expect(input.value).toBe(draft);
+
+    // The breakpoint itself has room for the third column.
+    flush(() => setViewWidth(1280));
+    expect(element(view, ".computer")).toBeTruthy();
+    expect(element(view, ".computer__state").textContent).toBe("Not running");
+    expect(element(view, ".chat")).toBe(chat);
+    expect(input.value).toBe(draft);
+  });
+
+  it("does not follow the Chat onto the Bot's details panel", async () => {
+    desktop();
+    const view = await openChat();
+    expect(element(view, ".computer")).toBeTruthy();
+    await openBotPanel(view);
+    expect(view.container.querySelector(".bot-panel")).toBeTruthy();
+    // The details panel is a surface of its own; the Chat's third column goes.
+    expect(view.container.querySelector(".computer")).toBeNull();
+  });
+
+  it("says the placeholder in the reader's language", async () => {
+    desktop();
+    flush(() => setLocale("zh-CN"));
+    const view = await openChat();
+    expect(element(view, "#computer-panel-title").textContent).toBe("Computer");
+    expect(element(view, ".computer__screen").textContent).toContain("屏幕预览还不可用。");
+    expect(element(view, ".computer__note").textContent).toBe(
+      "屏幕显示可用后，Watch、Take control 和 I'm done 才能使用。",
+    );
+    expect(fact(view, "名称")).toBe("Workstation");
+    expect(fact(view, "类型")).toBe("Local Computer");
+    expect(fact(view, "共享方式")).toBe("共享");
+    expect(element(view, ".computer__work-title").textContent).toBe("正在做的事");
+    expect(stateText(view)).toBe("没有在运行");
+    // Product terms stay in English in both locales.
+    expect(view.container.querySelector(".computer__bot-name")?.textContent).toBe("Scout");
+  });
+});

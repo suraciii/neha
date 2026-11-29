@@ -168,6 +168,14 @@ A stopped Run does no more work and leaves no Bot Message. The Chat shows one qu
 
 A failed Run leaves a Bot Message that states the failure. The Chat keeps the Message in its place.
 
+### The Computer panel
+
+On a viewport 1280 CSS pixels or wider, a Chat shows its Bot's Computer in a third column beside the roster and the conversation. The panel states the Computer's name, kind, online state, sharing, and its Workspace when the Space knows one.
+
+The panel states the Chat's current work: its state, the Run's step and tool or the Plan's progress, and the Bot the work belongs to.
+
+The panel shows no live screen and offers no Watch, Take control, or I'm done control. It states that the live screen is not available, and that those controls arrive with screen streaming.
+
 ## Tool activity
 
 While a Run works, the Chat shows one collapsible activity row for that Run. The row starts collapsed, and it opens in place. A stopped Run's row says that it stopped and shows the work the record holds: an action still in flight reads `unknown`, so the row MAY expand to show it.
@@ -343,3 +351,4 @@ A failed command keeps the record the client already shows. The client retries n
 
 - Changing who else can use a Bot is not yet available; the Bot's details panel shows that access read-only.
 - The Space's unattended-approval expiry is not yet available ([Bot product](../bot/product.md#gaps)); the page's 30-minute offer ends only the card's offer, a reload starts a new one, and the header keeps reading Waiting.
+- The Chat's Computer panel does not show a live screen yet; [A Chat](#the-computer-panel) states what the panel shows and what arrives with screen streaming.

@@ -177,42 +177,95 @@ export async function drain() {
 }
 
 // The viewport the client reads. jsdom answers no media query by what it says,
-// so a test that narrows it names the width itself, and the viewport goes back
-// to the wide one after it so the next test reads the same page.
-function wideViewport(query: string) {
-  return {
-    matches: false,
-    media: query,
-    addEventListener: () => undefined,
-    removeEventListener: () => undefined,
+// so this harness answers the client's queries from one width. A test moves the
+// width with `setViewWidth`, and the listeners the client registered hear the
+// change as a real window's do.
+let viewWidth = 1024;
+const viewportListeners = new Map<string, Set<(event: MediaQueryListEvent) => void>>();
+
+// Whether one of the client's queries matches the harness's width. A query the
+// harness does not know answers no, as jsdom did.
+function matchesViewport(query: string): boolean {
+  if (query.includes("max-width: 900px")) return viewWidth <= 900;
+  if (query.includes("min-width: 1280px")) return viewWidth >= 1280;
+  return false;
+}
+
+// One MediaQueryList the harness answers from its width, with the listeners the
+// client registers on it held here so a test can dispatch them.
+function viewportQuery(query: string): MediaQueryList {
+  const listeners = (): Set<(event: MediaQueryListEvent) => void> => {
+    let known = viewportListeners.get(query);
+    if (!known) {
+      known = new Set();
+      viewportListeners.set(query, known);
+    }
+    return known;
   };
+  return {
+    get matches() {
+      return matchesViewport(query);
+    },
+    get media() {
+      return query;
+    },
+    onchange: null,
+    addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
+      listeners().add(listener);
+    },
+    removeEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
+      listeners().delete(listener);
+    },
+    addListener: (listener: (event: MediaQueryListEvent) => void) => listeners().add(listener),
+    removeListener: (listener: (event: MediaQueryListEvent) => void) =>
+      listeners().delete(listener),
+    dispatchEvent: () => true,
+  } as unknown as MediaQueryList;
+}
+
+// Moves the viewport to `width` CSS pixels and tells the client's queries that
+// changed, as a real window resize does.
+export function setViewWidth(width: number) {
+  const before = new Map<string, boolean>();
+  for (const query of viewportListeners.keys()) before.set(query, matchesViewport(query));
+  viewWidth = width;
+  for (const [query, listeners] of viewportListeners) {
+    const matches = matchesViewport(query);
+    if (before.get(query) === matches) continue;
+    const event = { matches, media: query } as MediaQueryListEvent;
+    for (const listener of [...listeners]) listener(event);
+  }
 }
 
 // The client at a phone width.
 export function mobile() {
-  Object.defineProperty(window, "matchMedia", {
-    writable: true,
-    value: (query: string) => ({
-      matches: query.includes("max-width: 900px"),
-      media: query,
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined,
-    }),
-  });
+  setViewWidth(390);
+}
+
+// The client on a viewport wide enough for the Chat's Computer panel: the three
+// columns the panel needs. The narrow query answers no, so only the panel's own
+// breakpoint moves.
+export function desktop() {
+  setViewWidth(1440);
 }
 
 // Starts the fake Space clean before each test and cleans the view after it.
 export function useView() {
   beforeAll(() => {
-    Object.defineProperty(window, "matchMedia", { writable: true, value: wideViewport });
+    Object.defineProperty(window, "matchMedia", { writable: true, value: viewportQuery });
   });
 
-  beforeEach(() => space.reset());
+  beforeEach(() => {
+    viewWidth = 1024;
+    space.reset();
+  });
 
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
     flush(() => setLocale("en-US"));
-    Object.defineProperty(window, "matchMedia", { writable: true, value: wideViewport });
+    viewWidth = 1024;
+    viewportListeners.clear();
+    Object.defineProperty(window, "matchMedia", { writable: true, value: viewportQuery });
   });
 }

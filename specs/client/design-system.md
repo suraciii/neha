@@ -70,7 +70,9 @@ One roster and one main area frame every signed-in surface. The Bot details pane
 
 The Settings dialog covers the client, because it is the one surface a User MUST answer or close. It is a full-screen sheet on a narrow viewport.
 
-The product owns the narrow breakpoint; the visual breakpoints and shell sizes live in [styles.css](../../ui/src/styles.css). The setup steps fill the main area on a narrow viewport; the roster and Chat share that viewport after setup.
+At 1280 CSS pixels and wider, the Chat adds the Computer panel as a third column beside the roster and the conversation. The panel keeps the shell's surface, border, and type, and it scrolls on its own; below the breakpoint it is absent and the conversation keeps the main area.
+
+The product owns the narrow breakpoint and the Computer panel's breakpoint; the visual breakpoints and shell sizes live in the client ([styles.css](../../ui/src/styles.css), [ComputerPanel.css](../../ui/src/components/ComputerPanel.css), [ComputerPanel.tsx](../../ui/src/components/ComputerPanel.tsx)). The setup steps fill the main area on a narrow viewport; the roster and Chat share that viewport after setup.
 
 ### Components
 
@@ -90,6 +92,7 @@ The product owns the narrow breakpoint; the visual breakpoints and shell sizes l
 | Bot picture | Shape, eyes, state dot | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/components/BotAvatar.tsx) |
 | Message | Author line, day divider, User and Bot alignment, File card | Text, File, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Activity | Picture, state, plan progress or step, tools | Working, failed, expanded | [ActivityCard.tsx](../../ui/src/components/ActivityCard.tsx) |
+| Computer panel | Title, Bot picture and name, Computer rows, screen frame, note, current work | Loading, idle, working, waiting, failed | [ComputerPanel.tsx](../../ui/src/components/ComputerPanel.tsx) |
 | Approval | Heading, tool, summary, directory, cautions, reason, scope, actions, place | Waiting, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/components/ApprovalCard.tsx) |
 | Composer | Input, attach, send, attachment row | Empty, attached, disabled | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Attachment | File icon, name, size, remove | Attached | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
@@ -146,6 +149,6 @@ These patterns state composition; behavior is in [product.md](product.md).
 | Picture | Eleven colors, each 3:1 on the ground; the shape and the eyes come from the name. | `--bav-c-*` in [styles.css](../../ui/src/styles.css) |
 | Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [styles.css](../../ui/src/styles.css) |
 | Touch | 40px primary controls; 36px compact language switch. | [styles.css](../../ui/src/styles.css) |
-| Breakpoints | 900px product boundary; 1080, 560, and 360px visual breakpoints. | [product.md](product.md), [styles.css](../../ui/src/styles.css) |
+| Breakpoints | 900px product boundary; 1280px Computer panel boundary; 1080, 560, and 360px visual breakpoints. | [product.md](product.md), [ComputerPanel.tsx](../../ui/src/components/ComputerPanel.tsx), [styles.css](../../ui/src/styles.css) |
 
 These rules are the contract. The exact values live in [styles.css](../../ui/src/styles.css). A change to a value that keeps these rules does not change this page.

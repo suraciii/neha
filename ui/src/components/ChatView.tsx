@@ -3,6 +3,7 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { locale, t } from "../i18n";
 import { isWaitingApproval } from "../lib/approvals";
 import { cardFile } from "../lib/cards";
+import { computerKind } from "../lib/computer";
 import { formatBytes } from "../lib/files";
 import { dayLabel, timeOfDay } from "../lib/format";
 import type {
@@ -478,11 +479,7 @@ export default function ChatView(props: ChatViewProps) {
             <Show when={props.computer} fallback={<span>{t("chat.loading")}</span>}>
               {(computer) => (
                 <>
-                  <span>
-                    {computer().kind === "local"
-                      ? t("chat.localComputer")
-                      : t("chat.hostedComputer")}
-                  </span>
+                  <span>{computerKind(computer())}</span>
                   <span class="chat__dot" />
                   <span class={computer().online ? "state-text state-text--online" : "state-text"}>
                     {computer().online ? t("chat.online") : t("chat.offline")}
