@@ -44,7 +44,7 @@ A Bot's picture carries its color; the eleven picture colors each keep 3:1 again
 
 Schibsted Grotesk carries the interface; Noto Sans SC carries Chinese. Geist Mono is limited to code, commands, URLs, and machine data.
 
-Functional text keeps a 13px floor, and body text is 15px. A management surface's title uses the display step, and its sections use the title step; a full-screen sheet takes the title step for its title. A title never repeats the label under it.
+Functional text keeps a 13px floor, and body text is 15px. A management surface's title uses the display step, and its sections use the title step; a full-screen sheet takes the title step for its title. A surface title never repeats its own value.
 
 The scale is role-named in [styles.css](../../ui/src/styles.css).
 
@@ -82,7 +82,7 @@ The product owns the narrow breakpoint; the visual breakpoints and shell sizes l
 | Roster row | Bot picture, name, latest Message, time, state | Idle, selected, waiting, working, unread | [Roster.tsx](../../ui/src/components/Roster.tsx) |
 | Account menu | Name, role, Settings, Sign out | Closed, open | [Roster.tsx](../../ui/src/components/Roster.tsx) |
 | Bot details panel | Back, Bot picture and name, four tabs, label-value rows | Activity, Computer, Info, Library; working, failed, loading | [BotPanel.tsx](../../ui/src/components/BotPanel.tsx) |
-| Details row | Label, one explanation, value or control | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/components/BotPanel.tsx) |
+| Details row | Label, optional explanation, value or control | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/components/BotPanel.tsx) |
 | Settings dialog | Title, section list, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/components/SettingsDialog.tsx) |
 | Chat header | Bot picture, Bot name, Computer kind, online state, attention | Online, offline, working, waiting, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Attention pill | Button, waiting label, compact icon | Waiting | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |

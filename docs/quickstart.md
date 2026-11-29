@@ -246,7 +246,7 @@ For a Bot on a Local Computer, the Computer tab shows the folders the Bot may wr
 
 Settings shows the Space's Providers and Models, the catalog's state, and every Computer you own with its name, kind, sharing, and whether it is online. Create a Hosted Computer there, choosing its name and whether it is shared or exclusive, and make an exclusive one shared. Set the Space's default Model there.
 
-A Hosted Computer offers a reset in that list; it asks for confirmation first, and it clears every Bot's directory in the Computer's Workspace. A Bot moves on its own page.
+A Hosted Computer offers a reset in that list; it asks for confirmation first, and it clears every Bot's directory in the Computer's Workspace. A Bot moves on the details panel's Computer tab.
 
 The CLI does the same work. Read the ids from the lists, then rename a Bot and set the default Model:
 

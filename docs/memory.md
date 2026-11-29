@@ -70,7 +70,7 @@ The owner sees every entry. An entry the owner does not read shows only its scop
 
 Each row offers removal to the User who can clear that entry, so the owner can remove any entry. The section shows each kind's used size and its limit. With no entry, it says to ask the Bot in a Chat to remember something.
 
-The page adds and changes no entry. You add and change memory in a Chat.
+The details panel adds and changes no entry. You add and change memory in a Chat.
 
 ### From the CLI
 

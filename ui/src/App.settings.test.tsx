@@ -150,6 +150,23 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(document.activeElement).toBe(element(view, ".roster__account")));
   });
 
+  it("moves the keyboard back to the list when a phone pane's Back is chosen", async () => {
+    mobile();
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSurface(view);
+    flush(() => fireEvent.click(settingsSection(view, "People")));
+    await waitFor(() => expect(panelText(view, "People")).toContain("Ada"));
+
+    flush(() => fireEvent.click(element(view, ".settings__back")));
+    await waitFor(() => expect(view.container.querySelector(".settings__back")).toBeNull());
+    // The list takes the keyboard back on its first section button, so a
+    // keyboard reader is not left on a control that left the screen.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.container.querySelector(".settings__item")),
+    );
+  });
+
   it("opens the sheet on its list after a section was chosen", async () => {
     // On a phone the list is the dialog's first screen every time: a pane's
     // Back returns to the list, so the list is what stands behind it.

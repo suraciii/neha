@@ -188,7 +188,7 @@ The Chat header names the Bot, and choosing the name or the picture opens its de
 
 The panel is a surface of the main area, so the roster and the Chat stay behind it.
 
-The panel has four tabs, and one shows at a time. The arrow keys move along the tabs, and Home and End go to either end. A row states its label and its value, or the control that changes it; most rows add one sentence that says what the value means.
+The panel has four tabs, and one shows at a time. The arrow keys move along the tabs, and Home and End go to either end. A row states its label and its value, or the control that changes it; some rows add a sentence that says what the value means.
 
 | Tab | What it shows |
 | --- | --- |
