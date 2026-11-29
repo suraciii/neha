@@ -60,6 +60,12 @@
   color: var(--danger);
 }
 
+/* A stopped Run keeps its row: the title says the User stopped it, and the row
+   stays quiet. It is not a failure and takes no danger colour. */
+.activity--stopped .activity__title {
+  color: var(--ink-3);
+}
+
 /* The tools the Run used, named once each. They take the rest of the row, so
    the line reads as what the Bot is doing now. */
 .activity__tools {

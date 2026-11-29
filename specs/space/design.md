@@ -198,6 +198,12 @@ Each Chat or Group and Bot has zero or one current boundary. A new boundary's `u
 
 A full read, a reload, and a live update show the one mark after the current boundary Message. A read that starts after `up_to_seq` has no boundary Message in its page, so the page carries no mark.
 
+## Redirects
+
+A redirect writes one command's events in one transaction: the redirected Run's stopped end, the new Message, and the new Run's place. An action still in flight gets its end first. A crash leaves the old Run working or the new request recorded.
+
+The redirect reads the Run, then takes the Bot's gate and reads it again. A Run that ended between the two reads is not stopped: the Message's Run joins the queue as it would have if the Message arrived later.
+
 ## Event visibility
 
 Realtime events and snapshots go only to the User whose account is the event's author or acting User. Space-level events (`neha.user.joined`, `neha.user.updated`, `neha.user.transferred`, `neha.provider.added`, `neha.provider.models_updated`) go to every account, because each one's data is already readable through the user list, `provider list`, or `model list`.

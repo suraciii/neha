@@ -209,6 +209,14 @@ pub enum CommandCall {
         /// The run.
         run: Id,
     },
+    /// Stops a run the caller is acting for.
+    ///
+    /// A stopped run records `neha.run.finished` with status `cancelled`: no
+    /// further step, action, or approval runs for it, and its Chat reads idle.
+    RunStop {
+        /// The run.
+        run: Id,
+    },
     /// Lists the approvals the caller can answer.
     ApprovalList {
         /// Only this Chat's approvals, when named.

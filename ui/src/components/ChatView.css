@@ -165,6 +165,46 @@
   color: var(--danger);
 }
 
+/* The Stop control: one pill beside the header, shown only while the followed
+   Run works or waits. It is quiet, not destructive: it ends the User's own
+   request, and the record keeps the stopped end. */
+.chat__stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--control-line);
+  border-radius: 999px;
+  background: var(--raised);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background 140ms var(--ease-soft),
+    border-color 140ms var(--ease-soft);
+}
+
+.chat__stop:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--ink-hover-soft);
+}
+
+.chat__stop:disabled {
+  opacity: 0.6;
+}
+
+.chat__stop .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.chat__stop-label {
+  display: inline;
+}
+
 /* The stream is one reading column: the turns, the Approval Cards, the activity
    row and the composer all share its width and its left edge. */
 .chat__stream {
@@ -462,6 +502,11 @@
     display: none;
   }
 
+  .chat__stop {
+    height: 36px;
+    padding: 0 12px;
+  }
+
   .chat__attention-short {
     display: inline;
   }
@@ -484,6 +529,16 @@
     width: 30px;
     padding: 0;
     justify-content: center;
+  }
+
+  .chat__stop {
+    width: 36px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .chat__stop-label {
+    display: none;
   }
 
   .chat__attention-short {

@@ -105,13 +105,17 @@ describe("i18n", () => {
     expect(t("bots.new")).toBe("新建 Bot");
   });
 
-  it("explains a closed composer with the Bot's name", () => {
-    expect(t("chat.composer.busy", { name: "Scout" })).toContain("Scout");
-    expect(t("chat.composer.busy", { name: "Scout" })).toContain("working");
-    expect(t("chat.composer.waiting", { name: "Scout" })).toContain("approval");
+  it("says a Message redirects the Run, and names Stop", () => {
+    expect(t("chat.composer.redirect", { name: "Scout" })).toContain("Scout");
+    expect(t("chat.composer.redirect", { name: "Scout" })).toContain("redirects");
+    expect(t("chat.stop")).toBe("Stop");
+    expect(t("chat.stopped")).toBe("Stopped");
+    expect(t("chat.stop.aria", { name: "Scout" })).toContain("Scout");
     flush(() => setLocale("zh-CN"));
-    expect(t("chat.composer.busy", { name: "Scout" })).toContain("Scout");
-    expect(t("chat.composer.waiting", { name: "Scout" })).toContain("审批");
+    expect(t("chat.composer.redirect", { name: "Scout" })).toContain("Scout");
+    expect(t("chat.composer.redirect", { name: "Scout" })).toContain("打断");
+    expect(t("chat.stop")).toBe("停止");
+    expect(t("chat.stopped")).toBe("已停止");
   });
 
   it("keeps implementation copy out of the client", () => {

@@ -1578,7 +1578,9 @@ async fn metrics(
                 crate::state::RunStatus::Queued => queued += 1,
                 crate::state::RunStatus::Running => running += 1,
                 crate::state::RunStatus::Waiting => waiting += 1,
-                crate::state::RunStatus::Succeeded | crate::state::RunStatus::Failed => {}
+                crate::state::RunStatus::Succeeded
+                | crate::state::RunStatus::Failed
+                | crate::state::RunStatus::Cancelled => {}
             }
         }
         (queued, running, waiting)
@@ -6085,6 +6087,13 @@ pub mod test_support {
     /// Installs a pause for one Bot's next run start; returns (reached, release).
     pub fn pause_start_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
         crate::runs::pause_start_for_test(bot)
+    }
+
+    /// Installs a pause for one Bot's pump before it takes the Bot's admit
+    /// lock; returns (reached, release). Commands that take the same lock still
+    /// run while the pump waits.
+    pub fn pause_work_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+        crate::runs::pause_work_for_test(bot)
     }
 
     /// Installs a pause before the Computer's next Action is written.

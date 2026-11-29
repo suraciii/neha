@@ -197,6 +197,9 @@ pub enum RunOutcome {
         /// What the run waits for.
         waiting: Waiting,
     },
+    /// The acting User stopped the run. Nothing more may run, and the Space
+    /// records the end the stop command did not: this end carries no Message.
+    Cancelled,
 }
 
 /// What a waiting run waits for.
@@ -386,6 +389,16 @@ pub trait Recorder {
         step: u32,
         messages: &[Message],
     ) -> impl Future<Output = Result<Option<Compaction>, LoopError>> + Send;
+
+    /// Returns whether the acting User stopped this run.
+    ///
+    /// The loop asks before each step and each request, so a stop takes effect
+    /// at the next boundary. The record's own guard refuses an append a stop
+    /// overtook, so no event outlives the run either way. A recorder with no
+    /// stop channel never stops.
+    fn cancelled(&mut self) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
 }
 
 /// What one compaction replaces in the loop's projection.
@@ -503,6 +516,10 @@ where
     let mut compacted = false;
 
     for step in first_step..=max_steps {
+        // A stop that landed before this step starts runs none of it.
+        if recorder.cancelled().await {
+            return Ok(RunOutcome::Cancelled);
+        }
         let (calls, reply_usage, from, approved, all_done) = match resume.take() {
             // The reply was recorded before the run waited, so it is not
             // recorded again; its finished calls already have their results.
@@ -558,6 +575,11 @@ where
                     compacted = true;
                     messages = with_system(&messages, compaction);
                     projection = project(&messages, &tools, None, context_window, max_output);
+                }
+                // The step's setup waited on the record: a stop that landed
+                // while it did must not reach the Provider.
+                if recorder.cancelled().await {
+                    return Ok(RunOutcome::Cancelled);
                 }
                 let reply = loop {
                     match model
@@ -1342,6 +1364,10 @@ fn tool_result_text(result: &ActionResult) -> String {
 /// Why a run cannot continue.
 #[derive(Debug, Error)]
 pub enum LoopError {
+    /// The acting User stopped the run, so the event it would have written
+    /// must not be recorded.
+    #[error("the run was stopped")]
+    Cancelled,
     /// The record could not hold an event.
     #[error("the record failed: {0}")]
     Record(String),
@@ -1522,6 +1548,8 @@ mod tests {
         /// The instructions `instruction` returns, in order; `None` once it
         /// runs out.
         instructions: VecDeque<Option<String>>,
+        /// The answers `cancelled` returns, in order; `false` once it runs out.
+        stops: VecDeque<bool>,
         /// The method that fails, named by its entry in `order`.
         fail_at: Option<&'static str>,
         order: Vec<&'static str>,
@@ -1546,6 +1574,10 @@ mod tests {
     }
 
     impl Recorder for TestRecorder {
+        async fn cancelled(&mut self) -> bool {
+            self.stops.pop_front().unwrap_or(false)
+        }
+
         async fn instruction(&mut self) -> Result<Option<String>, LoopError> {
             Ok(self.instructions.pop_front().flatten())
         }
@@ -1691,6 +1723,7 @@ mod tests {
                 succeeded,
             } => (text, usage, succeeded),
             RunOutcome::Waiting { waiting } => panic!("the run waited for {waiting:?}"),
+            RunOutcome::Cancelled => panic!("the run was stopped"),
         }
     }
 
@@ -1704,6 +1737,7 @@ mod tests {
                 waiting: Waiting::Credential(credential),
             } => panic!("the run waited for a credential: {credential:?}"),
             RunOutcome::Reply { text, .. } => panic!("the run replied {text:?}"),
+            RunOutcome::Cancelled => panic!("the run was stopped"),
         }
     }
 
@@ -1717,6 +1751,7 @@ mod tests {
                 waiting: Waiting::Approval(approval),
             } => panic!("the run waited for an approval: {approval:?}"),
             RunOutcome::Reply { text, .. } => panic!("the run replied {text:?}"),
+            RunOutcome::Cancelled => panic!("the run was stopped"),
         }
     }
 
@@ -1832,6 +1867,66 @@ mod tests {
             )]
         );
         assert!(recorder.approvals.is_empty());
+    }
+
+    /// A stop that lands before a step starts runs none of it and reaches no
+    /// Provider: the check is before the instruction and every other record
+    /// read of the step, not only before the Model request.
+    #[tokio::test]
+    async fn a_stop_before_a_step_never_asks_the_model() {
+        let model = FakeModel::with(vec![reply("must not be asked")]);
+        let runtime = FakeRuntime::default();
+        let mut recorder = TestRecorder {
+            stops: VecDeque::from([true]),
+            instructions: VecDeque::from([Some("a new instruction".to_owned())]),
+            ..TestRecorder::default()
+        };
+
+        let outcome = run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await;
+
+        assert!(matches!(outcome, Ok(RunOutcome::Cancelled)), "{outcome:?}");
+        assert_eq!(
+            recorder.instructions.len(),
+            1,
+            "a stop before the step must not read the instruction it would send"
+        );
+        assert!(
+            model.requests.lock().unwrap().is_empty(),
+            "a stop before the step must reach no Provider"
+        );
+    }
+
+    /// A stop that lands while the step reads the record — the instruction,
+    /// the projection, a compaction — still reaches no Provider: the second
+    /// check stands between that setup and `Model::complete`.
+    #[tokio::test]
+    async fn a_stop_during_step_setup_never_asks_the_model() {
+        let model = FakeModel::with(vec![reply("must not be asked")]);
+        let runtime = FakeRuntime::default();
+        let mut recorder = TestRecorder {
+            stops: VecDeque::from([false, true]),
+            ..TestRecorder::default()
+        };
+
+        let outcome = run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await;
+
+        assert!(matches!(outcome, Ok(RunOutcome::Cancelled)), "{outcome:?}");
+        assert!(
+            model.requests.lock().unwrap().is_empty(),
+            "a stop during the step's setup must reach no Provider"
+        );
     }
 
     #[tokio::test]

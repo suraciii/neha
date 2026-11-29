@@ -192,6 +192,10 @@ from?: string | null, } } | { "name": "message_send", "args": MessageSend } | { 
 /**
  * The run.
  */
+run: string, } } | { "name": "run_stop", "args": { 
+/**
+ * The run.
+ */
 run: string, } } | { "name": "approval_list", "args": { 
 /**
  * Only this Chat's approvals, when named.

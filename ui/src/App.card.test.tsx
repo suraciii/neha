@@ -517,10 +517,11 @@ describe("App with an app Card", () => {
     );
   });
 
-  it("refuses a card's message while the Chat is busy", async () => {
+  it("relays a card's message while the Chat works, so it redirects the Run", async () => {
     serveFiles();
     space.showAppCard(appCard, appHtml);
-    // The Space reports the Chat working, so its composer is closed.
+    // The Space reports the Chat working. The composer stays live, so the
+    // card's Message takes the same boundary a typed Message takes.
     space.statuses = { [space.chat.id]: "working" };
     const view = await openChat();
     const { frame, spy } = await mountedApp(view);
@@ -535,14 +536,13 @@ describe("App with an app Card", () => {
       },
     });
     await waitFor(() =>
-      expect(postsToApp(spy).find((message) => message.id === 7)?.error).toBeTruthy(),
+      expect(space.sent).toContainEqual({ chat: "h1", text: "Use the answer 42." }),
     );
-
-    // The shared send boundary refused it: no second Run reached the Space.
-    expect(space.sent).toEqual([]);
-    expect(space.asked).not.toContain("message_send");
-    // The composer is closed for the same reason.
-    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(true);
+    await waitFor(() =>
+      expect(postsToApp(spy).some((message) => message.id === 7 && "result" in message)).toBe(true),
+    );
+    expect(space.asked).toContain("message_send");
+    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
   });
 
   it("tells the app the fixed light theme and a language change while it is open", async () => {

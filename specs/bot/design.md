@@ -41,7 +41,7 @@ The resumed step replays the results of the actions it already recorded, then co
 
 An action is recorded before it runs and after it returns. A started action never runs twice.
 
-An action whose result never returns is unknown. The loop checks its effect on the Computer, or asks the User, and does not run that started action again.
+An action whose result never returns is unknown. The loop checks its effect on the Computer, or asks the User, and does not run that started action again. A stopped Run records the end of an action still in flight as unknown before its stopped end, so no started action is left without one.
 
 ## Plan
 
@@ -82,6 +82,20 @@ A run recorded before the Space kept that snapshot resumes with conservative gra
 A run whose record names a working directory the Space never marked writable does not resume; it fails and asks the User to send the message again, and that directory is not made a write root.
 
 A failed run does not resume; the Bot says so as a Message. A run never resumes a Model stream; [Model](../model/design.md) covers that.
+
+## Stopping
+
+A User's Message that arrives while a run works or waits redirects the Chat's oldest active Run in record order: the Space records its stopped end and queues the Message's run in one transaction. A stop command records the same end.
+
+The redirect stops a waiting Run older than a working sibling, and the new Run joins the queue behind the sibling. If the target ends between the redirect's read and the gate that ends it, the redirect stops nothing and the Message joins the queue.
+
+The stopped end is one event, and the command that started the run settles with it. An action still in flight gets an unknown end before it.
+
+The loop checks for a stop before each step and before each Model request. A Model request already in flight MAY answer, but the loop records no reply, step, or action after the end, and a write for the ended run is refused.
+
+A stopped run's Approval or Credential request stops waiting: a client listing requests omits it, and a client answering it is refused. The record keeps the request and any answer it already carries.
+
+A run that only waits in the queue has no work to stop, so a Message sent to the Chat joins the queue and the Chat offers no Stop control for it. A stop for a run that already ended is refused. Sending the same stop again answers the run's stopped end, so the command runs once.
 
 ## Approvals
 
@@ -137,7 +151,7 @@ The approval records the Computer when the action runs on one, otherwise the MCP
 
 A Deny fails the run, and the Bot says why.
 
-A run that waits for an approval keeps no place in the Bot's queue, so a later request for the same Bot runs. A Space restart keeps an undecided approval waiting, resumes an allowed one, and fails a denied one.
+A run that waits for an approval keeps no place in the Bot's queue, so runs already queued behind it go on. A Message sent while it waits redirects it instead: its end is recorded and the new request takes its place. A Space restart keeps an undecided approval waiting, resumes an allowed one, and fails a denied one.
 
 ## Instructions and data
 
@@ -281,7 +295,7 @@ A lasting rule from a User does not cover an action the Computer's owner require
 
 A Bot executes one run at a time.
 
-While a Bot executes a run, a later request for that Bot waits in a queue, in the order the Space recorded it.
+A Message sent while its run works or waits redirects that run: the Space records the run's stopped end and the Message's Run in one transaction. A Message that finds a queued run first joins the queue behind it, in the order the Space recorded it.
 
 A Message from the User the Bot acts for that answers the run's request steers the run.
 

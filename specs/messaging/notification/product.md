@@ -20,7 +20,7 @@ Owned by messaging. A Notification depends on [Chat](../chat/product.md) and [Gr
 | `@all` in a Group | Every member |
 | A Bot posts in a Group without addressing anyone | Nobody |
 
-A Bot's progress never starts a Notification.
+A Bot's progress never starts a Notification, and a stopped Run starts none: it leaves no reply, and its end is not the Bot finishing work.
 
 ## Needs attention
 
@@ -32,7 +32,7 @@ The pill opens the Approval or Credential request Card that asked.
 
 The client lists only what the User can read.
 
-The wait ends when the User answers it.
+The wait ends when the User answers it, or when the User stops or redirects the Run.
 
 The state is a projection of the record, not a second stream of Messages.
 

@@ -14,6 +14,9 @@ interface ActivityCardProps {
   // The Run failed; the card opens itself, because the reason is why it failed
   // and the User must not have to go looking for it.
   failed: boolean;
+  // The acting User stopped the Run. The row says so and takes no answer: a
+  // stop is a recorded end, not a silent reset.
+  stopped: boolean;
 }
 
 // How one action ended, in the reader's language.
@@ -67,7 +70,11 @@ export default function ActivityCard(props: ActivityCardProps) {
   // A Run with a plan states its progress instead of its step: the plan is the
   // better answer to how far the work has come.
   const title = () => {
-    const label = props.failed ? t("chat.failed") : t("chat.working");
+    const label = props.stopped
+      ? t("chat.stopped")
+      : props.failed
+        ? t("chat.failed")
+        : t("chat.working");
     if (total() > 0) return label;
     const step = props.activity.step;
     return step > 0 ? `${label} · ${t("chat.activity.step", { count: step })}` : label;
@@ -80,7 +87,10 @@ export default function ActivityCard(props: ActivityCardProps) {
   };
 
   return (
-    <article class={`activity activity--${props.failed ? "failed" : "working"}`} aria-live="polite">
+    <article
+      class={`activity activity--${props.stopped ? "stopped" : props.failed ? "failed" : "working"}`}
+      aria-live="polite"
+    >
       <button
         class="activity__head"
         type="button"
@@ -91,7 +101,7 @@ export default function ActivityCard(props: ActivityCardProps) {
             header names the Bot, and this button's own name is the Run's
             state. The picture never carries the Bot's identity alone. */}
         <BotAvatar name={props.botName} size="sm" />
-        <Show when={!props.failed}>
+        <Show when={!props.failed && !props.stopped}>
           <span class="work-bars" aria-hidden="true">
             <i />
             <i />
@@ -100,6 +110,9 @@ export default function ActivityCard(props: ActivityCardProps) {
         </Show>
         <Show when={props.failed}>
           <Icon name="alert" size="sm" />
+        </Show>
+        <Show when={props.stopped}>
+          <Icon name="stop" size="sm" />
         </Show>
         <span class="activity__title">{title()}</span>
         <Show

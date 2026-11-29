@@ -498,12 +498,12 @@ describe("App with a Chat the Space already knows", () => {
     space.resume([]);
     await waitFor(() => expect(space.runShows).toContain("r2"));
 
-    // r1 still works, so the Chat is busy: the composer stays closed even
-    // though the page waits on r2.
-    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(true);
+    // r1 still works, so the Chat is busy. Its composer stays live: a Message
+    // sent now redirects a Run.
+    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
 
     // The User turns r2 down. Its Run failed, but r1 still works: the failure
-    // must not open the composer, and the Chat does not read as failed.
+    // must not close the composer, and the Chat does not read as failed.
     press(view, "Deny");
     await waitFor(() => expect(element(view, ".approval").textContent).toContain("Action denied"));
     record("neha.run.finished", {
@@ -515,9 +515,9 @@ describe("App with a Chat the Space already knows", () => {
     });
     await drain();
     expect(view.container.querySelector(".chat__state--failed")).toBeNull();
-    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(true);
+    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
 
-    // r1 ends: the Chat is free, and the composer takes a new Message.
+    // r1 ends: the Chat is free, and the composer says nothing about a Run.
     record("neha.run.finished", {
       run: "r1",
       status: "succeeded",
@@ -571,11 +571,11 @@ describe("App with a Chat the Space already knows", () => {
     space.holdRunShow("r1");
     const view = await openChat();
 
-    // The Message the User sends queues second, and the Chat takes no second
-    // Message while it waits.
+    // The Message the User sends queues second. The composer stays live while
+    // the Run it sent waits.
     send(view, "second ask");
     await waitFor(() => expect(queueText(view)).toBe("Waiting behind 1 request"));
-    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(true);
+    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
     // The read about the Run that queued is on its way.
     await waitFor(() => expect(space.runShows).toContain("r1"));
 
@@ -587,7 +587,7 @@ describe("App with a Chat the Space already knows", () => {
     expect(view.container.querySelector(".activity__tools")).toBeNull();
 
     // The read answers late, about a Run the Space no longer names: it must not
-    // put the Chat back to work or close the composer again.
+    // put the Chat back to work or close the composer.
     space.releaseRunShow("r1");
     await drain();
     expect(view.container.querySelector(".composer__queue")).toBeNull();
@@ -657,17 +657,22 @@ describe("App with a Chat the Space already knows", () => {
     expect(badges(view)).toEqual([]);
   });
 
-  it("keeps the composer closed while the Chat's Run works", async () => {
+  it("keeps the composer live and says a Message redirects a working Run", async () => {
     space.statuses["h1"] = "working";
     space.activeRuns["h1"] = "r1";
     space.runs["r1"] = { status: "running" };
     space.messages.push(request("m1", "r1", "please work"));
     const view = await openChat();
 
-    // The composer says why it takes no Message, and keeps what was typed.
-    await waitFor(() => expect(element(view, ".composer__closed")).toBeTruthy());
-    expect(element(view, ".composer__closed").textContent).toContain("Scout");
-    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(true);
+    // The Run works, so the Stop control is shown, the composer stays live,
+    // and the composer says what a Message sent now does.
+    await waitFor(() =>
+      expect(element(view, ".composer__redirect").textContent).toBe(
+        "Sending a Message redirects Scout.",
+      ),
+    );
+    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
     expect(view.container.querySelector(".composer__queue")).toBeNull();
+    expect(element<HTMLButtonElement>(view, ".chat__stop").textContent).toContain("Stop");
   });
 });

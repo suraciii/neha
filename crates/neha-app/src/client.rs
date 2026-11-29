@@ -998,7 +998,7 @@ async fn wait_for_run_within(
         // not turn a decision into a timeout.
         if matches!(
             view["status"].as_str(),
-            Some("succeeded" | "failed" | "waiting")
+            Some("succeeded" | "failed" | "cancelled" | "waiting")
         ) {
             return Ok(view);
         }
