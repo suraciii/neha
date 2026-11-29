@@ -4803,8 +4803,8 @@ async fn vault_decline(
             .ok_or_else(|| ApiError::internal("the waiting run is gone"))?;
         let waits = run.status == RunStatus::Waiting && run.vault_request == Some(request.request);
         if !waits {
-            return Err(ApiError::invalid_argument(
-                "the run no longer waits for this credential request",
+            return Err(ApiError::conflict(
+                "the run that asked for the credential is no longer waiting",
             ));
         }
 
@@ -9907,12 +9907,17 @@ async fn message_send(
     // User's words become the work the Bot does next. A Chat whose oldest Run
     // is still queued keeps its queue, and the Message joins behind it.
     //
-    // The stopped end, the Message, and the RunQueued are one transaction
-    // under the Bot's gate: a crash leaves either the old Run working or the
-    // new request recorded, never a stopped Run with no replacement.
+    // The stopped end, the Message, and the RunQueued are one command's events
+    // in one transaction. The Bot's gate stays held from the re-read of the
+    // target Run until that append commits, so the Run's own writer cannot
+    // land an event between the stopped end this builds and the transaction
+    // that records it.
     let mut stop_drafts = Vec::new();
     let mut stop_confirmation = None;
     let mut stopped_active: Option<usize> = None;
+    // The gate of the Bot whose Run this Message redirects, held through the
+    // append below.
+    let mut gate = None;
     let redirect = {
         let state = context
             .state
@@ -9925,9 +9930,7 @@ async fn message_send(
             .cloned()
     };
     if let Some(run) = redirect {
-        // The redirect is recorded under the Bot's gate, so the Run it stops
-        // cannot finish between this read and the end written for it.
-        let _gate = context.runs.gate(run.bot).await;
+        let held = context.runs.gate(run.bot).await;
         let snapshot = {
             let state = context
                 .state
@@ -9943,11 +9946,13 @@ async fn message_send(
         };
         // A Run that ended between the read and the gate is not stopped: the
         // Message simply joins the queue, as it would have if it arrived later.
+        // The gate drops here because nothing is left to serialize.
         if snapshot.0 {
             let (drafts, confirmation) = stop_end_events(context, &run)?;
             stop_drafts = drafts;
             stop_confirmation = Some((run.command, confirmation));
-            stopped_active = Some(snapshot.2 - snapshot.1);
+            stopped_active = Some(snapshot.2.saturating_sub(snapshot.1));
+            gate = Some(held);
         }
     }
     // The Run joins the queue behind the Bot's active Runs. A redirected Run
@@ -10020,6 +10025,12 @@ async fn message_send(
         provisional["cwd"] = json!(cwd);
     }
     stop_drafts.extend(drafts);
+    // A test can hold the redirect here, between taking the gate and the one
+    // transaction, to interleave the Run's own writer deterministically.
+    #[cfg(feature = "test-support")]
+    if gate.is_some() {
+        redirect_pause::before_append(bot.id).await;
+    }
     let appended = append_confirming(
         context.store,
         context.state,
@@ -10030,6 +10041,9 @@ async fn message_send(
         stop_confirmation.into_iter().collect(),
     )
     .await?;
+    // The redirect's transaction committed; the stopped Run's writer may run
+    // now and finds it inactive.
+    drop(gate);
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
@@ -10141,8 +10155,8 @@ async fn run_stop(
 /// the record must not leave a started action without a recorded end. The
 /// cancelled `RunFinished` follows them.
 ///
-/// The caller holds the Bot's gate across this read and the append, so the
-/// Run's own loop cannot write between them.
+/// The caller holds the Bot's gate from this read through the append that
+/// records these drafts, so the Run's own loop cannot write between them.
 fn stop_end_events(
     context: &CommandContext<'_>,
     run: &crate::state::RunView,
@@ -31379,6 +31393,48 @@ mod tests {
     }
 }
 
+/// A test seam: a test pauses one Bot's next redirect after it takes the
+/// Bot's gate and before its one transaction, so the Run's own writer can be
+/// interleaved deterministically.
+#[cfg(feature = "test-support")]
+mod redirect_pause {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use neha::id::Id;
+    use tokio::sync::Notify;
+
+    pub(crate) type RedirectPause = (Arc<Notify>, Arc<Notify>);
+
+    static REDIRECT_PAUSES: Mutex<Option<HashMap<Id, RedirectPause>>> = Mutex::new(None);
+
+    /// Installs a pause for one Bot's next redirect, after it takes the Bot's
+    /// gate and before its one transaction; returns (reached, release). The
+    /// redirect holds the gate while it waits.
+    pub(crate) fn pause_for_test(bot: Id) -> RedirectPause {
+        let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        REDIRECT_PAUSES
+            .lock()
+            .expect("redirect pause lock")
+            .get_or_insert_with(HashMap::new)
+            .insert(bot, pause.clone());
+
+        pause
+    }
+
+    /// Waits for the test to release a redirect that holds the Bot's gate.
+    pub(crate) async fn before_append(bot: Id) {
+        let pause = REDIRECT_PAUSES
+            .lock()
+            .ok()
+            .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&bot)));
+        if let Some((reached, release)) = pause {
+            reached.notify_one();
+            release.notified().await;
+        }
+    }
+}
+
 /// A test seam: a test pauses one Bot's next memory write between planning it
 /// and appending it, so a command can be interleaved deterministically.
 #[cfg(feature = "test-support")]
@@ -31576,6 +31632,18 @@ pub mod test_support {
         std::sync::Arc<tokio::sync::Notify>,
     ) {
         super::memory_pause::pause_for_test(bot)
+    }
+
+    /// Installs a pause for one Bot's next redirect, after it takes the Bot's
+    /// gate and before its one transaction; returns (reached, release). The
+    /// redirect holds the gate while it waits.
+    pub fn pause_redirect_for_test(
+        bot: Id,
+    ) -> (
+        std::sync::Arc<tokio::sync::Notify>,
+        std::sync::Arc<tokio::sync::Notify>,
+    ) {
+        super::redirect_pause::pause_for_test(bot)
     }
 
     /// Installs a pause after one Bot's next memory write commits; returns

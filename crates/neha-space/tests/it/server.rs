@@ -9358,11 +9358,22 @@ async fn two_clients_on_one_chat_take_turns() {
     )
     .await;
     let chat: Id = serde_json::from_value(bot["chat"]["id"].clone()).unwrap();
+    let bot: Id = serde_json::from_value(bot["bot"]["id"].clone()).unwrap();
 
+    // Hold the pump before its first start, so both concurrent Messages are
+    // recorded before the Bot works: the second Run joins the queue instead of
+    // redirecting a Run that already started.
+    let (reached, release) = neha_space::test_support::server::pause_start_for_test(bot);
     let (left, right) = tokio::join!(
-        send(&mut first, chat, "from the first client"),
-        send(&mut second, chat, "from the second client"),
+        submit(&mut first, chat, "from the first client", None),
+        submit(&mut second, chat, "from the second client", None),
     );
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the pump reaches the pause");
+    release.notify_one();
+    let left = finish(&mut first, chat, left).await;
+    let right = finish(&mut second, chat, right).await;
     assert_eq!(left["status"], "succeeded");
     assert_eq!(right["status"], "succeeded");
     assert_ne!(run_of(&left), run_of(&right));
@@ -35460,8 +35471,8 @@ async fn a_stop_ends_a_waiting_run_and_ends_its_request() {
     assert!(
         matches!(
             refused,
-            Err((ErrorCode::InvalidArgument, ref message))
-                if message.contains("no longer waits")
+            Err((ErrorCode::Conflict, ref message))
+                if message.contains("no longer waiting")
         ),
         "{refused:?}"
     );
@@ -35786,6 +35797,166 @@ async fn a_redirect_records_one_command_for_the_stop_and_the_new_message() {
     );
 
     let _ = dir;
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_redirect_holds_the_bot_gate_until_its_transaction_commits() {
+    // Each attempt stages the same race, and any attempt that lets the Run's
+    // writer record during the redirect fails the test: one interleaving is
+    // enough to expose a released gate, while the held gate keeps every
+    // attempt deterministic.
+    let attempts = 5;
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let mut script = Vec::new();
+    for attempt in 0..attempts {
+        script.push(hold(&format!("the interrupted reply {attempt}")));
+        script.push(text("the next answer"));
+    }
+    let (base, provider_task, gates, recorded) = gated_provider(script).await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+
+    for (attempt, gate) in gates.iter().enumerate().take(attempts) {
+        let first = run_of(&submit(&mut socket, chat, "first", None).await);
+        wait_for_requests(&recorded, 2 * attempt + 1).await;
+        wait_status(&mut socket, first, "running").await;
+
+        // Pause the redirect after it takes the Bot's gate and before its one
+        // transaction, so the Run's own writer is queued on that gate while
+        // the redirect is still building its events.
+        let (reached, release) = neha_space::test_support::commands::pause_redirect_for_test(bot);
+        let mut redirect_socket = open_socket(&running, &token).await;
+        let redirect = tokio::spawn(async move {
+            let sent = command(
+                &mut redirect_socket,
+                Id::new(),
+                CommandCall::MessageSend(MessageSend {
+                    chat,
+                    text: "second".to_owned(),
+                    file: None,
+                    cwd: None,
+                    cwd_writable: None,
+                }),
+            )
+            .await;
+            (redirect_socket, sent)
+        });
+        reached.notified().await;
+
+        // The held Model reply arrives; the loop's writer wakes and parks on
+        // the gate the redirect holds.
+        gate.open();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let events = live_record(&running).await;
+        assert_eq!(
+            events_of_run(&events, EventKind::RunFinished, first).len(),
+            0,
+            "attempt {attempt}: the redirect holds the gate before its transaction"
+        );
+
+        release.notify_one();
+        let (mut redirect_socket, second) = redirect.await.unwrap();
+        let second_run = run_of(&second);
+        assert_eq!(second["status"], "queued", "attempt {attempt}: {second}");
+        assert_eq!(second["position"], 1, "attempt {attempt}: {second}");
+
+        // The transaction wins the race: one end, recorded as stopped by the
+        // redirect, with no reply or step from the writer that was waiting.
+        let events = live_record(&running).await;
+        let ends = events_of_run(&events, EventKind::RunFinished, first);
+        assert_eq!(
+            ends.len(),
+            1,
+            "attempt {attempt}: one end for the redirected run: {ends:?}"
+        );
+        assert_eq!(ends[0].data["status"], "cancelled");
+        assert!(
+            events_of_run(&events, EventKind::RunReply, first).is_empty(),
+            "attempt {attempt}: the writer that waited on the gate recorded no reply"
+        );
+        assert!(
+            events_of_run(&events, EventKind::RunStep, first).is_empty(),
+            "attempt {attempt}: the writer that waited on the gate recorded no step"
+        );
+        let redirect_command = events
+            .iter()
+            .find(|event| {
+                event.kind == EventKind::RunQueued && event.data["run"] == json!(second_run)
+            })
+            .and_then(|event| event.command)
+            .expect("the redirect command");
+        for (what, event) in [
+            ("stopped end", ends[0]),
+            (
+                "Message",
+                events
+                    .iter()
+                    .find(|event| {
+                        event.kind == EventKind::MessageAdded
+                            && event.data["run"] == json!(second_run)
+                    })
+                    .expect("the new Message"),
+            ),
+            (
+                "place",
+                events
+                    .iter()
+                    .find(|event| {
+                        event.kind == EventKind::RunQueued && event.data["run"] == json!(second_run)
+                    })
+                    .expect("the new run's place"),
+            ),
+        ] {
+            assert_eq!(
+                event.command,
+                Some(redirect_command),
+                "attempt {attempt}: the {what} belongs to the redirect command"
+            );
+        }
+        assert!(
+            ends[0].seq
+                < events
+                    .iter()
+                    .find(|event| {
+                        event.kind == EventKind::MessageAdded
+                            && event.data["run"] == json!(second_run)
+                    })
+                    .expect("the new Message")
+                    .seq,
+            "attempt {attempt}: the stop is recorded before the Message"
+        );
+
+        // The command that started the redirected Run settles with the
+        // stopped outcome, not with a second end.
+        let first_queued = events
+            .iter()
+            .find(|event| event.kind == EventKind::RunQueued && event.data["run"] == json!(first))
+            .expect("the redirected run was queued");
+        let first_command: Id =
+            serde_json::from_value(first_queued.data["command"].clone()).unwrap();
+        let settled = running
+            .test_fields()
+            .store
+            .command(first_command)
+            .await
+            .unwrap()
+            .expect("the redirected run's start command");
+        assert_eq!(
+            settled.result.expect("the start command settles")["status"],
+            "cancelled"
+        );
+
+        // The queued Run gets its turn and answers before the next attempt.
+        assert_eq!(
+            wait_run(&mut socket, second_run).await["status"],
+            "succeeded"
+        );
+        redirect_socket.close(None).await.unwrap();
+    }
+
     socket.close(None).await.unwrap();
     running.shutdown().await;
     provider_task.abort();

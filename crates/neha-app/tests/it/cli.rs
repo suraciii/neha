@@ -2062,9 +2062,13 @@ async fn a_second_message_redirects_the_run_in_progress_and_prints_its_place() {
     let mut second_output = String::new();
     read_until(&second_lines, &mut second_output, "queued (position 1)");
     // The first Run's held reply lands and is discarded; the pump starts the
-    // redirected Run.
+    // redirected Run, and the test waits until that Run has asked the Provider
+    // before redirecting it: `running` alone only says its start is recorded.
     script.release();
     read_until(&second_lines, &mut second_output, "running");
+    wait_until("the second run to ask the Provider", || {
+        script.requests() >= 2
+    });
 
     // A third Message redirects the second Run the same way.
     let (third, third_lines, _) = spawn_cli(&home, &credential, &["chat", "send", "third"]);
