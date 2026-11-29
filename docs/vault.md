@@ -12,7 +12,7 @@ Only `secret` entries are available. [Limits](#limits) lists what is not availab
 
 ## Ask for a credential
 
-You do not save the credential in Settings first. Ask the Bot to do the work that needs it. When it needs a credential, the Bot asks in the Chat with a Credential request Card, and the same request waits in Needs attention.
+You do not save the credential in Settings first. Ask the Bot to do the work that needs it. When it needs a credential, the Bot asks in the Chat with a Credential request Card, and the Bot's roster row names the wait.
 
 The Card shows the label the Bot gives the entry, what the Bot needs it for, and the entry's name. Type the value into the field; it hides what you type. Choose Save to store the value in the Vault, and the Bot continues from where it stopped. Choose Not now to decline, and the run ends; the Bot says that it stopped.
 
@@ -32,7 +32,7 @@ A secret is a convenience for a Bot, not a boundary against it: the Bot's shell 
 
 ### In the browser
 
-The Credential request Card is in the Chat where the Bot asked, and the request is in Needs attention. Type the value in the Card and choose Save, or choose Not now to decline.
+The Credential request Card is in the Chat where the Bot asked, and the roster row and the Chat header name the wait. Type the value in the Card and choose Save, or choose Not now to decline.
 
 ### From the CLI
 

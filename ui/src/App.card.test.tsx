@@ -214,9 +214,9 @@ function teardownsTo(spy: PostSpy) {
   return postsToApp(spy).filter((message) => message.method === "ui/resource-teardown");
 }
 
-// Opens the sidebar's second Chat, the way a reader switches Chats.
+// Opens the roster's second Chat, the way a reader switches Chats.
 function switchToOtherChat(view: View) {
-  fireEvent.click(element(view, ".conv:nth-of-type(2)"));
+  fireEvent.click(element(view, ".roster__row:nth-of-type(2)"));
 }
 
 // The title of the Chat on screen: the pane that is not leaving.
@@ -1031,12 +1031,12 @@ describe("App with an app Card", () => {
     expect(teardowns[0]?.id).toBeTruthy();
   });
 
-  it("previews a Card-only Message as an app in the sidebar", async () => {
+  it("previews a Card-only Message as an app on the roster", async () => {
     // A finished Message is already the Chat's preview.
     space.messages = [messageWith(null, "first preview")];
     const view = await openChat();
     await waitFor(() =>
-      expect(element<HTMLElement>(view, ".conv__preview").textContent).toBe("first preview"),
+      expect(element<HTMLElement>(view, ".roster__preview").textContent).toBe("first preview"),
     );
 
     // A Card-only Message has no text: the preview keeps the card flag, so the
@@ -1044,7 +1044,7 @@ describe("App with an app Card", () => {
     const cardOnly = messageWith({ kind: "app", file: null }, "");
     space.announceCard(cardOnly);
     await waitFor(() =>
-      expect(element<HTMLElement>(view, ".conv__preview").textContent).toBe(t("sidebar.app")),
+      expect(element<HTMLElement>(view, ".roster__preview").textContent).toBe(t("roster.app")),
     );
   });
 
@@ -1128,7 +1128,7 @@ describe("App with an app Card", () => {
     // Opening that Chat reads an empty record: the live Message must not
     // surface in its stream. (The sidebar preview does name it, as it names any
     // new Message, but the Chat itself never received it.)
-    fireEvent.click(element(view, ".conv:nth-of-type(2)"));
+    fireEvent.click(element(view, ".roster__row:nth-of-type(2)"));
     await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Quill"));
     await drain();
     expect(element<HTMLElement>(view, ".chat__stream").textContent).not.toContain(

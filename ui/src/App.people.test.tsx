@@ -5,7 +5,15 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ProtocolError } from "./lib/ws";
 import { space } from "./test/fakeSpace";
-import { button, element, panelText, record, renderApp, useView } from "./test/view";
+import {
+  button,
+  element,
+  openSettingsSection,
+  panelText,
+  record,
+  renderApp,
+  useView,
+} from "./test/view";
 import type { Invitation } from "./types";
 
 vi.mock("./lib/ws", async (importOriginal) => ({
@@ -51,12 +59,7 @@ function rowButton(row: HTMLElement, text: string): HTMLButtonElement {
 // Computers, People, or the catalog.
 async function openSettings(section = "Providers"): Promise<View> {
   const view = renderApp();
-  await waitFor(() => expect(element(view, ".rail__item:nth-of-type(4)")).toBeTruthy());
-  flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(4)")));
-  // The sidebar lists every section the Settings surface opens.
-  await waitFor(() => expect(view.container.querySelectorAll(".conv")).toHaveLength(8));
-  flush(() => fireEvent.click(button(view, section)));
-  await waitFor(() => expect(element(view, ".page__body")).toBeTruthy());
+  await openSettingsSection(view, section);
   return view;
 }
 

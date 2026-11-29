@@ -717,6 +717,9 @@ export const space = {
   messages: [] as Message[],
   otherMessages: [] as Message[],
   chats: [chat] as Chat[],
+  // Bots the Space lists that the page's Chat list does not carry, so a test
+  // can open a Bot whose Chat this page has not read yet.
+  extraBots: [] as Bot[],
   // What the Space projects each Chat to be doing. A Chat it omits is idle.
   statuses: {} as Record<string, ChatStatus>,
   // The Run each Chat works on, as the Space projects it: the waiting Run while
@@ -897,6 +900,7 @@ export const space = {
     space.messages = [];
     space.otherMessages = [];
     space.chats = [chat];
+    space.extraBots = [];
     space.servers = [searchServer, reportServer, stdioServer];
     space.packages = [installedPackage];
     space.skills = [spaceSkill];
@@ -1303,8 +1307,12 @@ export class FakeCommands {
       case "model_list":
         return space.models.map((known) => ({ ...known })) as T;
       case "bot_list":
-        // Each Chat's Bot answers, like the Space lists them.
-        return space.chats.map((known) => ({ ...botFor(known.bot) })) as T;
+        // Each Chat's Bot answers, like the Space lists them, and a Bot the test
+        // listed without a Chat comes after them.
+        return [
+          ...space.chats.map((known) => ({ ...botFor(known.bot) })),
+          ...space.extraBots.map((known) => ({ ...known })),
+        ] as T;
       case "chat_list":
         // Like the Space's JSON, each answer carries its own copies, with what
         // the Space projects the Chat to be doing and the Run it follows.
@@ -1379,11 +1387,21 @@ export class FakeCommands {
       case "bot_show": {
         const asked = args as { bot: string };
         const known = botFor(asked.bot);
-        const own = space.chats.find((entry) => entry.bot === known.id) ?? space.chat;
+        const own = space.chats.find((entry) => entry.bot === known.id);
+        // A Bot whose Chat this page has not read still names that Chat: the
+        // Space answers with its own projection of it.
+        const chat: Chat = own ?? {
+          id: known.chat,
+          owner: known.owner,
+          bot: known.id,
+          status: "idle",
+          active_run: null,
+          plan: null,
+        };
         return {
           bot: { ...known },
           computer: { ...computerFor(known.computer) },
-          chat: project(own),
+          chat: own ? project(own) : chat,
         } as T;
       }
       case "bot_create": {

@@ -550,8 +550,9 @@ describe("App with approvals", () => {
     space.releaseApprovals();
     await drain();
     expect(space.approvals).toHaveLength(0);
-    // The answered approval stays answered: no row comes back for it.
-    await waitFor(() => expect(view.container.querySelectorAll(".attention__row")).toHaveLength(0));
+    // The answered approval stays answered: the roster row stops saying the
+    // Chat waits.
+    await waitFor(() => expect(view.container.querySelector(".roster__state")).toBeNull());
     expect(view.container.querySelector('[data-approval="a1"]')).toBeTruthy();
     expect(card(view)).toContain("Action approved");
     expect(header(view)).not.toContain("Waiting for your approval");
@@ -598,7 +599,7 @@ describe("App with approvals", () => {
     // One card at a time, and its place among the two that wait.
     expect(view.container.querySelectorAll(".approval")).toHaveLength(1);
     expect(place(view)).toBe("1 of 2");
-    expect(element(view, ".attention__count").textContent).toBe("2");
+    expect(element(view, ".roster__state").textContent).toContain("Waiting for you");
 
     // The first approval is allowed: its Run works again, and the Chat still
     // waits for the second one.
@@ -606,14 +607,73 @@ describe("App with approvals", () => {
     await waitFor(() => expect(card(view)).toContain("Action approved"));
     expect(header(view)).toContain("Waiting for your approval");
     expect(view.container.querySelectorAll(".approval")).toHaveLength(2);
-    // The answered approval leaves the attention list, and the Chat keeps its
-    // Waiting mark for the one that still waits.
-    expect(view.container.querySelectorAll(".attention__row")).toHaveLength(1);
-    expect(element(view, ".attention__count").textContent).toBe("1");
-    expect(view.container.querySelector(".conv__badge")?.textContent).toContain("Waiting");
+    // The answered approval leaves the attention list, and the roster row keeps
+    // saying that the one that still waits waits.
+    expect(element(view, ".roster__state").textContent).toContain("Waiting for you");
     // The Run that was allowed works, so the composer takes no Message.
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(true);
     expect(view.container.querySelector(".composer__queue")).toBeNull();
+  });
+
+  it("opens an approval notification at the Card it names", async () => {
+    // Two Runs wait, each with its own approval, and the notification names the
+    // second: the Chat must show and bring into view the one it names.
+    space.messages.push({
+      id: "m1",
+      chat: "h1",
+      author: { kind: "user", id: "u1" },
+      acting: null,
+      text: "two things",
+      at: "2026-01-01T00:00:00.000Z",
+      seq: "1",
+      run: "r1",
+      file: null,
+    });
+    space.messages.push({
+      id: "m2",
+      chat: "h1",
+      author: { kind: "user", id: "u1" },
+      acting: null,
+      text: "and another",
+      at: "2026-01-01T00:00:00.000Z",
+      seq: "2",
+      run: "r2",
+      file: null,
+    });
+    space.statuses.h1 = "waiting";
+    space.activeRuns.h1 = "r1";
+    space.runs.r1 = { status: "waiting", approval: "a1" };
+    space.runs.r2 = { status: "waiting", approval: "a2" };
+    space.approvals.push(firstUse, {
+      ...firstUse,
+      approval: "a2",
+      run: "r2",
+      action: "act2",
+      tool: "write_file",
+      summary: "write_file: notes.txt",
+    });
+    history.replaceState(null, "", "/?chat=h1&approval=a2");
+    const scrolled: string[] = [];
+    const hadScroll = Element.prototype.scrollIntoView;
+    // jsdom has no layout, so a test names what the page asked to scroll to.
+    Element.prototype.scrollIntoView = function scrollIntoView() {
+      scrolled.push(this.getAttribute("data-approval") ?? "");
+    };
+    try {
+      const view = await openChat();
+      // One card at a time, and the named one is the card on screen.
+      await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
+      const named = element<HTMLElement>(view, '[data-approval="a2"]');
+      expect(named.querySelector(".approval__summary")?.textContent).toBe("write_file: notes.txt");
+      // The page brings the named Card into view, not the earlier one.
+      await waitFor(() => expect(scrolled).toContain("a2"));
+      expect(scrolled).not.toContain("a1");
+      // The parameters a notification added leave the URL.
+      expect(location.search).toBe("");
+    } finally {
+      Element.prototype.scrollIntoView = hadScroll;
+      history.replaceState(null, "", "/");
+    }
   });
 
   it("follows a Run that already waits when the Chat opens", async () => {

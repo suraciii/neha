@@ -34,7 +34,9 @@ A Chat shows one of three states.
 | Waiting | A Question, an Approval, or a Credential request from the Bot lands | The User answers |
 | Unread | A Message lands while the User is not looking at the Chat | The User opens the Chat |
 
-The state shows on the Chat's row in the sidebar, next to the Bot's name and the latest Message.
+The state shows on the Chat's row in the roster: on the Bot's picture, and in words beside the latest Message.
+
+A waiting row names the reason the Bot waits for the User.
 
 Working takes precedence over Unread, and Waiting over both.
 

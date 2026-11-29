@@ -41,10 +41,37 @@
 }
 
 .chat__titles h1 {
+  min-width: 0;
   font-size: var(--text-xl);
   line-height: 1.2;
   font-weight: 600;
   letter-spacing: -0.01em;
+}
+
+/* The Bot's name opens its page. It keeps the heading's type, and answers a
+   hover the way a link does. */
+.chat__name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0;
+  border-radius: var(--r-sm);
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: start;
+  transition:
+    color 140ms var(--ease-soft),
+    transform 140ms var(--ease-soft);
+}
+
+.chat__name:hover {
+  color: var(--accent-2);
+}
+
+.chat__name:active {
+  transform: translateY(1px);
 }
 
 .chat__sub {

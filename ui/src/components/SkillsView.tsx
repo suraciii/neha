@@ -22,6 +22,9 @@ export interface SkillsViewProps {
   }) => Promise<void>;
   onRemove: (skill: string) => Promise<void>;
   onBot: (bot: string, skill: string, enabled: boolean) => Promise<void>;
+  // Opens the Integrations view, which is the other library the Plugins row
+  // reaches. A reader who came from there goes back with it.
+  onPlugins?: () => void;
 }
 
 interface ScriptDraft {
@@ -199,6 +202,14 @@ export default function SkillsView(props: SkillsViewProps) {
   return (
     <div class="library">
       <h1>{t("skills.title")}</h1>
+      <Show when={props.onPlugins !== undefined}>
+        <div class="library__switch">
+          <button class="chip chip--button" type="button" onClick={() => props.onPlugins?.()}>
+            <Icon name="server" size="sm" />
+            {t("integrations.title")}
+          </button>
+        </div>
+      </Show>
 
       <Show when={props.error}>
         <p class="banner banner--error" role="alert">

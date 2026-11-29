@@ -78,10 +78,10 @@ function plan(total: number, done: number): PlanEntry[] {
   }));
 }
 
-// What each Chat in the list says about its state.
-function badges(view: View): string[] {
-  return Array.from(view.container.querySelectorAll(".conv__badge")).map(
-    (badge) => badge.textContent ?? "",
+// What each Bot's row says about its Chat's state.
+function states(view: View): string[] {
+  return Array.from(view.container.querySelectorAll(".roster__state")).map(
+    (state) => state.textContent ?? "",
   );
 }
 
@@ -609,17 +609,19 @@ describe("App run activity", () => {
     const view = await openChat();
     // Another Chat's Run starts, and the page knows no plan for it yet.
     record("neha.run.started", { chat: "h2", run: "r2", bot: "b2", command: "c2", message: "m2" });
-    await waitFor(() => expect(badges(view)).toEqual(["Working"]));
-    expect(element(view, ".conv__badge").classList.contains("conv__badge--working")).toBe(true);
+    await waitFor(() => expect(states(view)).toEqual(["Working"]));
+    expect(element(view, ".roster__state").classList.contains("roster__state--working")).toBe(true);
 
     // The record names the Chat's plan, and the one Working mark carries it.
     record("neha.run.planned", { run: "r2", step: 1, call: "call2", entries: plan(7, 3) });
-    await waitFor(() => expect(badges(view)).toEqual(["Working 3/7"]));
-    expect(element(view, ".conv__badge").querySelectorAll(".dot")).toHaveLength(1);
+    await waitFor(() => expect(states(view)).toEqual(["Working 3/7"]));
+    // The Bot's picture carries the working state, not a separate dot.
+    const working = element(view, ".roster__state--working").closest(".roster__row");
+    expect(working?.querySelector(".bav")?.className).toContain("bav--working");
 
     // The Run ends, so the mark goes and its plan with it.
     record("neha.run.finished", { run: "r2", status: "succeeded", reply: null, usage: null });
-    await waitFor(() => expect(badges(view)).toEqual([]));
+    await waitFor(() => expect(states(view)).toEqual([]));
   });
 
   it("shows a fresh page the progress a background Chat already holds", async () => {
@@ -636,7 +638,7 @@ describe("App run activity", () => {
     // The Space's own answer about the Chat carries the progress, so a page
     // that reads the record afresh is not left with plain "Working", and it
     // reads no other Chat's Run to get it.
-    await waitFor(() => expect(badges(view)).toEqual(["Working 3/7"]));
+    await waitFor(() => expect(states(view)).toEqual(["Working 3/7"]));
     expect(space.runShows).not.toContain("r2");
   });
 
@@ -659,7 +661,9 @@ describe("App run activity", () => {
     });
 
     const view = await openChat();
-    await waitFor(() => expect(badges(view)).toEqual(["Waiting"]));
+    await waitFor(() =>
+      expect(states(view)).toEqual(["Waiting for you: shell · printf hi > a.txt"]),
+    );
 
     // Another device approves the Run: the page hears the Run work again, but
     // its saved Chat list still says waiting. The saved count belongs to the
@@ -669,7 +673,7 @@ describe("App run activity", () => {
       { approval: "a1", run: "r1", allow: true },
       { kind: "user", id: "u1" },
     );
-    await waitFor(() => expect(badges(view)).toEqual(["Working 1/3"]));
+    await waitFor(() => expect(states(view)).toEqual(["Working 1/3"]));
   });
 
   it("drops the count when the record clears the plan", async () => {
@@ -680,12 +684,12 @@ describe("App run activity", () => {
     space.runs["r2"] = { status: "running", plan: plan(7, 3) };
 
     const view = await openChat();
-    await waitFor(() => expect(badges(view)).toEqual(["Working 3/7"]));
+    await waitFor(() => expect(states(view)).toEqual(["Working 3/7"]));
 
     // A cleared plan is a word the record wrote: the cold answer's count does
     // not outlive it.
     record("neha.run.planned", { run: "r2", step: 1, call: "call2", entries: [] });
-    await waitFor(() => expect(badges(view)).toEqual(["Working"]));
+    await waitFor(() => expect(states(view)).toEqual(["Working"]));
   });
 
   it("keeps the record's newer plan over a read that answers late", async () => {
@@ -701,10 +705,10 @@ describe("App run activity", () => {
     // The plan changes while the answer about the older one is still on its
     // way: the record's newer word wins, and the late read puts nothing back.
     record("neha.run.planned", { run: "r1", step: 1, call: "call1", entries: plan(7, 5) });
-    await waitFor(() => expect(badges(view)).toEqual(["Working 5/7"]));
+    await waitFor(() => expect(states(view)).toEqual(["Working 5/7"]));
     space.releaseRunShow("r1");
     await drain();
-    expect(badges(view)).toEqual(["Working 5/7"]);
+    expect(states(view)).toEqual(["Working 5/7"]);
     expect(element(view, ".activity__count").textContent).toBe("5 / 7");
   });
 });

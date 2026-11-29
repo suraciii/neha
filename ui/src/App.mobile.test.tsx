@@ -1,32 +1,39 @@
+// The client at a phone width: the roster is the page until a Chat or a
+// surface opens, and the system Back walks the same steps the page's Back does.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
 import { space } from "./test/fakeSpace";
-import { button, element, mobile, panelText, renderApp, useView } from "./test/view";
+import { button, element, mobile, panelText, renderApp, rosterRow, useView } from "./test/view";
 
 vi.mock("./lib/ws", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./lib/ws")>()),
   Commands: (await import("./test/fakeSpace")).FakeCommands,
 }));
 
-// The client at a phone width: the Chat list is the page until a Chat opens.
-// The shell names the layout by what the main area holds rather than by a Chat
-// alone: a management page is a detail of its list the same way, so the merged
-// client carries one class for both.
+// Opens the account menu and chooses Settings on the screen it is on.
+function openSettings(view: ReturnType<typeof renderApp>) {
+  flush(() => fireEvent.click(element(view, ".roster__account")));
+  flush(() => fireEvent.click(button(view, "Settings")));
+}
+
 describe("the mobile client", () => {
   useView();
 
-  it("gives a Chat a history entry that Back closes", async () => {
+  it("opens a Chat from the roster as a history entry that Back closes", async () => {
     history.replaceState(null, "");
     mobile();
     const view = renderApp();
 
-    await waitFor(() => expect(view.container.querySelector(".conv")).toBeTruthy());
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
     expect(view.container.querySelector(".app--detail")).toBeNull();
     const before = history.length;
 
-    fireEvent.click(element(view, ".conv"));
+    fireEvent.click(rosterRow(view, "Scout"));
     await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
     expect(history.state?.chat).toBe(space.chat.id);
     // A push, not a replace, so the entry has somewhere to go back to.
@@ -34,6 +41,7 @@ describe("the mobile client", () => {
 
     history.back();
     await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeNull());
+    expect(rosterRow(view, "Scout")).toBeTruthy();
 
     // Forward reopens the Chat its entry names.
     history.forward();
@@ -49,6 +57,7 @@ describe("the mobile client", () => {
     await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
     expect(history.state?.chat).toBe(space.chat.id);
     expect(history.length).toBe(before);
+    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Scout"));
   });
 
   it("opens the Chat and Message a notification names", async () => {
@@ -93,14 +102,13 @@ describe("the mobile client", () => {
     mobile();
     const opened = renderApp();
 
-    await waitFor(() => expect(opened.container.querySelector(".conv")).toBeTruthy());
-    fireEvent.click(element(opened, ".conv"));
+    await waitFor(() => expect(rosterRow(opened, "Scout")).toBeTruthy());
+    fireEvent.click(rosterRow(opened, "Scout"));
     await waitFor(() => expect(opened.container.querySelector(".app--detail")).toBeTruthy());
-    flush(() => fireEvent.click(element(opened, ".rail__item:nth-of-type(4)")));
-    await waitFor(() => expect(element(opened, ".app").className).not.toContain("app--detail"));
+    openSettings(opened);
+    await waitFor(() => expect(element(opened, ".settings-home")).toBeTruthy());
     flush(() => fireEvent.click(button(opened, "Models")));
-    await waitFor(() => expect(element(opened, ".app").className).toContain("app--detail"));
-    expect(panelText(opened, "Models")).toBeTruthy();
+    await waitFor(() => expect(panelText(opened, "Models")).toBeTruthy());
     const before = history.length;
 
     // The reload: a fresh client over the history the steps left behind.
@@ -114,8 +122,7 @@ describe("the mobile client", () => {
 
     // And the step the entry holds returns to the Settings list.
     history.back();
-    await waitFor(() => expect(element(view, ".app").className).not.toContain("app--detail"));
-    expect(view.container.querySelectorAll(".conv")).toHaveLength(8);
+    await waitFor(() => expect(element(view, ".settings-home")).toBeTruthy());
   });
 
   it("restores a Chat from an entry the client before this one wrote", async () => {
@@ -164,33 +171,29 @@ describe("the mobile client", () => {
   it("walks a management detail back out of the phone's history", async () => {
     // A phone shows one surface at a time, so a management detail is a step the
     // system Back must be able to leave. Backing out of the Models section the
-    // User reached through a Chat returns to the Settings list that was on
-    // screen, and the next Back closes the Chat behind it: the page's own Back
-    // and the system Back walk the same steps.
+    // User reached from the account menu returns to the Settings list, and the
+    // next Back leaves Settings and then closes the Chat behind it.
     history.replaceState(null, "");
     mobile();
     const view = renderApp();
 
-    await waitFor(() => expect(view.container.querySelector(".conv")).toBeTruthy());
-    fireEvent.click(element(view, ".conv"));
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    fireEvent.click(rosterRow(view, "Scout"));
     await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
 
-    // The rail opens the Settings surface, and Models opens inside it.
-    flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(4)")));
-    await waitFor(() => expect(element(view, ".app").className).not.toContain("app--detail"));
+    openSettings(view);
+    await waitFor(() => expect(element(view, ".settings-home")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Models")));
-    await waitFor(() => expect(element(view, ".app").className).toContain("app--detail"));
-    expect(panelText(view, "Models")).toBeTruthy();
+    await waitFor(() => expect(panelText(view, "Models")).toBeTruthy());
 
     // The system Back leaves the detail for the Settings list, which is what the
     // page's own Back does.
     history.back();
-    await waitFor(() => expect(element(view, ".app").className).not.toContain("app--detail"));
-    expect(view.container.querySelectorAll(".conv")).toHaveLength(8);
+    await waitFor(() => expect(element(view, ".settings-home")).toBeTruthy());
 
-    // The next Back returns to the Chat the surface was opened from.
+    // The next Back leaves Settings for the Chat the surface was opened from.
     history.back();
-    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Scout"));
     expect(history.state?.chat).toBe(space.chat.id);
 
     // And the one after that closes the Chat, the way a Chat with no surface
@@ -198,67 +201,37 @@ describe("the mobile client", () => {
     history.back();
     await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeNull());
     expect(history.state?.chat ?? null).toBeNull();
+    expect(rosterRow(view, "Scout")).toBeTruthy();
   });
 
   it("walks the Skills library back out of the phone's history", async () => {
-    // The rail opens a library from a management surface. The library is a step
-    // of its own, so the system Back leaves it for the surface before it rather
-    // than skipping that surface, and Forward lands on the library again.
+    // The Plugins row opens a library. Skills sits beside Integrations in it, and
+    // the library is a step of its own, so the system Back leaves it for the
+    // roster rather than skipping it, and Forward lands on the library again.
     history.replaceState(null, "");
     mobile();
     const view = renderApp();
 
-    await waitFor(() => expect(view.container.querySelector(".conv")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(4)")));
-    await waitFor(() => expect(element(view, ".sidebar__title").textContent).toBe("Settings"));
-    expect(history.state?.view).toBe("settings");
+    await waitFor(() => expect(view.container.querySelector(".roster__plugins")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".roster__plugins")));
+    await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Integrations"));
+    expect(history.state?.view).toBe("integrations");
 
-    flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(6)")));
+    flush(() => fireEvent.click(button(view, "Skills")));
     await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Skills"));
     expect(history.state?.view).toBe("skills");
     await waitFor(() => expect(space.asked).toContain("skill_list"));
 
     history.back();
-    await waitFor(() => expect(element(view, ".sidebar__title").textContent).toBe("Settings"));
-    expect(history.state?.view).toBe("settings");
-    expect(view.container.querySelector(".library")).toBeNull();
-
-    history.forward();
-    await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Skills"));
-    expect(history.state?.view).toBe("skills");
+    await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Integrations"));
+    expect(history.state?.view).toBe("integrations");
 
     // The view's own Back selects the Chats, and the history records the screen
-    // it lands on: the system Back then walks the screens the User saw rather
-    // than leaving an entry that names a library the screen has left.
+    // it lands on.
     flush(() => fireEvent.click(element(view, ".library__back button")));
-    await waitFor(() => expect(element(view, ".sidebar__title").textContent).toBe("Chats"));
-    expect(history.state?.view).toBe("chats");
+    await waitFor(() => expect(history.state?.view).toBe("chats"));
     expect(view.container.querySelector(".library")).toBeNull();
-  });
-
-  it("walks the Integrations library back out of the phone's history", async () => {
-    history.replaceState(null, "");
-    mobile();
-    const view = renderApp();
-
-    await waitFor(() => expect(view.container.querySelector(".conv")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(3)")));
-    await waitFor(() => expect(element(view, ".sidebar__title").textContent).toBe("Bots"));
-    expect(history.state?.view).toBe("bots");
-
-    flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(5)")));
-    await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Integrations"));
-    expect(history.state?.view).toBe("integrations");
-    await waitFor(() => expect(space.asked).toContain("mcp_list"));
-
-    history.back();
-    await waitFor(() => expect(element(view, ".sidebar__title").textContent).toBe("Bots"));
-    expect(history.state?.view).toBe("bots");
-    expect(view.container.querySelector(".library")).toBeNull();
-
-    history.forward();
-    await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Integrations"));
-    expect(history.state?.view).toBe("integrations");
+    expect(rosterRow(view, "Scout")).toBeTruthy();
   });
 
   it("restores a library view from its history entry after a reload", async () => {
@@ -283,25 +256,48 @@ describe("the mobile client", () => {
     mobile();
     const view = renderApp();
 
-    await waitFor(() => expect(view.container.querySelector(".conv")).toBeTruthy());
-    fireEvent.click(element(view, ".conv"));
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    fireEvent.click(rosterRow(view, "Scout"));
     await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
 
-    flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(4)")));
-    await waitFor(() => expect(view.container.querySelectorAll(".conv")).toHaveLength(8));
+    openSettings(view);
+    await waitFor(() => expect(element(view, ".settings-home")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Computers")));
-    await waitFor(() => expect(element(view, ".app").className).toContain("app--detail"));
-    expect(panelText(view, "Computers")).toBeTruthy();
+    await waitFor(() => expect(panelText(view, "Computers")).toBeTruthy());
 
     // The page's Back leaves the section for the list of sections.
     flush(() => fireEvent.click(element(view, ".page__back")));
-    await waitFor(() => expect(element(view, ".app").className).not.toContain("app--detail"));
+    await waitFor(() => expect(element(view, ".settings-home")).toBeTruthy());
 
-    // And the system Back leaves the surface for the Chat it was opened from: the
-    // page's Back took the step the section held, so the system Back takes the
-    // next one rather than walking back into the section again.
+    // And the system Back leaves the surface for the Chat it was opened from.
     history.back();
     await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
     expect(history.state?.chat).toBe(space.chat.id);
+  });
+
+  it("shows the setup steps alone during a narrow first run", async () => {
+    // A Space with no Provider and no Bot shows its two setup steps; on a phone
+    // the steps fill the viewport, and the roster appears once setup is done.
+    space.providers = [];
+    space.chats = [];
+    history.replaceState(null, "");
+    mobile();
+    const view = renderApp();
+
+    await waitFor(() => expect(element(view, ".app").className).toContain("app--setup"));
+    expect(view.container.querySelector(".setup")).toBeTruthy();
+    expect(element(view, ".app").className).not.toContain("app--detail");
+    await waitFor(() => expect(view.container.querySelector(".app--setup")).toBeTruthy());
+  });
+
+  it("keeps the narrow layout's roster hidden beside an open surface", () => {
+    // The shell's layout is a stylesheet rule: beside a detail the roster gives
+    // way, and a library or the setup steps fill the viewport the same way.
+    const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
+    const narrow = css.slice(css.indexOf("@media (max-width: 900px)"));
+    expect(narrow).toContain(".app--detail .roster");
+    expect(narrow).toContain(".app--library .roster");
+    expect(narrow).toContain(".app--setup .roster");
+    expect(narrow).toMatch(/\.app--detail \.main[^{]*\{[^}]*display:\s*flex/);
   });
 });

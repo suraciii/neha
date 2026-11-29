@@ -502,7 +502,12 @@ export interface PlanRead {
   word: number;
 }
 
-export type Preview = { text: string; file: boolean; card?: boolean } | { error: true } | null;
+// What a Chat's row shows about its latest Message. `at` is when the Space
+// recorded that Message, so the row can name the time beside it.
+export type Preview =
+  | { text: string; file: boolean; card?: boolean; at?: string }
+  | { error: true }
+  | null;
 
 // The `run_show` answer. The Space starts from the projection's RunView and
 // adds a queued run's position; a very large run is bounded, so its actions

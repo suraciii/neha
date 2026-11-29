@@ -23,14 +23,6 @@ vi.mock("./lib/ws", async (importOriginal) => ({
 
 useView();
 
-function pressRail(view: View, label: string) {
-  const entry = [...view.container.querySelectorAll<HTMLElement>(".rail__item")].find(
-    (candidate) => candidate.getAttribute("aria-label") === label,
-  );
-  if (!entry) throw new Error(`no ${label} entry in the rail`);
-  flush(() => fireEvent.click(entry));
-}
-
 function click(target: HTMLElement) {
   flush(() => fireEvent.click(target));
 }
@@ -42,13 +34,14 @@ function type(input: HTMLInputElement, value: string) {
 // Renders the client and waits for the shell a signed-in account sees.
 async function boot(): Promise<View> {
   const view = renderApp();
-  await waitFor(() => expect(view.container.querySelectorAll(".rail__item")).toHaveLength(6));
+  await waitFor(() => expect(view.container.querySelector(".roster")).toBeTruthy());
   return view;
 }
 
-// Opens the Integrations page from the rail.
+// Opens the Integrations page from the Plugins row.
 async function openIntegrations(view: View): Promise<void> {
-  pressRail(view, "Integrations");
+  await waitFor(() => expect(element(view, ".roster__plugins")).toBeTruthy());
+  flush(() => fireEvent.click(element(view, ".roster__plugins")));
   await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Integrations"));
 }
 

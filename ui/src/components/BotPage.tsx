@@ -370,9 +370,14 @@ export default function BotPage(props: BotPageProps) {
   }
 
   return (
-    <section class="page" aria-label={t("rail.bots")}>
+    <section class="page" aria-label={t("roster.title")}>
       <header class="page__head">
-        <button class="page__back" type="button" onClick={props.onBack} aria-label={t("bot.back")}>
+        <button
+          class="page__back"
+          type="button"
+          onClick={props.onBack}
+          aria-label={t("common.back")}
+        >
           <Icon name="chevron-left" size="sm" />
         </button>
         <Show when={props.bot}>

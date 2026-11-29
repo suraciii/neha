@@ -11,7 +11,7 @@ import {
   signInReplacedReason,
   space,
 } from "./test/fakeSpace";
-import { drain, element, record, renderApp, useView, type View } from "./test/view";
+import { button, drain, element, record, renderApp, useView, type View } from "./test/view";
 
 vi.mock("./lib/ws", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./lib/ws")>()),
@@ -20,22 +20,18 @@ vi.mock("./lib/ws", async (importOriginal) => ({
 
 useView();
 
-// Presses the rail entry that names itself in the User's language.
-function pressRail(view: View, label: string) {
-  const entry = [...view.container.querySelectorAll<HTMLElement>(".rail__item")].find(
-    (candidate) => candidate.getAttribute("aria-label") === label,
-  );
-  if (!entry) throw new Error(`no ${label} entry in the rail`);
-  flush(() => fireEvent.click(entry));
+// Presses the Plugins row, which opens the Integrations library.
+async function openPlugins(view: View) {
+  await waitFor(() => expect(element(view, ".roster__plugins")).toBeTruthy());
+  flush(() => fireEvent.click(element(view, ".roster__plugins")));
+  await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Integrations"));
 }
 
-// Presses a compact entry the sidebar shows when the rail is hidden.
-function pressSidebar(view: View, label: string) {
-  const entry = [...view.container.querySelectorAll<HTMLElement>(".sidebar__views button")].find(
-    (candidate) => candidate.textContent?.trim() === label,
-  );
-  if (!entry) throw new Error(`no ${label} entry in the sidebar`);
-  flush(() => fireEvent.click(entry));
+// Opens the Skills library from the Integrations library beside it.
+async function openSkills(view: View) {
+  await openPlugins(view);
+  flush(() => fireEvent.click(button(view, "Skills")));
+  await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Skills"));
 }
 
 function press(scope: ParentNode, selector: string, text: string) {
@@ -77,15 +73,15 @@ function signInPollTimers(timers: {
 // Renders the page and waits for the shell a signed-in account sees.
 async function boot(): Promise<View> {
   const view = renderApp();
-  await waitFor(() => expect(view.container.querySelectorAll(".rail__item")).toHaveLength(6));
+  await waitFor(() => expect(view.container.querySelector(".roster")).toBeTruthy());
   return view;
 }
 
-// Opens one library view from the rail and waits until it renders.
+// Opens one library view and waits until it renders.
 async function openView(name: "Integrations" | "Skills"): Promise<View> {
   const view = await boot();
-  pressRail(view, name);
-  await waitFor(() => expect(element(view, ".library > h1").textContent).toBe(name));
+  if (name === "Integrations") await openPlugins(view);
+  else await openSkills(view);
   return view;
 }
 
@@ -120,31 +116,26 @@ function botSwitch(row: HTMLElement, bot: string): HTMLInputElement {
 }
 
 describe("App library views", () => {
-  it("routes the rail and the compact sidebar entries to each library view", async () => {
+  it("reaches both library views from the Plugins row", async () => {
     const view = await boot();
     expect(view.container.querySelector(".library")).toBeNull();
 
-    pressRail(view, "Integrations");
-    await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Integrations"));
-    // The rail marks the view it opened and the Chat surface gives way to it.
-    const integrationsEntry = [...view.container.querySelectorAll(".rail__item")].find(
-      (candidate) => candidate.getAttribute("aria-label") === "Integrations",
-    );
-    expect(integrationsEntry?.getAttribute("aria-current")).toBe("page");
+    await openPlugins(view);
+    // The row marks the library it opened and the Chat surface gives way to it.
+    expect(element(view, ".roster__plugins").getAttribute("aria-current")).toBe("page");
     expect(view.container.querySelector(".chat")).toBeNull();
     await waitFor(() => expect(serverRow(view, "s1")).toBeTruthy());
 
-    pressRail(view, "Skills");
+    flush(() => fireEvent.click(button(view, "Skills")));
     await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Skills"));
     await waitFor(() => expect(skillRow(view, "k1")).toBeTruthy());
 
-    // The compact entries in the sidebar open the same views when the rail is
-    // hidden; a wide viewport keeps them in the page for a narrow one to show.
-    pressSidebar(view, "Integrations");
+    // The Skills library reaches the Integrations one back.
+    flush(() => fireEvent.click(button(view, "Integrations")));
     await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Integrations"));
 
-    // A Chat is what the Chats view opens again.
-    pressRail(view, "Chats");
+    // A Chat is what the roster opens again.
+    flush(() => fireEvent.click(element(view, ".library__back button")));
     await waitFor(() => expect(element(view, ".chat")).toBeTruthy());
   });
 
@@ -200,13 +191,12 @@ describe("App library views", () => {
     });
     try {
       const view = await boot();
-      pressSidebar(view, "Integrations");
-      await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Integrations"));
-      // The rail gives way, so the view carries the way back to the Chats.
+      await openPlugins(view);
+      // The roster gives way, so the view carries the way back to it.
       await waitFor(() => expect(element(view, ".library__back")).toBeTruthy());
       flush(() => fireEvent.click(element(view, ".library__back button")));
       await waitFor(() => expect(view.container.querySelector(".library")).toBeNull());
-      expect(element(view, ".sidebar__title").textContent).toBe("Chats");
+      expect(view.container.querySelector(".roster")).toBeTruthy();
     } finally {
       Object.defineProperty(window, "matchMedia", { writable: true, value: before });
     }
@@ -569,16 +559,15 @@ describe("App library views", () => {
     space.account.is_admin = false;
     try {
       const view = await boot();
-      pressRail(view, "Integrations");
-      await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Integrations"));
+      await openPlugins(view);
       await waitFor(() => expect(serverRow(view, "s2")).toBeTruthy());
 
       // The member opens the Skills view too, so both lists are loaded. A
       // member never reads the packages themselves.
-      pressRail(view, "Skills");
+      flush(() => fireEvent.click(button(view, "Skills")));
       await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Skills"));
       await waitFor(() => expect(skillRow(view, "k1")).toBeTruthy());
-      pressRail(view, "Integrations");
+      flush(() => fireEvent.click(button(view, "Integrations")));
       await waitFor(() => expect(serverRow(view, "s2")).toBeTruthy());
       expect(space.asked).not.toContain("plugin_list");
 
@@ -595,7 +584,7 @@ describe("App library views", () => {
       await waitFor(() => expect(reads("skill_list")).toBe(skillReads + 1));
       expect(view.container.querySelector('[data-package="g1"]')).toBeNull();
 
-      pressRail(view, "Skills");
+      flush(() => fireEvent.click(button(view, "Skills")));
       await waitFor(() => expect(view.container.querySelector('[data-skill="k1"]')).toBeNull());
       expect(space.asked).not.toContain("plugin_list");
     } finally {
@@ -673,8 +662,7 @@ describe("App library views", () => {
     const view = await boot();
     space.holdLists();
     try {
-      pressRail(view, "Integrations");
-      await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Integrations"));
+      await openPlugins(view);
       // The empty state only speaks for a completed load.
       expect(view.container.textContent).toContain("Loading…");
       expect(view.container.textContent).not.toContain("No integrations yet");
@@ -690,8 +678,7 @@ describe("App library views", () => {
     const view = await boot();
     space.holdLists();
     try {
-      pressRail(view, "Skills");
-      await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Skills"));
+      await openSkills(view);
       expect(view.container.textContent).toContain("Loading…");
       expect(view.container.textContent).not.toContain("The Space holds no skills.");
     } finally {

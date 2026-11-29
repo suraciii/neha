@@ -55,22 +55,27 @@ account in.
 
 ## The shell
 
-The client has one primary navigation rail, one sidebar, and one main area.
+The client has one roster and one main area.
 
-The rail selects what the client shows. It has Chats, Needs attention, Bots, Integrations, Skills, and Settings.
+The roster is the client's only navigation. It lists the Bots the User owns or can use, in record order, and it holds the account menu at its foot.
 
-| Entry | What it opens |
+The top of the roster offers `+ New Bot`. A Space with no Provider creates no Bot, so it offers no such action.
+
+| Row | What it opens |
 | --- | --- |
-| Chats | The sidebar lists the User's Chats in record order |
-| Needs attention | The sidebar lists the items that wait for the User's answer |
-| Bots | The sidebar lists the User's Bots; selecting one opens that Bot's page |
-| Integrations | The MCP servers and installed packages, grouped by what brought them |
-| Skills | The skills the Space holds and the skills of the User's Bots |
-| Settings | The main area shows the Space's settings |
+| A Bot | The Bot's Chat |
+| Plugins | The Integrations library, which reaches the Skills library |
+| The account menu | The User's name and role, Settings, and Sign out |
 
-With Chats selected, the main area shows the selected Chat. On a viewport 900 CSS pixels or narrower, the client shows the Chat list until a User opens a Chat, then shows that Chat alone with a Back action.
+The account menu signs this client out. Settings opens the Space's settings, and a settings section is a screen of its own with Back returning to the list of sections.
 
-When the User has no Chats, the sidebar shows the Chat-list empty state. When the User has Chats and none is selected, the main area asks the User to select one.
+Selecting a Bot opens its Chat, and the main area shows the selected Chat. A Bot whose Chat the client has not read yet offers `Start a Chat`, and selecting it opens the Chat the Bot names.
+
+The Chat header names the Bot. Selecting the name opens that Bot's page, and Back returns to the Chat.
+
+On a viewport 900 CSS pixels or narrower, the client shows the roster until a User opens a Chat or a surface, then shows that surface alone with a Back action.
+
+When the User has no Bots, the roster shows its empty state. When the roster lists a Bot and none of its Chats is open, the main area asks the User to select one.
 
 ## The installed client
 
@@ -101,11 +106,17 @@ After the Bot is created, the client opens its Chat.
 
 ## The Chat list
 
-Each row in the Chat list shows the Chat's state: Working, Waiting, or Unread. [Chat](../messaging/chat/product.md#state) defines the states and their precedence.
+The Chat list is the roster of Bots: one row for each Bot the User owns or can use, in record order.
 
-A Chat that works on a Run with a [Plan](../bot/product.md#plan) shows the done count in its Working badge, such as `3/7`.
+A row shows the Bot's picture, the Bot's name, the latest Message's preview and time, and the Chat's state. The Bot's picture carries the state, and the row states it in words.
 
-Unread is the client's own memory of a Message that landed while the User was not looking at the Chat. The record holds no such state, and the badge clears when the User opens the Chat.
+A Chat that works on a Run with a [Plan](../bot/product.md#plan) shows the done count in its Working state, such as `3/7`.
+
+[Chat](../messaging/chat/product.md#state) defines the states and their precedence.
+
+Unread is the client's own memory of a Message that landed while the User was not looking at the Chat. The record holds no such state, and the state clears when the User opens the Chat.
+
+A waiting row names the reason the Bot waits: `Waiting for you: {reason}`.
 
 ## A Chat
 
@@ -161,19 +172,19 @@ An action appears when it starts and updates with its result when it completes. 
 
 ## Needs attention
 
-The Needs attention entry opens the [Needs attention view](../messaging/notification/product.md#needs-attention). An item is a waiting Approval or a waiting Credential request; each names its Bot, and selecting one opens the Chat where the item waits.
+The client has no Needs attention view. A waiting Approval or Credential request shows on the Bot's roster row and in the Chat header; [Needs attention](../messaging/notification/product.md#needs-attention) owns what waits and when the wait ends.
 
 ## Bots
 
-The Bots entry lists the User's Bots. Selecting one opens that Bot's page.
+The roster lists the User's Bots, and a row opens that Bot's Chat.
 
-The list offers **New Bot**: the User names the Bot and picks its Computer. The choice lists the Local Computers the User owns, and one that is offline cannot be picked. Without a choice the Bot starts on the User's Space Computer.
+The roster offers **New Bot**: the User names the Bot and picks its Computer. The choice lists the Local Computers the User owns, and one that is offline cannot be picked. Without a choice the Bot starts on the User's Space Computer.
 
 The client opens the new Bot's Chat. [Bot](../bot/product.md#creating-a-bot) owns what a new Bot starts with, and [Computer](../computer/product.md#adding-a-local-computer) owns when a paired Computer is online.
 
-A Bots list with no Bot shows the same action.
+A roster with no Bot shows the same action.
 
-The page shows the Bot's name, its picture, its Computer, its Model, and its access. [Bot](../bot/product.md#the-bots-page) owns each field and who changes it.
+The Chat header names the Bot, and choosing the name opens its page with Back returning to the Chat. The page shows the Bot's name, its picture, its Computer, its Model, and its access. [Bot](../bot/product.md#the-bots-page) owns each field and who changes it.
 
 The owner changes the Bot's name on the page. The page shows the Computer's kind and whether it is online, and the owner moves the Bot to another Computer they own. A Hosted Computer is not special.
 

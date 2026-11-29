@@ -12,7 +12,7 @@ Owned by bot. A Bot depends on [Computer](../computer/product.md) for where it l
 
 ## Creating a Bot
 
-A new Space shows an empty sidebar with one action: create a Bot.
+A Space with a Provider offers New Bot in its roster.
 
 A User creates a Bot with a name, and its picture is drawn from that name. The Bot starts on its owner's Space Computer unless the owner names another Computer they own, and its Chat with the owner opens.
 
@@ -171,7 +171,7 @@ These actions always need the acting User's Allow, and a lasting rule never cove
 
 ## Credentials
 
-A Bot can ask the acting User for a credential, such as an API key. The Card appears in the Chat and in Needs attention, and it names what the Bot needs the credential for.
+A Bot can ask the acting User for a credential, such as an API key. The Card appears in the Chat, its Bot's roster row names the wait, and it names what the Bot needs the credential for.
 
 The User types the value into a field that hides it, then saves or declines. A save lets the Bot continue, and a decline ends the run.
 

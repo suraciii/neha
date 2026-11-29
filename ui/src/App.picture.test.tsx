@@ -24,7 +24,7 @@ describe("Bot pictures", () => {
     const view = await openChat();
 
     const header = element(view, ".chat__head .bav");
-    const row = element(view, ".conv.is-active .bav");
+    const row = element(view, ".roster__row.is-active .bav");
     const empty = element(view, ".chat__empty-avatar .bav");
 
     const picture = pictureOf(header);

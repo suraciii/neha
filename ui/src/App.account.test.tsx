@@ -14,7 +14,7 @@ import {
   serveFiles,
   space,
 } from "./test/fakeSpace";
-import { button, element, panelText, renderApp, useView } from "./test/view";
+import { button, element, openSettingsSection, panelText, renderApp, useView } from "./test/view";
 
 vi.mock("./lib/ws", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./lib/ws")>()),
@@ -64,12 +64,7 @@ function rowButton(row: HTMLElement, text: string): HTMLButtonElement {
 // Opens the Settings surface on the Account section.
 async function openAccount(): Promise<View> {
   const view = renderApp();
-  await waitFor(() => expect(element(view, ".rail__item:nth-of-type(4)")).toBeTruthy());
-  flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(4)")));
-  // The sidebar lists every section the Settings surface opens.
-  await waitFor(() => expect(view.container.querySelectorAll(".conv")).toHaveLength(8));
-  flush(() => fireEvent.click(button(view, "Account")));
-  await waitFor(() => expect(element(view, ".page__body")).toBeTruthy());
+  await openSettingsSection(view, "Account");
   // The Settings surface reads its lists first, and a write waits for it.
   await waitFor(() => expect(button(view, "Change password").disabled).toBe(false));
   return view;
@@ -207,11 +202,7 @@ describe("Settings Account", () => {
   it("shows the sign-in screen when the Space refuses the session", async () => {
     space.refuse.session_list = new ProtocolError("unauthorized", "this session was removed");
     const view = renderApp();
-    await waitFor(() => expect(element(view, ".rail__item:nth-of-type(4)")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".rail__item:nth-of-type(4)")));
-    await waitFor(() => expect(view.container.querySelectorAll(".conv")).toHaveLength(8));
-
-    flush(() => fireEvent.click(button(view, "Account")));
+    await openSettingsSection(view, "Account");
     // The refused read takes the page to sign-in instead of leaving a Settings
     // surface that cannot answer.
     await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());

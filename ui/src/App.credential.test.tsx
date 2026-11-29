@@ -104,22 +104,33 @@ describe("App with credential requests", () => {
     // The field is gone, and the value is nowhere on the page.
     expect(view.container.querySelector(".credential input")).toBeNull();
     expect(view.container.innerHTML).not.toContain("s3cret-value");
-    // The request no longer waits for the User.
-    expect(view.container.querySelectorAll(".attention__row")).toHaveLength(0);
+    // The request no longer waits for the User: the Run answers and works on,
+    // so no row names the request and the header loses its waiting pill.
+    await waitFor(() =>
+      expect(view.container.querySelector(".roster__state")?.textContent).not.toContain(
+        "Waiting for you:",
+      ),
+    );
     expect(view.container.querySelector(".chat__attention")).toBeNull();
   });
 
   it("declines with Not now and shows the verdict", async () => {
     waitingFor();
     const view = await openChat();
+    // The Run it holds ends when the User declines, so the Space stops calling
+    // the Chat waiting; the fixture says so the way the record's answer does.
+    space.statuses.h1 = "failed";
+    space.activeRuns.h1 = null;
 
     fireEvent.click(button(view, "Not now"));
     await waitFor(() => expect(space.vaultDeclines).toEqual(["v1"]));
     await waitFor(() => expect(card(view)).toContain("Declined"));
     expect(space.vaultSubmits).toHaveLength(0);
-    // The Run it held is over, so the Chat keeps its failure.
+    // The Run it held is over, so the Chat keeps its failure. The request no
+    // longer waits: no row names it, and the header loses its waiting pill.
     await waitFor(() => expect(view.container.querySelector(".chat__state--failed")).toBeTruthy());
-    expect(view.container.querySelectorAll(".attention__row")).toHaveLength(0);
+    await waitFor(() => expect(view.container.querySelector(".roster__state--waiting")).toBeNull());
+    expect(view.container.querySelector(".chat__attention")).toBeNull();
   });
 
   it("takes a request the record reports live", async () => {
@@ -149,7 +160,11 @@ describe("App with credential requests", () => {
     await waitFor(() =>
       expect(element(view, ".composer__closed").textContent).toBe("Scout waits for your answer."),
     );
-    await waitFor(() => expect(view.container.querySelectorAll(".attention__row")).toHaveLength(1));
+    await waitFor(() =>
+      expect(view.container.querySelector(".roster__state")?.textContent).toBe(
+        "Waiting for you: Site API key",
+      ),
+    );
   });
 
   it("keeps a saved Card when the User leaves the Chat and opens it again", async () => {
@@ -165,10 +180,10 @@ describe("App with credential requests", () => {
     expect(space.vaultRequests[0]?.saved).toBe(true);
 
     // Another Chat takes the screen, and then this one comes back.
-    flush(() => fireEvent.click(element(view, ".conv:nth-of-type(2)")));
+    flush(() => fireEvent.click(element(view, ".roster__row:nth-of-type(2)")));
     await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Quill"));
     expect(view.container.querySelector(".credential")).toBeNull();
-    flush(() => fireEvent.click(element(view, ".conv:nth-of-type(1)")));
+    flush(() => fireEvent.click(element(view, ".roster__row:nth-of-type(1)")));
     await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Scout"));
 
     // The verdict is still in the stream, and the value is still nowhere.
@@ -176,7 +191,12 @@ describe("App with credential requests", () => {
     expect(card(view)).toContain("Saved in your Vault");
     expect(view.container.querySelector(".credential input")).toBeNull();
     expect(view.container.innerHTML).not.toContain("s3cret-value");
-    expect(view.container.querySelectorAll(".attention__row")).toHaveLength(0);
+    // The answered request is not the reason a row names any more.
+    await waitFor(() =>
+      expect(view.container.querySelector(".roster__state")?.textContent ?? "").not.toContain(
+        "Site API key",
+      ),
+    );
   });
 
   it("keeps a declined Card when the User leaves the Chat and opens it again", async () => {
@@ -188,9 +208,9 @@ describe("App with credential requests", () => {
     await waitFor(() => expect(card(view)).toContain("Declined"));
     expect(space.vaultRequests[0]?.declined).toBe(true);
 
-    flush(() => fireEvent.click(element(view, ".conv:nth-of-type(2)")));
+    flush(() => fireEvent.click(element(view, ".roster__row:nth-of-type(2)")));
     await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Quill"));
-    flush(() => fireEvent.click(element(view, ".conv:nth-of-type(1)")));
+    flush(() => fireEvent.click(element(view, ".roster__row:nth-of-type(1)")));
     await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Scout"));
 
     await waitFor(() => expect(view.container.querySelector('[data-request="v1"]')).toBeTruthy());

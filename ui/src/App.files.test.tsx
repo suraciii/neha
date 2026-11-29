@@ -117,7 +117,7 @@ function reply(id: string, chat: string, run: string, text: string): Message {
   };
 }
 
-// A second Chat on the sidebar whose last Run waits at place 3.
+// A second Chat on the roster whose last Run waits at place 3.
 function waitingChat() {
   space.chats = [space.chat, space.otherChat];
   space.otherMessages.push(request("m9", "h2", "r2"));
@@ -125,7 +125,7 @@ function waitingChat() {
 }
 
 async function openWaitingChat(view: ReturnType<typeof render>) {
-  fireEvent.click(element<HTMLButtonElement>(view, ".conv:nth-of-type(2)"));
+  fireEvent.click(element<HTMLButtonElement>(view, ".roster__row:nth-of-type(2)"));
   await waitFor(() => expect(queueText(view)).toBe("Waiting behind 2 requests"));
 }
 
@@ -767,10 +767,10 @@ describe("App with Files", () => {
     const view = await openChat();
 
     await waitFor(() =>
-      expect(element<HTMLElement>(view, ".conv__preview").textContent).toBe("Sent a File"),
+      expect(element<HTMLElement>(view, ".roster__preview").textContent).toBe("Sent a File"),
     );
     flush(() => fireEvent.click(element(view, ".locale-switch--foot")));
-    expect(element<HTMLElement>(view, ".conv__preview").textContent).toBe("已发送文件");
+    expect(element<HTMLElement>(view, ".roster__preview").textContent).toBe("已发送文件");
   });
 });
 

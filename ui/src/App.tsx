@@ -17,10 +17,9 @@ import Icon from "./components/Icon";
 import IntegrationsView from "./components/IntegrationsView";
 import PackageDetailView from "./components/PackageDetailView";
 import PluginBrowseView from "./components/PluginBrowseView";
-import Rail, { type RailView } from "./components/Rail";
-import SettingsPage from "./components/SettingsPage";
+import Roster, { type ShellView } from "./components/Roster";
+import SettingsPage, { SettingsHome, type SettingsSection } from "./components/SettingsPage";
 import SetupView from "./components/SetupView";
-import Sidebar, { type SettingsSection } from "./components/Sidebar";
 import SkillsView from "./components/SkillsView";
 import { type MessageKey, t } from "./i18n";
 import { ApiError, api } from "./lib/api";
@@ -90,10 +89,10 @@ type AuthMode = "join" | "login" | "missing-invite";
 // screen rather than only that something is open, so Back and Forward both land
 // on a screen instead of on a guess.
 interface Screen {
-  // The Chat on screen, or null when the list of Chats is.
+  // The Chat on screen, or null when no Chat is.
   chat: string | null;
-  // The surface the rail names.
-  view: RailView;
+  // The surface the shell shows beside the roster.
+  view: ShellView;
   // The Settings section open inside its surface, or null for its list.
   section: SettingsSection | null;
   // The Bot whose page is open, or null for the list of Bots.
@@ -474,15 +473,16 @@ export default function App() {
       if (current === next) return;
       if (current && next && "text" in current && "text" in next) {
         // A Card-only Message has no text to show, so the preview keeps its
-        // card flag: the sidebar names the app instead of drawing a blank line.
+        // card flag: the roster names the app instead of drawing a blank line.
         const card = next.card === true;
         if (
           current.text === next.text &&
           current.file === next.file &&
-          (current.card === true) === card
+          (current.card === true) === card &&
+          current.at === next.at
         )
           return;
-        draft.previews[chatId] = { text: next.text, file: next.file, card };
+        draft.previews[chatId] = { text: next.text, file: next.file, card, at: next.at };
         return;
       }
       if (current && next && "error" in current && "error" in next) return;
@@ -494,16 +494,14 @@ export default function App() {
   const [authMode, setAuthMode] = createSignal<AuthMode>("login");
   const [authSecret, setAuthSecret] = createSignal("");
   const [isMobile, setIsMobile] = createSignal(false);
-  // What the rail selected: the Chats, the approvals that wait, one of the
-  // management surfaces, or one of the libraries the Space holds.
-  const [view, setView] = createSignal<RailView>("chats");
+  // What the shell shows beside the roster: the Chats, a Bot's page, the
+  // Space's settings, or one of the two libraries the Plugins row reaches.
+  const [view, setView] = createSignal<ShellView>("chats");
   // What the Settings surface shows.
   const [section, setSection] = createSignal<SettingsSection>("providers");
-  // Whether the Settings surface has a section open. A narrow viewport shows
-  // one surface at a time, so opening Settings shows the list of sections and
-  // choosing one opens its detail, with Back returning to the list. A wide
-  // viewport shows the list beside the detail, so this only says which of the
-  // two a narrow one is looking at.
+  // Whether the Settings surface has a section open. The surface opens on its
+  // list of sections; choosing one is a step of its own, and Back returns to
+  // the list.
   const [sectionOpen, setSectionOpen] = createSignal(false);
   // The Bot whose page is open, so a read that lands late can tell.
   const [pageBotId, setPageBotId] = createSignal<string | null>(null);
@@ -530,11 +528,11 @@ export default function App() {
   // The management surfaces the User came through, oldest first, so Back
   // returns to the one before the surface they are leaving: a narrow viewport
   // shows one surface at a time.
-  const [manageTrail, setManageTrail] = createSignal<RailView[]>([]);
+  const [manageTrail, setManageTrail] = createSignal<ShellView[]>([]);
 
   // Remembers a surface Back will return to. The same surface twice in a row is
   // one step, not two.
-  function pushTrail(entry: RailView) {
+  function pushTrail(entry: ShellView) {
     setManageTrail((trail) => (trail[trail.length - 1] === entry ? trail : [...trail, entry]));
   }
   // The Card the User asked to see, an approval or a credential request, so its
@@ -1642,7 +1640,8 @@ export default function App() {
         });
       }
       // A Card-only Message has no text, so the preview names the app instead.
-      setPreview(chat, { text, file: carried !== null, card: card !== null });
+      // The event's own time keeps the row's clock current without a read.
+      setPreview(chat, { text, file: carried !== null, card: card !== null, at: event.at });
       // A Bot reply names its Run, which is how the page learns which Chat a
       // Run belongs to: the events that end a Run name no Chat.
       if (run) noteRun(run, chat);
@@ -2106,7 +2105,7 @@ export default function App() {
 
   // Puts one view on screen. A library view reads what it lists the first time
   // it opens; later opens show what the record kept current.
-  function showView(next: RailView) {
+  function showView(next: ShellView) {
     setView(next);
     if (next !== "integrations" && next !== "skills") return;
     // A refusal from an earlier visit does not belong to the list being opened.
@@ -2115,11 +2114,11 @@ export default function App() {
     else void loadSkills();
   }
 
-  // Opens a view from the rail or the sidebar, or the Chats a library's own
-  // Back selects. On a phone a surface the rail selects is a step of its own,
-  // so the history gets an entry for it: the system Back then leaves the
-  // library for the surface before it rather than skipping it.
-  function selectView(next: RailView) {
+  // Opens a view from the roster or a library's own Back. On a phone a surface
+  // the shell selects is a step of its own, so the history gets an entry for
+  // it: the system Back then leaves the library for the surface before it
+  // rather than skipping it.
+  function selectView(next: ShellView) {
     remember({ chat: state.activeChat?.id ?? null, view: next, section: null, bot: null });
     showView(next);
   }
@@ -2956,6 +2955,39 @@ export default function App() {
     });
   }
 
+  // Opens the Chat a Bot names. A Bot's Chat exists for as long as the Bot
+  // does, so a Chat this page has not read yet still opens by the identifier
+  // the Bot carries: the reads answer with the record's own projection. A Chat
+  // the Space refuses shows its refusal in the Chat's place.
+  async function openBotChat(bot: Bot) {
+    const known = state.chats.find((chat) => chat.bot === bot.id);
+    const chat: Chat = known ?? {
+      id: bot.chat,
+      owner: bot.owner,
+      bot: bot.id,
+      status: "idle",
+      active_run: null,
+      plan: null,
+    };
+    setView("chats");
+    // Choosing a Chat is a step of its own: the phone's history gets an entry,
+    // so its system Back closes the Chat the way the page's own Back does.
+    remember({ chat: chat.id, view: "chats", section: null, bot: null });
+    await selectChat(chat);
+    // The read named the Chat, so the roster holds it from now on and the row
+    // stops offering to start it.
+    const opened = state.activeChat;
+    if (
+      opened !== null &&
+      opened.id === chat.id &&
+      !state.chats.some((held) => held.id === opened.id)
+    ) {
+      update({
+        chats: [...state.chats, opened].sort((left, right) => left.id.localeCompare(right.id)),
+      });
+    }
+  }
+
   async function selectChat(chat: Chat, focus?: string | null, message?: string | null) {
     // The Chat on screen keeps its view (and its apps' frames) until they close.
     handOffChat(chat.id);
@@ -3424,8 +3456,8 @@ export default function App() {
       const bot = state.bots.find((known) => known.id === shown.bot);
       if (bot) await selectPageBot(bot);
     }
-    // A library view reads the list it shows, the way selecting it in the rail
-    // does; every other surface is just the view it names.
+    // A library view reads the list it shows, the way opening it from the
+    // Plugins row does; every other surface is just the view it names.
     if (shown.view === "integrations" || shown.view === "skills") showView(shown.view);
     else setView(shown.view);
     // The Settings surface reads what it connects from, so a screen that lands on
@@ -3452,7 +3484,7 @@ export default function App() {
     backToList();
   }
 
-  // Reads the Bot list again, so a rename or a move shows in the sidebar.
+  // Reads the Bot list again, so a rename or a move shows in the roster.
   async function refreshBots() {
     try {
       const bots = await commands.command<Bot[]>("bot_list");
@@ -4223,7 +4255,7 @@ export default function App() {
   // Opens a management surface, reading what it shows before it appears. The
   // surface the User is leaving goes on the trail, so Back returns to it: a
   // narrow viewport shows one surface at a time.
-  function openManage(next: RailView) {
+  function openManage(next: ShellView) {
     // The surface the User is leaving is the one Back returns to.
     if (view() === "bots" || view() === "settings") pushTrail(view());
     // Opening the Settings surface again starts from its list of sections, so
@@ -4235,9 +4267,20 @@ export default function App() {
     // the page's own Back does.
     remember({ chat: state.activeChat?.id ?? null, view: next, section: null, bot: null });
     if (next === "settings") void loadSettings();
-    // The Bots surface is where a Bot is made, so it reads the Computers a new
-    // one may work on.
-    if (next === "bots") void refreshComputers();
+  }
+
+  // Opens one Settings section: a step inside the surface, so the phone's
+  // history gets an entry for it and its system Back leaves the section for
+  // the list of sections, the way the page's own Back does.
+  function openSection(next: SettingsSection) {
+    setSection(next);
+    setSectionOpen(true);
+    remember({
+      chat: state.activeChat?.id ?? null,
+      view: "settings",
+      section: next,
+      bot: null,
+    });
   }
 
   // Leaves a management surface for the one before it, with no Bot selected.
@@ -4262,7 +4305,11 @@ export default function App() {
     pageGen += 1;
     const trail = manageTrail();
     setManageTrail(trail.slice(0, -1));
-    const back = trail[trail.length - 1] ?? "chats";
+    const target = trail[trail.length - 1] ?? "chats";
+    // The Bots view is a Bot's page, never a list of Bots: a step that names it
+    // without a page to restore would leave the main area empty, so it lands on
+    // the Chats the page was opened from.
+    const back = target === "bots" ? "chats" : target;
     setView(back);
     // Coming back to the Settings surface keeps the section that was open, so a
     // Bot opened from a section returns to that section. Leaving it forgets the
@@ -4283,18 +4330,18 @@ export default function App() {
   // A management surface fills the main area once it has something to show, so
   // a narrow viewport shows one surface at a time with a Back action.
   const showManage = () => view() === "bots" || view() === "settings";
-  const showPage = () =>
-    (view() === "settings" && sectionOpen()) || (view() === "bots" && state.pageBot !== null);
-  // The main area holds a detail rather than a list: on a narrow viewport that is
-  // the one surface on screen and the sidebar is the one hidden. Which of the two
-  // is on screen follows the rail view, not what is open behind it: a Chat left
-  // open must not hide the list of the surface the User just opened.
+  // The Settings surface and a Bot's page are pages of their own; the roster is
+  // the home screen they were opened from.
+  const showPage = () => view() === "settings" || (view() === "bots" && state.pageBot !== null);
+  // The main area holds a surface of its own rather than the roster: on a narrow
+  // viewport that is the one surface on screen and the roster is the one hidden.
+  // Which of the two is on screen follows the view, not what is open behind it:
+  // a Chat left open must not hide the surface the User just opened.
   const showDetail = () => (showManage() ? showPage() : showChat());
-  // The setup view fills the main area too, so the sidebar is the one hidden —
-  // unless a management surface is open, where its list is how a Space with no
-  // Provider yet gets one.
+  // The setup view fills the main area too, so the roster is the one hidden.
   const showSetup = () => needsSetup() && !showManage();
-  // The two library views the rail opens, and the account they render with.
+  // The two library views the Plugins row reaches, and the account they render
+  // with.
   const libraryView = () => view() === "integrations" || view() === "skills";
   const viewAccount = () => ({
     id: state.account?.id ?? "",
@@ -4310,7 +4357,7 @@ export default function App() {
     return `app${detail}${setup}${library ? " app--library" : ""}`;
   };
 
-  // What each Chat is doing, for the list and the attention section.
+  // What each Chat is doing, for the roster row that names it.
   const chatStates = createMemo<Record<string, ChatStatus>>(() => {
     const states: Record<string, ChatStatus> = {};
     for (const chat of state.chats) {
@@ -4390,20 +4437,6 @@ export default function App() {
     ].sort((left, right) => attentionId(left).localeCompare(attentionId(right))),
   );
 
-  // Opens the Chat an item waits in and shows its card.
-  function openAttention(entry: AttentionEntry) {
-    setView("chats");
-    const card = attentionId(entry);
-    if (state.activeChat?.id === entry.chat.id) {
-      setFocus(card);
-      return;
-    }
-    // Opening a Chat from an item is a step of its own, the way choosing one
-    // from the list is.
-    remember({ chat: entry.chat.id, view: "chats", section: null, bot: null });
-    void selectChat(entry.chat, card);
-  }
-
   // What the Chat on screen is doing, from the merged projection of its Runs.
   // Every mark the Chat shows, and its composer, read this one word: a Run the
   // page does not follow still shows in the Chat.
@@ -4448,31 +4481,21 @@ export default function App() {
         >
           {(account) => (
             <div class={shellClass()}>
-              <Rail
+              <Roster
                 account={account()}
-                view={view()}
-                attention={attentionEntries()}
-                onSelect={(next) => {
-                  if (next === "integrations" || next === "skills") selectView(next);
-                  else if (next === "bots" || next === "settings") openManage(next);
-                  else setView(next);
-                }}
-              />
-              <Sidebar
-                account={account()}
-                chats={state.chats}
                 bots={state.bots}
+                chats={state.chats}
                 activeChat={state.activeChat}
                 previews={state.previews}
                 statuses={chatStates()}
                 progress={chatProgress()}
                 unread={state.unread}
                 attention={attentionEntries()}
-                attentionOpen={view() === "attention"}
-                view={view()}
-                activeBot={pageBotId()}
-                section={section()}
-                onSelect={(chat) => {
+                libraryOpen={libraryView()}
+                computers={state.computers}
+                canCreateBot={canCreateBot()}
+                onCreateBot={(name, computer) => createBot(name, computer)}
+                onChat={(chat) => {
                   setView("chats");
                   // Choosing a Chat is a step of its own: the phone's history gets
                   // an entry, so its system Back closes the Chat the way the
@@ -4480,47 +4503,16 @@ export default function App() {
                   remember({ chat: chat.id, view: "chats", section: null, bot: null });
                   void selectChat(chat);
                 }}
-                onAttention={(entry) => openAttention(entry)}
-                onView={(next) => selectView(next)}
-                onBot={(bot) => {
-                  // A Bot's page is a step deeper than the list it was opened from,
-                  // so the phone's history gets an entry for it.
-                  remember({
-                    chat: state.activeChat?.id ?? null,
-                    view: "bots",
-                    section: null,
-                    bot: bot.id,
-                  });
-                  void selectPageBot(bot);
-                }}
-                onSection={(next) => {
-                  setSection(next);
-                  setSectionOpen(true);
-                  // A section is a step inside its surface, so the phone's history
-                  // gets one for it: its system Back leaves the section for the
-                  // list of sections, the way the page's own Back does.
-                  remember({
-                    chat: state.activeChat?.id ?? null,
-                    view: "settings",
-                    section: next,
-                    bot: null,
-                  });
-                }}
-                onCreateBot={(name, computer) => createBot(name, computer)}
-                computers={state.computers}
-                canCreateBot={canCreateBot()}
+                onStart={(bot) => void openBotChat(bot)}
+                onNameBot={() => void refreshComputers()}
+                onPlugins={() => selectView("integrations")}
+                onSettings={() => openManage("settings")}
+                onSignOut={() => signOut()}
               />
               <main class="main">
-                {/* A narrow viewport gives the library view the whole screen and
-                    the sidebar gives way, so the view carries its own way back. */}
-                <Show
-                  when={
-                    libraryView() &&
-                    isMobile() &&
-                    packageDetail() === null &&
-                    browsePreview() === null
-                  }
-                >
+                {/* A library view fills the main area, so it carries its own
+                    way back to the roster. */}
+                <Show when={libraryView() && packageDetail() === null && browsePreview() === null}>
                   <div class="library__back">
                     <button
                       class="btn btn--quiet"
@@ -4542,6 +4534,16 @@ export default function App() {
                         fallback={
                           <div class="library">
                             <h1>{t("integrations.title")}</h1>
+                            <div class="library__switch">
+                              <button
+                                class="chip chip--button"
+                                type="button"
+                                onClick={() => selectView("skills")}
+                              >
+                                <Icon name="book" size="sm" />
+                                {t("skills.title")}
+                              </button>
+                            </div>
                             <Show when={isAdmin()}>
                               {/* The installed list and the packages the indexes
                                   offer are two views of one page; the second is
@@ -4648,18 +4650,12 @@ export default function App() {
                     onAdd={addSkill}
                     onRemove={removeSkill}
                     onBot={setBotSkill}
+                    onPlugins={() => selectView("integrations")}
                   />
                 </Show>
                 <Show when={showManage()}>
                   <Show when={view() === "bots"}>
-                    <Show
-                      when={state.pageBot}
-                      fallback={
-                        <div class="select-chat">
-                          <h2>{t("bots.select.title")}</h2>
-                        </div>
-                      }
-                    >
+                    <Show when={state.pageBot}>
                       {(bot) => (
                         <BotPage
                           bot={bot()}
@@ -4686,44 +4682,51 @@ export default function App() {
                     </Show>
                   </Show>
                   <Show when={view() === "settings"}>
-                    <SettingsPage
-                      account={account()}
-                      providers={state.providers}
-                      models={state.models}
-                      computers={state.computers}
-                      bots={state.bots}
-                      vendors={state.vendors}
-                      catalog={state.catalog}
-                      users={state.users}
-                      invitation={state.invitation}
-                      sessions={state.sessions}
-                      vault={state.vault}
-                      section={section()}
-                      busy={state.managing}
-                      error={manageErrorText()}
-                      onBack={closeManage}
-                      onCreate={(input) => createComputer(input)}
-                      onShare={(computer) => shareComputer(computer)}
-                      onReset={(computer) => resetComputer(computer)}
-                      onAdd={(code) => addComputer(code)}
-                      onRevoke={(computer) => revokeComputer(computer)}
-                      onApproveDevice={(code) => approveDevice(code)}
-                      onOpenBot={(bot) => openBotPage(bot)}
-                      onConnect={(input) => connectVendor(input)}
-                      onRefresh={(provider) => refreshProviderModels(provider)}
-                      onDefault={(model) => makeDefaultModel(model)}
-                      onThinking={(model, levels) => setModelThinking(model, levels)}
-                      onCatalog={() => refreshCatalog()}
-                      onInvite={() => createInvitation()}
-                      onRevokeInvitation={(invitation) => revokeInvitation(invitation)}
-                      onSetRole={(user, role) => setUserRole(user, role)}
-                      onTransfer={(user) => transferSpace(user)}
-                      onRevokeSession={(session) => revokeSession(session)}
-                      onSignOut={() => signOut()}
-                      onSignOutEverywhere={() => signOutEverywhere()}
-                      onChangePassword={(current, next) => changePassword(current, next)}
-                      onVaultRemove={(entry) => removeVaultEntry(entry)}
-                    />
+                    <Show
+                      when={sectionOpen()}
+                      fallback={
+                        <SettingsHome onOpen={(next) => openSection(next)} onBack={closeManage} />
+                      }
+                    >
+                      <SettingsPage
+                        account={account()}
+                        providers={state.providers}
+                        models={state.models}
+                        computers={state.computers}
+                        bots={state.bots}
+                        vendors={state.vendors}
+                        catalog={state.catalog}
+                        users={state.users}
+                        invitation={state.invitation}
+                        sessions={state.sessions}
+                        vault={state.vault}
+                        section={section()}
+                        busy={state.managing}
+                        error={manageErrorText()}
+                        onBack={closeManage}
+                        onCreate={(input) => createComputer(input)}
+                        onShare={(computer) => shareComputer(computer)}
+                        onReset={(computer) => resetComputer(computer)}
+                        onAdd={(code) => addComputer(code)}
+                        onRevoke={(computer) => revokeComputer(computer)}
+                        onApproveDevice={(code) => approveDevice(code)}
+                        onOpenBot={(bot) => openBotPage(bot)}
+                        onConnect={(input) => connectVendor(input)}
+                        onRefresh={(provider) => refreshProviderModels(provider)}
+                        onDefault={(model) => makeDefaultModel(model)}
+                        onThinking={(model, levels) => setModelThinking(model, levels)}
+                        onCatalog={() => refreshCatalog()}
+                        onInvite={() => createInvitation()}
+                        onRevokeInvitation={(invitation) => revokeInvitation(invitation)}
+                        onSetRole={(user, role) => setUserRole(user, role)}
+                        onTransfer={(user) => transferSpace(user)}
+                        onRevokeSession={(session) => revokeSession(session)}
+                        onSignOut={() => signOut()}
+                        onSignOutEverywhere={() => signOutEverywhere()}
+                        onChangePassword={(current, next) => changePassword(current, next)}
+                        onVaultRemove={(entry) => removeVaultEntry(entry)}
+                      />
+                    </Show>
                   </Show>
                 </Show>
                 <Show when={!showManage() && !libraryView()}>
@@ -4867,6 +4870,10 @@ export default function App() {
                             onBack={() => {
                               if (!retiring()) closeChat();
                             }}
+                            onBot={() => {
+                              const shown = bot();
+                              if (!retiring() && shown !== null) openBotPage(shown);
+                            }}
                             retiring={retiring()}
                             onRetired={() => finishChatRetire(pane.id)}
                           />
@@ -4937,12 +4944,13 @@ function Boot() {
   );
 }
 
-// What the sidebar shows for a Chat's last Message.
+// What the roster shows for a Chat's last Message.
 function previewOf(message: Message): Preview {
   return {
     text: message.text,
     file: message.file !== null,
     card: message.card != null,
+    at: message.at,
   };
 }
 
