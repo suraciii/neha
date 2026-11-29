@@ -6089,6 +6089,13 @@ pub mod test_support {
         crate::runs::pause_start_for_test(bot)
     }
 
+    /// Installs a pause for one Bot's pump before it takes the Bot's admit
+    /// lock; returns (reached, release). Commands that take the same lock still
+    /// run while the pump waits.
+    pub fn pause_work_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+        crate::runs::pause_work_for_test(bot)
+    }
+
     /// Installs a pause before the Computer's next Action is written.
     pub fn pause_writer_for_test(computer: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
         crate::computer_link::pause_writer_for_test(computer)

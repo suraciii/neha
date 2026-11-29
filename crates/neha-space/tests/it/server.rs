@@ -9360,20 +9360,32 @@ async fn two_clients_on_one_chat_take_turns() {
     let chat: Id = serde_json::from_value(bot["chat"]["id"].clone()).unwrap();
     let bot: Id = serde_json::from_value(bot["bot"]["id"].clone()).unwrap();
 
-    // Hold the pump before its first start, so both concurrent Messages are
-    // recorded before the Bot works: the second Run joins the queue instead of
-    // redirecting a Run that already started.
-    let (reached, release) = neha_space::test_support::server::pause_start_for_test(bot);
-    let (left, right) = tokio::join!(
-        submit(&mut first, chat, "from the first client", None),
-        submit(&mut second, chat, "from the second client", None),
-    );
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    // Hold the pump before it takes the Bot's admit lock, so both concurrent
+    // Messages are admitted and recorded before the Bot works: the second Run
+    // joins the queue instead of redirecting a Run that already started. The
+    // Messages take the same admit lock, so the pause must be before it; the
+    // timeout fails the test instead of hanging if that ordering regresses.
+    let (reached, release) = neha_space::test_support::server::pause_work_for_test(bot);
+    let (left, right) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(
+            submit(&mut first, chat, "from the first client", None),
+            submit(&mut second, chat, "from the second client", None),
+        )
+    })
+    .await
+    .expect("both Messages are admitted while the pump pauses before admit");
+    tokio::time::timeout(std::time::Duration::from_secs(10), reached.notified())
         .await
-        .expect("the pump reaches the pause");
+        .expect("the pump reaches the pause before it takes admit");
     release.notify_one();
-    let left = finish(&mut first, chat, left).await;
-    let right = finish(&mut second, chat, right).await;
+    let (left, right) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        tokio::join!(
+            finish(&mut first, chat, left),
+            finish(&mut second, chat, right),
+        )
+    })
+    .await
+    .expect("both Runs finish once the pump is released");
     assert_eq!(left["status"], "succeeded");
     assert_eq!(right["status"], "succeeded");
     assert_ne!(run_of(&left), run_of(&right));
