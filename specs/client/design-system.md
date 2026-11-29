@@ -126,7 +126,7 @@ The reference's conversation values the client applies:
 | Turn gap | 10px between Messages |
 | Reading column | 720px at most, centred with growing side gutters; the stream, its bubbles, and the composer share its edges at every width |
 | Time group | Centred, quaternary grey, 13px; a five-minute lull or the day's first span opens one, and the day's label carries that span's time |
-| Header | 52px minimum tall (53px measured with its hairline, 55px with a Chinese sub line); one line with a 14px medium name beside a 26px picture, wrapping to two lines only in the narrow header |
+| Header | 52px minimum tall (53px measured with its hairline, 55px with a Chinese sub line); one line with a 14px medium name beside a 26px picture; the narrow header wraps to two lines and reaches up to 105px with its controls |
 | Composer | Full-round pill, 50px tall (52px on a phone), 1px `--control-line`; 36px ink send circle, 40px on a phone |
 | In-chat card | Raised surface, 1px `--line`, 14px corner; 14px semibold titles on the Approval and Credential cards, 14px medium on the activity title |
 | File card | 10px corner; a compact row inside the Message bubble, with no card shell or answers |
