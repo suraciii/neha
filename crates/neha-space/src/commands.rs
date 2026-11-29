@@ -58,7 +58,7 @@ use crate::plugins::{
 };
 use crate::remote::{RemoteRuntime, TIMEOUT_GRACE};
 use crate::runs::RunQueue;
-use crate::secrets::{Secrets, SecretsError};
+use crate::secrets::Secrets;
 use crate::server::{
     ApiError, MAX_PENDING_SIGN_INS, PairingAttempts, PendingSignIn, SIGN_IN_EXPIRED,
     SIGN_IN_INCOMPLETE, SIGN_IN_REPLACED, SIGN_IN_TTL, SignInStatus, identity_error,
@@ -98,6 +98,18 @@ const MCP_CREDENTIAL_REFUSAL: &str =
 /// refused whole instead of being staged with a Card that could publish it.
 const MCP_VAULT_REFUSAL: &str =
     "the MCP server's answer carried a Vault value, so nothing was recorded";
+/// The note a guarded action's successful result carries when its output is
+/// withheld.
+///
+/// The text is deliberately neutral: the Model reads it, and a Vault diagnosis
+/// would tell a Bot which entry became unreadable and invite it to probe. The
+/// status still says what happened to the action.
+const VAULT_WITHHELD_SUCCESS: &str = "the action ran, but its output was withheld";
+/// The failure a guarded action records when its output is withheld.
+///
+/// Neutral for the same reason as [`VAULT_WITHHELD_SUCCESS`]: no Vault
+/// diagnosis reaches the Model.
+const VAULT_WITHHELD_FAILURE: &str = "the action failed, and its output was withheld";
 /// What a command wrote and whether work follows.
 pub struct Outcome {
     /// The cursor of the command's last event.
@@ -701,7 +713,22 @@ pub async fn execute(
             memory_remove(context, account, command_id, fingerprint, bot, memory).await
         }
         CommandCall::VaultList { chat } => {
-            read(context.state, |state| vault_list(state, account.id, chat))
+            // The projection is read under the lock; the readable probes open
+            // sealed files, so they run after it is released and re-read only
+            // the entry's current generation under a short lock.
+            let listing = {
+                let state = context
+                    .state
+                    .lock()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                vault_listing(&state, account.id, chat)
+            };
+            Ok(Outcome {
+                committed: None,
+                result: vault_list_json(listing, context.secrets, context.state),
+                queued: None,
+                events: Vec::new(),
+            })
         }
         CommandCall::VaultSet(arguments) => {
             vault_set(context, account, command_id, fingerprint, arguments).await
@@ -4394,19 +4421,104 @@ async fn memory_remove(
     })
 }
 
-/// Lists the caller's Vault entries and credential requests.
+/// One Vault entry as a listing shows it.
 ///
-/// Without a Chat it answers the requests still waiting on the caller, oldest
-/// first. For one Chat it answers every request of that Chat, answered ones
-/// included, so a Chat can keep showing what became of each Card. The value of
-/// an entry is sealed in the Space's store and is never part of an answer: a
-/// client shows the metadata and asks for a value only through the card that
-/// saves one.
-fn vault_list(state: &State, viewer: Id, chat: Option<Id>) -> Result<Value, ApiError> {
-    let entries: Vec<Value> = state
+/// A value is never part of this, and neither is its sealed generation: the
+/// listing reads the value only to say whether the entry is readable, after the
+/// state lock is released.
+struct VaultListEntry {
+    entry: Id,
+    kind: VaultKind,
+    name: String,
+    label: String,
+    hint: String,
+    bots: VaultBots,
+    owner: Id,
+    sealed: Option<Id>,
+}
+
+/// One credential request as a listing shows it.
+struct VaultListRequest {
+    request: Id,
+    run: Id,
+    chat: Id,
+    bot: Id,
+    kind: VaultKind,
+    name: String,
+    label: String,
+    purpose: String,
+    replace: Option<Id>,
+    saved: bool,
+    declined: bool,
+}
+
+/// The record-backed part of one Vault listing.
+///
+/// It is read while the state lock is held and then returned by value, so the
+/// per-entry readable probes happen without holding the state lock while they
+/// read sealed files.
+struct VaultListing {
+    entries: Vec<VaultListEntry>,
+    requests: Vec<VaultListRequest>,
+}
+
+/// Reads the entries and requests a listing shows from the projection.
+///
+/// The caller holds the state lock; the readable flags are filled in later by
+/// [`vault_list_json`], outside it.
+fn vault_listing(state: &State, viewer: Id, chat: Option<Id>) -> VaultListing {
+    let entries = state
         .vault_entries_of(viewer)
         .into_iter()
+        .map(|entry| VaultListEntry {
+            entry: entry.entry,
+            kind: entry.kind,
+            name: entry.name.clone(),
+            label: entry.label.clone(),
+            hint: entry.hint.clone(),
+            bots: entry.bots.clone(),
+            owner: entry.owner,
+            sealed: entry.sealed,
+        })
+        .collect();
+    let requests = match chat {
+        Some(chat) => state.vault_requests_in(viewer, chat),
+        None => state.vault_requests_for(viewer),
+    };
+    let requests = requests
+        .into_iter()
+        .map(|request| VaultListRequest {
+            request: request.request,
+            run: request.run,
+            chat: request.chat,
+            bot: request.bot,
+            kind: request.kind,
+            name: request.name.clone(),
+            label: request.label.clone(),
+            purpose: request.purpose.clone(),
+            replace: request.replace,
+            saved: request.saved,
+            declined: request.declined,
+        })
+        .collect();
+
+    VaultListing { entries, requests }
+}
+
+/// Answers one Vault listing, probing each entry's value.
+///
+/// The probe opens the sealed value the projection named when the listing was
+/// read; an entry whose value does not open is `readable: false`. There is no
+/// value and no reason in the answer: the flag is the whole signal, and it is
+/// what tells the User the entry needs attention. The probes run outside the
+/// state lock; a replacement that commits between the capture and a probe is
+/// retried so a healthy rotation never shows as needing attention.
+fn vault_list_json(listing: VaultListing, secrets: &Secrets, state: &Mutex<State>) -> Value {
+    let entries: Vec<Value> = listing
+        .entries
+        .into_iter()
         .map(|entry| {
+            let readable = vault_entry_readable(state, secrets, entry.entry, entry.sealed);
             json!({
                 "entry": entry.entry,
                 "kind": entry.kind,
@@ -4415,14 +4527,12 @@ fn vault_list(state: &State, viewer: Id, chat: Option<Id>) -> Result<Value, ApiE
                 "hint": entry.hint,
                 "bots": entry.bots,
                 "owner": entry.owner,
+                "readable": readable,
             })
         })
         .collect();
-    let requests: Vec<&crate::state::VaultRequestView> = match chat {
-        Some(chat) => state.vault_requests_in(viewer, chat),
-        None => state.vault_requests_for(viewer),
-    };
-    let requests: Vec<Value> = requests
+    let requests: Vec<Value> = listing
+        .requests
         .into_iter()
         .map(|request| {
             json!({
@@ -4441,7 +4551,41 @@ fn vault_list(state: &State, viewer: Id, chat: Option<Id>) -> Result<Value, ApiE
         })
         .collect();
 
-    Ok(json!({"entries": entries, "requests": requests}))
+    json!({"entries": entries, "requests": requests})
+}
+
+/// Probes one listing entry's value, retrying a generation a replacement rotated.
+///
+/// The listing captured the generation the projection named under the state
+/// lock and probes the file after it. A replacement that commits in between
+/// names a new generation and may remove the captured file, so the projection is
+/// read again after each probe: a changed generation is probed instead, and the
+/// flag describes the value the record names now. The probe itself stays outside
+/// the state lock; only the entry's current generation is read under it.
+fn vault_entry_readable(
+    state: &Mutex<State>,
+    secrets: &Secrets,
+    entry: Id,
+    sealed: Option<Id>,
+) -> bool {
+    let mut sealed = sealed;
+    for _ in 0..VAULT_DELIVERY_ATTEMPTS {
+        let readable = matches!(secrets.vault_value(entry, sealed), Ok(Some(_)));
+        let current = state
+            .lock()
+            .ok()
+            .and_then(|state| state.vault_entry(entry).map(|view| view.sealed));
+        match current {
+            // The record rotated while this entry was probed: probe the value
+            // it names now instead of reporting the captured one.
+            Some(current) if current != sealed => sealed = current,
+            _ => return readable,
+        }
+    }
+
+    // A record rotating through generations faster than this listing reads it
+    // is reported unreadable: that is the flag's conservative answer.
+    false
 }
 
 /// Returns the refusal a Vault rule gives, in words a caller reads.
@@ -12398,10 +12542,39 @@ struct SecretEnv {
     value: String,
 }
 
-/// How many times delivery re-selects an entry while a replacement rotates it.
+/// One Vault entry a delivery could not read.
 ///
-/// The bound keeps a stream of replacements from spinning a delivery; a healthy
-/// rotation needs one retry.
+/// It names the entry, never its bytes and never the failure text: a strict
+/// caller fails value-free, and a degraded caller leaves the entry out.
+struct UnreadableSecret {
+    /// The entry's identifier.
+    entry: Id,
+    /// The entry's name, for a value-free refusal.
+    name: String,
+}
+
+/// What one delivery found for one Vault entry.
+///
+/// The class is decided from one post-open snapshot: after every open attempt
+/// the projection is read once more, so a replacement that commits between the
+/// selection and the open can never make an entry come out neither as a value
+/// nor as unreadable.
+enum VaultRead {
+    /// The value the record names.
+    Value(String),
+    /// The entry is gone, or this Bot may no longer use it: there is nothing to
+    /// deliver and nothing the Space could not read.
+    Unavailable,
+    /// The record names the entry, but its value cannot be read. Ordinary
+    /// delivery leaves it out; a strict caller refuses value-free.
+    Unreadable,
+}
+
+/// How many times a Vault read re-selects an entry while a replacement rotates it.
+///
+/// Delivery and the listing both read a generation outside the state lock and
+/// check it again after; the bound keeps a stream of replacements from spinning
+/// a read, and a healthy rotation needs one retry.
 const VAULT_DELIVERY_ATTEMPTS: usize = 3;
 
 /// The generation the record currently selects for one entry delivery may use.
@@ -12423,20 +12596,24 @@ fn selected_vault_generation(
         .map(|view| view.sealed))
 }
 
-/// Opens the value delivery selected, retrying a replacement that rotated it.
+/// Opens the value the record names for one entry, retrying a rotation.
 ///
 /// A delivery selects `{owner allowed, bots allowed, sealed}` under the state
 /// lock and then opens the named file. A replacement writes a new generation,
 /// appends the event that selects it, and only then deletes the old one, all
 /// under the approvals lock: a delivery that selected the old generation just
 /// before that can find its file gone while the entry has a valid new value.
-/// On a missing generation the projection is read again; a generation the
-/// record now names is opened instead. A record written before generations
-/// existed has the same window: its legacy file can be unlinked by a
-/// replacement, so an absent legacy value is not returned before the
-/// projection is read again. An entry the User removed or a Bot that lost
-/// access is unavailable. A generation the record still names and that cannot
-/// be read after the retries is an error, never another value.
+/// The old file's removal is best-effort too, so a readable old file does not
+/// prove the record still names it.
+///
+/// Every open result — a value, an absent legacy value, or an error — is
+/// classified against the projection read after it. If the record names another
+/// generation than the one opened, the current generation is retried (bounded);
+/// a stable record classifies the open itself: a value is delivered, an absent
+/// legacy value or an error on the named generation is unreadable, and only an
+/// entry removed or a Bot that lost access is unavailable. The class is decided
+/// from that one snapshot, so no second read can miss a replacement that lands
+/// between locks.
 fn rotating_vault_value(
     state: &Mutex<State>,
     secrets: &Secrets,
@@ -12444,75 +12621,90 @@ fn rotating_vault_value(
     bot: Id,
     entry: Id,
     selected: Option<Id>,
-) -> Result<Option<String>, ()> {
+) -> VaultRead {
     let mut sealed = selected;
     for _ in 0..VAULT_DELIVERY_ATTEMPTS {
-        match secrets.vault_value(entry, sealed) {
-            Ok(Some(value)) => return Ok(Some(value)),
-            // A legacy record names no generation, so a missing legacy file is
-            // `Ok(None)`. A replacement that committed after the selection
-            // would have unlinked it; the record now names the new generation.
-            Ok(None) => match selected_vault_generation(state, owner, bot, entry)? {
-                None => return Ok(None),
-                Some(current) if current == sealed => return Ok(None),
-                Some(current) => sealed = current,
-            },
-            Err(SecretsError::Missing) => {
-                match selected_vault_generation(state, owner, bot, entry)? {
-                    None => return Ok(None),
-                    Some(current) if current == sealed => return Err(()),
-                    Some(current) => sealed = current,
-                }
-            }
-            Err(_) => return Err(()),
+        let opened = secrets.vault_value(entry, sealed);
+        // Read the selection after the open, whatever the open found: a
+        // replacement may have committed while the file was being read.
+        let current = match selected_vault_generation(state, owner, bot, entry) {
+            Ok(Some(current)) => current,
+            Ok(None) => return VaultRead::Unavailable,
+            // A projection that cannot be read cannot vouch for the record:
+            // classifying the entry unreadable is the strict answer.
+            Err(()) => return VaultRead::Unreadable,
+        };
+        if current != sealed {
+            sealed = current;
+            continue;
         }
+
+        return match opened {
+            Ok(Some(value)) => VaultRead::Value(value),
+            // A legacy record names no generation. An unchanged record with no
+            // legacy file names a value the User expects that the Space cannot
+            // read, not an entry that went away.
+            Ok(None) => VaultRead::Unreadable,
+            // The generation the record names cannot be opened.
+            Err(_) => VaultRead::Unreadable,
+        };
     }
 
-    Err(())
+    // A record rotating through generations faster than this read is classified
+    // unreadable: the strict answer, so a scrubber never proceeds incomplete.
+    VaultRead::Unreadable
 }
 
 /// Reads the Vault entries one Bot may use for one User into its actions' env.
 ///
 /// Only entries of kind `secret` have an exit in this build: each arrives under
-/// the variable its name derives. An entry whose value is gone is skipped. A
-/// replacement that commits between the selection and the open is retried for
-/// its new generation (bounded) instead of failing the delivery. A value the
-/// Space cannot read is an error that names the entry, never its bytes: a run's
-/// start fails on it, and an action that needed it fails alone.
+/// the variable its name derives. A replacement that commits between the
+/// selection and the open is retried for its new generation (bounded) instead of
+/// failing the delivery. A value the Space cannot read — a missing or corrupt
+/// generation, or a legacy record whose file is gone — is left out of this
+/// delivery: the other entries still arrive, and the action runs. The unreadable
+/// entries are named so a strict caller can refuse value-free; no value or
+/// failure text is returned. An entry the User removed or a Bot may no longer
+/// use is unavailable, not unreadable.
 fn secret_environment(
     state: &Mutex<State>,
     secrets: &Secrets,
     owner: Id,
     bot: Id,
-) -> Result<Vec<SecretEnv>, String> {
+) -> Result<(Vec<SecretEnv>, Vec<UnreadableSecret>), String> {
     let entries = vault_secret_entries(state, owner, bot)?;
     let mut environment = Vec::with_capacity(entries.len());
+    let mut unreadable = Vec::new();
     for (entry, name, sealed) in entries {
         // A name the Vault accepted derives a variable: the name's alphabet
         // and the reserved-name rule were checked before the entry was saved.
         let variable = secret_variable(&name)
             .map_err(|error| format!("the Vault entry \"{name}\" cannot be delivered: {error}"))?;
         match rotating_vault_value(state, secrets, owner, bot, entry, sealed) {
-            Ok(Some(value)) => environment.push(SecretEnv {
+            VaultRead::Value(value) => environment.push(SecretEnv {
                 entry,
                 variable,
                 value,
             }),
-            Ok(None) => {}
-            Err(()) => {
+            VaultRead::Unreadable => {
+                // The reason stays in the log and the record is untouched: the
+                // Model never learns why the entry is missing.
                 tracing::warn!(
                     target: "neha::vault",
                     event = "vault.fail",
                     entry = %entry,
                     name = %name,
-                    "cannot read a Vault entry"
+                    "cannot read a Vault entry; leaving it out of the delivery"
                 );
-                return Err(format!("I could not read the Vault entry \"{name}\"."));
+                unreadable.push(UnreadableSecret { entry, name });
             }
+            // The entry went away or this Bot may no longer use it: there is
+            // nothing to deliver and nothing a strict caller must refuse.
+            VaultRead::Unavailable => {}
         }
     }
 
-    Ok(environment)
+    Ok((environment, unreadable))
 }
 
 /// The Vault entries one Bot may use for one User, by identifier, name, and
@@ -12696,17 +12888,9 @@ async fn finish_run_with(
     let mut base_usage = base_usage;
     let mut start_step = None;
     let computer = pending.computer;
-    // A Vault entry the Bot may use is checked before the Computer starts: a
-    // run that promised a credential must not start without it. Each action
-    // resolves its own entries again, so a removal takes effect mid-run.
-    if secret_environment(state, secrets, pending.acting, pending.bot.id).is_err() {
-        let outcome = RunOutcome::Reply {
-            text: "I could not read a Vault entry.".to_owned(),
-            usage: neha::usage::Usage::default(),
-            succeeded: false,
-        };
-        return finish_completion(store, state, pending, outcome, runs).await;
-    }
+    // A Vault entry that cannot be read no longer stops the run: each
+    // action resolves its own entries, delivers the readable ones, and leaves
+    // an unreadable one out.
     let system_env = bot_environment(state, &pending, links.hosted_workers(), links)?;
     let secret = system_env
         .iter()
@@ -12988,9 +13172,7 @@ async fn finish_run_with(
                         state,
                         pending,
                         RunOutcome::Reply {
-                            text: format!(
-                                "I stopped while an action was running. Its result is unknown: {detail}. I did not run it again."
-                            ),
+                            text: unrecoverable_action_reply(&detail),
                             usage,
                             succeeded: false,
                         },
@@ -13134,7 +13316,9 @@ fn a_write_can_be_verified(action: &crate::state::ActionView) -> bool {
 /// Only a write has an effect the Space can check from outside: the file must
 /// hold exactly the content the action was asked to write. A missing or
 /// different file is unknown, not a failure, because the action may have
-/// written and something else changed it later.
+/// written and something else changed it later. The Computer's own read error
+/// is remote, untrusted text: it may echo a Vault value the Computer already
+/// holds, so a failed read reports a fixed value-free answer instead of it.
 async fn verify_recovered_action<R: neha_computer::ComputerRuntime>(
     runtime: &R,
     action: &crate::state::ActionView,
@@ -13153,8 +13337,20 @@ async fn verify_recovered_action<R: neha_computer::ComputerRuntime>(
         Ok(_) => Err(format!(
             "the file {path} does not hold the content the action was asked to write"
         )),
-        Err(error) => Err(format!("the file {path} cannot be read: {error}")),
+        // The Computer's answer text is not the record's to trust: it is never
+        // echoed to the Model or recorded.
+        Err(_) => Err("the file cannot be read".to_owned()),
     }
+}
+
+/// The reply one interrupted action that cannot be verified fails its run with.
+///
+/// The detail is a fixed sentence or a static local message; it never carries
+/// the Computer's own error text.
+fn unrecoverable_action_reply(detail: &str) -> String {
+    format!(
+        "I stopped while an action was running. Its result is unknown: {detail}. I did not run it again."
+    )
 }
 
 /// Records the verified result of one action that started before a stop.
@@ -14201,7 +14397,8 @@ struct RedactingRuntime<'a> {
 /// A run's Vault can change while it works: the User may remove an entry, or
 /// answer another request. Every action resolves its own entries, and the
 /// environment, the `neha.vault.used` audit, and the result scrubber all read
-/// this one selection.
+/// this one selection. An unreadable entry is left out of all three; a strict
+/// caller refuses it before it acts.
 #[derive(Default)]
 struct VaultSelection {
     /// The variables the action's env adds, after the Space's own.
@@ -14210,6 +14407,8 @@ struct VaultSelection {
     entries: Vec<Id>,
     /// The values the recorded result must not carry.
     values: Vec<String>,
+    /// The entries this selection could not read.
+    unreadable: Vec<UnreadableSecret>,
 }
 
 /// The client one accepted MCP answer's app is read from.
@@ -14305,6 +14504,25 @@ fn redacted_result(
     }
 
     result
+}
+
+/// Replaces one action's result with a value-free one of the same status.
+///
+/// Used when the action may have printed a Vault value the Space can no longer
+/// name: scrubbing cannot remove bytes it cannot find, so the output and the
+/// error are withheld instead. The status is kept, so the loop still knows
+/// whether the action succeeded; only the text changes.
+fn withheld_vault_result(result: neha_computer::ActionResult) -> neha_computer::ActionResult {
+    match result.status {
+        ActionStatus::Succeeded => {
+            ActionResult::succeeded(ToolOutput::full(VAULT_WITHHELD_SUCCESS))
+        }
+        status => ActionResult {
+            status,
+            output: ToolOutput::full(VAULT_WITHHELD_FAILURE),
+            error: Some(VAULT_WITHHELD_FAILURE.to_owned()),
+        },
+    }
 }
 
 /// The byte spans of every secret form of every Vault value in one text.
@@ -14498,9 +14716,10 @@ impl RedactingRuntime<'_> {
     ///
     /// It reads the record and the sealed store each time, on purpose: the
     /// Vault is the User's, and the User may remove an entry while the Bot
-    /// works. The run's start checked that the entries it promised are
-    /// readable; a value that became unreadable since fails the action that
-    /// needed it, naming the entry and never its bytes.
+    /// works. A value the Space cannot read is left out of the environment:
+    /// the action still runs with the other entries. A strict caller (an MCP
+    /// call, a recovered output) checks `unreadable` and refuses value-free
+    /// instead of acting on a partial selection.
     fn vault_selection(&self) -> Result<VaultSelection, String> {
         let Some(secrets) = self.secrets else {
             return Ok(VaultSelection {
@@ -14508,11 +14727,13 @@ impl RedactingRuntime<'_> {
                 ..VaultSelection::default()
             });
         };
-        let environment = secret_environment(self.state, secrets, self.acting, self.bot)?;
+        let (environment, unreadable) =
+            secret_environment(self.state, secrets, self.acting, self.bot)?;
         let mut selection = VaultSelection {
             environment: self.system_env.clone(),
             entries: Vec::with_capacity(environment.len()),
             values: Vec::with_capacity(environment.len()),
+            unreadable,
         };
         for secret in environment {
             selection
@@ -14534,6 +14755,89 @@ impl RedactingRuntime<'_> {
         ActionResult::failed(scrubbed.text(&detail))
     }
 
+    /// Finalizes one Computer action's result: scrubs it or withholds it.
+    ///
+    /// The scrubber gets this action's delivered values plus every value the
+    /// acting Computer was exposed to before. A historical value is
+    /// redaction-only: opening it here never places it in the environment, the
+    /// audit, the log, or the record; it only lets the result lose a copy the
+    /// Computer's shared workspace may still hold, which a Bot that never
+    /// selected the entry could otherwise echo.
+    ///
+    /// A historical entry that cannot be read now already has a value on the
+    /// Computer that the Space cannot name, so the result is withheld whole
+    /// with the neutral note instead of being scrubbed. The same withholding
+    /// applies when the action's own selection named an entry this Computer was
+    /// delivered before and that entry cannot be read now: its earlier value is
+    /// unknown.
+    fn finalize_result(
+        &self,
+        result: neha_computer::ActionResult,
+        selection: &VaultSelection,
+    ) -> neha_computer::ActionResult {
+        let Some(secrets) = self.secrets else {
+            // A runtime without the Vault has no historical values to open.
+            return redacted_result(result, self.scrubbed(&selection.values));
+        };
+        let previous = {
+            let Ok(state) = self.state.lock() else {
+                // A projection that cannot be read cannot vouch for this
+                // Computer's history: withholding is the safe answer.
+                return withheld_vault_result(result);
+            };
+            // The action's own selection: an entry it named was delivered here
+            // before, so its earlier value is in the workspace even though the
+            // Space cannot read it now.
+            if selection
+                .unreadable
+                .iter()
+                .any(|secret| state.vault_use_seen(secret.entry, self.computer))
+            {
+                return withheld_vault_result(result);
+            }
+            self.previously_exposed(&state, selection)
+        };
+        let mut values = selection.values.clone();
+        for (entry, sealed) in previous {
+            // The historical probes run outside the state lock: they read files.
+            match secrets.vault_value(entry, sealed) {
+                Ok(Some(value)) => values.push(value),
+                // A value the Space cannot name any more cannot be scrubbed
+                // out of a copy the Computer may hold.
+                Ok(None) | Err(_) => return withheld_vault_result(result),
+            }
+        }
+        // One value carried by several entries is searched once.
+        values.sort_unstable();
+        values.dedup();
+
+        redacted_result(result, self.scrubbed(&values))
+    }
+
+    /// The entries of this run's User this Computer was exposed to before, with
+    /// the generation the record names now.
+    ///
+    /// An entry the record no longer holds, or one another User owns, is not
+    /// this run's secret to open: it is skipped, so its bytes never enter this
+    /// run's memory. An entry this action is delivering now is skipped too: the
+    /// scrubber already has its value from the selection. The caller holds the
+    /// state lock.
+    fn previously_exposed(
+        &self,
+        state: &State,
+        selection: &VaultSelection,
+    ) -> Vec<(Id, Option<Id>)> {
+        state
+            .vault_uses_on(self.computer)
+            .into_iter()
+            .filter(|entry| !selection.entries.contains(entry))
+            .filter_map(|entry| {
+                let view = state.vault_entry(entry)?;
+                (view.owner == self.acting).then_some((entry, view.sealed))
+            })
+            .collect()
+    }
+
     /// The values a recovered action's output is scrubbed with.
     ///
     /// A recovered action's output can repeat a Vault value an earlier action
@@ -14541,7 +14845,25 @@ impl RedactingRuntime<'_> {
     /// the record. When it cannot be read the action records a value-free
     /// failure instead of the unscrubbed output.
     fn recovered_action_values(&self) -> Result<Vec<String>, String> {
-        self.vault_selection().map(|selection| selection.values)
+        let selection = self.vault_selection()?;
+        // A recovered output can repeat a value an earlier action received, so
+        // the selection must be whole: a partial scrubber would record the
+        // unreadable entry's value in plain text.
+        if let Some(unreadable) = selection.unreadable.first() {
+            tracing::warn!(
+                target: "neha::vault",
+                event = "vault.fail",
+                entry = %unreadable.entry,
+                name = %unreadable.name,
+                "an unreadable Vault entry stops a recovered action"
+            );
+            return Err(format!(
+                "I could not read the Vault entry \"{}\".",
+                unreadable.name
+            ));
+        }
+
+        Ok(selection.values)
     }
 
     /// Records one `neha.vault.used` per entry this action carries.
@@ -14593,14 +14915,26 @@ impl RedactingRuntime<'_> {
     /// Text enters the answer as text, an image as a File, and anything else
     /// as JSON text.
     async fn mcp_call(&self, action: Id, model_name: &str, arguments: &Value) -> ActionResult {
-        // A server's answer and its errors can echo any Vault value the run's
-        // selected entries hold, so the selection must be readable before
-        // anything is sent. When it is not, the call fails value-free without
-        // contacting the server: a partially scrubbed answer would be worse.
         let selection = match self.vault_selection() {
             Ok(selection) => selection,
             Err(error) => return ActionResult::failed(error),
         };
+        // A server's answer and its errors can echo any Vault value the run's
+        // entries hold, so a partial scrubber would be worse than no call: the
+        // unreadable selection refuses before the server is contacted.
+        if let Some(unreadable) = selection.unreadable.first() {
+            tracing::warn!(
+                target: "neha::vault",
+                event = "vault.fail",
+                entry = %unreadable.entry,
+                name = %unreadable.name,
+                "an unreadable Vault entry stops an MCP call"
+            );
+            return ActionResult::failed(format!(
+                "I could not read the Vault entry \"{}\".",
+                unreadable.name
+            ));
+        }
         let scrubbed = self.scrubbed(&selection.values);
         let (identity, chat, server) = {
             let state = match self.state.lock() {
@@ -15140,8 +15474,6 @@ impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
             // one before it.
             let selection = match self.vault_selection() {
                 Ok(selection) => selection,
-                // A value that became unreadable fails only the action that
-                // needed it; the entry's name says which one.
                 Err(error) => return neha_computer::ActionResult::failed(error),
             };
             self.inner.set_env(selection.environment.clone());
@@ -15154,7 +15486,7 @@ impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
             }
             let result = self.inner.execute(action).await;
 
-            redacted_result(result, self.scrubbed(&selection.values))
+            self.finalize_result(result, &selection)
         }
     }
 
@@ -15247,7 +15579,8 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                             arguments,
                         })
                         .await;
-                    Ok(redacted_result(result, self.scrubbed(&selection.values)))
+
+                    Ok(self.finalize_result(result, &selection))
                 }
             }
         }
@@ -30083,13 +30416,26 @@ mod tests {
     }
 
     fn secret_set(value: &str) -> VaultSet {
+        secret_named("site-api-key", value)
+    }
+
+    fn secret_named(name: &str, value: &str) -> VaultSet {
         VaultSet {
             kind: VaultKind::Secret,
-            name: "site-api-key".to_owned(),
+            name: name.to_owned(),
             label: "Site API key".to_owned(),
             hint: "Use it to call the site.".to_owned(),
             value: value.to_owned().into(),
         }
+    }
+
+    /// Answers one Vault listing the way the command handler does: the
+    /// record-backed part under the state lock, then the readable probes with
+    /// the lock released.
+    fn list(space: &TestSpace, viewer: Id, chat: Option<Id>) -> Value {
+        let listing = super::vault_listing(&space.state.lock().unwrap(), viewer, chat);
+
+        super::vault_list_json(listing, &space.secrets, &space.state)
     }
 
     /// Opens one Vault entry's value through the generation its projection
@@ -30242,8 +30588,7 @@ mod tests {
         assert_eq!(space.state.lock().unwrap().vault_count(owner.id), 1);
 
         // The stranger's Vault is empty, and the owner's entry is not theirs.
-        let stranger_list =
-            super::vault_list(&space.state.lock().unwrap(), stranger.id, None).unwrap();
+        let stranger_list = list(&space, stranger.id, None);
         assert_eq!(stranger_list["entries"], json!([]));
         assert_eq!(stranger_list["requests"], json!([]));
         let error = refused(
@@ -30252,7 +30597,7 @@ mod tests {
         assert_eq!(error.code(), ErrorCode::NotFound);
 
         // The owner's list carries the entry's metadata and no value.
-        let listed = super::vault_list(&space.state.lock().unwrap(), owner.id, None).unwrap();
+        let listed = list(&space, owner.id, None);
         assert_eq!(listed["entries"].as_array().unwrap().len(), 1);
         assert_eq!(listed["entries"][0]["entry"], json!(entry));
         assert_eq!(listed["entries"][0]["name"], json!("site-api-key"));
@@ -30395,7 +30740,7 @@ mod tests {
         let stranger = account(false);
 
         // The card is listed for the acting User, without a value.
-        let listed = super::vault_list(&space.state.lock().unwrap(), owner.id, None).unwrap();
+        let listed = list(&space, owner.id, None);
         assert_eq!(listed["entries"], json!([]));
         assert_eq!(listed["requests"].as_array().unwrap().len(), 1);
         assert_eq!(listed["requests"][0]["request"], json!(request));
@@ -30420,10 +30765,7 @@ mod tests {
             .await,
         );
         assert_eq!(forbidden.code(), ErrorCode::Forbidden);
-        assert_eq!(
-            super::vault_list(&space.state.lock().unwrap(), owner.id, None).unwrap()["entries"],
-            json!([])
-        );
+        assert_eq!(list(&space, owner.id, None)["entries"], json!([]));
 
         // The acting User's answer saves the request's entry and resumes the
         // run, and no answer carries the value.
@@ -30634,13 +30976,13 @@ mod tests {
             .unwrap();
 
         // Without a Chat the list holds only what still waits: nothing here.
-        let pending_list = super::vault_list(&space.state.lock().unwrap(), owner.id, None).unwrap();
+        let pending_list = list(&space, owner.id, None);
         assert_eq!(pending_list["requests"], json!([]));
         assert_eq!(pending_list["entries"].as_array().unwrap().len(), 1);
 
         // The Chat keeps both Cards and reads what became of each, oldest
         // first.
-        let listed = super::vault_list(&space.state.lock().unwrap(), owner.id, Some(chat)).unwrap();
+        let listed = list(&space, owner.id, Some(chat));
         assert_eq!(
             listed["entries"].as_array().unwrap().len(),
             1,
@@ -30663,10 +31005,141 @@ mod tests {
 
         // Another User reads no card of a Chat they do not act in.
         let stranger = account(false);
-        let listed =
-            super::vault_list(&space.state.lock().unwrap(), stranger.id, Some(chat)).unwrap();
+        let listed = list(&space, stranger.id, Some(chat));
         assert_eq!(listed["requests"], json!([]));
         assert_eq!(listed["entries"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_vault_listing_flags_entries_whose_value_does_not_open() {
+        let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
+        let context = space.context();
+        let readable = answered_entry(
+            &super::vault_set(
+                &context,
+                &owner,
+                Id::new(),
+                "set".to_owned(),
+                secret_set("sk-readable-value"),
+            )
+            .await
+            .unwrap(),
+        );
+        let missing = answered_entry(
+            &super::vault_set(
+                &context,
+                &owner,
+                Id::new(),
+                "set".to_owned(),
+                secret_named("gone-key", "sk-gone-value"),
+            )
+            .await
+            .unwrap(),
+        );
+        let corrupt = answered_entry(
+            &super::vault_set(
+                &context,
+                &owner,
+                Id::new(),
+                "set".to_owned(),
+                secret_named("bad-key", "sk-corrupt-value"),
+            )
+            .await
+            .unwrap(),
+        );
+        for file in vault_generation_files(&space, missing) {
+            std::fs::remove_file(file).unwrap();
+        }
+        corrupt_vault_generation(&space, corrupt);
+        // A record written before generations existed, whose legacy file is
+        // gone: it names no generation and opens nothing.
+        let legacy = Id::new();
+        space.state.lock().unwrap().vault.push(VaultView {
+            entry: legacy,
+            owner: owner.id,
+            kind: VaultKind::Secret,
+            name: "legacy-key".to_owned(),
+            label: "Legacy key".to_owned(),
+            hint: "Use it.".to_owned(),
+            bots: VaultBots::All,
+            sealed: None,
+            seq: Seq::ZERO,
+        });
+
+        let listed = list(&space, owner.id, None);
+        let entries = listed["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 4, "every entry is listed, readable or not");
+        let flag = |entry: Id| {
+            entries
+                .iter()
+                .find(|listed| listed["entry"] == json!(entry))
+                .expect("the entry is listed")["readable"]
+                .clone()
+        };
+        assert_eq!(flag(readable), json!(true));
+        assert_eq!(flag(missing), json!(false));
+        assert_eq!(flag(corrupt), json!(false));
+        assert_eq!(flag(legacy), json!(false));
+        let answer = serde_json::to_string(&listed).unwrap();
+        assert!(
+            !answer.contains("sk-readable-value")
+                && !answer.contains("sk-gone-value")
+                && !answer.contains("sk-corrupt-value"),
+            "a listing never carries a value: {answer}"
+        );
+        assert!(
+            !answer.contains("readable_reason") && !answer.contains("\"reason\""),
+            "the flag is the whole signal: {answer}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_vault_listing_retries_a_generation_a_replacement_rotated() {
+        let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
+        let context = space.context();
+        let saved = super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set".to_owned(),
+            secret_set("sk-old-value"),
+        )
+        .await
+        .unwrap();
+        let entry = answered_entry(&saved);
+        let captured = vault_sealed(&space, entry).expect("the saved generation");
+        // The listing captures the entry, then a replacement commits before its
+        // probe: the captured generation's file is removed and the record names
+        // a new one. A healthy rotation must not show as needing attention.
+        let listing = super::vault_listing(&space.state.lock().unwrap(), owner.id, None);
+        super::vault_replace(
+            &context,
+            &owner,
+            Id::new(),
+            "replace".to_owned(),
+            entry,
+            "sk-new-value".to_owned(),
+        )
+        .await
+        .unwrap();
+        assert_ne!(vault_sealed(&space, entry), Some(captured));
+        assert!(
+            !space
+                .home
+                .root()
+                .join("secrets")
+                .join(format!("vault-{entry}-{captured}.key"))
+                .exists(),
+            "the captured generation is gone, so the probe must retry"
+        );
+
+        let listed = super::vault_list_json(listing, &space.secrets, &space.state);
+
+        assert_eq!(
+            listed["entries"][0]["readable"],
+            json!(true),
+            "the listing reports the generation the record names now: {listed}"
+        );
     }
 
     #[tokio::test]
@@ -30959,7 +31432,7 @@ mod tests {
             assert_eq!(view.seq, updated.events[0].seq);
         }
         // The list the Settings page reads carries the new text.
-        let listed = super::vault_list(&space.state.lock().unwrap(), owner.id, None).unwrap();
+        let listed = list(&space, owner.id, None);
         assert_eq!(listed["entries"][0]["label"], json!("Production key"));
         assert_eq!(
             listed["entries"][0]["hint"],
@@ -31462,40 +31935,106 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_missing_generation_fails_the_environment_without_a_value() {
+    async fn an_unreadable_value_is_left_out_of_the_delivery() {
         let (space, owner, bot, _chat, _run, _command) = vault_space().await;
         let context = space.context();
-        let value = "sk-never-delivered-value";
-        let saved = super::vault_set(
-            &context,
-            &owner,
-            Id::new(),
-            "set".to_owned(),
-            secret_set(value),
-        )
-        .await
-        .unwrap();
-        let entry = answered_entry(&saved);
-        // The projection still names the generation, but its bytes are gone (a
-        // crash before the write became durable, or a damaged disk): delivery
-        // must fail value-free, never fall back to another value.
-        for file in vault_generation_files(&space, entry) {
+        // One healthy entry, one whose named generation is missing (a crash
+        // before the write became durable, or damage), and one whose sealed
+        // bytes do not open: only the healthy one is delivered.
+        let healthy = answered_entry(
+            &super::vault_set(
+                &context,
+                &owner,
+                Id::new(),
+                "set".to_owned(),
+                secret_set("sk-healthy-value"),
+            )
+            .await
+            .unwrap(),
+        );
+        let missing = answered_entry(
+            &super::vault_set(
+                &context,
+                &owner,
+                Id::new(),
+                "set".to_owned(),
+                secret_named("gone-key", "sk-gone-value"),
+            )
+            .await
+            .unwrap(),
+        );
+        let corrupt = answered_entry(
+            &super::vault_set(
+                &context,
+                &owner,
+                Id::new(),
+                "set".to_owned(),
+                secret_named("bad-key", "sk-corrupt-value"),
+            )
+            .await
+            .unwrap(),
+        );
+        for file in vault_generation_files(&space, missing) {
             std::fs::remove_file(file).unwrap();
         }
+        corrupt_vault_generation(&space, corrupt);
 
-        let error = match super::secret_environment(&space.state, &space.secrets, owner.id, bot) {
-            Ok(_) => panic!("a missing generation must fail the environment"),
-            Err(error) => error,
-        };
+        let (environment, unreadable) =
+            super::secret_environment(&space.state, &space.secrets, owner.id, bot).unwrap();
 
+        assert_eq!(environment.len(), 1, "only the readable entry is delivered");
+        assert_eq!(environment[0].entry, healthy);
+        assert_eq!(environment[0].variable, "SITE_API_KEY");
+        assert_eq!(environment[0].value, "sk-healthy-value");
+        let mut named: Vec<Id> = unreadable.iter().map(|secret| secret.entry).collect();
+        named.sort();
+        let mut expected = vec![missing, corrupt];
+        expected.sort();
+        assert_eq!(named, expected, "the unreadable entries are listed");
+        let names: Vec<&str> = unreadable
+            .iter()
+            .map(|secret| secret.name.as_str())
+            .collect();
+        assert!(names.contains(&"gone-key") && names.contains(&"bad-key"));
         assert!(
-            error.contains("site-api-key"),
-            "the failure names the entry: {error}"
+            !names.iter().any(|name| name.contains("sk-")),
+            "only metadata names, never values: {names:?}"
+        );
+    }
+
+    /// Asserts one Model-facing text carries no Vault diagnosis.
+    ///
+    /// The withheld note is neutral by contract: a Bot must not learn that a
+    /// Vault entry exists, what it is named, or why its output went missing.
+    fn assert_no_vault_diagnosis(text: &str, entry_name: &str, value: &str) {
+        let lowered = text.to_lowercase();
+        assert!(!text.contains(value), "the value is in {text:?}");
+        assert!(!text.contains(entry_name), "the entry name is in {text:?}");
+        assert!(
+            !lowered.contains("vault"),
+            "a Vault diagnosis is in {text:?}"
         );
         assert!(
-            !error.contains(value) && !error.contains("sk-old"),
-            "the failure carries no value: {error}"
+            !lowered.contains("could not be read"),
+            "a read diagnosis is in {text:?}"
         );
+    }
+
+    /// The value one delivery read, or `None` when the entry is unavailable.
+    ///
+    /// Panics for an unreadable entry: a test that expects one asserts it with
+    /// [`unreadable`] instead, so the two classes cannot silently mix.
+    fn delivered(read: super::VaultRead) -> Option<String> {
+        match read {
+            super::VaultRead::Value(value) => Some(value),
+            super::VaultRead::Unavailable => None,
+            super::VaultRead::Unreadable => panic!("the entry is unreadable, not delivered"),
+        }
+    }
+
+    /// Whether one delivery classified the entry unreadable.
+    fn unreadable(read: super::VaultRead) -> bool {
+        matches!(read, super::VaultRead::Unreadable)
     }
 
     #[tokio::test]
@@ -31530,15 +32069,14 @@ mod tests {
         let second = vault_sealed(&space, entry).expect("the replacement generation");
         assert_ne!(first, second);
         assert_eq!(
-            super::rotating_vault_value(
+            delivered(super::rotating_vault_value(
                 &space.state,
                 &space.secrets,
                 owner.id,
                 bot,
                 entry,
                 Some(first),
-            )
-            .unwrap()
+            ))
             .as_deref(),
             Some("sk-second-value"),
             "a delivery that selected the superseded generation reads the new one"
@@ -31550,16 +32088,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            super::rotating_vault_value(
+            delivered(super::rotating_vault_value(
                 &space.state,
                 &space.secrets,
                 owner.id,
                 bot,
                 entry,
                 Some(second),
-            )
-            .unwrap(),
-            None
+            )),
+            None,
+            "a removed entry is unavailable, never unreadable"
         );
 
         // A Bot the entry no longer names is unavailable too: the delivery
@@ -31589,15 +32127,14 @@ mod tests {
             view.bots = VaultBots::Chosen(vec![Id::new()]);
         }
         assert_eq!(
-            super::rotating_vault_value(
+            delivered(super::rotating_vault_value(
                 &space.state,
                 &space.secrets,
                 owner.id,
                 bot,
                 other,
                 Some(generation),
-            )
-            .unwrap(),
+            )),
             None,
             "a Bot the entry no longer names may not receive it"
         );
@@ -31615,16 +32152,15 @@ mod tests {
             view.bots = VaultBots::All;
         }
         assert!(
-            super::rotating_vault_value(
+            unreadable(super::rotating_vault_value(
                 &space.state,
                 &space.secrets,
                 owner.id,
                 bot,
                 other,
                 Some(generation),
-            )
-            .is_err(),
-            "a named generation that cannot be read is a failure"
+            )),
+            "a named generation that cannot be read is unreadable"
         );
 
         // A record written before generations existed has the same race: the
@@ -31683,15 +32219,21 @@ mod tests {
             "a committed replacement unlinks the legacy file"
         );
         assert_eq!(
-            super::rotating_vault_value(&space.state, &space.secrets, owner.id, bot, legacy, None)
-                .unwrap()
-                .as_deref(),
+            delivered(super::rotating_vault_value(
+                &space.state,
+                &space.secrets,
+                owner.id,
+                bot,
+                legacy,
+                None,
+            ))
+            .as_deref(),
             Some("sk-legacy-new-value"),
             "a delivery that selected the legacy value retries the new generation"
         );
 
-        // An absent legacy value under an unchanged record stays absent: there
-        // is nothing for a retry to find.
+        // An absent legacy value under an unchanged record is unreadable, not
+        // unavailable: the record names a value the User expects.
         let unchanged = Id::new();
         space
             .record(
@@ -31732,18 +32274,128 @@ mod tests {
                 .join(format!("vault-{unchanged}.key")),
         )
         .unwrap();
-        assert_eq!(
-            super::rotating_vault_value(
+        assert!(
+            unreadable(super::rotating_vault_value(
                 &space.state,
                 &space.secrets,
                 owner.id,
                 bot,
                 unchanged,
                 None,
-            )
-            .unwrap(),
-            None,
-            "a missing legacy value with an unchanged projection is absent"
+            )),
+            "a missing legacy value with an unchanged projection is unreadable"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stale_selection_is_read_or_unreadable_never_unavailable() {
+        let (space, owner, bot, _chat, _run, _command) = vault_space().await;
+        let context = space.context();
+        // A record written before generations existed: the delivery selected no
+        // generation and the legacy file held the old value.
+        let entry = Id::new();
+        save_legacy_runtime_entry(&space, owner.id, entry, "legacy-api-key").await;
+        store_legacy_vault_value(&space.secrets, &space.home, entry, "sk-legacy-value");
+
+        // A replacement commits before the stale selection's open: the legacy
+        // file is unlinked and the record names the new generation. The read
+        // must return the committed value, never report the entry unavailable.
+        super::vault_replace(
+            &context,
+            &owner,
+            Id::new(),
+            "replace".to_owned(),
+            entry,
+            "sk-legacy-new-value".to_owned(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            delivered(super::rotating_vault_value(
+                &space.state,
+                &space.secrets,
+                owner.id,
+                bot,
+                entry,
+                None,
+            ))
+            .as_deref(),
+            Some("sk-legacy-new-value"),
+            "a replacement racing the open is read, never unavailable"
+        );
+
+        // The same stale selection against a committed generation that does not
+        // open is unreadable, still never unavailable: a strict caller must
+        // refuse value-free.
+        corrupt_vault_generation(&space, entry);
+        assert!(
+            unreadable(super::rotating_vault_value(
+                &space.state,
+                &space.secrets,
+                owner.id,
+                bot,
+                entry,
+                None,
+            )),
+            "a replacement racing the open is unreadable when its value is"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_captured_generation_retries_the_generation_the_record_names() {
+        let (space, owner, bot, _chat, _run, _command) = vault_space().await;
+        let context = space.context();
+        let saved = super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set".to_owned(),
+            secret_set("sk-first-value"),
+        )
+        .await
+        .unwrap();
+        let entry = answered_entry(&saved);
+        let first = vault_sealed(&space, entry).expect("the saved generation");
+        let first_path = space
+            .home
+            .root()
+            .join("secrets")
+            .join(format!("vault-{entry}-{first}.key"));
+
+        // The captured generation's bytes are corrupt, then a replacement
+        // commits and its best-effort unlink of the captured file is simulated
+        // as having failed: the open error must not hide the healthy generation
+        // the record names now.
+        corrupt_vault_generation(&space, entry);
+        let corrupt_bytes = std::fs::read(&first_path).unwrap();
+        super::vault_replace(
+            &context,
+            &owner,
+            Id::new(),
+            "replace".to_owned(),
+            entry,
+            "sk-second-value".to_owned(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            !first_path.exists(),
+            "a committed replacement unlinks the captured generation"
+        );
+        std::fs::write(&first_path, &corrupt_bytes).unwrap();
+
+        assert_eq!(
+            delivered(super::rotating_vault_value(
+                &space.state,
+                &space.secrets,
+                owner.id,
+                bot,
+                entry,
+                Some(first),
+            ))
+            .as_deref(),
+            Some("sk-second-value"),
+            "an open error on a superseded generation retries the current one"
         );
     }
 
@@ -32655,7 +33307,15 @@ mod tests {
     }
 
     /// Saves one Vault entry for the fixture's owner, as the record does.
-    async fn save_runtime_entry(space: &TestSpace, owner: Id, entry: Id, name: &str, value: &str) {
+    ///
+    /// Returns the sealed generation the record names.
+    async fn save_runtime_entry(
+        space: &TestSpace,
+        owner: Id,
+        entry: Id,
+        name: &str,
+        value: &str,
+    ) -> Id {
         let sealed = Id::new();
         space
             .record(
@@ -32687,6 +33347,41 @@ mod tests {
             .secrets
             .store_vault_value(entry, sealed, value)
             .unwrap();
+
+        sealed
+    }
+
+    /// Saves one Vault entry as a record written before generations existed.
+    ///
+    /// The record names no generation, so its value belongs in the legacy
+    /// `vault-<entry>.key` file; this helper writes no file at all, which is a
+    /// legacy entry the Space cannot read.
+    async fn save_legacy_runtime_entry(space: &TestSpace, owner: Id, entry: Id, name: &str) {
+        space
+            .record(
+                Id::new(),
+                "vault-legacy-saved",
+                vec![
+                    EventDraft::new(
+                        EventKind::VaultSaved,
+                        Author::User(owner),
+                        json!({
+                            "entry": entry,
+                            "owner": owner,
+                            "kind": "secret",
+                            "name": name,
+                            "label": "Site API key",
+                            "hint": "Use it to call the site.",
+                            "bots": "all",
+                            "request": null,
+                            "replaced": null,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
     }
 
     #[tokio::test]
@@ -32762,39 +33457,454 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_vault_value_that_becomes_unreadable_fails_only_its_action() {
+    async fn an_unreadable_value_is_left_out_of_only_its_action() {
+        use neha_computer::ComputerRuntime;
+
+        let (space, owner, bot, chat, run) = vault_recorder_space().await;
+        let workspace = tempfile::tempdir().unwrap();
+        let healthy = Id::new();
+        let bad = Id::new();
+        save_runtime_entry(&space, owner, healthy, "site-api-key", "sk-live-value").await;
+        save_runtime_entry(&space, owner, bad, "other-key", "sk-bad-value").await;
+        let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+
+        // The sealed value goes bad after the run started: the next action
+        // runs with the readable entry, and the bad entry's variable is absent.
+        corrupt_vault_generation(&space, bad);
+        let result = runtime
+            .execute(neha_computer::Action::Shell {
+                command: "printf '%s|%s' \"$SITE_API_KEY\" \"${OTHER_KEY:-unset}\"".to_owned(),
+            })
+            .await;
+        assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+        assert!(
+            result.output.text.contains("[redacted]|unset"),
+            "the readable entry arrives and the bad one is absent: {:?}",
+            result.output.text
+        );
+        assert!(
+            !result.output.text.contains("sk-live-value")
+                && !result.output.text.contains("sk-bad-value"),
+            "no value reaches the result: {:?}",
+            result.output.text
+        );
+        assert_eq!(
+            space.state.lock().unwrap().runs[&run].status,
+            crate::state::RunStatus::Running,
+            "an unreadable entry does not end the run"
+        );
+        let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+        let uses: Vec<_> = page
+            .events
+            .iter()
+            .filter(|event| event.kind == EventKind::VaultUsed)
+            .collect();
+        assert_eq!(uses.len(), 1, "only the delivered entry records a use");
+        assert_eq!(uses[0].data["entry"], json!(healthy));
+    }
+
+    #[tokio::test]
+    async fn an_action_keeps_its_output_when_no_unreadable_entry_was_delivered() {
+        use neha_computer::ComputerRuntime;
+
+        let (space, owner, bot, chat, run) = vault_recorder_space().await;
+        let workspace = tempfile::tempdir().unwrap();
+        let bad = Id::new();
+        save_runtime_entry(&space, owner, bad, "site-api-key", "sk-bad-value").await;
+        corrupt_vault_generation(&space, bad);
+        let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+
+        // This Computer never received the entry, so no output can repeat its
+        // value: with no prior use the action's own output stands. The command
+        // prints ordinary text and never the fixture's plaintext as a literal.
+        let result = runtime
+            .execute(neha_computer::Action::Shell {
+                command: "printf '%s' 'ordinary output'".to_owned(),
+            })
+            .await;
+        assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+        assert!(
+            result.output.text.contains("ordinary output"),
+            "the action's own output stands: {:?}",
+            result.output.text
+        );
+        assert_ne!(result.output.text, super::VAULT_WITHHELD_SUCCESS);
+    }
+
+    #[tokio::test]
+    async fn an_action_withholds_output_when_a_delivered_entry_becomes_unreadable() {
+        use neha_computer::ComputerRuntime;
+
+        let (space, owner, bot, chat, run) = vault_recorder_space().await;
+        let workspace = tempfile::tempdir().unwrap();
+        let bad = Id::new();
+        let healthy = Id::new();
+        let value = "sk-live-value";
+        save_runtime_entry(&space, owner, bad, "site-api-key", value).await;
+        save_runtime_entry(&space, owner, healthy, "other-key", "sk-other-value").await;
+        let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+
+        // The first action receives both entries and leaves the first value in
+        // a file of its workspace; each delivered entry records a use for this
+        // Computer.
+        let result = runtime
+            .execute(neha_computer::Action::Shell {
+                command: "printf '%s' \"$SITE_API_KEY\" > note.txt".to_owned(),
+            })
+            .await;
+        assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+        let computer = space.state.lock().unwrap().bots[&bot].computer;
+        {
+            let state = space.state.lock().unwrap();
+            assert!(state.vault_use_seen(bad, computer));
+            assert!(state.vault_use_seen(healthy, computer));
+        }
+        let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+        let uses = page
+            .events
+            .iter()
+            .filter(|event| event.kind == EventKind::VaultUsed)
+            .count();
+        assert_eq!(uses, 2, "each delivered entry records a use");
+
+        // The first entry goes bad, so the Space cannot name its value any
+        // more. The file the earlier action wrote still holds it: the result is
+        // withheld whole rather than scrubbed, and the run continues.
+        corrupt_vault_generation(&space, bad);
+        let cursor = space.store.last_seq().await.unwrap();
+        let result = runtime
+            .execute(neha_computer::Action::Shell {
+                command: "cat note.txt".to_owned(),
+            })
+            .await;
+        assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+        assert_eq!(
+            result.output.text, "the action ran, but its output was withheld",
+            "the withheld note is fixed and neutral"
+        );
+        assert_eq!(result.error, None);
+        assert_no_vault_diagnosis(&result.output.text, "site-api-key", value);
+
+        // A failing action after the same prior exposure records the neutral
+        // failure too: neither its output nor its error text survives.
+        let result = runtime
+            .execute(neha_computer::Action::Shell {
+                command: "cat note.txt; false".to_owned(),
+            })
+            .await;
+        assert_eq!(result.status, neha_computer::ActionStatus::Failed);
+        assert_eq!(
+            result.output.text,
+            "the action failed, and its output was withheld"
+        );
+        assert_eq!(
+            result.error.as_deref(),
+            Some("the action failed, and its output was withheld"),
+            "the failure text is fixed and neutral"
+        );
+        assert_no_vault_diagnosis(&result.output.text, "site-api-key", value);
+        assert_no_vault_diagnosis(
+            result.error.as_deref().expect("the failure text"),
+            "site-api-key",
+            value,
+        );
+
+        // Neither the events the action wrote nor the projection carries the
+        // value or a Vault diagnosis.
+        let page = space.store.events_from(cursor, 100).await.unwrap();
+        let recorded = serde_json::to_string(&page.events).unwrap();
+        assert!(
+            !recorded.contains(value),
+            "the value appears nowhere in the record"
+        );
+        assert!(
+            !recorded.contains("site-api-key"),
+            "no entry name reaches the record: {recorded}"
+        );
+        assert!(
+            !recorded.contains("could not be read") && !recorded.contains("Vault value"),
+            "no Vault diagnosis reaches the record: {recorded}"
+        );
+        assert!(
+            !format!("{:?}", *space.state.lock().unwrap()).contains(value),
+            "the projection never holds a value"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_delivery_retries_a_rotation_whose_old_file_was_not_removed() {
         use neha_computer::ComputerRuntime;
 
         let (space, owner, bot, chat, run) = vault_recorder_space().await;
         let workspace = tempfile::tempdir().unwrap();
         let entry = Id::new();
-        save_runtime_entry(&space, owner, entry, "site-api-key", "sk-live-value").await;
-        let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+        let old_value = "sk-live-value";
+        let new_value = "sk-new-value";
+        let old = save_runtime_entry(&space, owner, entry, "site-api-key", old_value).await;
+        let directory = space.home.root().join("secrets");
+        let old_path = directory.join(format!("vault-{entry}-{old}.key"));
+        let old_bytes = std::fs::read(&old_path).unwrap();
 
-        // The sealed value goes bad after the run started: the next action
-        // that needs it fails alone, naming the entry and never its bytes.
-        corrupt_vault_generation(&space, entry);
+        // The replacement commits; its best-effort unlink of the old generation
+        // is simulated as having failed, so the old file still opens.
+        let account = Account {
+            id: owner,
+            display_name: "Ada".to_owned(),
+            is_admin: true,
+            role: neha::role::Role::Owner,
+        };
+        super::vault_replace(
+            &space.context(),
+            &account,
+            Id::new(),
+            "replace".to_owned(),
+            entry,
+            new_value.to_owned(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            !old_path.exists(),
+            "a committed replacement unlinks the old generation"
+        );
+        std::fs::write(&old_path, &old_bytes).unwrap();
+
+        // A delivery that selected the old generation must read the one the
+        // record names now, not the old bytes the file still holds.
+        assert_eq!(
+            delivered(super::rotating_vault_value(
+                &space.state,
+                &space.secrets,
+                owner,
+                bot,
+                entry,
+                Some(old),
+            ))
+            .as_deref(),
+            Some(new_value),
+            "the opened value is checked against the projection"
+        );
+
+        // An ordinary action receives the new value only.
+        let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
         let result = runtime
             .execute(neha_computer::Action::Shell {
-                command: "printf ok".to_owned(),
+                command: "printf '%s' \"$SITE_API_KEY\"".to_owned(),
             })
             .await;
-        assert_eq!(result.status, neha_computer::ActionStatus::Failed);
-        assert_eq!(
-            result.error.as_deref(),
-            Some("I could not read the Vault entry \"site-api-key\".")
-        );
-        assert_eq!(
-            space.state.lock().unwrap().runs[&run].status,
-            crate::state::RunStatus::Running,
-            "the action's failure does not end the run"
-        );
-        let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+        assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
         assert!(
-            page.events
-                .iter()
-                .all(|event| event.kind != EventKind::VaultUsed),
-            "an action that could not read the entry records no use"
+            result.output.text.contains("[redacted]"),
+            "{:?}",
+            result.output.text
+        );
+        assert!(
+            !result.output.text.contains(old_value) && !result.output.text.contains(new_value),
+            "the action never prints the value: {:?}",
+            result.output.text
+        );
+    }
+
+    #[tokio::test]
+    async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
+        use neha_computer::ComputerRuntime;
+
+        let (space, owner, bot_a, chat_a, run_a) = vault_recorder_space().await;
+        let workspace = tempfile::tempdir().unwrap();
+        let (bot_b, chat_b, run_b) = add_bot_to_fixture_computer(&space, owner).await;
+        let a_entry = Id::new();
+        let a_value = "sk-live-value";
+        save_runtime_entry(&space, owner, a_entry, "site-api-key", a_value).await;
+        // Bot B has entries of its own: one it delivers in the same result as
+        // the historical value, and one first delivered while the Space is
+        // already degraded by the history.
+        let b_entry = Id::new();
+        let b_value = "sk-other-value";
+        save_runtime_entry(&space, owner, b_entry, "other-key", b_value).await;
+        let fresh_entry = Id::new();
+        let fresh_value = "sk-fresh-value";
+        save_runtime_entry(&space, owner, fresh_entry, "fresh-key", fresh_value).await;
+        // Bot A alone may use the first entry; Bot B alone may use its own. The
+        // two Bots share the Computer but not their entitlements.
+        {
+            let mut state = space.state.lock().unwrap();
+            let mut allow = |entry: Id, bots: VaultBots| {
+                state
+                    .vault
+                    .iter_mut()
+                    .find(|view| view.entry == entry)
+                    .expect("the saved entry")
+                    .bots = bots;
+            };
+            allow(a_entry, VaultBots::Chosen(vec![bot_a]));
+            // Neither of Bot B's entries is available to any Bot yet.
+            allow(b_entry, VaultBots::Chosen(Vec::new()));
+            allow(fresh_entry, VaultBots::Chosen(Vec::new()));
+        }
+        let computer = {
+            let state = space.state.lock().unwrap();
+            assert_eq!(
+                state.bots[&bot_a].computer, state.bots[&bot_b].computer,
+                "the two Bots share one Computer"
+            );
+            state.bots[&bot_a].computer
+        };
+
+        // Bot A receives its chosen-only value and leaves it in the shared
+        // workspace between ordinary text.
+        let runtime_a = vault_runtime(&space, (owner, bot_a, chat_a, run_a), workspace.path());
+        let result = runtime_a
+            .execute(neha_computer::Action::Shell {
+                command: "printf 'before %s after' \"$SITE_API_KEY\" > note.txt".to_owned(),
+            })
+            .await;
+        assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+        {
+            let state = space.state.lock().unwrap();
+            assert!(state.vault_use_seen(a_entry, computer));
+            assert_eq!(state.vault_uses_on(computer), vec![a_entry]);
+        }
+
+        // Bot B never selects the entry, but its action can read the shared
+        // file: the historical value is redacted out of the result and the
+        // surrounding text stays. The value is a scrubber input only, so no
+        // use is recorded and no value enters the result.
+        let runtime_b = vault_runtime(&space, (owner, bot_b, chat_b, run_b), workspace.path());
+        assert!(
+            runtime_b
+                .vault_selection()
+                .expect("the selection")
+                .unreadable
+                .is_empty(),
+            "Bot B never selects the entry"
+        );
+        let cursor = space.store.last_seq().await.unwrap();
+        let result = runtime_b
+            .execute(neha_computer::Action::Shell {
+                command: "cat note.txt".to_owned(),
+            })
+            .await;
+        assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+        assert!(
+            result.output.text.contains("before [redacted] after"),
+            "the surrounding text stays and the historical value is redacted: {:?}",
+            result.output.text
+        );
+        assert_no_vault_diagnosis(&result.output.text, "site-api-key", a_value);
+        let page = space.store.events_from(cursor, 100).await.unwrap();
+        let recorded = serde_json::to_string(&page.events).unwrap();
+        assert!(
+            !recorded.contains(a_value),
+            "the historical value appears nowhere in the record"
+        );
+        {
+            let state = space.state.lock().unwrap();
+            assert!(
+                !state.vault_use_seen(b_entry, computer)
+                    && !state.vault_use_seen(fresh_entry, computer),
+                "Bot B has not delivered either of its own entries yet"
+            );
+        }
+
+        // One result carries both kinds of scrubber input: the value Bot B
+        // delivers now and the value Bot A delivered earlier.
+        {
+            let mut state = space.state.lock().unwrap();
+            state
+                .vault
+                .iter_mut()
+                .find(|view| view.entry == b_entry)
+                .expect("the saved entry")
+                .bots = VaultBots::Chosen(vec![bot_b]);
+        }
+        let result = runtime_b
+            .execute(neha_computer::Action::Shell {
+                command: "printf '%s|%s' \"$OTHER_KEY\" \"$(cat note.txt)\"".to_owned(),
+            })
+            .await;
+        assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+        assert!(
+            result
+                .output
+                .text
+                .contains("[redacted]|before [redacted] after"),
+            "both the delivered and the historical value are scrubbed: {:?}",
+            result.output.text
+        );
+        assert_no_vault_diagnosis(&result.output.text, "site-api-key", a_value);
+        assert_no_vault_diagnosis(&result.output.text, "other-key", b_value);
+
+        // The entry goes bad after Bot A received it. Bot B can still read the
+        // shared file, so the Computer-wide guard withholds its output even
+        // though Bot B never selected the entry.
+        corrupt_vault_generation(&space, a_entry);
+        let cursor = space.store.last_seq().await.unwrap();
+        let result = runtime_b
+            .execute(neha_computer::Action::Shell {
+                command: "cat note.txt".to_owned(),
+            })
+            .await;
+        assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+        assert_eq!(
+            result.output.text, "the action ran, but its output was withheld",
+            "the withheld note is fixed and neutral"
+        );
+        assert_eq!(result.error, None);
+        assert_no_vault_diagnosis(&result.output.text, "site-api-key", a_value);
+        let page = space.store.events_from(cursor, 100).await.unwrap();
+        let recorded = serde_json::to_string(&page.events).unwrap();
+        assert!(
+            !recorded.contains(a_value),
+            "the secret appears nowhere in the record"
+        );
+        assert!(
+            !recorded.contains("site-api-key"),
+            "no entry name reaches the record: {recorded}"
+        );
+
+        // A degraded action that also delivers a fresh entry stays withheld:
+        // the unknown historical value cannot be scrubbed even though the
+        // action's own selection is healthy.
+        {
+            let mut state = space.state.lock().unwrap();
+            state
+                .vault
+                .iter_mut()
+                .find(|view| view.entry == fresh_entry)
+                .expect("the saved entry")
+                .bots = VaultBots::Chosen(vec![bot_b]);
+        }
+        assert!(
+            !space
+                .state
+                .lock()
+                .unwrap()
+                .vault_use_seen(fresh_entry, computer),
+            "the fresh entry was never delivered to this Computer"
+        );
+        let cursor = space.store.last_seq().await.unwrap();
+        let result = runtime_b
+            .execute(neha_computer::Action::Shell {
+                command: "printf '%s|%s' \"$FRESH_KEY\" \"$(cat note.txt)\"".to_owned(),
+            })
+            .await;
+        assert_eq!(
+            result.output.text, "the action ran, but its output was withheld",
+            "the unknown historical value still withholds the result"
+        );
+        assert_no_vault_diagnosis(&result.output.text, "fresh-key", fresh_value);
+        {
+            let state = space.state.lock().unwrap();
+            assert!(
+                state.vault_use_seen(fresh_entry, computer),
+                "the fresh delivery is still audited"
+            );
+        }
+        let page = space.store.events_from(cursor, 100).await.unwrap();
+        let recorded = serde_json::to_string(&page.events).unwrap();
+        assert!(
+            !recorded.contains(a_value) && !recorded.contains(fresh_value),
+            "no value enters the record: {recorded}"
         );
     }
 
@@ -32930,6 +34040,170 @@ mod tests {
         );
     }
 
+    /// A Computer runtime whose file read fails with the text a Computer's
+    /// answer carried.
+    struct FailingReadRuntime {
+        error: String,
+    }
+
+    impl neha_computer::ComputerRuntime for FailingReadRuntime {
+        #[allow(clippy::manual_async_fn)]
+        fn execute(
+            &self,
+            _action: neha_computer::Action,
+        ) -> impl std::future::Future<Output = neha_computer::ActionResult> + Send {
+            async { neha_computer::ActionResult::failed("unused") }
+        }
+
+        #[allow(clippy::manual_async_fn)]
+        fn read_bytes(
+            &self,
+            _path: &str,
+        ) -> impl std::future::Future<Output = Result<Vec<u8>, neha_computer::ByteError>> + Send
+        {
+            let error = self.error.clone();
+            async move { Err(neha_computer::ByteError::Failed(error)) }
+        }
+
+        #[allow(clippy::manual_async_fn)]
+        fn write_bytes(
+            &self,
+            _path: &str,
+            _bytes: Vec<u8>,
+        ) -> impl std::future::Future<Output = Result<(), neha_computer::ByteError>> + Send
+        {
+            async { Ok(()) }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_recovered_read_error_never_enters_the_recorded_failure() {
+        let (space, owner, bot, chat, run) = vault_recorder_space().await;
+        let workspace = tempfile::tempdir().unwrap();
+        let entry = Id::new();
+        let value = "sk-live-value";
+        save_runtime_entry(&space, owner, entry, "site-api-key", value).await;
+        let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+        // The entry is unreadable, and the Computer's own read error echoes the
+        // value: that answer text is remote and untrusted.
+        corrupt_vault_generation(&space, entry);
+        let action = crate::state::ActionView {
+            id: Id::new(),
+            step: 1,
+            tool: "write_file".to_owned(),
+            arguments: json!({"path": "note.txt", "content": "asked"}),
+            server: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            finished: false,
+            status: neha::record::ActionStatus::Unknown,
+            output: String::new(),
+            truncated: false,
+            omitted_bytes: 0,
+            error: None,
+        };
+        let start_command = Id::new();
+        space
+            .record(
+                start_command,
+                "recovered-read-error-start",
+                vec![
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "step": 1,
+                            "action": action.id,
+                            "tool": "write_file",
+                            "arguments": action.arguments.clone(),
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        let mut request = {
+            let state = space.state.lock().unwrap();
+            pending(&state, bot, chat, owner)
+        };
+        request.run = run;
+        // The Space confirms the command that started the run; this fixture's
+        // recorded command stands in for it.
+        request.command = start_command;
+
+        // The Computer's ByteError is replaced by a fixed value-free sentence.
+        let failing = FailingReadRuntime {
+            error: format!(
+                "cannot read /home/scout/note.txt: the bytes {value} could not be copied"
+            ),
+        };
+        let detail = super::verify_recovered_action(&failing, &action)
+            .await
+            .expect_err("a read failure cannot be verified");
+        assert_eq!(detail, "the file cannot be read");
+        assert!(
+            !detail.contains(value),
+            "the Computer's text is never interpolated"
+        );
+
+        // The unreadable selection records a value-free failure for the action.
+        let refusal = runtime
+            .recovered_action_values()
+            .expect_err("an unreadable entry cannot be scrubbed");
+        assert!(
+            !refusal.contains(value),
+            "the refusal is value-free: {refusal}"
+        );
+        super::record_recovered_action(
+            &space.store,
+            &space.state,
+            &space.events,
+            &request,
+            &action,
+            String::new(),
+            Some(refusal),
+            neha::record::ActionStatus::Failed,
+            runtime.scrubbed(&[]),
+        )
+        .await
+        .unwrap();
+
+        // The run ends with the fixed sentence, and the reply is value-free.
+        let reply = super::unrecoverable_action_reply(&detail);
+        assert!(!reply.contains(value));
+        super::finish_completion(
+            &space.store,
+            &space.state,
+            request,
+            super::RunOutcome::Reply {
+                text: reply.clone(),
+                usage: neha::usage::Usage::default(),
+                succeeded: false,
+            },
+            &space.runs,
+        )
+        .await
+        .unwrap();
+
+        let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+        let recorded = serde_json::to_string(&page.events).unwrap();
+        assert!(
+            !recorded.contains(value),
+            "the value appears nowhere in the record"
+        );
+        assert!(
+            recorded.contains("the file cannot be read"),
+            "the fixed message is recorded"
+        );
+        assert!(
+            !format!("{:?}", *space.state.lock().unwrap()).contains(value),
+            "the value appears nowhere in the projection"
+        );
+    }
+
     #[tokio::test]
     async fn only_a_usable_vault_secret_reaches_the_actions_environment() {
         let directory = tempfile::tempdir().unwrap();
@@ -32971,7 +34245,7 @@ mod tests {
         store_legacy_vault_value(&secrets, &home, delivered, "sk-live-value");
         store_legacy_vault_value(&secrets, &home, hidden, "sk-hidden-value");
 
-        let environment =
+        let (environment, unreadable) =
             super::secret_environment(&Mutex::new(state), &secrets, owner, bot).unwrap();
 
         assert_eq!(
@@ -32982,10 +34256,18 @@ mod tests {
         assert_eq!(environment[0].entry, delivered);
         assert_eq!(environment[0].variable, "SITE_API_KEY");
         assert_eq!(environment[0].value, "sk-live-value");
+        assert_eq!(
+            unreadable.len(),
+            1,
+            "a legacy record whose file is gone is unreadable; an entry the Bot \
+             cannot use is unavailable, not unreadable"
+        );
+        assert_eq!(unreadable[0].entry, missing);
+        assert_eq!(unreadable[0].name, "gone");
     }
 
     #[tokio::test]
-    async fn a_vault_value_that_cannot_be_read_fails_the_run() {
+    async fn a_corrupt_legacy_value_is_unreadable_not_fatal() {
         let directory = tempfile::tempdir().unwrap();
         let home = Home::open(directory.path()).unwrap();
         let secrets = Secrets::load(&home).unwrap();
@@ -33001,26 +34283,87 @@ mod tests {
                 1,
             ))
             .expect("the User applies");
-        let entry = Id::new();
-        save_vault_entry(&mut state, 2, entry, owner, "site-api-key", json!("all"));
+        // A record written before generations existed, with one healthy legacy
+        // file and one whose bytes do not open.
+        let healthy = Id::new();
+        let corrupt = Id::new();
+        save_vault_entry(&mut state, 2, healthy, owner, "site-api-key", json!("all"));
+        save_vault_entry(&mut state, 3, corrupt, owner, "damaged-key", json!("all"));
+        store_legacy_vault_value(&secrets, &home, healthy, "sk-live-value");
         std::fs::write(
             home.root()
                 .join("secrets")
-                .join(format!("vault-{entry}.key")),
+                .join(format!("vault-{corrupt}.key")),
             b"not a sealed value",
         )
         .unwrap();
 
-        let error = match super::secret_environment(&Mutex::new(state), &secrets, owner, bot) {
-            Ok(_) => panic!("a corrupt value fails the run"),
-            Err(error) => error,
-        };
+        let (environment, unreadable) =
+            super::secret_environment(&Mutex::new(state), &secrets, owner, bot).unwrap();
 
-        // The error names the entry the run needed and never its bytes.
-        assert_eq!(
-            error, "I could not read the Vault entry \"site-api-key\".",
-            "a run that cannot read a value says which entry it needed"
+        assert_eq!(environment.len(), 1);
+        assert_eq!(environment[0].value, "sk-live-value");
+        assert_eq!(unreadable.len(), 1);
+        assert_eq!(unreadable[0].entry, corrupt);
+        assert_eq!(unreadable[0].name, "damaged-key");
+    }
+
+    #[tokio::test]
+    async fn a_legacy_entry_with_a_missing_file_is_unreadable_for_strict_callers() {
+        use neha_computer::ComputerRuntime;
+
+        let (space, owner, bot, chat, run) = vault_recorder_space().await;
+        let workspace = tempfile::tempdir().unwrap();
+        let entry = Id::new();
+        // A record written before generations existed, whose legacy file is
+        // missing: the Space cannot read a value the User expects.
+        save_legacy_runtime_entry(&space, owner, entry, "site-api-key").await;
+        let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+
+        // An ordinary action runs; the entry's variable is simply absent.
+        let result = runtime
+            .execute(neha_computer::Action::Shell {
+                command: "printf '%s' \"${SITE_API_KEY:-unset}\"".to_owned(),
+            })
+            .await;
+        assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+        assert!(
+            result.output.text.contains("unset"),
+            "the entry is left out of the delivery: {:?}",
+            result.output.text
         );
+
+        // A recovered output cannot be scrubbed for a value the Space cannot
+        // read, so the recovered path refuses value-free.
+        let refusal = runtime
+            .recovered_action_values()
+            .expect_err("a legacy-missing entry cannot be scrubbed");
+        assert_eq!(
+            refusal,
+            "I could not read the Vault entry \"site-api-key\"."
+        );
+        assert!(
+            !refusal.contains("sk-"),
+            "the refusal names no value: {refusal}"
+        );
+
+        // An MCP call fails value-free before the server is contacted.
+        let answer = runtime
+            .mcp_call(Id::new(), "mcp__docs__search", &json!({"query": "hi"}))
+            .await;
+        assert_eq!(answer.status, neha_computer::ActionStatus::Failed);
+        assert_eq!(
+            answer.error.as_deref(),
+            Some("I could not read the Vault entry \"site-api-key\".")
+        );
+
+        // The listing shows the entry as needing attention, with no reason.
+        let listed = list(&space, owner, None);
+        let entries = listed["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["entry"], json!(entry));
+        assert_eq!(entries[0]["readable"], json!(false));
+        assert!(entries[0].get("reason").is_none());
     }
 
     /// Opens a Space with one owner, one Bot, one Chat, and one started run.
@@ -33096,6 +34439,83 @@ mod tests {
             )
             .await;
         (space, owner, bot, chat, run)
+    }
+
+    /// Adds a second Bot to the fixture's Computer, with its own Chat and a
+    /// started run, the way `vault_recorder_space` records the first.
+    async fn add_bot_to_fixture_computer(space: &TestSpace, owner: Id) -> (Id, Id, Id) {
+        let computer = {
+            let state = space.state.lock().unwrap();
+            state
+                .bots
+                .values()
+                .next()
+                .expect("the fixture Bot")
+                .computer
+        };
+        let bot = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let command = Id::new();
+        let message = Id::new();
+        space
+            .record(
+                Id::new(),
+                "vault-recorder-second-bot",
+                vec![
+                    // The fixture's Hosted Computer was created exclusive; the
+                    // shared-Computer case needs it open to a second Bot.
+                    EventDraft::new(
+                        EventKind::ComputerUpdated,
+                        Author::User(owner),
+                        json!({"computer": computer, "sharing": "shared"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout Two",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": command,
+                            "message": message,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": command,
+                            "message": message,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+
+        (bot, chat, run)
     }
 
     /// Builds the recorder one Vault call of the fixture run writes through.

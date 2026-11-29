@@ -228,11 +228,13 @@ The command prints each kind's total used size and its limit. With no entry, it 
 
 `neha vault list` prints the User's Vault entries: each entry's id, label, kind, hint, and the Bots that MAY use it. `neha vault requests` prints the Credential requests that wait for the User, with each request's id, Bot, Chat, label, and purpose.
 
+An entry whose value cannot be read is marked `needs attention`; its other fields still print.
+
 `neha vault set secret <name> --label <label> --hint <hint>` saves a `secret` entry. The value comes from `NEHA_VAULT_VALUE` or a prompt that hides it at a terminal, never from the command line.
 
 `neha vault edit <entry>` changes one of the User's entries: the label with `--label`, the hint with `--hint`, and the Bots with `--all-bots` or one or more `--bot` options. The entry's name never changes, and an edit that names no change is refused.
 
-`neha vault replace <entry>` replaces the value of one of the User's entries. The value comes from `NEHA_VAULT_VALUE` or a prompt that hides it, never from the command line.
+`neha vault replace <entry>` replaces the value of one of the User's entries. The value comes from `NEHA_VAULT_VALUE` or a prompt that hides it, never from the command line. Replacing the value repairs an entry marked `needs attention`.
 
 `neha vault remove <entry>` removes one of the User's entries, and `neha vault submit <request>` reads a value at a prompt that hides it and submits it for a waiting request. No command prints a value.
 

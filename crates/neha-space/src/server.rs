@@ -447,6 +447,9 @@ impl SpaceServer {
             Some(Invite::generate())
         };
         let secrets = Secrets::load(&home)?;
+        // A start serves the home exclusively, so no other Space can be reading
+        // a sealed file: whatever the projection does not name is a leftover.
+        sweep_vault_files(&state, &secrets);
         let push_contact = public_url
             .clone()
             .unwrap_or_else(|| "mailto:neha@localhost".to_owned());
@@ -753,6 +756,35 @@ impl Drop for Running {
         if let Some(worker) = &self.worker_task {
             worker.abort();
         }
+    }
+}
+
+/// Removes every sealed Vault file the projection does not name.
+///
+/// A start is exclusive and the sweep runs after replay, so the projection is
+/// the whole record: a file it does not name cannot be one a reader is about to
+/// open. A leftover removal failure is logged and the start continues; the
+/// files are best-effort cleanup, not a condition for serving.
+fn sweep_vault_files(state: &SpaceState, secrets: &Secrets) {
+    let referenced: HashMap<Id, Option<Id>> = state
+        .vault
+        .iter()
+        .map(|entry| (entry.entry, entry.sealed))
+        .collect();
+    match secrets.sweep_vault_files(&referenced) {
+        Ok(0) => {}
+        Ok(removed) => tracing::info!(
+            target: "neha::vault",
+            event = "vault.sweep",
+            removed,
+            "removed sealed Vault files the record does not name"
+        ),
+        Err(error) => tracing::warn!(
+            target: "neha::vault",
+            event = "vault.sweep.failed",
+            error = %error,
+            "the sealed Vault files could not be swept; the start continues"
+        ),
     }
 }
 
@@ -6842,6 +6874,103 @@ mod tests {
                 .expect("the recorded shape decodes")
                 .sealed,
             Some(generation)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_start_sweep_keeps_only_the_generation_the_projection_names() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let secrets = crate::secrets::Secrets::load(&home).unwrap();
+        let secrets_directory = home.root().join("secrets");
+        let entry = Id::new();
+        let named = Id::new();
+        let leftover = Id::new();
+        secrets
+            .store_vault_value(entry, named, "sk-named-value")
+            .unwrap();
+        secrets
+            .store_vault_value(entry, leftover, "sk-leftover-value")
+            .unwrap();
+        let mut state = crate::state::State::default();
+        state.vault.push(crate::state::VaultView {
+            entry,
+            owner: Id::new(),
+            kind: neha::vault::VaultKind::Secret,
+            name: "site-api-key".to_owned(),
+            label: "Site API key".to_owned(),
+            hint: "Use it.".to_owned(),
+            bots: neha::vault::VaultBots::All,
+            sealed: Some(named),
+            seq: neha::seq::Seq::ZERO,
+        });
+
+        super::sweep_vault_files(&state, &secrets);
+
+        assert!(
+            secrets_directory
+                .join(format!("vault-{entry}-{named}.key"))
+                .exists(),
+            "the named generation stays"
+        );
+        assert!(
+            !secrets_directory
+                .join(format!("vault-{entry}-{leftover}.key"))
+                .exists(),
+            "a generation the record does not name is swept"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_start_survives_a_vault_sweep_failure() {
+        use std::sync::{Arc, Mutex};
+
+        use tracing::Subscriber;
+        use tracing::field::{Field, Visit};
+        use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
+
+        #[derive(Clone, Default)]
+        struct Fields(Arc<Mutex<Vec<Vec<String>>>>);
+        struct Record(Vec<String>);
+        impl Visit for Record {
+            fn record_str(&mut self, field: &Field, value: &str) {
+                self.0.push(format!("{}={value}", field.name()));
+            }
+            fn record_u64(&mut self, field: &Field, value: u64) {
+                self.0.push(format!("{}={value}", field.name()));
+            }
+            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                self.0.push(format!("{}={value:?}", field.name()));
+            }
+        }
+        impl<S: Subscriber> Layer<S> for Fields {
+            fn on_event(&self, event: &tracing::Event<'_>, _context: Context<'_, S>) {
+                let mut record = Record(Vec::new());
+                event.record(&mut record);
+                self.0.lock().unwrap().push(record.0);
+            }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        // A directory named like a Vault leftover cannot be removed as a file:
+        // the sweep reports the failure and the start still serves.
+        std::fs::create_dir_all(home.root().join("secrets").join("vault-blocked")).unwrap();
+        let fields = Fields::default();
+        let subscriber = tracing_subscriber::registry().with(fields.clone());
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let server = super::SpaceServer::open(home)
+            .await
+            .expect("a sweep failure does not fail the start");
+        drop(server);
+
+        let events = fields.0.lock().unwrap();
+        assert!(
+            events.iter().any(|record| record
+                .iter()
+                .any(|field| field == "event=vault.sweep.failed")),
+            "the sweep failure is logged: {events:?}"
         );
     }
 

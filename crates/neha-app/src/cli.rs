@@ -4137,15 +4137,23 @@ fn vault_entry_rows(list: &Value) -> Result<Vec<String>> {
 }
 
 /// Formats one Vault entry as a single line.
+///
+/// An entry whose sealed value the Space cannot read is marked as needing
+/// attention: its other fields still print, and replacing the value repairs it.
 fn vault_entry_row(entry: &Value) -> Result<String> {
-    Ok(format!(
+    let mut row = format!(
         "{}  {}  {}  {}  {}",
         id_of(entry, "entry")?,
         visible_text(text_of(entry, "label")?),
         text_of(entry, "kind")?,
         visible_text(text_of(entry, "hint")?),
         vault_bots_label(&entry["bots"])?,
-    ))
+    );
+    if entry["readable"].as_bool() == Some(false) {
+        row.push_str("  needs attention");
+    }
+
+    Ok(row)
 }
 
 /// The way one Vault entry says which Bots may use it.
@@ -7872,11 +7880,30 @@ mod tests {
             "label": "Deploy key",
             "hint": "Use it for deploys",
             "bots": "all",
+            "readable": true,
         }))
         .unwrap();
         assert_eq!(
             shared,
             format!("{entry}  Deploy key  secret  Use it for deploys  bots all")
+        );
+
+        // An entry whose value cannot be read keeps its fields and says it
+        // needs attention; no value or reason is printed.
+        let unreadable = vault_entry_row(&json!({
+            "entry": entry,
+            "owner": Id::new(),
+            "kind": "secret",
+            "name": "site-api-key",
+            "label": "Deploy key",
+            "hint": "Use it for deploys",
+            "bots": "all",
+            "readable": false,
+        }))
+        .unwrap();
+        assert_eq!(
+            unreadable,
+            format!("{entry}  Deploy key  secret  Use it for deploys  bots all  needs attention")
         );
 
         // A chosen list names its Bots, and text that carries a line break
@@ -7893,6 +7920,7 @@ mod tests {
         .unwrap();
         assert!(chosen.ends_with(&format!("bots {bot},{other}")), "{chosen}");
         assert!(chosen.contains("Deploy\\nkey"), "{chosen}");
+        assert!(!chosen.contains("needs attention"), "{chosen}");
 
         // A request row names its Bot and Chat, and no value appears anywhere:
         // the answers carry metadata only.

@@ -1,6 +1,6 @@
 # Vault
 
-A Bot can ask you for a credential in a Chat, such as an API key. The value goes to the Space's Vault and never enters the conversation, the record, or the Bot's context. This guide shows how a Bot asks, how you answer, how to change an entry or replace its value, and how to see and remove your Vault entries. It follows [Quick start](quickstart.md), so the Space, a Bot, and a Chat already exist.
+A Bot can ask you for a credential in a Chat, such as an API key. The value goes to the Space's Vault and never enters the conversation, the record, or the Bot's context. This guide shows how a Bot asks, how you answer, how to change an entry or replace its value, and how to see, repair, or remove your Vault entries. It follows [Quick start](quickstart.md), so the Space, a Bot, and a Chat already exist.
 
 ## What the Vault is
 
@@ -120,6 +120,24 @@ A replacement is safe to interrupt, and the entry is never unavailable. If the S
 
 The entry never holds a half-written value.
 
+## If an entry needs attention
+
+The Space cannot read an entry's value when its sealed file is missing or damaged, for example after a restore with a different master key. Settings shows a needs-attention warning on the row, and `neha vault list` marks the entry `needs attention`.
+
+An ordinary Bot action keeps working while an entry needs attention: the Space leaves that variable out, delivers the other entries, and the action runs; no error about the value reaches the Bot.
+
+If the Bot's Computer already received an earlier copy of that entry, a later action's output may repeat the value, so the Space withholds the output. The action still runs and keeps its status, and the Bot gets a neutral note in place of the output that names no entry and no value.
+
+Two paths refuse instead of running with a partial selection: a call to an MCP server whose answer must be scrubbed of the entry, and a recovered action whose output must be scrubbed of it. Their failure names the entry, never the value.
+
+Repair the entry by replacing its value in Settings or with `neha vault replace`; the warning clears when the new value is readable. If you no longer need the entry, remove it instead.
+
+## Rotate a value
+
+When a service lets you issue more than one key, create the new key at the service first, then replace the entry's value with it. Once the Space delivers the new value, revoke the old key at the service. The entry keeps its name, so every Bot that may use it moves to the new key without another credential request.
+
+Prefer a key scoped to the work that needs it and revocable on its own. [Where the Bot uses a secret](#where-the-bot-uses-a-secret) covers what a saved value can reach.
+
 ## Save a credential from the CLI
 
 You can create a `secret` entry without a Chat. The value comes from `NEHA_VAULT_VALUE` or a prompt that hides it, never from the command line:
@@ -131,14 +149,18 @@ NEHA_VAULT_VALUE=… target/debug/neha vault set secret weather-api-key \
 
 The entry is offered to every Bot that acts for you. An entry a Bot asked for is offered only to the Bot that asked.
 
-## Backups
+## Back up, restore, and recover
 
-A backup of the Space restores the Vault only with the Vault's master key. [Storage](storage.md#backup) covers backups and the key.
+A backup of a Space is its home directory with the objects in its File store, and it must include the Vault's master key. [Storage](storage.md#backup) covers the backup and the key.
+
+A restore with the same home and master key restores the entries with their values. A master key that changed or was lost leaves the entries in place but makes their sealed values unreadable; to use an entry again, replace its value with a current one from the service.
+
+No command reads a value out, so the Space cannot recover a value its master key cannot open.
 
 ## Limits
 
 - Only `secret` entries can be created; `key`, `login`, `card`, and `contact` entries are not available.
-- A saved entry is used whenever a Bot that may use it runs; there is no card that asks before each use.
+- A saved entry the Space can read is used without a card for each use.
 - A value is at most 16 KiB, and you can hold at most 1000 entries.
 - A Bot cannot generate a password, import entries from a password manager, or keep an entry for a single run.
 - The Vault is not searched.

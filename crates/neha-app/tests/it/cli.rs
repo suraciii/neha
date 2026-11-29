@@ -8262,3 +8262,161 @@ async fn the_cli_replaces_a_vault_value() {
     drop(server);
     provider_task.abort();
 }
+
+/// Returns the sealed value files of one Vault entry in a Space home.
+fn sealed_vault_files(home: &Path, entry: &str) -> Vec<PathBuf> {
+    let prefix = format!("vault-{entry}-");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(home.join("secrets"))
+        .unwrap_or_else(|error| panic!("the Space's secrets directory is readable: {error}"))
+        .flatten()
+        .map(|sealed| sealed.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".key"))
+        })
+        .collect();
+    files.sort();
+
+    files
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_vault_entry_needs_attention_until_its_value_is_replaced() {
+    const NEW_VALUE: &str = "rotated-key-9f2c";
+    let (base, script, provider_task) = scripted_provider().await;
+    // The one run in this test asks for the repaired value: the action prints
+    // the variable and its length, so the test can tell the value arrived
+    // without any command printing it.
+    script.call(
+        "shell",
+        serde_json::json!({"command": "printf '%s %s' \"$SITE_API_KEY\" \"${#SITE_API_KEY}\""}),
+    );
+    script.say("The repaired key worked.");
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let (server, url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            &base,
+            "--model",
+            "test-model",
+        ],
+    );
+    let created = run(&home, &credential, &["bot", "create", "Scout"]);
+    let chat = field(&created, "Chat:");
+
+    let saved = run_with_vault_value(
+        &home,
+        &credential,
+        VAULT_VALUE,
+        &[
+            "vault",
+            "set",
+            "secret",
+            "site-api-key",
+            "--label",
+            "Deploy key",
+            "--hint",
+            "Use it for deploys",
+        ],
+    );
+    let entry = first_word(&field(&saved, "Saved Vault entry "));
+
+    // A readable entry prints without a marker.
+    let row = vault_row(&run(&home, &credential, &["vault", "list"]), &entry);
+    assert!(!row.contains("needs attention"), "{row}");
+
+    // Stop the Space so its home lock is free, then remove the sealed
+    // generation its record names: the value can no longer be read.
+    let port = space_port(&url);
+    drop(server);
+    let sealed = sealed_vault_files(&home, &entry);
+    assert_eq!(sealed.len(), 1, "one sealed value exists: {sealed:?}");
+    std::fs::remove_file(&sealed[0]).expect("the sealed value file is removed");
+    let (server, _url, _invite) = serve_on(&home, port);
+
+    // The listing marks the entry as needing attention and still prints its
+    // metadata; no value or reason appears.
+    let listed = run(&home, &credential, &["vault", "list"]);
+    let row = vault_row(&listed, &entry);
+    for shown in [
+        "Deploy key",
+        "secret",
+        "Use it for deploys",
+        "bots all",
+        "needs attention",
+    ] {
+        assert!(row.contains(shown), "the row names {shown}: {row}");
+    }
+    assert!(!listed.contains(VAULT_VALUE), "{listed}");
+
+    // Replacing the value repairs the entry.
+    let replaced =
+        cli_with_vault_value(&home, &credential, NEW_VALUE, &["vault", "replace", &entry]);
+    assert!(
+        replaced.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&replaced.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&replaced.stdout);
+    let stderr = String::from_utf8_lossy(&replaced.stderr);
+    assert_eq!(
+        stdout.trim(),
+        format!("Replaced the value of Vault entry {entry}."),
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains(NEW_VALUE) && !stderr.contains(NEW_VALUE),
+        "no output prints the new value: {stdout}{stderr}"
+    );
+    let listed = run(&home, &credential, &["vault", "list"]);
+    let row = vault_row(&listed, &entry);
+    assert!(
+        !row.contains("needs attention"),
+        "the replacement clears the marker: {row}"
+    );
+    assert!(!listed.contains(NEW_VALUE), "{listed}");
+
+    // The next action carries the repaired value, and the record scrubs it.
+    let sent = cli(
+        &home,
+        &credential,
+        &["chat", "send", "--chat", &chat, "use the key"],
+    );
+    assert!(
+        sent.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&sent.stderr)
+    );
+    let sent_stdout = String::from_utf8_lossy(&sent.stdout);
+    let sent_stderr = String::from_utf8_lossy(&sent.stderr);
+    assert!(
+        sent_stdout.contains("The repaired key worked."),
+        "{sent_stdout}"
+    );
+    assert!(
+        !sent_stdout.contains(NEW_VALUE) && !sent_stderr.contains(NEW_VALUE),
+        "no output prints the repaired value: {sent_stdout}{sent_stderr}"
+    );
+    let run_id = first_word(&field(&sent_stdout, "run "));
+    let shown = run(&home, &credential, &["run", "show", &run_id]);
+    assert!(
+        shown.contains(&format!("[redacted] {}", NEW_VALUE.len())),
+        "the repaired value arrived and was redacted: {shown}"
+    );
+    assert!(!shown.contains(NEW_VALUE), "{shown}");
+    assert!(!shown.contains(VAULT_VALUE), "{shown}");
+
+    drop(server);
+    provider_task.abort();
+}
