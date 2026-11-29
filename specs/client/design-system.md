@@ -102,15 +102,15 @@ The product owns the narrow breakpoint and the Computer panel's breakpoint; the 
 | Chat empty | Bot picture, heading, body, prompt chips | No Messages | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Bot picture | Shape, eyes, state dot | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/components/BotAvatar.tsx) |
 | Message | Grey Bot bubble at the start, ink User bubble at the end, File card, hidden author label | Text, File, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
-| Time group | Centred time above a span of Messages; the day's first span carries the day label | First span of a day, later span | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
-| Activity | Card shell, Bot picture, state, plan progress or step, tools | Working, failed, stopped, expanded | [ActivityCard.tsx](../../ui/src/components/ActivityCard.tsx) |
+| Time group | Centred time above a span of Messages; a five-minute lull or the day's first span opens one, and the day's label carries that span's time | First span of a day, later span | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
+| Activity | Card shell, Bot picture, 14px medium title, state, plan progress or step, tools | Working, failed, stopped, expanded | [ActivityCard.tsx](../../ui/src/components/ActivityCard.tsx) |
 | Computer panel | Title, Bot picture and name, Computer rows, screen frame, note, current work | Loading, idle, working, waiting, failed | [ComputerPanel.tsx](../../ui/src/components/ComputerPanel.tsx) |
 | Search | Query field, narrowings, kind headings, result rows | Loading, empty, no match, failed; full-screen sheet on a narrow viewport | [SearchDialog.tsx](../../ui/src/components/SearchDialog.tsx) |
-| Approval | Card shell, Bot picture, heading, tool, summary, directory, cautions, reason, scope, ink Allow once with quiet answers, place | Waiting, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/components/ApprovalCard.tsx) |
+| Approval | Card shell, Bot picture, 14px semibold heading, tool, summary, directory, cautions, reason, scope, ink Allow once, quiet Always allow where a lasting rule applies, danger-outlined Deny, place | Waiting, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/components/ApprovalCard.tsx) |
 | Credential request | Card shell, Bot picture, entry title, purpose, entry name, warning, hidden field, Save and Not now | Waiting, saved, declined | [CredentialCard.tsx](../../ui/src/components/CredentialCard.tsx) |
 | Composer | Pill, attach control, field, circular send control, status caption, attachment chip | Empty, attached, disabled, redirect, queued | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Attachment | File icon, name, size, remove | Attached | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
-| File card | Download link, name, size, download icon | Ready, metadata pending | [FileCard.tsx](../../ui/src/components/FileCard.tsx) |
+| File card | Download link, name, size, download icon; a 10px row inside the Message bubble, with no shell or answers of its own | Ready, metadata pending | [FileCard.tsx](../../ui/src/components/FileCard.tsx) |
 | Package page | Back, icon, title, facts, preview image, contents rows | Compatible, incompatible, loading, failed | [PackageDetailView.tsx](../../ui/src/components/PackageDetailView.tsx) |
 | Browse list | Tabs, search, index warning, category groups, entry rows | Loading, empty, no match, index unavailable | [PluginBrowseView.tsx](../../ui/src/components/PluginBrowseView.tsx) |
 
@@ -122,13 +122,14 @@ The reference's conversation values the client applies:
 
 | Part | Value |
 | --- | --- |
-| Bubble | 18px corner; 10px 14px padding; at most 64% of the reading column; no tail and no per-Message border |
+| Bubble | 18px corner; 10px 14px padding; at most 64% of the reading column, and 86% at 560px and narrower; no tail and no per-Message border |
 | Turn gap | 10px between Messages |
-| Reading column | 720px at most, centred with growing side gutters; the composer shares its width |
-| Time group | Centred, quaternary grey, 13px; a day's first span carries the day label |
-| Header | One line, 52px tall, a 14px medium name beside a small picture |
-| Composer | Full-round pill, 50px tall, 1px `--control-line`; 36px ink send circle, 40px on a phone |
-| In-chat card | Raised surface, 1px `--line`, 14px corner |
+| Reading column | 720px at most, centred with growing side gutters; the stream, its bubbles, and the composer share its edges at every width |
+| Time group | Centred, quaternary grey, 13px; a five-minute lull or the day's first span opens one, and the day's label carries that span's time |
+| Header | 52px minimum tall (53px measured with its hairline, 55px with a Chinese sub line); one line with a 14px medium name beside a 26px picture, wrapping to two lines only in the narrow header |
+| Composer | Full-round pill, 50px tall (52px on a phone), 1px `--control-line`; 36px ink send circle, 40px on a phone |
+| In-chat card | Raised surface, 1px `--line`, 14px corner; 14px semibold titles on the Approval and Credential cards, 14px medium on the activity title |
+| File card | 10px corner; a compact row inside the Message bubble, with no card shell or answers |
 
 ### Patterns
 

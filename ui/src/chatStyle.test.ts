@@ -76,6 +76,37 @@ describe("the Chat conversation surface", () => {
     const share = Number.parseInt(bubble, 10);
     expect(share).toBeGreaterThanOrEqual(62);
     expect(share).toBeLessThanOrEqual(65);
+    // A phone widens the bubble against the narrow column; the spec states it.
+    expect(declaration(media(view, "(max-width: 560px)", ".chat__bubble"), "max-width")).toBe(
+      "86%",
+    );
+  });
+
+  it("keeps the composer in the stream's reading column at every width", () => {
+    // One gutter token drives both the stream's padding and the composer's
+    // width, so the pill's edges are the row's edges wherever the column caps.
+    const chat = rule(view, ".chat");
+    expect(declaration(chat, "--chat-read")).toBe("720px");
+    expect(declaration(chat, "--chat-gutter")).toBe("24px");
+    expect(declaration(rule(view, ".chat__stream"), "padding")).toBe("22px var(--chat-gutter) 8px");
+    expect(declaration(rule(view, ".composer"), "width")).toBe(
+      "min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read))",
+    );
+    const row = view.slice(
+      view.indexOf(".chat-row,"),
+      view.indexOf("}", view.indexOf(".chat-row,")) + 1,
+    );
+    expect(row).toContain("width: min(100%, var(--chat-read));");
+    // The narrow band moves the one gutter token, and the composer keeps the
+    // shared width expression instead of its own margin.
+    const narrow = media(view, "(max-width: 900px)", ".chat");
+    expect(declaration(narrow, "--chat-gutter")).toBe("14px");
+    expect(declaration(media(view, "(max-width: 900px)", ".chat__stream"), "padding")).toBe(
+      "16px var(--chat-gutter) 6px",
+    );
+    // No second copy of the width math survives in the file.
+    expect(view).not.toContain("100% - 40px");
+    expect(view).not.toContain("calc(100% - 24px)");
   });
 
   it("states a span's time once, centred and quiet", () => {

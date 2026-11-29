@@ -222,6 +222,16 @@ describe("ChatView", () => {
     expect(screen.container.querySelector(".attachment")).toBeNull();
   });
 
+  it("ties the visually hidden keyboard hint to the field", () => {
+    const screen = view();
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+    const describedBy = input.getAttribute("aria-describedby");
+    expect(describedBy).toBeTruthy();
+    const hint = element<HTMLElement>(screen.container, `#${describedBy}`);
+    expect(hint.className).toBe("composer__hint");
+    expect(hint.textContent).toBe("Enter to send · Shift+Enter for a new line");
+  });
+
   it("keeps the composer's attach, field, and send inside one pill", () => {
     const screen = view({ busy: true, status: "working" });
     const pill = element(screen.container, ".composer__pill");

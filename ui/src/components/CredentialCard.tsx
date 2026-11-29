@@ -51,7 +51,7 @@ export default function CredentialCard(props: CredentialCardProps) {
       <header class="approval__head">
         <BotAvatar name={props.botName} size="sm" />
         <div class="approval__head-text">
-          <h3 class="credential__title">{props.request.label}</h3>
+          <h3>{props.request.label}</h3>
           <p class="approval__source">
             {props.botName} {t("chat.credential.heading")}
           </p>

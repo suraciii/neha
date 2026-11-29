@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 
 import { locale, t } from "../i18n";
 import { isWaitingApproval } from "../lib/approvals";
@@ -466,6 +466,9 @@ export default function ChatView(props: ChatViewProps) {
   // What a Message sent now does while the Bot works or waits: it redirects the
   // Run instead of joining a closed composer's queue.
   const redirectReason = () => t("chat.composer.redirect", { name: title() });
+  // The field's hint is visually hidden, so the field names it: a stable id per
+  // mounted ChatView keeps the two tied together across a read.
+  const hintId = createUniqueId();
 
   return (
     <section class="chat" aria-label={t("chat.aria", { name: title() })}>
@@ -833,12 +836,15 @@ export default function ChatView(props: ChatViewProps) {
             }
             value={props.draft}
             disabled={!props.bot}
+            aria-describedby={hintId}
             onInput={(event) => props.onEdit(event.currentTarget.value)}
             onKeyDown={onKeyDown}
           />
           {/* The hint is for assistive tech only: the pill shows the field and
               its two controls, as the reference does. */}
-          <span class="composer__hint">{t("chat.hint")}</span>
+          <span class="composer__hint" id={hintId}>
+            {t("chat.hint")}
+          </span>
           <button
             class="btn btn--primary btn--icon-only composer__send"
             type="submit"

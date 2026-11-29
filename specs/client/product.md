@@ -152,7 +152,7 @@ A shortcut other than Cmd/Ctrl+K and Escape does not run while the focus is in a
 
 A Chat shows its Messages oldest first, under the day they arrived. Each Message is one bubble: the Bot's grey and at the start of the stream, the User's in ink and at its end. A centred time group states the time once above a span of Messages.
 
-The first span of a day opens under the day's own label. The stream repeats no per-Message author row or picture: the Chat header carries the Bot's identity, and each Message names its author to assistive technology.
+The first span of a day opens under the day's own label; a new time group opens after a five-minute lull between Messages. The stream repeats no per-Message author row or picture: the Chat header carries the Bot's identity, and each Message names its author to assistive technology.
 
 A Bot Message records the User the Bot acted for, and the Chat marks a Bot's run as on the reader's behalf when the Bot acted for them.
 
@@ -162,7 +162,7 @@ The Chat still shows every Message. The marker and its summary come from the rec
 
 A Message that carries a File shows a file card with the File's name and size. Choosing the card downloads the File, and the browser opens no File itself. [Message](../messaging/message/product.md#files) owns what a File is and where its bytes live.
 
-The Chat header is one quiet line: the Bot's picture and name, the Computer kind (Local Computer or Hosted Computer), and whether the Computer is online.
+The Chat header names the Bot with its picture, the Computer kind (Local Computer or Hosted Computer), and whether the Computer is online, in one compact line where the width allows.
 
 The header shows the Chat's [state](../space/design.md#chat-state): working, waiting for an Approval or a Credential request, or failed. The Approval Card and the Credential request Card remain in the stream while the Run waits.
 
@@ -172,7 +172,7 @@ The offer belongs to the page: a newly loaded page starts a new offer. The page 
 
 An Approval for a server's tool names the server and the tool.
 
-The Chat's inline surfaces — the Approval Card, the Credential request Card, the activity row, and a File card — share one shell: a raised surface with a hairline border, and a primary answer beside a quiet one.
+The Approval Card, the Credential request Card, and the activity row share one shell: a raised surface with a hairline border. The two question cards answer with an ink primary control, a quiet secondary where one applies, and a danger-outlined denial. A File card stays a compact row inside the Message bubble.
 
 A Message MAY carry an interactive Card from a tool; [Plugin](../plugin/product.md#cards) states what the Card can do.
 

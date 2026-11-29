@@ -1,7 +1,9 @@
 /* The conversation: one reading column of bubbles under centred time groups,
    a compact header that carries the Bot's identity, and the single-line pill
-   composer. The component owns these styles; the tokens they use live in
-   styles.css. */
+   composer. The component owns these styles and the tokens they use live in
+   styles.css. Two global rules stay there on purpose: the 16px field floor a
+   phone's browser needs to stop zooming a focused field, and the shared
+   press-feedback list every control joins. */
 
 .chat {
   /* The reading column the stream, its bubbles, and the composer share. The
@@ -479,11 +481,14 @@
 
 /* The composer is the reference's single-line pill: attach on the left, the
    field, and a circular send control on the right. A redirect or a queue place
-   shows as a small caption above it, only while there is something to say. */
+   shows as a small caption above it, only while there is something to say. It
+   sits in the same column as the stream's rows: the narrow block changes
+   `--chat-gutter` on `.chat` once, and both the stream's padding and this width
+   read it, so the pill's edges are the column's edges at every width. */
 .composer {
   position: relative;
   flex: none;
-  width: min(100% - 40px, var(--chat-read));
+  width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
   margin: 0 auto calc(18px + env(safe-area-inset-bottom, 0px));
 }
 
@@ -658,8 +663,14 @@
     height: 40px;
   }
 
+  /* The narrow reading column keeps 14px gutters; the stream and the composer
+     both read the one token, so they stay on the same column. */
+  .chat {
+    --chat-gutter: 14px;
+  }
+
   .chat__stream {
-    padding: 16px 14px 6px;
+    padding: 16px var(--chat-gutter) 6px;
   }
 
   .chat__empty {
@@ -667,7 +678,6 @@
   }
 
   .composer {
-    width: calc(100% - 24px);
     margin-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
   }
 

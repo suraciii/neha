@@ -202,18 +202,9 @@
   }
 }
 
-/* A credential request shares the Approval Card's shell: the entry's name is
-   the title, the purpose and the warning are the body, and the field and its
-   two answers close the card. */
-.credential__title {
-  margin: 0;
-  font-size: var(--text-base);
-  font-weight: 600;
-  letter-spacing: -0.008em;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-}
-
+/* A credential request shares the Approval Card's shell and title: the entry's
+   name is the heading, the purpose and the warning are the body, and the field
+   and its two answers close the card. */
 .credential__purpose {
   margin-top: 8px;
   color: var(--ink-2);
