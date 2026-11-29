@@ -1642,6 +1642,42 @@ async fn command(socket: &mut Socket, id: Id, command: CommandCall) -> Value {
     try_command(socket, id, command).await.unwrap().1
 }
 
+/// Sends a command and keeps the event frames that arrive before its answer.
+///
+/// The server broadcasts a command's events before it answers the command, so
+/// a test that reads events only after the answer can lose them: they were
+/// already consumed while waiting for `Confirmed`. This variant returns them
+/// instead, so a test can assert on the events whichever side of the answer
+/// they were delivered.
+async fn command_with_events(
+    socket: &mut Socket,
+    id: Id,
+    command: CommandCall,
+) -> (Value, Vec<neha::record::Event>) {
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Command { id, command })
+                .unwrap()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let mut events = Vec::new();
+    loop {
+        match next_frame(socket).await {
+            ServerFrame::Accepted { .. } => {}
+            ServerFrame::Committed { .. } => {}
+            ServerFrame::Confirmed { result, .. } => return (result, events),
+            ServerFrame::Error { code, message, .. } => {
+                panic!("command failed: {code:?}: {message}")
+            }
+            ServerFrame::Event { event } => events.push(event),
+            ServerFrame::Snapshot { .. } | ServerFrame::Heartbeat { .. } => {}
+            other => panic!("unexpected frame {other:?}"),
+        }
+    }
+}
+
 fn provider_add(base_url: String) -> CommandCall {
     CommandCall::ProviderAdd(ProviderAdd {
         protocol: ProviderProtocol::ChatCompletions,
@@ -27163,6 +27199,28 @@ async fn live_events(socket: &mut Socket) -> Vec<neha::record::Event> {
     events
 }
 
+/// Waits for the one live event a test is about to assert.
+///
+/// The bound only fails the test when the event never arrives; it makes no
+/// assumption about how quickly the event must arrive, unlike a fixed quiet
+/// window that can return before a loaded Space sends the frame.
+async fn wait_for_event(
+    socket: &mut Socket,
+    mut wanted: impl FnMut(&neha::record::Event) -> bool,
+) -> neha::record::Event {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match next_frame(socket).await {
+                ServerFrame::Event { event } if wanted(&event) => return event,
+                ServerFrame::Event { .. } | ServerFrame::Heartbeat { .. } => {}
+                other => panic!("expected a stream frame, got {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("the event the test waits for did not arrive")
+}
+
 /// The `SkillAdd` that adds one skill with its scripts.
 fn add_skill(bot: Option<Id>, document: &str, scripts: &[(&str, &str)]) -> CommandCall {
     CommandCall::SkillAdd(SkillAdd {
@@ -34934,14 +34992,17 @@ async fn a_personal_credential_attachment_stays_the_members_own() {
 
     let (url, _log, mcp_task) = fake_mcp_server(|_| json!({"content": []})).await;
     let server = add_mcp_server(&mut admin_socket, "space-docs", &url, Some("token-1")).await;
-    // Both members read the stream live from here on.
+    // Both members read from here on. The positive check below waits for the
+    // frame it asserts (bounded, but with no quiet-window assumption); the
+    // snapshot taken after it gives Lin a record position for the absence
+    // check, so the record already holds the event the attaching member saw.
     snapshot_events(&mut grace_socket).await;
-    snapshot_events(&mut lin_socket).await;
+    let (lin_cursor, _) = snapshot_events(&mut lin_socket).await;
 
     // Grace attaches her own credential to the Space's server. The event
     // names her credential change, not the server's scope, so only she
     // receives it: the other member cannot learn who attached what.
-    command(
+    let (_, mut grace_events) = command_with_events(
         &mut grace_socket,
         Id::new(),
         CommandCall::McpConnect {
@@ -34950,17 +35011,29 @@ async fn a_personal_credential_attachment_stays_the_members_own() {
         },
     )
     .await;
-    let grace_events = live_events(&mut grace_socket).await;
-    let lin_events = live_events(&mut lin_socket).await;
-    assert!(
-        grace_events.iter().any(|event| {
-            event.kind == EventKind::McpServerUpdated
-                && event.data["server"] == json!(server)
-                && event.data["scope"] == json!("user")
-                && event.data["by"] == json!(grace)
-        }),
+    let mut wanted = |event: &neha::record::Event| {
+        event.kind == EventKind::McpServerUpdated
+            && event.data["server"] == json!(server)
+            && event.data["scope"] == json!("user")
+    };
+    if !grace_events.iter().any(&mut wanted) {
+        let event = wait_for_event(&mut grace_socket, &mut wanted).await;
+        grace_events.push(event);
+    }
+    let grace_event = grace_events
+        .iter()
+        .find(|event| wanted(event))
+        .expect("the attaching member's event");
+    assert_eq!(
+        grace_event.data["by"],
+        json!(grace),
         "the attaching member sees their own credential's change"
     );
+    let (_, events) = snapshot_events(&mut lin_socket).await;
+    let lin_events: Vec<_> = events
+        .into_iter()
+        .filter(|event| event.seq > lin_cursor)
+        .collect();
     assert!(
         lin_events
             .iter()
@@ -34981,13 +35054,15 @@ async fn a_personal_credential_attachment_stays_the_members_own() {
         }),
     )
     .await;
-    let lin_events = live_events(&mut lin_socket).await;
-    assert!(
-        lin_events.iter().any(|event| {
-            event.kind == EventKind::McpServerUpdated
-                && event.data["server"] == json!(server)
-                && event.data["scope"] == json!("space")
-        }),
+    let lin_event = wait_for_event(&mut lin_socket, |event| {
+        event.kind == EventKind::McpServerUpdated
+            && event.data["server"] == json!(server)
+            && event.data["scope"] == json!("space")
+    })
+    .await;
+    assert_eq!(
+        lin_event.data["scope"],
+        json!("space"),
         "the Admin's Space credential change broadcasts to the member"
     );
 
