@@ -32,7 +32,7 @@ describe("Bot pictures", () => {
     expect(pictureOf(empty)).toEqual(picture);
   });
 
-  it("wears the picture on a run of the Bot's turns", async () => {
+  it("keeps the picture in the header and the author in a hidden label", async () => {
     space.messages.push({
       id: "m1",
       chat: "h1",
@@ -46,13 +46,11 @@ describe("Bot pictures", () => {
     });
     const view = await openChat();
 
-    // The author line carries the picture once for the run, and its text names
-    // the Bot, so the picture never has to.
-    const author = element(view, ".chat__turn--bot .chat__author");
-    expect(pictureOf(element(view, ".chat__head .bav"))).toEqual(
-      pictureOf(element(view, ".chat__turn--bot .chat__author .bav")),
-    );
-    expect(author.textContent).toContain("Scout");
+    // The conversation repeats no author row and no picture: the header
+    // carries the Bot's identity, and the hidden label keeps who wrote each
+    // Message available to assistive tech.
+    expect(element(view, ".chat__turn--bot .chat__author-sr").textContent).toBe("Scout");
+    expect(view.container.querySelector(".chat__turn--bot .bav")).toBeNull();
     expect(element(view, ".chat__turn--bot .chat__text").textContent).toBe("The report is ready.");
   });
 

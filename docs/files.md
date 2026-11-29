@@ -73,7 +73,7 @@ target/debug/neha file get "$FILE_ID" --out summary.md
 
 ## Send and download in the browser
 
-Open the Chat. The paperclip button at the left of the composer opens a file picker. The chosen file then shows as a chip above the input with its name and size; its × removes it.
+Open the Chat. The + control at the left of the composer opens a file picker. The chosen file then shows as a chip above the input with its name and size; its × removes it.
 
 Send the Message as usual, with or without text. A Message with a File shows a file card with the file's name and size; choosing the card downloads the File, the same File on every client.
 

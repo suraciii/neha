@@ -150,7 +150,9 @@ A shortcut other than Cmd/Ctrl+K and Escape does not run while the focus is in a
 
 ## A Chat
 
-A Chat shows its Messages oldest first, under the day they arrived. A run of Messages by one author states the author and the time once; a Bot's run carries the Bot's picture. A User Message aligns to the end of the stream; a Bot Message aligns to the start.
+A Chat shows its Messages oldest first, under the day they arrived. Each Message is one bubble: the Bot's grey and at the start of the stream, the User's in ink and at its end. A centred time group states the time once above a span of Messages.
+
+The first span of a day opens under the day's own label. The stream repeats no per-Message author row or picture: the Chat header carries the Bot's identity, and each Message names its author to assistive technology.
 
 A Bot Message records the User the Bot acted for, and the Chat marks a Bot's run as on the reader's behalf when the Bot acted for them.
 
@@ -160,7 +162,7 @@ The Chat still shows every Message. The marker and its summary come from the rec
 
 A Message that carries a File shows a file card with the File's name and size. Choosing the card downloads the File, and the browser opens no File itself. [Message](../messaging/message/product.md#files) owns what a File is and where its bytes live.
 
-The Chat header names the Bot, the Computer kind (Local Computer or Hosted Computer), and whether the Computer is online.
+The Chat header is one quiet line: the Bot's picture and name, the Computer kind (Local Computer or Hosted Computer), and whether the Computer is online.
 
 The header shows the Chat's [state](../space/design.md#chat-state): working, waiting for an Approval or a Credential request, or failed. The Approval Card and the Credential request Card remain in the stream while the Run waits.
 
@@ -169,6 +171,8 @@ The page holds a waiting card's offer for 30 minutes, the unattended default [Bo
 The offer belongs to the page: a newly loaded page starts a new offer. The page closes every card it holds, including one from a run the User started, because the client cannot tell whether the User is with the run.
 
 An Approval for a server's tool names the server and the tool.
+
+The Chat's inline surfaces — the Approval Card, the Credential request Card, the activity row, and a File card — share one shell: a raised surface with a hairline border, and a primary answer beside a quiet one.
 
 A Message MAY carry an interactive Card from a tool; [Plugin](../plugin/product.md#cards) states what the Card can do.
 
@@ -180,17 +184,19 @@ A Chat with no Messages shows the Bot's name and starting prompts.
 
 The composer sends one Message. Enter sends; Shift and Enter insert a new line. The composer does not accept an empty Message.
 
+The composer is one pill: an attach control, the field, and the send control. The field grows with the lines the User writes, up to a compact height.
+
 The composer keeps one draft for each Chat. Returning to a Chat restores the draft it held. Sending a Message clears that Chat's draft.
 
 A draft is the client's own state, and the Space record holds none. A File picked in the composer is not part of a draft: leaving the Chat takes it away.
 
 A Message the Space refused, or that never left the composer, leaves its draft in the composer. The composer puts the sent text back only while the User has written none since. A Message whose delivery the client cannot confirm is not put back.
 
-While a Run is active, the Chat shows that the Bot is working; its composer stays live, and it says that sending a Message redirects the Bot's work.
+While a Run is active, the Chat shows that the Bot is working; its composer stays live, and a caption above it says that sending a Message redirects the Bot's work.
 
 Sending a Message while the Bot works, or while it waits for an approval or an answer, redirects it: the request in progress stops and the new Message becomes the Bot's next work. The new Run MAY wait in the queue for that request's in-flight Model answer to land.
 
-Sending while earlier requests wait in the queue joins that queue instead, and the composer shows how many requests are ahead, such as `Waiting behind 2 requests`.
+Sending while earlier requests wait in the queue joins that queue instead, and a caption above the composer shows how many requests are ahead, such as `Waiting behind 2 requests`.
 
 A Chat shows a Stop control in its header while the Bot works or waits for the User. Choosing it stops the current request; the control says when the stop is on its way. The Stop control answers no Approval or Credential request for the User.
 

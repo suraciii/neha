@@ -3,11 +3,18 @@
    It is a row, not a card: no border, no surface of its own. The component owns
    these styles; the tokens they use live in styles.css. */
 
+/* The Run's activity is an inline card in the reference's language: a white
+   surface, one hairline border, and the collapsible row as its head. The
+   head starts folded, so the card reads as one quiet line until the reader
+   opens it. */
 .activity {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  margin-top: var(--sp-1);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--r-xl);
+  background: var(--raised);
 }
 
 .activity__head {
@@ -16,9 +23,8 @@
   gap: var(--sp-2);
   width: 100%;
   min-width: 0;
-  min-height: 40px;
-  padding: var(--sp-1) var(--sp-2);
-  border-radius: var(--r-md);
+  min-height: 46px;
+  padding: 8px 12px;
   text-align: left;
   color: var(--ink-2);
   transition:
@@ -28,6 +34,12 @@
 
 .activity__head:hover {
   background: var(--ink-hover-soft);
+}
+
+/* The open card separates its row from the work under it with one hairline,
+   the way the reference's inline cards separate their parts. */
+.activity__head[aria-expanded="true"] {
+  border-bottom: 1px solid var(--line-soft);
 }
 
 .activity__head:active {
@@ -128,7 +140,7 @@
   flex-direction: column;
   gap: var(--sp-1);
   margin: 0;
-  padding: 2px var(--sp-2) var(--sp-1) 40px;
+  padding: 8px 12px 4px 40px;
   list-style: none;
 }
 
@@ -256,7 +268,7 @@
 /* The label above the action rows, when the plan shares the row with them. */
 .activity__label {
   margin: 0;
-  padding: 2px var(--sp-2) var(--sp-1) 40px;
+  padding: 6px 12px 2px 40px;
   color: var(--ink-4);
   font-size: var(--text-sm);
   font-weight: 500;
@@ -266,12 +278,12 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 0 var(--sp-2) var(--sp-1) 40px;
+  padding: 0 12px 10px 40px;
 }
 
 .activity__reason {
   margin: 0;
-  padding: 0 var(--sp-2) var(--sp-2) 40px;
+  padding: 0 12px 12px 40px;
   color: var(--danger);
   font-size: var(--text-sm);
   line-height: 1.5;

@@ -1310,10 +1310,10 @@ code,
   align-items: baseline;
   gap: var(--sp-2);
   margin: var(--sp-2) 0 0;
-  padding: var(--sp-2) var(--sp-3);
+  padding: 10px var(--sp-3);
   border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: var(--sunken);
+  border-radius: var(--r-lg);
+  background: var(--raised);
   color: var(--ink-3);
   font-size: var(--text-sm);
 }
@@ -1324,187 +1324,6 @@ code,
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
-}
-
-.composer {
-  position: relative;
-  width: min(100% - 40px, 880px);
-  margin: 0 auto calc(20px + env(safe-area-inset-bottom, 0px));
-  padding: var(--sp-3) var(--sp-3) 10px;
-  border: 1px solid var(--control-line);
-  border-radius: var(--r-xl);
-  background: var(--raised);
-}
-
-.composer:focus-within {
-  border-color: var(--accent-2);
-}
-
-.composer__queue {
-  margin: 0 2px 6px;
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-}
-
-/* The composer stays live while the Chat works or waits: a sent Message
-   redirects the Run, and the line says so. */
-.composer__redirect {
-  margin: 0 2px 6px;
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-}
-
-.composer__input:disabled {
-  opacity: 0.55;
-}
-
-/* A credential request: the approval card's raised frame around the words the
-   Bot asks in, a field that hides the value, and the answer that closes it. */
-.credential__title {
-  margin-top: 8px;
-  font-size: var(--text-md);
-  font-weight: 500;
-  letter-spacing: -0.01em;
-  overflow-wrap: anywhere;
-}
-.credential__purpose {
-  margin-top: 3px;
-  color: var(--ink-3);
-  font-size: var(--text-md);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-.credential__entry {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: baseline;
-  margin-top: 8px;
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-  overflow-wrap: anywhere;
-}
-.credential__entry code {
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-}
-.credential__warning {
-  margin-top: 8px;
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-.credential__form {
-  display: grid;
-  gap: 10px;
-  margin-top: 12px;
-}
-.credential__form .field {
-  gap: 6px;
-}
-/* A notification opens the Chat at its Card, which takes focus: the ring says
-   which Card the User landed on. */
-.credential:focus {
-  outline: 2px solid var(--attention);
-  outline-offset: 2px;
-}
-
-.composer__input {
-  display: block;
-  width: 100%;
-  min-height: 34px;
-  max-height: 180px;
-  resize: none;
-  border: 0;
-  background: transparent;
-  font-size: var(--text-base);
-  line-height: 1.55;
-}
-
-.composer__input::placeholder {
-  color: var(--ink-4);
-}
-
-/* The composer's border is the field's focus indicator, so the field inside it
-   does not draw a second ring on top of it. */
-.composer:focus-within .composer__input {
-  outline: none;
-}
-
-.composer__foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-3);
-  margin-top: var(--sp-2);
-}
-
-.composer__hint {
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-}
-
-.composer__tools {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  min-width: 0;
-}
-
-.composer__attach {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 32px;
-  height: 32px;
-  border-radius: 999px;
-  color: var(--ink-3);
-  transition:
-    background 140ms var(--ease-soft),
-    color 140ms var(--ease-soft),
-    transform 140ms var(--ease-soft);
-}
-.composer__attach:hover:not(:disabled) {
-  background: var(--sunken);
-  color: var(--ink);
-}
-
-.attachment {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  margin-bottom: var(--sp-2);
-  padding: var(--sp-1) 6px var(--sp-1) 10px;
-  border: 1px solid var(--accent-line);
-  border-radius: 999px;
-  background: var(--accent-wash);
-  color: var(--ink-2);
-  font-size: var(--text-sm);
-}
-.attachment__name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.attachment__size {
-  flex: none;
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-}
-.attachment__remove {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 22px;
-  height: 22px;
-  border-radius: 999px;
-  color: var(--ink-3);
-}
-.attachment__remove:hover {
-  background: var(--accent-line);
-  color: var(--ink);
 }
 
 /* ---------------------------------------------------------- management --- */
@@ -3286,29 +3105,10 @@ textarea.library__script__content {
     min-width: 40px;
     min-height: 40px;
   }
-  .composer {
-    width: calc(100% - 24px);
-    margin-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
-  }
-  .composer__hint {
-    display: none;
-  }
-  .composer__attach,
   .btn--icon-only,
   .approval__actions .btn {
     min-width: 40px;
     min-height: 40px;
-  }
-  .composer__attach {
-    width: 40px;
-    height: 40px;
-  }
-  .attachment {
-    min-height: 44px;
-  }
-  .attachment__remove {
-    width: 40px;
-    height: 40px;
   }
   .locale-switch {
     height: 36px;

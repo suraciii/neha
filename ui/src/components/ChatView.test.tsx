@@ -222,6 +222,24 @@ describe("ChatView", () => {
     expect(screen.container.querySelector(".attachment")).toBeNull();
   });
 
+  it("keeps the composer's attach, field, and send inside one pill", () => {
+    const screen = view({ busy: true, status: "working" });
+    const pill = element(screen.container, ".composer__pill");
+
+    expect(pill.querySelector(".composer__attach")).toBeTruthy();
+    expect(pill.querySelector(".composer__input")).toBeTruthy();
+    expect(pill.querySelector(".composer__send")).toBeTruthy();
+    // The redirect caption is the pill's neighbour, not a row inside it.
+    expect(pill.querySelector(".composer__redirect")).toBeNull();
+    expect(element(screen.container, ".composer__redirect").parentElement).toBe(
+      element(screen.container, "form.composer"),
+    );
+    // The attach control names its action and shows the reference's `+`.
+    const attach = element<HTMLButtonElement>(screen.container, ".composer__attach");
+    expect(attach.getAttribute("aria-label")).toBe("Attach a file");
+    expect(attach.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-plus");
+  });
+
   it("keeps the Message when the send fails", async () => {
     const screen = view({ onSend: async () => "failed" });
     const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
@@ -304,41 +322,44 @@ describe("ChatView", () => {
     expect(element(screen.container, ".chat__attention").textContent).toContain("Waiting");
   });
 
-  it("keeps one author line, with the Bot's picture, for a run of Bot turns", () => {
+  it("keeps a burst of turns under one centred time group", () => {
     const screen = view({
       messages: [
         message("one", "bot", "2026-01-01T09:00:00.000Z", "m1"),
         message("two", "bot", "2026-01-01T09:00:01.000Z", "m2"),
-        message("three", "bot", "2026-01-01T09:00:02.000Z", "m3"),
+        message("three", "user", "2026-01-01T09:00:02.000Z", "m3"),
       ],
     });
 
-    // Three turns, one author line: the name and time are stated once.
-    expect(texts(screen.container, ".chat__text")).toEqual(["one", "two", "three"]);
-    const at = "2026-01-01T09:00:00.000Z";
-    expect(texts(screen.container, ".chat__author")).toEqual([`Scout${timeOfDay(at)}`]);
-    expect(screen.container.querySelectorAll(".chat__author .bav")).toHaveLength(1);
+    // No author row repeats the header's identity; each turn keeps a hidden
+    // label so assistive tech still hears who wrote it.
+    expect(screen.container.querySelectorAll(".chat__author")).toHaveLength(0);
+    expect(texts(screen.container, ".chat__author-sr")).toEqual(["Scout", "Scout", "Mira"]);
+    // The burst sits under the day's one centred label, which states its
+    // time; an author change does not open a second group.
+    expect(texts(screen.container, ".chat__day")).toEqual([
+      `Thu, Jan 1 · ${timeOfDay("2026-01-01T09:00:00.000Z")}`,
+    ]);
+    expect(screen.container.querySelectorAll(".chat__time")).toHaveLength(0);
   });
 
-  it("opens a new author line when the author changes", () => {
+  it("opens a new centred time group after a lull", () => {
     const screen = view({
       messages: [
-        message("ask", "user", "2026-01-01T09:00:00.000Z", "m1"),
-        message("answer", "bot", "2026-01-01T09:00:01.000Z", "m2"),
-        message("again", "user", "2026-01-01T09:00:02.000Z", "m3"),
+        message("one", "bot", "2026-01-01T09:00:00.000Z", "m1"),
+        message("two", "bot", "2026-01-01T09:00:01.000Z", "m2"),
+        // Six minutes later the next span starts.
+        message("later", "user", "2026-01-01T09:06:00.000Z", "m3"),
       ],
     });
 
-    const at = "2026-01-01T09:00:00.000Z";
-    expect(texts(screen.container, ".chat__author")).toEqual([
-      `Mira${timeOfDay(at)}`,
-      `Scout${timeOfDay(at)}`,
-      `Mira${timeOfDay(at)}`,
-    ]);
-    expect(screen.container.querySelectorAll(".chat__author--user")).toHaveLength(2);
+    // The first span opens under the day label; the later one opens under its
+    // own centred time.
+    expect(texts(screen.container, ".chat__day")).toHaveLength(1);
+    expect(texts(screen.container, ".chat__time")).toEqual([timeOfDay("2026-01-01T09:06:00.000Z")]);
   });
 
-  it("separates the days and starts the day's author line after the break", () => {
+  it("separates the days with a centred label that states the time too", () => {
     const screen = view({
       messages: [
         message("one", "user", "2026-01-01T09:00:00.000Z", "m1"),
@@ -347,25 +368,32 @@ describe("ChatView", () => {
       ],
     });
 
-    // One divider per day, and the first turn of the second day waits for no
-    // author line above it.
+    // One label per day, and the second day's first span has no second time
+    // line: the day label is that span's group header.
     expect(screen.container.querySelectorAll(".chat__day")).toHaveLength(2);
     expect(texts(screen.container, ".chat__day")[1]).toContain("Jan 2");
-    expect(screen.container.querySelectorAll(".chat__author")).toHaveLength(3);
+    expect(texts(screen.container, ".chat__day")[1]).toContain(
+      timeOfDay("2026-01-02T09:00:00.000Z"),
+    );
+    expect(screen.container.querySelectorAll(".chat__time")).toHaveLength(0);
   });
 
-  it("starts the day's author line even when the same author speaks again", () => {
+  it("draws the User's turns as ink bubbles and the Bot's as grey bubbles", () => {
     const screen = view({
       messages: [
-        message("yesterday", "user", "2026-01-01T09:00:00.000Z", "m1"),
-        message("today", "user", "2026-01-02T09:00:00.000Z", "m2"),
+        message("ask", "user", "2026-01-01T09:00:00.000Z", "m1"),
+        message("answer", "bot", "2026-01-01T09:00:01.000Z", "m2"),
       ],
     });
 
-    // Two days, two author lines, even though one author speaks in both.
-    expect(screen.container.querySelectorAll(".chat__day")).toHaveLength(2);
-    expect(texts(screen.container, ".chat__author")).toHaveLength(2);
-    expect(screen.container.querySelectorAll(".chat__author--user")).toHaveLength(2);
+    expect(element(screen.container, '[data-message="m1"] .chat__bubble').className).toContain(
+      "chat__bubble--user",
+    );
+    expect(element(screen.container, '[data-message="m2"] .chat__bubble').className).toContain(
+      "chat__bubble--bot",
+    );
+    // The header carries the only picture: a Message repeats no avatar.
+    expect(screen.container.querySelectorAll(".chat__turn .bav")).toHaveLength(0);
   });
 
   it("does not mark a Bot's turn that acted for another User", () => {

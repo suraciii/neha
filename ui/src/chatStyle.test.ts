@@ -1,0 +1,138 @@
+// The Chat surface's stylesheet contract: the geometry the reference fixes
+// (bubble width, padding and radius, the centred time groups, the reading
+// column, the single-line pill and its circular send control, the in-chat card
+// shells) is stated here so a quiet change to a number fails a fast test. The
+// values are measured live in a browser as well; jsdom has no layout, so the
+// stylesheet itself is what this test can check.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const ui = process.cwd();
+
+function read(...parts: string[]): string {
+  return readFileSync(resolve(ui, ...parts), "utf8");
+}
+
+// The declarations of one exact style rule.
+function rule(css: string, selector: string): string {
+  const start = css.indexOf(`${selector} {`);
+  if (start < 0) throw new Error(`no ${selector} rule`);
+  const open = css.indexOf("{", start);
+  const close = css.indexOf("}", open);
+  return css.slice(open + 1, close);
+}
+
+// The declarations of one rule inside a media query.
+function media(css: string, query: string, selector: string): string {
+  const start = css.indexOf(`@media ${query} {`);
+  if (start < 0) throw new Error(`no ${query} media block`);
+  const open = css.indexOf("{", start);
+  let depth = 1;
+  let end = open + 1;
+  while (depth > 0 && end < css.length) {
+    if (css[end] === "{") depth += 1;
+    if (css[end] === "}") depth -= 1;
+    end += 1;
+  }
+  return rule(css.slice(open, end), selector);
+}
+
+function declaration(body: string, property: string): string {
+  const match = body.match(new RegExp(`(?:^|;|\\s)${property}:\\s*([^;]+);`));
+  if (!match?.[1]) throw new Error(`no ${property} declaration`);
+  return match[1].trim();
+}
+
+const view = read("src", "components", "ChatView.css");
+const component = read("src", "components", "ChatView.tsx");
+const approvals = read("src", "components", "ApprovalCard.css");
+const activity = read("src", "components", "ActivityCard.css");
+
+describe("the Chat conversation surface", () => {
+  it("draws every turn as one bubble with no tail and no per-Message border", () => {
+    const bubble = rule(view, ".chat__bubble");
+    expect(declaration(bubble, "max-width")).toBe("64%");
+    expect(declaration(bubble, "padding")).toBe("10px 14px");
+    expect(declaration(bubble, "border-radius")).toBe("var(--r-bubble)");
+    expect(declaration(bubble, "background")).toBe("var(--sunken)");
+    expect(bubble).not.toMatch(/(?:^|;)\s*border:/);
+    // The User's end is ink, which turns over into a light bubble in the dark
+    // theme; both bubbles keep the same corner and padding.
+    const user = rule(view, ".chat__bubble--user");
+    expect(declaration(user, "background")).toBe("var(--ink)");
+    expect(declaration(user, "color")).toBe("var(--bg)");
+  });
+
+  it("keeps the reading column and the reference's bubble share", () => {
+    expect(view).toContain("--chat-read: 720px;");
+    const row = view.slice(
+      view.indexOf(".chat-row,"),
+      view.indexOf("}", view.indexOf(".chat-row,")) + 1,
+    );
+    expect(row).toContain("width: min(100%, var(--chat-read));");
+    // The bubble's 64% of the 720px column sits inside the brief's 62–65%.
+    const bubble = declaration(rule(view, ".chat__bubble"), "max-width");
+    const share = Number.parseInt(bubble, 10);
+    expect(share).toBeGreaterThanOrEqual(62);
+    expect(share).toBeLessThanOrEqual(65);
+  });
+
+  it("states a span's time once, centred and quiet", () => {
+    const group = rule(view, ".chat__day,\n.chat__time");
+    expect(declaration(group, "justify-content")).toBe("center");
+    expect(declaration(group, "color")).toBe("var(--ink-4)");
+    expect(declaration(group, "font-size")).toBe("var(--text-sm)");
+    // The visible stream has no author row: the author is for assistive tech.
+    expect(component).not.toMatch(/class="chat__author[^-]/);
+    expect(component).toContain('class="chat__author-sr"');
+    expect(declaration(rule(view, ".chat__author-sr"), "clip")).toBe("rect(0 0 0 0)");
+  });
+
+  it("keeps one compact header line over the stream", () => {
+    const head = rule(view, ".chat__head");
+    expect(declaration(head, "min-height")).toBe("52px");
+    const title = rule(view, ".chat__titles h1");
+    expect(declaration(title, "font-size")).toBe("var(--text-md)");
+    expect(declaration(title, "font-weight")).toBe("500");
+  });
+
+  it("draws the composer as one pill with a circular ink send control", () => {
+    const pill = rule(view, ".composer__pill");
+    expect(declaration(pill, "border-radius")).toBe("999px");
+    expect(declaration(pill, "border")).toBe("1px solid var(--control-line)");
+    expect(declaration(pill, "background")).toBe("var(--raised)");
+    // The field grows inside the pill instead of adding rows to a card.
+    expect(declaration(rule(view, ".composer__input"), "field-sizing")).toBe("content");
+    const send = rule(view, ".btn.composer__send");
+    expect(declaration(send, "border-radius")).toBe("50%");
+    expect(declaration(send, "width")).toBe("36px");
+    // A disabled send is the quiet surface, not a faded black circle.
+    const disabled = rule(view, ".btn.composer__send:disabled");
+    expect(declaration(disabled, "opacity")).toBe("1");
+    expect(declaration(disabled, "background")).toBe("var(--sunken)");
+    expect(declaration(disabled, "color")).toBe("var(--ink-4)");
+    // The keyboard hint is for assistive tech; the pill shows no copy beside
+    // its controls.
+    expect(declaration(rule(view, ".composer__hint"), "clip")).toBe("rect(0 0 0 0)");
+    // A phone's primary controls meet the touch floor.
+    expect(declaration(media(view, "(max-width: 900px)", ".btn.composer__send"), "width")).toBe(
+      "40px",
+    );
+    expect(declaration(media(view, "(max-width: 900px)", ".composer__attach"), "width")).toBe(
+      "40px",
+    );
+  });
+
+  it("gives the in-chat cards the reference's inline card shell", () => {
+    for (const [name, css] of [
+      ["approval", approvals],
+      ["activity", activity],
+    ] as const) {
+      const shell = rule(css, name === "approval" ? ".approval" : ".activity");
+      expect(declaration(shell, "background"), `${name} surface`).toBe("var(--raised)");
+      expect(declaration(shell, "border"), `${name} border`).toBe("1px solid var(--line)");
+      expect(declaration(shell, "border-radius"), `${name} corner`).toBe("var(--r-xl)");
+    }
+  });
+});
