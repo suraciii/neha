@@ -5,6 +5,7 @@ import { locale, type MessageKey, t } from "../i18n";
 import { holdFocusIn } from "../lib/focusTrap";
 import { dayLabel, timeOfDay } from "../lib/format";
 import { reachesOnlyLocally } from "../lib/reach";
+import { sameVaultBots } from "../lib/vault";
 import type {
   Account,
   Bot,
@@ -22,6 +23,7 @@ import type {
   VaultBots,
   VaultEntry,
   VaultKind,
+  VaultUpdate,
 } from "../types";
 import Icon from "./Icon";
 
@@ -156,6 +158,12 @@ interface SettingsDialogProps {
   onChangePassword: (current: string, next: string) => Promise<boolean>;
   // Removes one Vault entry the reader owns. The value is never read back.
   onVaultRemove: (entry: string) => Promise<boolean>;
+  // Changes one Vault entry's label, hint, or Bots. Only the named fields
+  // change; the Space keeps the rest.
+  onVaultUpdate: (input: VaultUpdate) => Promise<boolean>;
+  // Replaces one Vault entry's value. The value is write-only and never read
+  // back.
+  onVaultReplace: (entry: string, value: string) => Promise<boolean>;
 }
 
 // What each role is called in the User's words.
@@ -232,6 +240,306 @@ function vaultBotsLabel(bots: VaultBots, known: Bot[]): string {
   if (bots === "all") return t("settings.vault.bots.all");
   const names = bots.chosen.map((id) => known.find((bot) => bot.id === id)?.name ?? id);
   return t("settings.vault.bots.chosen", { names: names.join(", ") });
+}
+
+// The Vault entry with one of its editors open, and which editor it is. One
+// entry at a time: saving or cancelling closes it.
+interface VaultEditor {
+  entry: string;
+  form: "edit" | "replace";
+}
+
+// One Vault entry, with the row's actions and the one editor it can open.
+// Editing starts from the entry as the record holds it and sends only the
+// fields the User changed, so an untouched field keeps its value. Replacing
+// sends the value once and the page forgets it with the form that held it: the
+// row never shows a value.
+function VaultRow(props: {
+  entry: VaultEntry;
+  bots: Bot[];
+  busy: boolean;
+  armed: boolean;
+  editor: VaultEditor | null;
+  error: string | null;
+  onOpen: (form: VaultEditor["form"]) => void;
+  onClose: () => void;
+  onRemove: () => void;
+  onUpdate: (input: VaultUpdate) => Promise<boolean>;
+  onReplace: (entry: string, value: string) => Promise<boolean>;
+  onDone: (note: MessageKey) => void;
+}) {
+  const entry = () => props.entry;
+  // The editor this row owns; the dialog keeps one editor open for the whole
+  // section, so another row's editor is not this row's.
+  const form = () => (props.editor?.entry === entry().entry ? props.editor.form : null);
+  const [label, setLabel] = createSignal("");
+  const [hint, setHint] = createSignal("");
+  const [everyBot, setEveryBot] = createSignal(true);
+  const [chosen, setChosen] = createSignal<string[]>([]);
+  const [value, setValue] = createSignal("");
+  // The message a refused write showed, kept while that editor stays open.
+  const [error, setError] = createSignal<string | null>(null);
+  // The editor that was open when the draft was last built, so opening another
+  // editor (or reopening this one) starts from the entry again.
+  let opened: VaultEditor["form"] | null = null;
+
+  createEffect(
+    () => ({ form: form(), entry: entry() }),
+    (draft) => {
+      if (draft.form === null) {
+        opened = null;
+        // A closed editor leaves nothing of a write-only value behind in the
+        // row, even though the page never shows it again.
+        setValue("");
+        return;
+      }
+      if (draft.form === opened) return;
+      opened = draft.form;
+      setError(null);
+      // Switching editors starts from nothing: a value typed into another form
+      // or row is not this form's draft.
+      setValue("");
+      if (draft.form === "replace") return;
+      setLabel(draft.entry.label);
+      setHint(draft.entry.hint);
+      setEveryBot(draft.entry.bots === "all");
+      setChosen(
+        draft.entry.bots === "all" ? props.bots.map((bot) => bot.id) : [...draft.entry.bots.chosen],
+      );
+    },
+  );
+
+  const labelText = () => label().trim();
+  const hintText = () => hint().trim();
+  const nextBots = (): VaultBots => (everyBot() ? "all" : { chosen: [...chosen()] });
+  // The args carry only what changed, so the Space keeps every field the User
+  // did not touch.
+  const changed = (): VaultUpdate => {
+    const input: VaultUpdate = { entry: entry().entry };
+    // Both sides are trimmed: the spaces a stored label or hint keeps around its
+    // text are not a change the User made.
+    if (labelText() !== entry().label.trim()) input.label = labelText();
+    if (hintText() !== entry().hint.trim()) input.hint = hintText();
+    if (!sameVaultBots(nextBots(), entry().bots)) input.bots = nextBots();
+    return input;
+  };
+  const canSave = () => {
+    const input = changed();
+    return (
+      !props.busy &&
+      labelText() !== "" &&
+      hintText() !== "" &&
+      (input.label !== undefined || input.hint !== undefined || input.bots !== undefined)
+    );
+  };
+
+  function toggleEveryBot(next: boolean) {
+    setEveryBot(next);
+    // Choosing the Bots by hand starts from every Bot, so the User unchecks the
+    // ones the entry is not for.
+    if (!next) setChosen(props.bots.map((bot) => bot.id));
+    setError(null);
+  }
+
+  function toggleChosen(id: string, next: boolean) {
+    setChosen((current) =>
+      next ? [...new Set([...current, id])] : current.filter((known) => known !== id),
+    );
+    setError(null);
+  }
+
+  async function saveEdit() {
+    if (!canSave()) return;
+    setError(null);
+    if (await props.onUpdate(changed())) {
+      props.onDone("settings.vault.edit.done");
+      return;
+    }
+    setError(props.error ?? t("error.generic"));
+  }
+
+  async function saveReplace() {
+    if (props.busy || value() === "") return;
+    setError(null);
+    if (await props.onReplace(entry().entry, value())) {
+      // The page forgets the value with the form that held it.
+      setValue("");
+      props.onDone("settings.vault.replace.done");
+      return;
+    }
+    setError(props.error ?? t("error.generic"));
+  }
+
+  return (
+    <div class="row row--vault">
+      <span class="row__text">
+        <span class="row__name">{entry().label}</span>
+        <span class="row__meta">
+          {vaultKindLabel(entry().kind)} · {entry().hint}
+        </span>
+        <span class="row__meta">{vaultBotsLabel(entry().bots, props.bots)}</span>
+      </span>
+      <div class="row__actions">
+        <button
+          class="btn btn--quiet"
+          type="button"
+          aria-expanded={form() === "edit" ? "true" : "false"}
+          disabled={props.busy}
+          onClick={() => (form() === "edit" ? props.onClose() : props.onOpen("edit"))}
+        >
+          <Icon name="edit" size="sm" />
+          {t("settings.vault.edit")}
+        </button>
+        <button
+          class="btn btn--quiet"
+          type="button"
+          aria-expanded={form() === "replace" ? "true" : "false"}
+          disabled={props.busy}
+          onClick={() => (form() === "replace" ? props.onClose() : props.onOpen("replace"))}
+        >
+          <Icon name="key" size="sm" />
+          {t("settings.vault.replace")}
+        </button>
+        <button
+          class={`btn ${props.armed ? "btn--danger" : "btn--quiet"}`}
+          type="button"
+          disabled={props.busy}
+          onClick={props.onRemove}
+        >
+          <Icon name="trash" size="sm" />
+          {props.armed ? t("settings.vault.remove.armed") : t("common.remove")}
+        </button>
+      </div>
+      <Show when={form() === "edit"}>
+        <form
+          class="row__editor"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void saveEdit();
+          }}
+        >
+          <div class="field-row">
+            <label class="field">
+              <span class="field__label">{t("settings.vault.field.label")}</span>
+              <input
+                class="input"
+                name="vault_label"
+                maxlength={80}
+                value={label()}
+                onInput={(event) => {
+                  setLabel(event.currentTarget.value);
+                  setError(null);
+                }}
+              />
+            </label>
+            <label class="field">
+              <span class="field__label">{t("settings.vault.field.hint")}</span>
+              <input
+                class="input"
+                name="vault_hint"
+                maxlength={200}
+                value={hint()}
+                onInput={(event) => {
+                  setHint(event.currentTarget.value);
+                  setError(null);
+                }}
+              />
+            </label>
+          </div>
+          <div class="field">
+            <span class="field__label">{t("settings.vault.field.bots")}</span>
+            <label class="check">
+              <input
+                type="checkbox"
+                name="vault_bots_all"
+                checked={everyBot()}
+                disabled={props.busy}
+                onChange={(event) => toggleEveryBot(event.currentTarget.checked)}
+              />
+              <span>{t("settings.vault.field.allBots")}</span>
+            </label>
+            <Show when={!everyBot()}>
+              <For each={props.bots}>
+                {(bot) => (
+                  <label class="check">
+                    <input
+                      type="checkbox"
+                      name={`vault_bot_${bot.id}`}
+                      checked={chosen().includes(bot.id)}
+                      disabled={props.busy}
+                      onChange={(event) => toggleChosen(bot.id, event.currentTarget.checked)}
+                    />
+                    <span>{bot.name}</span>
+                  </label>
+                )}
+              </For>
+            </Show>
+          </div>
+          <Show when={error()}>
+            <p class="form__error" role="alert">
+              {error()}
+            </p>
+          </Show>
+          <div class="panel__foot panel__foot--end">
+            <button
+              class="btn btn--quiet"
+              type="button"
+              disabled={props.busy}
+              onClick={props.onClose}
+            >
+              {t("common.cancel")}
+            </button>
+            <button class="btn btn--primary" type="submit" disabled={!canSave()}>
+              {t("common.save")}
+            </button>
+          </div>
+        </form>
+      </Show>
+      <Show when={form() === "replace"}>
+        <form
+          class="row__editor"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void saveReplace();
+          }}
+        >
+          <label class="field">
+            <span class="field__label">{t("settings.vault.field.value")}</span>
+            <input
+              class="input"
+              name="vault_value"
+              type="password"
+              autocomplete="off"
+              value={value()}
+              onInput={(event) => {
+                setValue(event.currentTarget.value);
+                setError(null);
+              }}
+            />
+            <span class="field__hint">{t("settings.vault.replace.note")}</span>
+          </label>
+          <Show when={error()}>
+            <p class="form__error" role="alert">
+              {error()}
+            </p>
+          </Show>
+          <div class="panel__foot panel__foot--end">
+            <button
+              class="btn btn--quiet"
+              type="button"
+              disabled={props.busy}
+              onClick={props.onClose}
+            >
+              {t("common.cancel")}
+            </button>
+            <button class="btn btn--primary" type="submit" disabled={props.busy || value() === ""}>
+              {t("settings.vault.replace.action")}
+            </button>
+          </div>
+        </form>
+      </Show>
+    </div>
+  );
 }
 
 // What a Computer is called in the User's words.
@@ -487,6 +795,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // The Vault entry the User armed with a first press. Removing one discards the
   // value the Bot may use, so it asks twice.
   const [armedVaultRemove, setArmedVaultRemove] = createSignal<string | null>(null);
+  // The Vault entry whose editor is open, and which form it holds. The section
+  // holds one editor at a time.
+  const [vaultEditor, setVaultEditor] = createSignal<VaultEditor | null>(null);
 
   // A refused connect says what the form needs instead of leaving a primary
   // button disabled, which reads as broken.
@@ -640,6 +951,24 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     setArmedVaultRemove(null);
     setNote(null);
     if (await props.onVaultRemove(entry)) setNote(t("settings.vault.remove.done"));
+  }
+
+  // Opens one entry's editor, closing whatever editor was open. The removal a
+  // first press armed is disarmed, so the row does not ask for two answers.
+  function openVaultEditor(entry: string, form: VaultEditor["form"]) {
+    setNote(null);
+    setArmedVaultRemove(null);
+    setVaultEditor({ entry, form });
+  }
+
+  function closeVaultEditor() {
+    setVaultEditor(null);
+  }
+
+  // A finished write closes its editor and answers with the dialog note.
+  function noteVaultWrite(note: MessageKey) {
+    setVaultEditor(null);
+    setNote(t(note));
   }
 
   async function changeRole(user: User, role: "admin" | "member") {
@@ -1415,30 +1744,20 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                     <div class="rows">
                       <For each={props.vault}>
                         {(entry) => (
-                          <div class="row">
-                            <span class="row__text">
-                              <span class="row__name">{entry.label}</span>
-                              <span class="row__meta">
-                                {vaultKindLabel(entry.kind)} · {entry.hint}
-                              </span>
-                              <span class="row__meta">
-                                {vaultBotsLabel(entry.bots, props.bots)}
-                              </span>
-                            </span>
-                            <button
-                              class={`btn ${
-                                armedVaultRemove() === entry.entry ? "btn--danger" : "btn--quiet"
-                              }`}
-                              type="button"
-                              disabled={props.busy}
-                              onClick={() => void removeVault(entry.entry)}
-                            >
-                              <Icon name="trash" size="sm" />
-                              {armedVaultRemove() === entry.entry
-                                ? t("settings.vault.remove.armed")
-                                : t("common.remove")}
-                            </button>
-                          </div>
+                          <VaultRow
+                            entry={entry}
+                            bots={props.bots}
+                            busy={props.busy}
+                            armed={armedVaultRemove() === entry.entry}
+                            editor={vaultEditor()}
+                            error={props.error}
+                            onOpen={(form) => openVaultEditor(entry.entry, form)}
+                            onClose={closeVaultEditor}
+                            onRemove={() => void removeVault(entry.entry)}
+                            onUpdate={(input) => props.onVaultUpdate(input)}
+                            onReplace={(target, value) => props.onVaultReplace(target, value)}
+                            onDone={(note) => noteVaultWrite(note)}
+                          />
                         )}
                       </For>
                     </div>

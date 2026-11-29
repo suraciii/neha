@@ -230,6 +230,10 @@ The command prints each kind's total used size and its limit. With no entry, it 
 
 `neha vault set secret <name> --label <label> --hint <hint>` saves a `secret` entry. The value comes from `NEHA_VAULT_VALUE` or a prompt that hides it at a terminal, never from the command line.
 
+`neha vault edit <entry>` changes one of the User's entries: the label with `--label`, the hint with `--hint`, and the Bots with `--all-bots` or one or more `--bot` options. The entry's name never changes, and an edit that names no change is refused.
+
+`neha vault replace <entry>` replaces the value of one of the User's entries. The value comes from `NEHA_VAULT_VALUE` or a prompt that hides it, never from the command line.
+
 `neha vault remove <entry>` removes one of the User's entries, and `neha vault submit <request>` reads a value at a prompt that hides it and submits it for a waiting request. No command prints a value.
 
 [Bot](../bot/product.md#credentials) covers what a Bot does with an entry, and the browser's [Vault](../client/product.md#vault) lists the same entries.

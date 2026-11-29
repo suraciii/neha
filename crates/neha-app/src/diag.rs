@@ -241,6 +241,17 @@ pub fn startup_failure(error: &neha_space::ServerError) -> (&'static str, &'stat
             "public_url",
             "the configured public origin is invalid".to_owned(),
         ),
+        ServerError::HomeLock(neha_space::HomeLockError::Busy) => (
+            "home",
+            "home_lock",
+            "another Space is already running in this home".to_owned(),
+        ),
+        ServerError::HomeLock(neha_space::HomeLockError::Io(_)) => (
+            "home",
+            "home_lock",
+            "the Space home cannot be locked".to_owned(),
+        ),
+        ServerError::Home(_) => ("home", "home", "the Space home cannot be opened".to_owned()),
         ServerError::Store(_) => ("store", "store", "the record cannot be opened".to_owned()),
         ServerError::Identity(_) => (
             "identity",

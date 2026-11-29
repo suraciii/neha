@@ -43,6 +43,8 @@ The desktop app opens with a choice: start a Local Space on this computer, or co
 
 A Local Space is created on first use; its first User becomes the Space Owner through the invitation page.
 
+One home runs one Space. Starting a second Space in the same home is refused while the first runs.
+
 A new Space has no Provider. Connecting one is the first thing its Admin does, before any Bot can work; see [Model](../model/product.md).
 
 The phone app connects to a Space. A Hosted Space is reachable over the network; a Local Space is reachable when the computer that runs it exposes a reachable origin.

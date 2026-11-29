@@ -16,6 +16,14 @@ pub use crate::schema::SCHEMA_VERSION;
 /// The file name of the Space's database inside `db`.
 const DATABASE_FILE: &str = "neha.sqlite3";
 
+/// The lock file that marks a home as served by one Space.
+///
+/// It is a persistent marker: the file stays after the Space exits, and the
+/// OS lock is what says whether a Space serves this home. Leaving it in place
+/// avoids a cleanup race between the start that drops the lock and the next
+/// start that creates it again.
+const LOCK_FILE: &str = "space.lock";
+
 /// The database file an older build wrote, renamed when the home opens.
 const LEGACY_DATABASE_FILE: &str = "neha-1.sqlite3";
 
@@ -42,6 +50,9 @@ pub struct Home {
     /// environment; a test names one so its Spaces never share the User's
     /// real `~/.config/neha`.
     ticket_directory: Option<PathBuf>,
+    /// Whether the destructive preparation (directories, scratch clearing,
+    /// legacy database rename) already ran for this value.
+    prepared: bool,
 }
 
 impl Home {
@@ -52,19 +63,52 @@ impl Home {
         Self::open(root)
     }
 
-    /// Opens a home, creating the directories it needs.
-    pub fn open(root: impl Into<PathBuf>) -> Result<Self, HomeError> {
-        let home = Self {
-            root: root.into(),
-            ticket_directory: None,
-        };
-        home.prepare()?;
-        let root = fs::canonicalize(home.root()).unwrap_or(home.root);
+    /// Reads `NEHA_HOME` and locates the Space it names without preparing it.
+    ///
+    /// The startup path resolves first, takes the home lock, and only then
+    /// calls `prepare_after_lock`: a refused second start must not
+    /// create directories, clear the running Space's scratch, or rename its
+    /// database.
+    pub fn resolve_from_env() -> Result<Self, HomeError> {
+        let root = std::env::var_os("NEHA_HOME").ok_or(HomeError::MissingEnv)?;
+
+        Self::resolve(root)
+    }
+
+    /// Locates a home without creating its directories or touching its files.
+    ///
+    /// The root itself is created when it does not exist, because the home
+    /// lock lives inside it; nothing else under it changes.
+    pub fn resolve(root: impl Into<PathBuf>) -> Result<Self, HomeError> {
+        let root = root.into();
+        fs::create_dir_all(&root)?;
+        let root = fs::canonicalize(&root).unwrap_or(root);
 
         Ok(Self {
             root,
             ticket_directory: None,
+            prepared: false,
         })
+    }
+
+    /// Opens a home, creating the directories it needs.
+    pub fn open(root: impl Into<PathBuf>) -> Result<Self, HomeError> {
+        let mut home = Self::resolve(root)?;
+        home.prepare()?;
+
+        Ok(home)
+    }
+
+    /// Prepares a resolved home once the caller holds its lock.
+    ///
+    /// This is the only preparation a startup may do: directory creation,
+    /// scratch clearing, and the legacy database rename happen after the home
+    /// lock, so they cannot disturb a Space that already serves the home.
+    pub(crate) fn prepare_after_lock(&mut self) -> Result<(), HomeError> {
+        if self.prepared {
+            return Ok(());
+        }
+        self.prepare()
     }
 
     /// Opens a home whose local ticket lives at `ticket_directory`.
@@ -88,7 +132,12 @@ impl Home {
         self.ticket_directory.as_deref()
     }
 
-    fn prepare(&self) -> Result<(), HomeError> {
+    /// Creates the directories the home needs, renames a legacy database, and
+    /// clears the scratch directory.
+    ///
+    /// Startup calls this only after taking the home lock; `Home::open` does it
+    /// for callers that own the home outright.
+    fn prepare(&mut self) -> Result<(), HomeError> {
         fs::create_dir_all(&self.root)?;
         for name in DIRECTORIES {
             fs::create_dir_all(self.root.join(name))?;
@@ -102,6 +151,7 @@ impl Home {
             restrict(path)?;
         }
         clear_dir(&self.root.join("tmp"))?;
+        self.prepared = true;
 
         Ok(())
     }
@@ -200,6 +250,103 @@ fn clear_dir(path: &Path) -> Result<(), HomeError> {
     Ok(())
 }
 
+/// The exclusive lock on one home, held while a Space serves it.
+///
+/// One Space per home: a second server on the same home would replay the
+/// record once and then act on a stale projection while the first appends, so
+/// it is refused before it reads the configuration, the record, or the
+/// identity data. The lock is an OS file lock on `<home>/space.lock`; the OS
+/// releases it when this value drops, including when the process exits.
+pub struct HomeLock {
+    /// The locked file. The lock lives exactly as long as this handle.
+    _file: fs::File,
+}
+
+impl HomeLock {
+    /// Takes the exclusive lock on a home, or reports that another Space holds it.
+    ///
+    /// The lock file is created when it does not exist and left in place after
+    /// the Space exits; only the lock itself is transient.
+    pub(crate) fn acquire(home: &Home) -> Result<Self, HomeLockError> {
+        let path = home.root().join(LOCK_FILE);
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)?;
+        lock_exclusive(&file)?;
+
+        Ok(Self { _file: file })
+    }
+}
+
+/// A home another Space already serves.
+#[derive(Debug, Error)]
+pub enum HomeLockError {
+    /// Another Space holds the home's lock.
+    #[error("another Space is already running in this home")]
+    Busy,
+    /// The lock file cannot be opened or locked.
+    #[error("cannot lock the home directory: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+#[cfg(unix)]
+fn lock_exclusive(file: &fs::File) -> Result<(), HomeLockError> {
+    use std::os::unix::io::AsRawFd;
+
+    // SAFETY: `file` owns this descriptor for the call and the lock attaches
+    // to the open file description it names, not to memory. `flock` neither
+    // reads nor writes anything else.
+    let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if result == 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(code) if code == libc::EWOULDBLOCK || code == libc::EAGAIN => Err(HomeLockError::Busy),
+        _ => Err(HomeLockError::Io(error)),
+    }
+}
+
+#[cfg(windows)]
+fn lock_exclusive(file: &fs::File) -> Result<(), HomeLockError> {
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, HANDLE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx,
+    };
+    use windows_sys::Win32::System::IO::OVERLAPPED;
+
+    // A zeroed `OVERLAPPED` locks the whole file from offset zero; the call
+    // only writes to it while running.
+    // SAFETY: `OVERLAPPED` is a plain Win32 struct that is valid when zeroed,
+    // and the pointer below is valid for the duration of the call.
+    let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle belongs to `file`, which outlives the call. The flags
+    // ask for one exclusive, non-blocking whole-file lock on that handle.
+    let locked = unsafe {
+        LockFileEx(
+            file.as_raw_handle() as HANDLE,
+            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+            0,
+            u32::MAX,
+            u32::MAX,
+            &mut overlapped,
+        )
+    };
+    if locked != 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(code) if code == ERROR_LOCK_VIOLATION as i32 => Err(HomeLockError::Busy),
+        _ => Err(HomeLockError::Io(error)),
+    }
+}
+
 /// A home that cannot be opened.
 #[derive(Debug, Error)]
 pub enum HomeError {
@@ -214,6 +361,38 @@ pub enum HomeError {
 #[cfg(test)]
 mod tests {
     use super::Home;
+
+    #[test]
+    fn resolving_a_home_touches_nothing_until_preparation() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("tmp")).unwrap();
+        std::fs::write(dir.path().join("tmp").join("marker"), b"keep").unwrap();
+        std::fs::create_dir_all(dir.path().join("db")).unwrap();
+        std::fs::write(dir.path().join("db").join("neha-1.sqlite3"), b"record").unwrap();
+
+        let mut home = Home::resolve(dir.path()).unwrap();
+
+        assert!(
+            dir.path().join("tmp").join("marker").exists(),
+            "resolution does not clear scratch"
+        );
+        assert!(
+            dir.path().join("db").join("neha-1.sqlite3").exists(),
+            "resolution does not rename the record"
+        );
+
+        home.prepare_after_lock().unwrap();
+
+        assert!(
+            !dir.path().join("tmp").join("marker").exists(),
+            "preparation clears scratch"
+        );
+        assert!(
+            dir.path().join("db").join("neha.sqlite3").exists(),
+            "preparation renames the legacy record"
+        );
+        assert!(!dir.path().join("db").join("neha-1.sqlite3").exists());
+    }
 
     #[test]
     fn opens_the_directories_and_clears_scratch() {

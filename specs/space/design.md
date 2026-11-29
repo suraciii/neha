@@ -51,6 +51,8 @@ The operator MAY configure server-side encryption with a KMS key (SSE-KMS) for t
 
 Storage is one seam: above it, no directory name and no bucket name appears.
 
+Only one Space runs in a home. A start takes an exclusive lock on `<home>/space.lock` before it reads the record, and a second start refuses while the first runs, so no authority decision is made from another process's stale projection.
+
 ## Schema version
 
 The Space keeps the schema version of its record inside the record's database, and each build writes the version it knows.
@@ -166,13 +168,16 @@ The record holds these kinds for the Vault and a Credential request:
 | Kind | Author | What it records |
 | --- | --- | --- |
 | `neha.vault.requested` | Bot, acting | The request: its id, run, step, index, and call; the Chat, Bot, and acting User; the kind, name, label, and purpose; and the entry it replaces |
-| `neha.vault.saved` | User | The entry: its id, owner, kind, name, label, and hint; the Bots that MAY use it; the request it answers; and the entry it replaces |
+| `neha.vault.saved` | User | The entry: its id, owner, kind, name, label, and hint; the Bots that MAY use it; the sealed generation that holds its value; the request it answers; and the entry it replaces |
+| `neha.vault.updated` | User | The entry: its id and owner, its label, hint, and Bots; `value_replaced`, whether the same command replaced its value; and the new sealed generation when it did, absent for a metadata edit |
 | `neha.vault.answered` | Bot, acting | The run, step, and call, and the answer a credential tool gave |
 | `neha.vault.declined` | User | The request, its run, and the User who declined |
 | `neha.vault.removed` | User, or Bot acting | The entry's id |
 | `neha.vault.used` | Bot, acting | The entry, the Bot, and the Computer of one action that carried the value |
 
-The six kinds are Presentation events, and a caller reads them by declaring the `vault` capability that [CLI](../cli/design.md#versions) defines.
+The kinds are Presentation events, and a caller reads them by declaring a capability that [CLI](../cli/design.md#versions) defines. `vault_update` admits `neha.vault.updated`, and a caller declares it alongside `vault`, which admits the other six kinds.
+
+A caller that declares only `vault` receives `neha.vault.saved` without the sealed generation reference, because that reference belongs to `vault_update`. A caller that also declares `vault_update` receives it, and the record keeps it.
 
 A Vault event goes only to its author or acting User, as [Event visibility](#event-visibility) states. No event carries a Vault value: the record holds the entry's metadata alone.
 
@@ -234,7 +239,11 @@ A client reads the state from a snapshot and follows the live events from the sn
 
 The Vault and the keys of Providers are encrypted on disk. The key that decrypts them lives in the operating system's key store, or in a file that only the Space's account can read where no key store exists.
 
-A Vault entry's value is sealed under the Vault's master key.
+A Vault entry's value is sealed under the Vault's master key, in an immutable file named `vault-<entry>-<generation>.key` with mode 0600. Every reader opens the generation the record names, never an older one. A generation the reader cannot open is an error, never a fallback to an older value.
+
+A record written before generations existed names none, and its value is the legacy `vault-<entry>.key` file. A crash during a replacement can leave an unreferenced sealed file, which is never read because the record does not name it. A later maintenance pass removes it, not this start.
+
+A replacement writes and syncs a new generation before its event; the event makes it current, and the old generation is discarded after.
 
 ## Who can read the record
 

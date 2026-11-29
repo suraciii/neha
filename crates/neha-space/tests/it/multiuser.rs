@@ -11,7 +11,7 @@ use neha::record::EventKind;
 use neha::role::Role;
 use neha::surface::{ClientFrame, CommandCall, PROTOCOL_VERSION, ServerFrame};
 use neha_space::test_support::server::open_home_with_ticket_directory;
-use neha_space::{Home, Running, start};
+use neha_space::{Home, Running};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -24,7 +24,7 @@ const PASSWORD: &str = "correct horse battery";
 async fn running() -> (tempfile::TempDir, Running, String) {
     let dir = tempfile::tempdir().unwrap();
     let home = test_home(dir.path());
-    let running = start(home, 0).await.unwrap();
+    let running = crate::start(home, 0).await.unwrap();
     let invite = running.invite.clone().expect("a fresh Space invites");
 
     (dir, running, invite)
@@ -415,7 +415,7 @@ async fn an_expired_or_revoked_invitation_admits_no_one() {
 async fn a_restart_drops_a_half_finished_join_and_keeps_a_finished_one() {
     let dir = tempfile::tempdir().unwrap();
     let home = test_home(dir.path());
-    let first = start(home.clone(), 0).await.unwrap();
+    let first = crate::start(home.clone(), 0).await.unwrap();
     let invite = first.invite.clone().unwrap();
     let (_owner, _owner_id, _owner_token) = owner_socket(&first, &invite).await;
 
@@ -451,7 +451,7 @@ async fn a_restart_drops_a_half_finished_join_and_keeps_a_finished_one() {
     };
     first.shutdown().await;
 
-    let second = start(home.clone(), 0).await.unwrap();
+    let second = crate::start(home.clone(), 0).await.unwrap();
     // The orphan account is gone; the released link admits one User again.
     let (session, status) = join(&second, &orphan_secret, "Ghost").await;
     assert_eq!(status, reqwest::StatusCode::OK, "{session}");
@@ -460,7 +460,7 @@ async fn a_restart_drops_a_half_finished_join_and_keeps_a_finished_one() {
 
     // A crash after the record append but before the invitation finished: the
     // User exists, and the pending row is gone rather than claimed forever.
-    let third = start(home.clone(), 0).await.unwrap();
+    let third = crate::start(home.clone(), 0).await.unwrap();
     let owner = {
         let fields = third.test_fields();
         fields.identity.owner_account().await.unwrap().unwrap()
@@ -503,7 +503,7 @@ async fn a_restart_drops_a_half_finished_join_and_keeps_a_finished_one() {
     owner_socket.close(None).await.unwrap();
     third.shutdown().await;
 
-    let fourth = start(home, 0).await.unwrap();
+    let fourth = crate::start(home, 0).await.unwrap();
     let mut socket = open_socket(&fourth, &_owner_token).await;
     let list = users(&command(&mut socket, CommandCall::UserList).await);
     assert_eq!(role_of(&list, "Grace").as_deref(), Some("member"));
@@ -706,7 +706,7 @@ async fn an_invitation_secret_is_shown_once_and_never_stored() {
 async fn concurrent_first_joins_make_one_owner() {
     let dir = tempfile::tempdir().unwrap();
     let home = test_home(dir.path());
-    let first = start(home.clone(), 0).await.unwrap();
+    let first = crate::start(home.clone(), 0).await.unwrap();
     let invite = first.invite.clone().expect("a fresh Space invites");
     let secret = secret_of(&invite);
 
@@ -731,7 +731,7 @@ async fn concurrent_first_joins_make_one_owner() {
     first.shutdown().await;
 
     // The record replays: one Owner, and the Space starts again.
-    let second = start(home, 0).await.unwrap();
+    let second = crate::start(home, 0).await.unwrap();
     let mut socket = open_socket(&second, &token).await;
     let list = users(&command(&mut socket, CommandCall::UserList).await);
     assert_eq!(list.len(), 1, "{list:?}");
@@ -786,7 +786,7 @@ async fn racing_transfers_leave_one_owner() {
     // The record replays.
     let dir = tempfile::tempdir().unwrap();
     let home = test_home(dir.path());
-    let first = start(home.clone(), 0).await.unwrap();
+    let first = crate::start(home.clone(), 0).await.unwrap();
     let invite = first.invite.clone().unwrap();
     let (mut owner, _id, token) = owner_socket(&first, &invite).await;
     let secret = make_invite(&mut owner).await;
@@ -799,7 +799,7 @@ async fn racing_transfers_leave_one_owner() {
     owner.close(None).await.unwrap();
     second.close(None).await.unwrap();
     first.shutdown().await;
-    let replay = start(home, 0).await.unwrap();
+    let replay = crate::start(home, 0).await.unwrap();
     replay.shutdown().await;
 }
 
@@ -879,7 +879,7 @@ async fn a_duplicate_create_answers_one_invitation() {
 async fn a_claim_without_an_account_is_released_on_restart() {
     let dir = tempfile::tempdir().unwrap();
     let home = test_home(dir.path());
-    let first = start(home.clone(), 0).await.unwrap();
+    let first = crate::start(home.clone(), 0).await.unwrap();
     let invite = first.invite.clone().unwrap();
     let (mut owner, _owner_id, _owner_token) = owner_socket(&first, &invite).await;
     let secret = make_invite(&mut owner).await;
@@ -896,7 +896,7 @@ async fn a_claim_without_an_account_is_released_on_restart() {
     owner.close(None).await.unwrap();
     first.shutdown().await;
 
-    let second = start(home, 0).await.unwrap();
+    let second = crate::start(home, 0).await.unwrap();
     let (_session, status) = join(&second, &secret, "Eve").await;
     assert_eq!(status, reqwest::StatusCode::OK);
     let mut socket = open_socket(&second, &_owner_token).await;
@@ -920,7 +920,7 @@ async fn a_claim_without_an_account_is_released_on_restart() {
 async fn a_record_user_without_an_account_refuses_to_start() {
     let dir = tempfile::tempdir().unwrap();
     let home = test_home(dir.path());
-    let first = start(home.clone(), 0).await.unwrap();
+    let first = crate::start(home.clone(), 0).await.unwrap();
     let invite = first.invite.clone().unwrap();
     let (_owner, owner_id, _owner_token) = owner_socket(&first, &invite).await;
     first.shutdown().await;
@@ -929,7 +929,7 @@ async fn a_record_user_without_an_account_refuses_to_start() {
     identity.forget_account(owner_id).await.unwrap();
     drop(identity);
 
-    let error = match start(home, 0).await {
+    let error = match crate::start(home, 0).await {
         Ok(_) => panic!("a record naming an accountless User must not serve"),
         Err(error) => error,
     };
@@ -993,7 +993,7 @@ async fn a_demoted_admin_socket_loses_its_authority() {
 async fn a_retry_after_a_rotation_keeps_the_newer_link() {
     let dir = tempfile::tempdir().unwrap();
     let home = test_home(dir.path());
-    let first = start(home.clone(), 0).await.unwrap();
+    let first = crate::start(home.clone(), 0).await.unwrap();
     let invite = first.invite.clone().unwrap();
     let (mut owner, _owner_id, owner_token) = owner_socket(&first, &invite).await;
     let first_id = Id::new();
@@ -1005,7 +1005,7 @@ async fn a_retry_after_a_rotation_keeps_the_newer_link() {
 
     // After a restart another Admin makes a new link; the first create's caller
     // never saw its answer and retries the same command.
-    let second = start(home, 0).await.unwrap();
+    let second = crate::start(home, 0).await.unwrap();
     let mut owner = open_socket(&second, &owner_token).await;
     let newer = make_invite(&mut owner).await;
     let retry = try_command_with_id(&mut owner, first_id, CommandCall::InvitationCreate)
@@ -1030,7 +1030,7 @@ async fn a_retry_after_a_rotation_keeps_the_newer_link() {
 async fn a_crashed_invitation_notification_is_replayed_on_restart() {
     let dir = tempfile::tempdir().unwrap();
     let home = test_home(dir.path());
-    let first = start(home.clone(), 0).await.unwrap();
+    let first = crate::start(home.clone(), 0).await.unwrap();
     let invite = first.invite.clone().unwrap();
     let (mut owner, _owner_id, _owner_token) = owner_socket(&first, &invite).await;
     let notice = {
@@ -1059,7 +1059,7 @@ async fn a_crashed_invitation_notification_is_replayed_on_restart() {
     owner.close(None).await.unwrap();
     first.shutdown().await;
 
-    let second = start(home.clone(), 0).await.unwrap();
+    let second = crate::start(home.clone(), 0).await.unwrap();
     let fields = second.test_fields();
     assert!(
         fields.identity.pending_notices().await.unwrap().is_empty(),
@@ -1084,7 +1084,7 @@ async fn a_crashed_invitation_notification_is_replayed_on_restart() {
     second.shutdown().await;
 
     // The same repair covers a revoke whose event never reached the record.
-    let third = start(home.clone(), 0).await.unwrap();
+    let third = crate::start(home.clone(), 0).await.unwrap();
     let mut owner = open_socket(&third, &_owner_token).await;
     let pending = command(&mut owner, CommandCall::InvitationCreate).await;
     let invitation: Id = pending["invitation"]["id"]
@@ -1118,7 +1118,7 @@ async fn a_crashed_invitation_notification_is_replayed_on_restart() {
     owner.close(None).await.unwrap();
     third.shutdown().await;
 
-    let fourth = start(home, 0).await.unwrap();
+    let fourth = crate::start(home, 0).await.unwrap();
     let fields = fourth.test_fields();
     assert!(fields.identity.pending_notices().await.unwrap().is_empty());
     assert!(

@@ -16,12 +16,12 @@ use neha_space::home::Home;
 use neha_space::secrets::Secrets;
 use neha_space::store::{AppendRequest, ContinuationWrite, Projection as _, Store};
 use neha_space::test_support::server::{CatchUpError, catch_up};
-use neha_space::{Running, ServerError, SpaceServer, start, start_with_ui, start_with_ui_public};
+use neha_space::{Running, ServerError, SpaceServer, start_with_ui, start_with_ui_public};
 
 async fn running() -> (tempfile::TempDir, Running, String) {
     let dir = tempfile::tempdir().unwrap();
     let home = test_home(dir.path());
-    let running = start(home, 0).await.unwrap();
+    let running = crate::start(home, 0).await.unwrap();
     let invite = running.invite.clone().expect("a fresh Space invites");
 
     (dir, running, invite)
@@ -31,7 +31,7 @@ async fn running() -> (tempfile::TempDir, Running, String) {
 async fn running_with_config(config: &str) -> (tempfile::TempDir, Running, String) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("config.toml"), config).unwrap();
-    let running = start(test_home(dir.path()), 0).await.unwrap();
+    let running = crate::start(test_home(dir.path()), 0).await.unwrap();
     let invite = running.invite.clone().expect("a fresh Space invites");
 
     (dir, running, invite)
@@ -1045,9 +1045,9 @@ use neha::seq::Seq;
 use neha::surface::{
     BotComputer, BotCreate, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate, MessageSend,
     ModelSpec, ProviderAdd, ProviderConnect, ProviderProtocol, Thinking, ThinkingApi,
-    ThinkingLevel, ThinkingLevelInput, ThinkingOption, VaultSet,
+    ThinkingLevel, ThinkingLevelInput, ThinkingOption, VaultSet, VaultUpdate,
 };
-use neha::vault::VaultKind;
+use neha::vault::{VaultBots, VaultKind};
 use serde_json::Value;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -2399,7 +2399,7 @@ async fn the_same_command_id_is_not_run_twice() {
 async fn a_restart_keeps_the_record_and_the_sign_in() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
-    let first = start(home.clone(), 0).await.unwrap();
+    let first = crate::start(home.clone(), 0).await.unwrap();
     let invite = first.invite.clone().unwrap();
     let mut socket = admin_socket(&first, &invite).await;
     let bot = command(
@@ -2418,7 +2418,7 @@ async fn a_restart_keeps_the_record_and_the_sign_in() {
     socket.close(None).await.unwrap();
     first.shutdown().await;
 
-    let second = start(home, 0).await.unwrap();
+    let second = crate::start(home, 0).await.unwrap();
     let login: serde_json::Value = reqwest::Client::new()
         .post(format!("{}/api/login", second.url()))
         .json(&json!({"display_name": "Ada", "password": "correct horse battery"}))
@@ -2505,7 +2505,7 @@ async fn chat_list_projects_a_working_chat_and_an_idle_one() {
 async fn a_restart_replays_the_chat_status() {
     let dir = tempfile::tempdir().unwrap();
     let root = test_home(dir.path());
-    let first = start(root.clone(), 0).await.unwrap();
+    let first = crate::start(root.clone(), 0).await.unwrap();
     let invite = first.invite.clone().unwrap();
     let mut local = local_bot(
         &first,
@@ -2527,7 +2527,7 @@ async fn a_restart_replays_the_chat_status() {
     first.shutdown().await;
 
     // A fresh start projects the same state from the record again.
-    let second = start(root.clone(), 0).await.unwrap();
+    let second = crate::start(root.clone(), 0).await.unwrap();
     let token = sign_in(&second, "Ada").await;
     let mut socket = open_socket(&second, &token).await;
     let view = chat_view(&mut socket, local.chat).await;
@@ -2918,7 +2918,7 @@ async fn a_restart_answers_an_interrupted_run() {
         .unwrap();
     store.close().await.unwrap();
 
-    let running = start(home, 0).await.unwrap();
+    let running = crate::start(home, 0).await.unwrap();
     {
         let state = running.test_fields().state.lock().unwrap();
         let recovered = &state.runs[&run];
@@ -3060,7 +3060,7 @@ async fn a_restart_notifies_about_the_run_it_fails() {
     )
     .unwrap();
 
-    let running = start(home, 0).await.unwrap();
+    let running = crate::start(home, 0).await.unwrap();
     let request = tokio::time::timeout(std::time::Duration::from_secs(2), device)
         .await
         .expect("the recovered failure reached the device")
@@ -3860,7 +3860,7 @@ async fn a_long_history_streams_in_pages_without_gaps() {
         .unwrap();
     store.close().await.unwrap();
 
-    let running = start(home, 0).await.unwrap();
+    let running = crate::start(home, 0).await.unwrap();
     let invite = running.invite.clone().unwrap();
     let (mut socket, _token) = admin(&running, &invite).await;
     command(
@@ -4511,7 +4511,7 @@ async fn a_bot_writes_and_reads_a_file_with_tools() {
     let root = running.server_home();
     socket.close(None).await.unwrap();
     running.shutdown().await;
-    let restarted = start(test_home(&root), 0).await.unwrap();
+    let restarted = crate::start(test_home(&root), 0).await.unwrap();
     let mut socket = open_socket(&restarted, &token).await;
     let shown_again = show_run(&mut socket, run).await;
     assert_eq!(shown_again["steps"], shown["steps"]);
@@ -4960,7 +4960,7 @@ async fn a_recovered_unknown_write_reloads_its_own_continuation() {
         .unwrap();
     store.close().await.unwrap();
 
-    let running = start(home, 0).await.unwrap();
+    let running = crate::start(home, 0).await.unwrap();
     for _ in 0..500 {
         let status = running
             .test_fields()
@@ -5004,7 +5004,7 @@ async fn a_recovered_unknown_write_reloads_its_own_continuation() {
 async fn a_recovered_run_reuses_the_native_continuation() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
-    let running = start(home, 0).await.unwrap();
+    let running = crate::start(home, 0).await.unwrap();
     let invite = running.invite.clone().expect("a fresh Space invites");
     let (mut socket, token) = admin(&running, &invite).await;
 
@@ -5052,7 +5052,7 @@ async fn a_recovered_run_reuses_the_native_continuation() {
     socket.close(None).await.unwrap();
     running.shutdown().await;
 
-    let restarted = start(test_home(&root), 0).await.unwrap();
+    let restarted = crate::start(test_home(&root), 0).await.unwrap();
     let mut socket = open_socket(&restarted, &token).await;
     gate.open();
     let shown = wait_run(&mut socket, run).await;
@@ -6861,7 +6861,7 @@ async fn a_legacy_provider_record_replays_its_five_levels() {
         .unwrap();
     store.close().await.unwrap();
 
-    let running = start(home, 0).await.unwrap();
+    let running = crate::start(home, 0).await.unwrap();
     let token = sign_in(&running, "Ada").await;
     let mut socket = open_socket(&running, &token).await;
     let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
@@ -8838,7 +8838,7 @@ async fn a_restart_before_a_memory_call_runs_it_once() {
 
     // The restart replays the reply, stops at the call without evidence, and
     // runs the memory call: A is written once with its real answer.
-    let restarted = start(test_home(&root), 0).await.unwrap();
+    let restarted = crate::start(test_home(&root), 0).await.unwrap();
     let mut socket = open_socket(&restarted, &token).await;
     let run = run_of(&queued);
     let shown = wait_run(&mut socket, run).await;
@@ -8925,7 +8925,7 @@ async fn a_restart_after_a_memory_answer_replays_it_once() {
 
     // The restart replays the recorded answer instead of running the memory
     // call again: A stays written once.
-    let restarted = start(test_home(&root), 0).await.unwrap();
+    let restarted = crate::start(test_home(&root), 0).await.unwrap();
     let mut socket = open_socket(&restarted, &token).await;
     let run = run_of(&queued);
     let shown = wait_run(&mut socket, run).await;
@@ -9052,7 +9052,7 @@ async fn a_blank_tool_call_id_gets_a_stable_fallback_and_replays() {
     socket.close(None).await.unwrap();
     provider_task.abort();
     running.shutdown().await;
-    let restarted = start(test_home(&root), 0).await.unwrap();
+    let restarted = crate::start(test_home(&root), 0).await.unwrap();
     let mut socket = open_socket(&restarted, &token).await;
     let listed = command(&mut socket, Id::new(), CommandCall::MemoryList { bot }).await;
     assert_eq!(listed["entries"].as_array().unwrap().len(), 1, "{listed}");
@@ -9176,7 +9176,7 @@ async fn two_clients_removing_one_memory_entry_agree() {
     other.close(None).await.unwrap();
     provider_task.abort();
     running.shutdown().await;
-    let restarted = start(test_home(&root), 0).await.unwrap();
+    let restarted = crate::start(test_home(&root), 0).await.unwrap();
     let mut socket = open_socket(&restarted, &token).await;
     let listed = command(&mut socket, Id::new(), CommandCall::MemoryList { bot }).await;
     assert!(listed["entries"].as_array().unwrap().is_empty(), "{listed}");
@@ -9244,7 +9244,7 @@ async fn a_command_removal_and_a_run_forget_do_not_both_write() {
     socket.close(None).await.unwrap();
     provider_task.abort();
     running.shutdown().await;
-    let restarted = start(test_home(&root), 0).await.unwrap();
+    let restarted = crate::start(test_home(&root), 0).await.unwrap();
     let mut socket = open_socket(&restarted, &token).await;
     let listed = command(&mut socket, Id::new(), CommandCall::MemoryList { bot }).await;
     assert!(listed["entries"].as_array().unwrap().is_empty(), "{listed}");
@@ -9502,7 +9502,7 @@ async fn a_second_request_waits_for_the_first() {
 async fn a_queued_run_starts_after_a_restart() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
-    let running = start(home, 0).await.unwrap();
+    let running = crate::start(home, 0).await.unwrap();
     let invite = running.invite.clone().expect("a fresh Space invites");
     let (mut socket, token) = admin(&running, &invite).await;
     let (base, provider_task, gates, _recorded) = gated_provider(vec![
@@ -9529,7 +9529,7 @@ async fn a_queued_run_starts_after_a_restart() {
 
     // The restart keeps the queue, and the returned Computer drains it in the
     // record's order.
-    let restarted = start(test_home(&root), 0).await.unwrap();
+    let restarted = crate::start(test_home(&root), 0).await.unwrap();
     let mut socket = open_socket(&restarted, &token).await;
     let mut device = connect_computer(&restarted, &machine, computer).await;
     wait_online(&mut socket, computer).await;
@@ -9556,7 +9556,7 @@ async fn a_queued_run_starts_after_a_restart() {
 async fn a_woken_worker_drains_the_whole_backlog() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
-    let running = start(home, 0).await.unwrap();
+    let running = crate::start(home, 0).await.unwrap();
     let invite = running.invite.clone().expect("a fresh Space invites");
     let (mut socket, token) = admin(&running, &invite).await;
     let (base, provider_task, gates, _recorded) = gated_provider(vec![
@@ -9582,7 +9582,7 @@ async fn a_woken_worker_drains_the_whole_backlog() {
     let root = running.server_home();
     socket.close(None).await.unwrap();
     running.shutdown().await;
-    let restarted = start(test_home(&root), 0).await.unwrap();
+    let restarted = crate::start(test_home(&root), 0).await.unwrap();
     let mut socket = open_socket(&restarted, &token).await;
     let mut device = connect_computer(&restarted, &machine, computer).await;
     wait_online(&mut socket, computer).await;
@@ -9983,7 +9983,7 @@ async fn a_replayed_command_does_not_hold_the_queue() {
 async fn a_queued_run_that_cannot_resume_is_failed() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
-    let running = start(home, 0).await.unwrap();
+    let running = crate::start(home, 0).await.unwrap();
     let invite = running.invite.clone().expect("a fresh Space invites");
     let (mut socket, token) = admin(&running, &invite).await;
     let (base, provider_task, gates, _recorded) =
@@ -10026,7 +10026,7 @@ async fn a_queued_run_that_cannot_resume_is_failed() {
     socket.close(None).await.unwrap();
     running.shutdown().await;
 
-    let restarted = start(test_home(&root), 0).await.unwrap();
+    let restarted = crate::start(test_home(&root), 0).await.unwrap();
     let mut socket = open_socket(&restarted, &token).await;
     let mut device = connect_computer(&restarted, &machine, computer).await;
     wait_online(&mut socket, computer).await;
@@ -10108,6 +10108,9 @@ async fn a_shutdown_rejects_a_late_command() {
         .await
         .expect("the Space answers or closes");
     match refused {
+        // A stop ends the sockets it accepted, so the late command is either
+        // answered with Unavailable by a handler that was still reading it or
+        // never sent: the client sees the close instead. Neither writes.
         Some(Ok(Message::Text(text))) => {
             let frame: ServerFrame = serde_json::from_str(text.as_str()).unwrap();
             assert!(
@@ -10121,9 +10124,9 @@ async fn a_shutdown_rejects_a_late_command() {
                 "a stopped Space accepted a command: {frame:?}"
             );
         }
+        Some(Ok(Message::Close(_))) | None => {}
         Some(Ok(_)) => panic!("the Space sent a non-text frame"),
         Some(Err(error)) => panic!("the socket failed: {error}"),
-        None => panic!("the Space neither answered nor closed"),
     }
 
     provider_task.abort();
@@ -10221,7 +10224,7 @@ async fn a_failed_start_leaves_the_queue_untouched() {
         .await
         .unwrap();
     let port = occupied.local_addr().unwrap().port();
-    let result = start(test_home(directory.path()), port).await;
+    let result = crate::start(test_home(directory.path()), port).await;
     assert!(result.is_err(), "a taken port must refuse the start");
     drop(occupied);
 
@@ -10310,7 +10313,7 @@ async fn an_old_record_without_a_queued_event_replays() {
         .seq;
     store.close().await.unwrap();
 
-    let running = start(home, 0).await.unwrap();
+    let running = crate::start(home, 0).await.unwrap();
     let token = sign_in(&running, "Ada").await;
     let mut socket = open_socket(&running, &token).await;
     let shown = show_run(&mut socket, run).await;
@@ -11494,7 +11497,7 @@ async fn a_bot_file_message_names_the_run_that_sent_it() {
 async fn a_message_from_before_runs_were_named_still_reads() {
     let dir = tempfile::tempdir().unwrap();
     let root = test_home(dir.path());
-    let first = start(root.clone(), 0).await.unwrap();
+    let first = crate::start(root.clone(), 0).await.unwrap();
     let invite = first.invite.clone().unwrap();
     let (mut socket, _token) = admin(&first, &invite).await;
     let (bot, chat, _computer) = create_bot(&mut socket).await;
@@ -11522,7 +11525,7 @@ async fn a_message_from_before_runs_were_named_still_reads() {
         .unwrap();
     store.close().await.unwrap();
 
-    let second = start(root.clone(), 0).await.unwrap();
+    let second = crate::start(root.clone(), 0).await.unwrap();
     let token = sign_in(&second, "Ada").await;
     let mut socket = open_socket(&second, &token).await;
     let messages = command(
@@ -11547,7 +11550,7 @@ async fn a_message_from_before_runs_were_named_still_reads() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
-    let first = start(test_home(dir.path()), 0).await.unwrap();
+    let first = crate::start(test_home(dir.path()), 0).await.unwrap();
     let invite = first.invite.clone().unwrap();
     let (mut socket, token) = admin(&first, &invite).await;
     let (_bot, chat, _computer) = create_bot(&mut socket).await;
@@ -11567,7 +11570,7 @@ async fn a_file_survives_a_restart() {
     socket.close(None).await.unwrap();
     first.shutdown().await;
 
-    let second = start(test_home(dir.path()), 0).await.unwrap();
+    let second = crate::start(test_home(dir.path()), 0).await.unwrap();
     let token = sign_in(&second, "Ada").await;
     let mut socket = open_socket(&second, &token).await;
     assert_eq!(file_list(&mut socket, chat).await, vec![uploaded]);
@@ -11630,7 +11633,7 @@ fn a_space_keeps_files_in_s3() {
         // A restart reads the same bytes back from S3.
         socket.close(None).await.unwrap();
         running.shutdown().await;
-        let restarted = start(test_home(dir.path()), 0).await.unwrap();
+        let restarted = crate::start(test_home(dir.path()), 0).await.unwrap();
         let token = sign_in(&restarted, "Ada").await;
         let mut socket = open_socket(&restarted, &token).await;
         let response = download(&restarted, &token, file).await;
@@ -11755,7 +11758,7 @@ async fn a_space_refuses_an_invalid_configuration() {
     )
     .unwrap();
 
-    let Err(error) = start(test_home(dir.path()), 0).await else {
+    let Err(error) = crate::start(test_home(dir.path()), 0).await else {
         panic!("an invalid configuration must refuse the start");
     };
 
@@ -12440,7 +12443,7 @@ async fn a_machine_sees_approved_only_after_its_computer_is_recorded() {
 async fn a_start_rolls_back_a_claim_that_recorded_no_computer() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
-    let running = start(home.clone(), 0).await.unwrap();
+    let running = crate::start(home.clone(), 0).await.unwrap();
     let invite = running.invite.clone().unwrap();
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
     let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
@@ -12458,7 +12461,7 @@ async fn a_start_rolls_back_a_claim_that_recorded_no_computer() {
     );
     running.shutdown().await;
 
-    let restarted = start(home, 0).await.unwrap();
+    let restarted = crate::start(home, 0).await.unwrap();
     let pending: Value = poll_pairing(&restarted, &device, &machine_poll())
         .await
         .json()
@@ -12506,7 +12509,7 @@ async fn a_start_rolls_back_a_claim_that_recorded_no_computer() {
 async fn a_start_rolls_back_a_token_that_was_finalized_but_not_recorded() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
-    let running = start(home.clone(), 0).await.unwrap();
+    let running = crate::start(home.clone(), 0).await.unwrap();
     let invite = running.invite.clone().unwrap();
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
     let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
@@ -12543,7 +12546,7 @@ async fn a_start_rolls_back_a_token_that_was_finalized_but_not_recorded() {
     );
     running.shutdown().await;
 
-    let restarted = start(home, 0).await.unwrap();
+    let restarted = crate::start(home, 0).await.unwrap();
     let pending: Value = poll_pairing(&restarted, &device, &machine_poll())
         .await
         .json()
@@ -12581,7 +12584,7 @@ async fn a_start_rolls_back_a_token_that_was_finalized_but_not_recorded() {
 async fn a_start_keeps_a_recorded_and_finalized_pairing() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
-    let running = start(home.clone(), 0).await.unwrap();
+    let running = crate::start(home.clone(), 0).await.unwrap();
     let invite = running.invite.clone().unwrap();
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
     let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
@@ -12632,7 +12635,7 @@ async fn a_start_keeps_a_recorded_and_finalized_pairing() {
     }
     running.shutdown().await;
 
-    let restarted = start(home, 0).await.unwrap();
+    let restarted = crate::start(home, 0).await.unwrap();
     let approved: Value = poll_pairing(&restarted, &device, &machine_poll())
         .await
         .json()
@@ -12656,7 +12659,7 @@ async fn a_start_keeps_a_recorded_and_finalized_pairing() {
 async fn a_start_finishes_a_claim_that_recorded_its_computer() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
-    let running = start(home.clone(), 0).await.unwrap();
+    let running = crate::start(home.clone(), 0).await.unwrap();
     let invite = running.invite.clone().unwrap();
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
     let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
@@ -12701,7 +12704,7 @@ async fn a_start_finishes_a_claim_that_recorded_its_computer() {
     }
     running.shutdown().await;
 
-    let restarted = start(home, 0).await.unwrap();
+    let restarted = crate::start(home, 0).await.unwrap();
     let approved: Value = poll_pairing(&restarted, &device, &machine_poll())
         .await
         .json()
@@ -12729,7 +12732,7 @@ async fn a_start_finishes_a_claim_that_recorded_its_computer() {
 async fn a_start_finishes_a_claim_whose_code_already_expired() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
-    let running = start(home.clone(), 0).await.unwrap();
+    let running = crate::start(home.clone(), 0).await.unwrap();
     let invite = running.invite.clone().unwrap();
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
     let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
@@ -12780,7 +12783,7 @@ async fn a_start_finishes_a_claim_whose_code_already_expired() {
         .unwrap();
     running.shutdown().await;
 
-    let restarted = start(home, 0).await.unwrap();
+    let restarted = crate::start(home, 0).await.unwrap();
     assert_eq!(
         restarted
             .test_fields()
@@ -13259,7 +13262,7 @@ async fn a_channel_that_never_greets_is_closed() {
 async fn revoking_a_local_computer_disconnects_it_and_survives_a_restart() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
-    let first = start(home.clone(), 0).await.unwrap();
+    let first = crate::start(home.clone(), 0).await.unwrap();
     let invite = first.invite.clone().expect("a fresh Space invites");
     let mut socket = admin_socket(&first, &invite).await;
     let (computer, machine) = paired_computer(&mut socket, &first).await;
@@ -13326,7 +13329,7 @@ async fn revoking_a_local_computer_disconnects_it_and_survives_a_restart() {
     first.shutdown().await;
 
     // Start-up reconciliation must not rebuild the token from a claim.
-    let second = start(home, 0).await.unwrap();
+    let second = crate::start(home, 0).await.unwrap();
     assert_eq!(
         second
             .test_fields()
@@ -14178,7 +14181,7 @@ async fn a_restarted_space_refuses_widening_an_unknown_computer() {
 
     // The restarted Space forgot what the machine declared. Until it
     // greets again nothing is known, so nothing widens its access.
-    let restarted = start(test_home(dir.path()), 0).await.unwrap();
+    let restarted = crate::start(test_home(dir.path()), 0).await.unwrap();
     let token = sign_in(&restarted, "Ada").await;
     let mut socket = open_socket(&restarted, &token).await;
     let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
@@ -15050,7 +15053,7 @@ async fn concurrent_moves_of_one_bot_record_one_event() {
     assert_eq!(moves[0].data["to"], json!(winner_computer));
 
     // The record replays: a restart keeps the Bot on the winning Computer.
-    let restarted = start(test_home(dir.path()), 0).await.unwrap();
+    let restarted = crate::start(test_home(dir.path()), 0).await.unwrap();
     let restarted_token = sign_in(&restarted, "Ada").await;
     let mut restarted_socket = open_socket(&restarted, &restarted_token).await;
     let shown = command(
@@ -15173,7 +15176,7 @@ async fn a_run_and_a_move_agree_on_the_records_order() {
     provider_task.abort();
     socket.close(None).await.unwrap();
     running.shutdown().await;
-    let restarted = start(test_home(&root), 0).await.unwrap();
+    let restarted = crate::start(test_home(&root), 0).await.unwrap();
     restarted.shutdown().await;
 }
 
@@ -15312,7 +15315,7 @@ async fn a_restart_hands_the_admin_a_fresh_local_ticket() {
     join(&running, &invite, "Ada", "correct horse battery").await;
     running.shutdown().await;
 
-    let started = start(test_home(dir.path()), 0).await.unwrap();
+    let started = crate::start(test_home(dir.path()), 0).await.unwrap();
     let path = started
         .local_ticket
         .clone()
@@ -15330,7 +15333,7 @@ async fn a_restart_hands_the_admin_a_fresh_local_ticket() {
     started.shutdown().await;
 
     // A ticket binds one start of the Space: the next start replaces it.
-    let next = start(test_home(dir.path()), 0).await.unwrap();
+    let next = crate::start(test_home(dir.path()), 0).await.unwrap();
     let next_body: Value =
         serde_json::from_str(&std::fs::read_to_string(local_ticket_file(dir.path())).unwrap())
             .unwrap();
@@ -15427,7 +15430,7 @@ async fn a_serve_ticket_file_pairs_once_and_is_deleted() {
     let (dir, running, invite) = running().await;
     join(&running, &invite, "Ada", "correct horse battery").await;
     running.shutdown().await;
-    let started = start(test_home(dir.path()), 0).await.unwrap();
+    let started = crate::start(test_home(dir.path()), 0).await.unwrap();
     let path = started
         .local_ticket
         .clone()
@@ -15454,7 +15457,7 @@ async fn only_the_start_ticket_file_disappears_with_its_ticket() {
     let (dir, running, invite) = running().await;
     join(&running, &invite, "Ada", "correct horse battery").await;
     running.shutdown().await;
-    let started = start(test_home(dir.path()), 0).await.unwrap();
+    let started = crate::start(test_home(dir.path()), 0).await.unwrap();
     let path = started
         .local_ticket
         .clone()
@@ -15534,7 +15537,7 @@ async fn a_start_forgets_tokens_whose_computer_the_record_lost() {
     admin.close(None).await.unwrap();
     running.shutdown().await;
 
-    let restarted = start(test_home(dir.path()), 0).await.unwrap();
+    let restarted = crate::start(test_home(dir.path()), 0).await.unwrap();
     assert_eq!(
         restarted
             .test_fields()
@@ -15572,13 +15575,13 @@ async fn a_start_clears_only_its_own_spaces_ticket_file() {
 
     // The first Space joins an Admin, then restarts so its start issues a
     // ticket file in the shared configuration directory.
-    let space = start(test_home_in(first.path(), config.path()), 0)
+    let space = crate::start(test_home_in(first.path(), config.path()), 0)
         .await
         .unwrap();
     let invite = space.invite.clone().expect("a fresh Space invites");
     join(&space, &invite, "Ada", "correct horse battery").await;
     space.shutdown().await;
-    let first_space = start(test_home_in(first.path(), config.path()), 0)
+    let first_space = crate::start(test_home_in(first.path(), config.path()), 0)
         .await
         .unwrap();
     let first_file = first_space
@@ -15592,7 +15595,7 @@ async fn a_start_clears_only_its_own_spaces_ticket_file() {
 
     // The second Space uses the same configuration directory: its start
     // must not clear the first Space's waiting ticket.
-    let second_space = start(test_home_in(second.path(), config.path()), 0)
+    let second_space = crate::start(test_home_in(second.path(), config.path()), 0)
         .await
         .unwrap();
     assert!(
@@ -15608,7 +15611,7 @@ async fn a_start_clears_only_its_own_spaces_ticket_file() {
     )
     .await;
     second_space.shutdown().await;
-    let second_space = start(test_home_in(second.path(), config.path()), 0)
+    let second_space = crate::start(test_home_in(second.path(), config.path()), 0)
         .await
         .unwrap();
     let second_file = second_space
@@ -15658,7 +15661,9 @@ async fn a_start_clears_only_its_own_spaces_ticket_file() {
 async fn a_serve_without_a_configuration_directory_writes_no_ticket_file() {
     if std::env::var_os("NEHA_TEST_NO_CONFIG_CHILD").is_some() {
         let dir = tempfile::tempdir().unwrap();
-        let running = start(Home::open(dir.path()).unwrap(), 0).await.unwrap();
+        let running = crate::start(Home::open(dir.path()).unwrap(), 0)
+            .await
+            .unwrap();
         assert!(
             running.local_ticket.is_none(),
             "without a configuration directory no file ticket is written"
@@ -16619,7 +16624,7 @@ async fn an_old_record_with_old_computer_kinds_replays() {
         .unwrap();
     running.shutdown().await;
 
-    let restarted = start(test_home(dir.path()), 0).await.unwrap();
+    let restarted = crate::start(test_home(dir.path()), 0).await.unwrap();
     let token = sign_in(&restarted, "Ada").await;
     let mut socket = open_socket(&restarted, &token).await;
     let views = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
@@ -16980,6 +16985,37 @@ async fn local_bot_with(
         chat,
         provider_task,
     }
+}
+
+/// Runs one local Bot whose Provider records every request it reads.
+async fn local_bot_recording(
+    running: &Running,
+    invite: &str,
+    script: Vec<ScriptedReply>,
+) -> (LocalBot, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+    let mut socket = admin_socket(running, invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(script).await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (computer, machine) =
+        paired_computer_with_token(&mut socket, running, &machine_token_n(44)).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let device = connect_computer(running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+
+    (
+        LocalBot {
+            socket,
+            device,
+            computer,
+            machine,
+            bot,
+            chat,
+            provider_task,
+        },
+        recorded,
+    )
 }
 
 async fn approvals_in(socket: &mut Socket, chat: Option<Id>) -> Vec<Value> {
@@ -18238,7 +18274,7 @@ async fn an_ask_rule_wins_a_specificity_tie_with_an_allow_rule() {
 async fn a_restored_run_without_a_directory_marker_keeps_its_directory_read_only() {
     let dir = tempfile::tempdir().unwrap();
     let home = test_home(dir.path());
-    let first = start(home.clone(), 0).await.unwrap();
+    let first = crate::start(home.clone(), 0).await.unwrap();
     let invite = first.invite.clone().expect("a fresh Space invites");
     let mut socket = admin_socket(&first, &invite).await;
     command(
@@ -18341,7 +18377,7 @@ async fn a_restored_run_without_a_directory_marker_keeps_its_directory_read_only
 
     // The restore refuses to widen the old directory into a write root:
     // each run fails and the Bot asks the User to send the message again.
-    let restarted = start(home, 0).await.unwrap();
+    let restarted = crate::start(home, 0).await.unwrap();
     let token = sign_in(&restarted, "Ada").await;
     let mut socket = open_socket(&restarted, &token).await;
     for run in [queued, started] {
@@ -18381,7 +18417,7 @@ async fn a_restored_run_without_a_directory_marker_keeps_its_directory_read_only
 async fn a_restart_keeps_a_waiting_run_and_resumes_it_after_an_allow() {
     let dir = tempfile::tempdir().unwrap();
     let root = test_home(dir.path());
-    let first = start(root.clone(), 0).await.unwrap();
+    let first = crate::start(root.clone(), 0).await.unwrap();
     let invite = first.invite.clone().unwrap();
     let mut local = local_bot(
         &first,
@@ -18407,7 +18443,7 @@ async fn a_restart_keeps_a_waiting_run_and_resumes_it_after_an_allow() {
         "a waiting run does not end when the Space stops"
     );
 
-    let second = start(root.clone(), 0).await.unwrap();
+    let second = crate::start(root.clone(), 0).await.unwrap();
     let token = sign_in(&second, "Ada").await;
     let mut socket = open_socket(&second, &token).await;
     assert_eq!(
@@ -18446,7 +18482,7 @@ async fn a_restart_keeps_a_waiting_run_and_resumes_it_after_an_allow() {
 async fn a_restart_keeps_an_allowed_first_use_and_a_rule() {
     let dir = tempfile::tempdir().unwrap();
     let root = test_home(dir.path());
-    let first = start(root.clone(), 0).await.unwrap();
+    let first = crate::start(root.clone(), 0).await.unwrap();
     let invite = first.invite.clone().unwrap();
     let mut local = local_bot(
         &first,
@@ -18488,7 +18524,7 @@ async fn a_restart_keeps_an_allowed_first_use_and_a_rule() {
     local.socket.close(None).await.unwrap();
     first.shutdown().await;
 
-    let second = start(root.clone(), 0).await.unwrap();
+    let second = crate::start(root.clone(), 0).await.unwrap();
     let token = sign_in(&second, "Ada").await;
     let mut socket = open_socket(&second, &token).await;
     let rules = approvals_of(&mut socket, local.bot).await;
@@ -18576,7 +18612,7 @@ async fn an_allowed_run_waits_for_its_offline_computer() {
 async fn a_restart_fails_a_denied_run() {
     let dir = tempfile::tempdir().unwrap();
     let root = test_home(dir.path());
-    let first = start(root.clone(), 0).await.unwrap();
+    let first = crate::start(root.clone(), 0).await.unwrap();
     let invite = first.invite.clone().unwrap();
     let mut local = local_bot(
         &first,
@@ -18593,7 +18629,7 @@ async fn a_restart_fails_a_denied_run() {
     local.socket.close(None).await.unwrap();
     first.shutdown().await;
 
-    let second = start(root.clone(), 0).await.unwrap();
+    let second = crate::start(root.clone(), 0).await.unwrap();
     let token = sign_in(&second, "Ada").await;
     let mut socket = open_socket(&second, &token).await;
     assert_eq!(
@@ -18648,6 +18684,11 @@ fn events_of_run(
         .iter()
         .filter(|event| event.kind == kind && event.data["run"] == json!(run))
         .collect()
+}
+
+/// Returns the events of one kind, in record order.
+fn events_of_kind(events: &[neha::record::Event], kind: EventKind) -> Vec<&neha::record::Event> {
+    events.iter().filter(|event| event.kind == kind).collect()
 }
 
 /// Asserts that a plaintext never appears in any of these JSON values.
@@ -18722,12 +18763,102 @@ async fn save_secret(socket: &mut Socket, name: &str, label: &str, hint: &str, v
             name: name.to_owned(),
             label: label.to_owned(),
             hint: hint.to_owned(),
-            value: value.to_owned(),
+            value: value.to_owned().into(),
         }),
     )
     .await;
 
     id_of(&saved["entry"])
+}
+
+/// The path of one Vault generation's sealed file.
+fn generation_path(home: &std::path::Path, entry: Id, generation: Id) -> std::path::PathBuf {
+    home.join("secrets")
+        .join(format!("vault-{entry}-{generation}.key"))
+}
+
+/// The generation path a record written before generations reads.
+fn legacy_vault_path(home: &std::path::Path, entry: Id) -> std::path::PathBuf {
+    home.join("secrets").join(format!("vault-{entry}.key"))
+}
+
+/// The sealed generation the projection names for one entry.
+fn projected_generation(running: &Running, entry: Id) -> Option<Id> {
+    running
+        .test_fields()
+        .state
+        .lock()
+        .unwrap()
+        .vault_entry(entry)
+        .and_then(|entry| entry.sealed)
+}
+
+/// Reads one entry's value through the generation its projection names.
+fn projected_vault_value(running: &Running, entry: Id) -> Option<String> {
+    let fields = running.test_fields();
+    let sealed = fields
+        .state
+        .lock()
+        .unwrap()
+        .vault_entry(entry)
+        .and_then(|entry| entry.sealed);
+    fields.secrets.vault_value(entry, sealed).unwrap()
+}
+
+/// The Vault files one entry has on disk, by name.
+fn vault_files(home: &std::path::Path, entry: Id) -> Vec<String> {
+    let prefix = format!("vault-{entry}");
+    std::fs::read_dir(home.join("secrets"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|file| file.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(&prefix))
+        .collect()
+}
+
+/// The `VaultSaved` shape a baseline client published, before `sealed`.
+///
+/// It rejects any field it does not name, so a client still running it cannot
+/// decode an event that carries the generation reference.
+// The fields exist so the published decoder can accept the projected
+// event; decoding is the assertion, so none is read afterwards.
+#[allow(dead_code)]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BaselineVaultSaved {
+    entry: Id,
+    owner: Id,
+    kind: VaultKind,
+    name: String,
+    label: String,
+    hint: String,
+    bots: VaultBots,
+    #[serde(default)]
+    request: Option<Id>,
+    #[serde(default)]
+    replaced: Option<Id>,
+}
+
+/// Waits for the next projected `VaultSaved` of one entry, and whether it came
+/// in a catch-up snapshot or as a live event.
+async fn next_vault_saved(socket: &mut Socket, entry: Id) -> (bool, neha::record::Event) {
+    loop {
+        match next_frame(socket).await {
+            ServerFrame::Snapshot { events, .. } => {
+                if let Some(event) = events.into_iter().find(|event| {
+                    event.kind == EventKind::VaultSaved && event.data["entry"] == json!(entry)
+                }) {
+                    return (true, event);
+                }
+            }
+            ServerFrame::Event { event }
+                if event.kind == EventKind::VaultSaved && event.data["entry"] == json!(entry) =>
+            {
+                return (false, event);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Returns the one pending credential request the caller must answer.
@@ -18794,6 +18925,32 @@ fn assert_not_on_disk(root: &std::path::Path, plaintext: &str) {
         found.is_empty(),
         "the plaintext value is stored in {found:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_ends_a_socket_still_waiting_for_hello() {
+    let (dir, running, invite) = running().await;
+    let (admin_socket, token) = admin(&running, &invite).await;
+    // A raw client that connected and never greeted holds a connection
+    // handler, and with it a server handle that keeps the home lock. The stop
+    // must end that wait so the home is free at once, without a retry.
+    let mut silent = open_silent_socket(&running, &token).await;
+
+    running.shutdown().await;
+    let restarted = neha_space::start(test_home(dir.path()), 0)
+        .await
+        .expect("the home opens immediately after a stop");
+
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(5), silent.next())
+        .await
+        .expect("the silent socket ended");
+    assert!(
+        matches!(ended, None | Some(Ok(Message::Close(_))) | Some(Err(_))),
+        "the stopped Space ends a socket still waiting for hello: {ended:?}"
+    );
+
+    drop(admin_socket);
+    restarted.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -18883,7 +19040,7 @@ async fn a_bot_asks_for_a_credential_and_the_run_resumes_with_it() {
         Id::new(),
         CommandCall::VaultSubmit {
             request,
-            value: value.to_owned(),
+            value: value.to_owned().into(),
         },
     )
     .await;
@@ -18952,6 +19109,11 @@ async fn a_bot_asks_for_a_credential_and_the_run_resumes_with_it() {
         .filter(|event| event.kind == EventKind::VaultSaved)
         .collect();
     assert_eq!(saved.len(), 1);
+    let sealed = saved[0].data["sealed"].clone();
+    assert!(
+        sealed.is_string(),
+        "a save names the sealed generation it activates"
+    );
     assert_eq!(
         saved[0].data,
         json!({
@@ -18964,6 +19126,7 @@ async fn a_bot_asks_for_a_credential_and_the_run_resumes_with_it() {
             "bots": {"chosen": [bot]},
             "request": request,
             "replaced": null,
+            "sealed": sealed,
         })
     );
     assert!(matches!(saved[0].author, Author::User(id) if id == acting));
@@ -19255,7 +19418,7 @@ async fn a_secret_reaches_a_shell_and_is_scrubbed_from_its_result() {
 async fn a_restart_keeps_a_waiting_credential_request_and_resumes_it_after_save() {
     let dir = tempfile::tempdir().unwrap();
     let root = test_home(dir.path());
-    let first = start(root.clone(), 0).await.unwrap();
+    let first = crate::start(root.clone(), 0).await.unwrap();
     let invite = first.invite.clone().unwrap();
     let mut local = local_bot(
         &first,
@@ -19291,7 +19454,7 @@ async fn a_restart_keeps_a_waiting_credential_request_and_resumes_it_after_save(
     assert!(events_of_run(&stopped, EventKind::RunFinished, run).is_empty());
     assert!(events_of_run(&stopped, EventKind::VaultAnswered, run).is_empty());
 
-    let second = start(root.clone(), 0).await.unwrap();
+    let second = crate::start(root.clone(), 0).await.unwrap();
     let token = sign_in(&second, "Ada").await;
     let mut socket = open_socket(&second, &token).await;
     assert_eq!(
@@ -19309,7 +19472,7 @@ async fn a_restart_keeps_a_waiting_credential_request_and_resumes_it_after_save(
         Id::new(),
         CommandCall::VaultSubmit {
             request,
-            value: "sk-after-restart-value".to_owned(),
+            value: "sk-after-restart-value".to_owned().into(),
         },
     )
     .await;
@@ -19387,7 +19550,7 @@ async fn only_the_acting_user_answers_a_credential_request() {
         Id::new(),
         CommandCall::VaultSubmit {
             request,
-            value: "bob-typed-this".to_owned(),
+            value: "bob-typed-this".to_owned().into(),
         },
     )
     .await;
@@ -19417,7 +19580,7 @@ async fn only_the_acting_user_answers_a_credential_request() {
         Id::new(),
         CommandCall::VaultSubmit {
             request,
-            value: "ada-typed-this".to_owned(),
+            value: "ada-typed-this".to_owned().into(),
         },
     )
     .await;
@@ -19428,7 +19591,7 @@ async fn only_the_acting_user_answers_a_credential_request() {
         Id::new(),
         CommandCall::VaultSubmit {
             request,
-            value: "a-second-value".to_owned(),
+            value: "a-second-value".to_owned().into(),
         },
     )
     .await;
@@ -19737,7 +19900,7 @@ async fn a_vault_entry_reaches_only_the_bots_it_names() {
         Id::new(),
         CommandCall::VaultSubmit {
             request,
-            value: value.to_owned(),
+            value: value.to_owned().into(),
         },
     )
     .await;
@@ -19872,13 +20035,10 @@ async fn forget_credential_removes_the_entry_and_its_file() {
         value,
     )
     .await;
-    let sealed = running
-        .server_home()
-        .join("secrets")
-        .join(format!("vault-{entry}.key"));
+    let generation = projected_generation(&running, entry).expect("the saved generation");
     assert!(
-        sealed.exists(),
-        "a saved entry's value is sealed to its file"
+        generation_path(&running.server_home(), entry, generation).exists(),
+        "a saved entry's value is sealed to its generation"
     );
 
     let run = run_of(&submit(&mut socket, chat, "forget the key", None).await);
@@ -19900,7 +20060,7 @@ async fn forget_credential_removes_the_entry_and_its_file() {
         "the forgotten entry is gone: {listed}"
     );
     assert!(
-        !sealed.exists(),
+        vault_files(&running.server_home(), entry).is_empty(),
         "the entry's sealed value is discarded with it"
     );
 
@@ -20290,7 +20450,7 @@ async fn a_submit_over_the_vault_limit_is_refused_and_leaves_the_run_waiting() {
         Id::new(),
         CommandCall::VaultSubmit {
             request,
-            value: "sk-over-limit-value".to_owned(),
+            value: "sk-over-limit-value".to_owned().into(),
         },
     )
     .await;
@@ -20334,6 +20494,1232 @@ async fn a_submit_over_the_vault_limit_is_refused_and_leaves_the_run_waiting() {
 
     socket.close(None).await.unwrap();
     provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_edits_a_vault_entry_and_the_listing_follows() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let value = "sk-edited-entry-value-123";
+    let entry = save_secret(
+        &mut socket,
+        "site-api-key",
+        "Site API key",
+        "Call the site",
+        value,
+    )
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot = id_of(&created["bot"]["id"]);
+    let other = command(&mut socket, Id::new(), add_bot("Other", None)).await;
+    let other_bot = id_of(&other["bot"]["id"]);
+    assert_ne!(bot, other_bot);
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    let owner = id_of(&listed["entries"][0]["owner"]);
+
+    // A label-only edit keeps the recorded hint and Bots.
+    let edited = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultUpdate(VaultUpdate {
+            entry,
+            label: Some("Production key".to_owned()),
+            hint: None,
+            bots: None,
+        }),
+    )
+    .await;
+    assert_eq!(edited, json!({"entry": entry, "user": owner}));
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    let shown = &listed["entries"][0];
+    assert_eq!(shown["label"], json!("Production key"));
+    assert_eq!(
+        shown["hint"],
+        json!("Call the site"),
+        "an absent field keeps its recorded value"
+    );
+    assert_eq!(shown["bots"], json!("all"));
+    assert_eq!(shown["name"], json!("site-api-key"));
+    assert_eq!(shown["kind"], json!("secret"));
+    assert_eq!(shown["entry"], json!(entry));
+
+    // A hint-and-Bots edit keeps the edited label.
+    let edited = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultUpdate(VaultUpdate {
+            entry,
+            label: None,
+            hint: Some("Push the release".to_owned()),
+            bots: Some(VaultBots::Chosen(vec![bot])),
+        }),
+    )
+    .await;
+    assert_eq!(edited, json!({"entry": entry, "user": owner}));
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    let shown = &listed["entries"][0];
+    assert_eq!(
+        shown["label"],
+        json!("Production key"),
+        "an absent label is kept"
+    );
+    assert_eq!(shown["hint"], json!("Push the release"));
+    assert_eq!(shown["bots"], json!({"chosen": [bot]}));
+
+    // The Bots may go back to every Bot.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultUpdate(VaultUpdate {
+            entry,
+            label: None,
+            hint: None,
+            bots: Some(VaultBots::All),
+        }),
+    )
+    .await;
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    assert_eq!(listed["entries"][0]["bots"], json!("all"));
+
+    // Each change is one event authored by the User, with no acting Bot, the
+    // merged metadata, and the replacement mark; it never carries a value.
+    let events = live_record(&running).await;
+    let updates = events_of_kind(&events, EventKind::VaultUpdated);
+    assert_eq!(updates.len(), 3, "one event per change");
+    assert_eq!(
+        updates[0].data,
+        json!({
+            "entry": entry,
+            "owner": owner,
+            "label": "Production key",
+            "hint": "Call the site",
+            "bots": "all",
+            "value_replaced": false,
+        })
+    );
+    assert_eq!(updates[1].data["label"], json!("Production key"));
+    assert_eq!(updates[1].data["hint"], json!("Push the release"));
+    assert_eq!(updates[1].data["bots"], json!({"chosen": [bot]}));
+    assert_eq!(updates[2].data["bots"], json!("all"));
+    for event in &updates {
+        assert_eq!(event.author, Author::User(owner));
+        assert!(
+            event.acting.is_none(),
+            "a Settings edit names no acting Bot"
+        );
+        assert_eq!(event.data["value_replaced"], json!(false));
+        assert!(
+            event.data.get("value").is_none(),
+            "an update never carries a value"
+        );
+    }
+    let record: Vec<Value> = events.iter().map(|event| event.data.clone()).collect();
+    assert_no_plaintext("the record", value, &record);
+    for form in encoded_forms(value) {
+        assert_no_plaintext("the record", &form, &record);
+    }
+    assert_not_on_disk(&running.server_home(), value);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_user_cannot_change_a_vault_entry() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let value = "sk-owner-only-value-88";
+    let entry = save_secret(
+        &mut socket,
+        "site-api-key",
+        "Site API key",
+        "Call the site",
+        value,
+    )
+    .await;
+    let attachment = projected_generation(&running, entry).expect("the saved generation");
+    let sealed = generation_path(&running.server_home(), entry, attachment);
+    let sealed_before = std::fs::read(&sealed).unwrap();
+    let (_, member_token) = add_joined_member(&running, "Grace").await;
+    let mut member = open_socket(&running, &member_token).await;
+
+    // Another User's edit and replacement answer as if the entry did not exist.
+    let refused = try_command(
+        &mut member,
+        Id::new(),
+        CommandCall::VaultUpdate(VaultUpdate {
+            entry,
+            label: Some("Mine".to_owned()),
+            hint: None,
+            bots: None,
+        }),
+    )
+    .await;
+    let (code, message) = refused.expect_err("another User cannot edit the entry");
+    assert_eq!(code, ErrorCode::NotFound);
+    assert_eq!(message, "no such Vault entry");
+    let refused = try_command(
+        &mut member,
+        Id::new(),
+        CommandCall::VaultReplace {
+            entry,
+            value: "sk-someone-elses-value".to_owned().into(),
+        },
+    )
+    .await;
+    let (code, message) = refused.expect_err("another User cannot replace the value");
+    assert_eq!(code, ErrorCode::NotFound);
+    assert_eq!(message, "no such Vault entry");
+    let listed = command(
+        &mut member,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    assert!(
+        listed["entries"].as_array().unwrap().is_empty(),
+        "another User's Vault holds nothing"
+    );
+
+    // The entry is untouched in the projection and in the sealed store.
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    assert_eq!(listed["entries"][0]["label"], json!("Site API key"));
+    assert_eq!(listed["entries"][0]["hint"], json!("Call the site"));
+    assert_eq!(listed["entries"][0]["bots"], json!("all"));
+    assert_eq!(
+        std::fs::read(&sealed).unwrap(),
+        sealed_before,
+        "a refused replace seals nothing"
+    );
+    assert_eq!(
+        projected_vault_value(&running, entry),
+        Some(value.to_owned())
+    );
+    let events = live_record(&running).await;
+    assert!(
+        events
+            .iter()
+            .all(|event| event.kind != EventKind::VaultUpdated),
+        "a refused change records no update"
+    );
+
+    member.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vault_update_refuses_a_missing_entry_or_an_empty_change() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let value = "sk-unedited-value-77";
+    let entry = save_secret(
+        &mut socket,
+        "site-api-key",
+        "Site API key",
+        "Call the site",
+        value,
+    )
+    .await;
+    let unknown = Id::new();
+
+    // An entry the caller's Vault does not hold, for either command.
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultUpdate(VaultUpdate {
+            entry: unknown,
+            label: Some("Nope".to_owned()),
+            hint: None,
+            bots: None,
+        }),
+    )
+    .await;
+    let (code, message) = refused.expect_err("an unknown entry");
+    assert_eq!(code, ErrorCode::NotFound);
+    assert_eq!(message, "no such Vault entry");
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultReplace {
+            entry: unknown,
+            value: "sk-new-value".to_owned().into(),
+        },
+    )
+    .await;
+    let (code, message) = refused.expect_err("an unknown entry");
+    assert_eq!(code, ErrorCode::NotFound);
+    assert_eq!(message, "no such Vault entry");
+
+    // A change that names no field is refused instead of recording nothing.
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultUpdate(VaultUpdate {
+            entry,
+            label: None,
+            hint: None,
+            bots: None,
+        }),
+    )
+    .await;
+    let (code, message) = refused.expect_err("an empty update");
+    assert_eq!(code, ErrorCode::InvalidArgument);
+    assert!(
+        message.contains("update a label, a hint, or the Bots"),
+        "{message}"
+    );
+
+    // A Chosen list names Bots the Space has; the typo is reported by its id.
+    let missing = Id::new();
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultUpdate(VaultUpdate {
+            entry,
+            label: None,
+            hint: None,
+            bots: Some(VaultBots::Chosen(vec![missing])),
+        }),
+    )
+    .await;
+    let (code, message) = refused.expect_err("an unknown Bot");
+    assert_eq!(code, ErrorCode::InvalidArgument);
+    assert_eq!(message, format!("no such Bot: {missing}"));
+
+    // The refused changes left the entry as its owner saved it.
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    assert_eq!(listed["entries"][0]["label"], json!("Site API key"));
+    assert_eq!(listed["entries"][0]["hint"], json!("Call the site"));
+    assert_eq!(listed["entries"][0]["bots"], json!("all"));
+    assert_eq!(
+        projected_vault_value(&running, entry),
+        Some(value.to_owned())
+    );
+    let events = live_record(&running).await;
+    assert!(
+        events
+            .iter()
+            .all(|event| event.kind != EventKind::VaultUpdated),
+        "a refused change records no update"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_vault_value_reaches_the_next_action_and_hides_the_old_one() {
+    let (_dir, running, invite) = running().await;
+    let old = "sk-old-value-replaced-11";
+    let new = "sk-new-value-in-place-22";
+    let (mut local, recorded) = local_bot_recording(
+        &running,
+        &invite,
+        vec![
+            tool("shell", json!({"command": "printf '%s' \"$SITE_API_KEY\""})),
+            text("done"),
+        ],
+    )
+    .await;
+    let entry = save_secret(
+        &mut local.socket,
+        "site-api-key",
+        "Site API key",
+        "Call the site",
+        old,
+    )
+    .await;
+    let home = running.server_home();
+    let old_generation = projected_generation(&running, entry).expect("the saved generation");
+    let old_path = generation_path(&home, entry, old_generation);
+    let sealed_before = std::fs::read(&old_path).unwrap();
+    let listed = command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    let owner = id_of(&listed["entries"][0]["owner"]);
+
+    let run = run_of(&submit(&mut local.socket, local.chat, "use the current key", None).await);
+    let approval = id_of(&approval_for_run(&mut local.socket, run).await["approval"]);
+    // The value is replaced while the run waits, before its action starts.
+    let replaced = command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::VaultReplace {
+            entry,
+            value: new.to_owned().into(),
+        },
+    )
+    .await;
+    assert_eq!(replaced, json!({"entry": entry, "user": owner}));
+    let new_generation = projected_generation(&running, entry).expect("the replacement generation");
+    assert_ne!(
+        new_generation, old_generation,
+        "a replacement activates a new generation"
+    );
+    assert_ne!(
+        std::fs::read(generation_path(&home, entry, new_generation)).unwrap(),
+        sealed_before,
+        "a replace seals the new value"
+    );
+    assert!(
+        !old_path.exists(),
+        "the superseded generation is deleted after the record commits"
+    );
+    assert_eq!(
+        projected_vault_value(&running, entry),
+        Some(new.to_owned()),
+        "the sealed store holds the new value"
+    );
+    assert_not_on_disk(&running.server_home(), old);
+
+    decide_approval(&mut local.socket, approval, true, false).await;
+    let (id, action, env) = match next_host_frame(&mut local.device).await {
+        HostFrame::Action {
+            id, action, env, ..
+        } => (id, action, env),
+        other => panic!("expected an action, got {other:?}"),
+    };
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "printf '%s' \"$SITE_API_KEY\"".to_owned()
+        }
+    );
+    assert!(
+        env.contains(&("SITE_API_KEY".to_owned(), new.to_owned())),
+        "the next action receives the new value: {env:?}"
+    );
+    assert!(
+        !env.iter().any(|(_, value)| value == old),
+        "the old value is no longer delivered: {env:?}"
+    );
+    reply_action(
+        &mut local.device,
+        id,
+        ActionStatus::Succeeded,
+        &format!("printed {new}"),
+    )
+    .await;
+    let finished = wait_run(&mut local.socket, run).await;
+    assert_eq!(finished["status"], "succeeded");
+    assert_eq!(
+        last_message(&mut local.socket, local.chat).await["text"],
+        "done"
+    );
+
+    // The result carries the marker for the new value; the record keeps the
+    // metadata and the replacement mark, never a value.
+    let events = live_record(&running).await;
+    let actions = events_of_run(&events, EventKind::ActionFinished, run);
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].data["output"],
+        json!("printed [redacted]"),
+        "the new value is scrubbed from the result"
+    );
+    let update = events_of_kind(&events, EventKind::VaultUpdated);
+    assert_eq!(update.len(), 1);
+    let named = update[0].data["sealed"].clone();
+    assert_eq!(
+        named,
+        json!(new_generation),
+        "the record names the generation it activates"
+    );
+    assert_eq!(
+        update[0].data,
+        json!({
+            "entry": entry,
+            "owner": owner,
+            "label": "Site API key",
+            "hint": "Call the site",
+            "bots": "all",
+            "value_replaced": true,
+            "sealed": named,
+        })
+    );
+    assert!(
+        update[0].data.get("value").is_none(),
+        "the replacement record carries no value"
+    );
+    assert_eq!(update[0].author, Author::User(owner));
+    let used = events
+        .iter()
+        .filter(|event| event.kind == EventKind::VaultUsed && event.data["entry"] == json!(entry))
+        .count();
+    assert_eq!(used, 1, "the action used the entry");
+
+    // Neither the old nor the new value enters the record or the Model's
+    // requests; only the sealed store holds the new value.
+    let record: Vec<Value> = events.iter().map(|event| event.data.clone()).collect();
+    for secret in [old, new] {
+        assert_no_plaintext("the record", secret, &record);
+        for form in encoded_forms(secret) {
+            assert_no_plaintext("the record", &form, &record);
+        }
+    }
+    {
+        let requests = recorded.lock().unwrap();
+        assert_eq!(requests.len(), 2, "the Model answered the shell");
+        let body = requests[1].to_string();
+        assert!(body.contains("printed [redacted]"), "{body}");
+        for secret in [old, new] {
+            assert!(
+                !body.contains(secret),
+                "the Model's request never carries a value: {body}"
+            );
+        }
+    }
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replacement_switches_the_sealed_generation() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let old = "sk-generation-old-11";
+    let new = "sk-generation-new-22";
+    let entry = save_secret(
+        &mut socket,
+        "site-api-key",
+        "Site API key",
+        "Call the site",
+        old,
+    )
+    .await;
+    let home = running.server_home();
+    let old_generation = projected_generation(&running, entry).expect("the saved generation");
+    assert_eq!(
+        vault_files(&home, entry).len(),
+        1,
+        "a save writes one immutable generation"
+    );
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    let owner = id_of(&listed["entries"][0]["owner"]);
+
+    let replaced = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultReplace {
+            entry,
+            value: new.to_owned().into(),
+        },
+    )
+    .await;
+    assert_eq!(replaced, json!({"entry": entry, "user": owner}));
+    let new_generation = projected_generation(&running, entry).expect("the replacement generation");
+    assert_ne!(
+        new_generation, old_generation,
+        "the committed record selects a new generation"
+    );
+    assert!(
+        generation_path(&home, entry, new_generation).exists(),
+        "the new generation is on disk"
+    );
+    assert!(
+        !generation_path(&home, entry, old_generation).exists(),
+        "the superseded generation is deleted after the record commits"
+    );
+    assert_eq!(vault_files(&home, entry).len(), 1);
+    assert_eq!(projected_vault_value(&running, entry), Some(new.to_owned()));
+
+    // A metadata edit names no bytes, so the generation stays the same.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultUpdate(VaultUpdate {
+            entry,
+            label: Some("Renamed API key".to_owned()),
+            hint: None,
+            bots: None,
+        }),
+    )
+    .await;
+    assert_eq!(
+        projected_generation(&running, entry),
+        Some(new_generation),
+        "a metadata edit keeps the active generation"
+    );
+    assert_eq!(projected_vault_value(&running, entry), Some(new.to_owned()));
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_reads_the_generation_the_record_names() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let old = "sk-restart-old-111";
+    let orphan = "sk-restart-orphan-222";
+    let new = "sk-restart-new-333";
+    let entry = save_secret(
+        &mut socket,
+        "site-api-key",
+        "Site API key",
+        "Call the site",
+        old,
+    )
+    .await;
+    let home = running.server_home();
+    let old_generation = projected_generation(&running, entry).expect("the saved generation");
+
+    // The bytes of a replacement whose event never committed. The projection
+    // still names the old generation, so no reader selects the unreferenced
+    // bytes, before the restart and after it.
+    let orphan_generation = Id::new();
+    running
+        .test_fields()
+        .secrets
+        .store_vault_value(entry, orphan_generation, orphan)
+        .unwrap();
+    assert!(generation_path(&home, entry, orphan_generation).exists());
+    assert_eq!(
+        projected_vault_value(&running, entry),
+        Some(old.to_owned()),
+        "readers never get bytes no record names"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+
+    let restarted = crate::start(test_home(&home), 0).await.unwrap();
+    assert_eq!(
+        projected_generation(&restarted, entry),
+        Some(old_generation),
+        "the record still selects the old generation"
+    );
+    assert_eq!(
+        projected_vault_value(&restarted, entry),
+        Some(old.to_owned())
+    );
+    assert!(
+        generation_path(&home, entry, orphan_generation).exists(),
+        "a start does not delete bytes the record does not name; they are never read"
+    );
+
+    // The committed half of the same window: the bytes and the event that
+    // selects them exist, and a start reads the generation the record names.
+    let owner = {
+        let fields = restarted.test_fields();
+        let state = fields.state.lock().unwrap();
+        state.vault_entry(entry).expect("the entry").owner
+    };
+    let new_generation = Id::new();
+    restarted
+        .test_fields()
+        .secrets
+        .store_vault_value(entry, new_generation, new)
+        .unwrap();
+    restarted
+        .test_fields()
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "staged-replace",
+                vec![EventDraft::new(
+                    EventKind::VaultUpdated,
+                    Author::User(owner),
+                    json!({
+                        "entry": entry,
+                        "owner": owner,
+                        "label": "Site API key",
+                        "hint": "Call the site",
+                        "bots": "all",
+                        "value_replaced": true,
+                        "sealed": new_generation,
+                    }),
+                )],
+            )
+            .with_result(json!({"entry": entry, "user": owner})),
+        )
+        .await
+        .unwrap();
+    restarted.shutdown().await;
+
+    let third = crate::start(test_home(&home), 0).await.unwrap();
+    assert_eq!(
+        projected_generation(&third, entry),
+        Some(new_generation),
+        "the record selects the new generation"
+    );
+    assert_eq!(projected_vault_value(&third, entry), Some(new.to_owned()));
+    assert!(
+        generation_path(&home, entry, new_generation).exists(),
+        "a start reads the generation the record names"
+    );
+    third.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_legacy_record_still_reads_its_legacy_value_after_a_restart() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let current = save_secret(
+        &mut socket,
+        "site-api-key",
+        "Site API key",
+        "Call the site",
+        "sk-current-value",
+    )
+    .await;
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    let owner = id_of(&listed["entries"][0]["owner"]);
+    let home = running.server_home();
+
+    // A record written before generations existed names no sealed generation;
+    // its value lives in the legacy file.
+    let legacy = Id::new();
+    running
+        .test_fields()
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "legacy-save",
+                vec![
+                    EventDraft::new(
+                        EventKind::VaultSaved,
+                        Author::User(owner),
+                        json!({
+                            "entry": legacy,
+                            "owner": owner,
+                            "kind": "secret",
+                            "name": "legacy-api-key",
+                            "label": "Legacy API key",
+                            "hint": "Old.",
+                            "bots": "all",
+                            "request": null,
+                            "replaced": null,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            )
+            .with_result(json!({"entry": legacy, "user": owner})),
+        )
+        .await
+        .unwrap();
+    let legacy_generation = Id::new();
+    running
+        .test_fields()
+        .secrets
+        .store_vault_value(legacy, legacy_generation, "sk-legacy-value")
+        .unwrap();
+    std::fs::rename(
+        generation_path(&home, legacy, legacy_generation),
+        legacy_vault_path(&home, legacy),
+    )
+    .unwrap();
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+
+    let restarted = crate::start(test_home(&home), 0).await.unwrap();
+    let fields = restarted.test_fields();
+    assert_eq!(
+        fields.secrets.vault_value(legacy, None).unwrap().as_deref(),
+        Some("sk-legacy-value"),
+        "a record with no generation reads its legacy file after a restart"
+    );
+    assert_eq!(
+        projected_generation(&restarted, legacy),
+        None,
+        "the record still names no generation"
+    );
+    assert!(
+        legacy_vault_path(&home, legacy).exists(),
+        "the legacy file is not touched by a start"
+    );
+    assert_eq!(
+        projected_vault_value(&restarted, current),
+        Some("sk-current-value".to_owned())
+    );
+    restarted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_entry_leaves_no_sealed_value() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let entry = save_secret(
+        &mut socket,
+        "site-api-key",
+        "Site API key",
+        "Call the site",
+        "sk-removed-value",
+    )
+    .await;
+    let home = running.server_home();
+    // A crash orphan from a write whose event never committed.
+    running
+        .test_fields()
+        .secrets
+        .store_vault_value(entry, Id::new(), "sk-removed-orphan")
+        .unwrap();
+    assert_eq!(vault_files(&home, entry).len(), 2);
+
+    command(&mut socket, Id::new(), CommandCall::VaultRemove { entry }).await;
+
+    assert!(
+        vault_files(&home, entry).is_empty(),
+        "the removal deletes every generation: {:?}",
+        vault_files(&home, entry)
+    );
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_baseline_vault_client_never_receives_the_generation_reference() {
+    let (_dir, running, invite) = running().await;
+    let (mut admin, token) = admin(&running, &invite).await;
+    let first = save_secret(
+        &mut admin,
+        "first-api-key",
+        "First API key",
+        "Call the first site",
+        "sk-first-baseline-value",
+    )
+    .await;
+
+    // Catch-up: a subscriber that declared only the original `vault`
+    // capability reads the published shape, which rejects unknown keys.
+    let mut baseline = open_socket_with(&running, &token, &["vault"]).await;
+    subscribe(&mut baseline).await;
+    let (catch_up, event) = next_vault_saved(&mut baseline, first).await;
+    assert!(catch_up, "the first entry arrives in the catch-up snapshot");
+    assert!(
+        event.data.get("sealed").is_none(),
+        "a baseline reader never sees the generation: {}",
+        event.data
+    );
+    serde_json::from_value::<BaselineVaultSaved>(event.data.clone())
+        .expect("the published decoder accepts the projected save");
+
+    // A caller that named `vault_update` reads the generation in catch-up.
+    let mut capable = open_socket_with(&running, &token, &["vault", "vault_update"]).await;
+    subscribe(&mut capable).await;
+    let (catch_up, event) = next_vault_saved(&mut capable, first).await;
+    assert!(catch_up);
+    assert!(
+        event.data["sealed"].is_string(),
+        "a capable reader sees the generation: {}",
+        event.data
+    );
+
+    // Live: the same two subscribers receive a save that happens now.
+    let second = save_secret(
+        &mut admin,
+        "second-api-key",
+        "Second API key",
+        "Call the second site",
+        "sk-second-baseline-value",
+    )
+    .await;
+    let (catch_up, event) = next_vault_saved(&mut baseline, second).await;
+    assert!(!catch_up, "the second entry arrives as a live event");
+    assert!(
+        event.data.get("sealed").is_none(),
+        "a baseline reader never sees the live generation: {}",
+        event.data
+    );
+    serde_json::from_value::<BaselineVaultSaved>(event.data.clone())
+        .expect("the published decoder accepts the live save");
+    let (catch_up, event) = next_vault_saved(&mut capable, second).await;
+    assert!(!catch_up);
+    assert_eq!(
+        event.data["sealed"],
+        json!(projected_generation(&running, second).unwrap())
+    );
+
+    baseline.close(None).await.unwrap();
+    capable.close(None).await.unwrap();
+    admin.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// Subscribes one greeted socket to the record from the beginning.
+async fn subscribe(socket: &mut Socket) {
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                id: Id::new(),
+                cursor: None,
+                limit: None,
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bots_change_mid_run_changes_the_next_actions_environment() {
+    let (_dir, running, invite) = running().await;
+    let value = "sk-bots-mid-run-value-9";
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![
+            tool("shell", json!({"command": "printf one"})),
+            tool("shell", json!({"command": "printf two"})),
+            tool("shell", json!({"command": "printf three"})),
+            text("done"),
+        ],
+    )
+    .await;
+    let entry = save_secret(
+        &mut local.socket,
+        "site-api-key",
+        "Site API key",
+        "Call the site",
+        value,
+    )
+    .await;
+    let listed = command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    let owner = id_of(&listed["entries"][0]["owner"]);
+    let other = command(&mut local.socket, Id::new(), add_bot("Other", None)).await;
+    let other_bot = id_of(&other["bot"]["id"]);
+    assert_ne!(local.bot, other_bot);
+    // Ask rules make the second and third actions wait, so the owner can edit
+    // the entry's Bots between them.
+    command(
+        &mut local.socket,
+        Id::new(),
+        add_rule(
+            local.bot,
+            neha::record::RuleEffect::Ask,
+            "shell",
+            Some("printf two"),
+            None,
+        ),
+    )
+    .await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        add_rule(
+            local.bot,
+            neha::record::RuleEffect::Ask,
+            "shell",
+            Some("printf three"),
+            None,
+        ),
+    )
+    .await;
+
+    let run = run_of(&submit(&mut local.socket, local.chat, "use it thrice", None).await);
+    let first_approval = id_of(&approval_for_run(&mut local.socket, run).await["approval"]);
+    decide_approval(&mut local.socket, first_approval, true, false).await;
+    let (id, action, env) = match next_host_frame(&mut local.device).await {
+        HostFrame::Action {
+            id, action, env, ..
+        } => (id, action, env),
+        other => panic!("expected an action, got {other:?}"),
+    };
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "printf one".to_owned()
+        }
+    );
+    assert!(
+        env.contains(&("SITE_API_KEY".to_owned(), value.to_owned())),
+        "the first action receives the entry: {env:?}"
+    );
+    reply_action(
+        &mut local.device,
+        id,
+        ActionStatus::Succeeded,
+        &format!("printed {value}"),
+    )
+    .await;
+
+    // The second action waits; the owner takes the entry away from this Bot.
+    let second_approval = id_of(&approval_for_run(&mut local.socket, run).await["approval"]);
+    let edited = command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::VaultUpdate(VaultUpdate {
+            entry,
+            label: None,
+            hint: None,
+            bots: Some(VaultBots::Chosen(vec![other_bot])),
+        }),
+    )
+    .await;
+    assert_eq!(edited, json!({"entry": entry, "user": owner}));
+    decide_approval(&mut local.socket, second_approval, true, false).await;
+    let (id, action, env) = match next_host_frame(&mut local.device).await {
+        HostFrame::Action {
+            id, action, env, ..
+        } => (id, action, env),
+        other => panic!("expected the second action, got {other:?}"),
+    };
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "printf two".to_owned()
+        }
+    );
+    assert!(
+        env.iter().all(|(key, _)| key.starts_with("NEHA_")),
+        "a Bots edit removed the entry from the next action: {env:?}"
+    );
+    assert!(!env.iter().any(|(key, _)| key == "SITE_API_KEY"));
+    reply_action(
+        &mut local.device,
+        id,
+        ActionStatus::Succeeded,
+        &format!("printed {value}"),
+    )
+    .await;
+
+    // The third action waits; the owner gives the entry back.
+    let third_approval = id_of(&approval_for_run(&mut local.socket, run).await["approval"]);
+    let edited = command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::VaultUpdate(VaultUpdate {
+            entry,
+            label: None,
+            hint: None,
+            bots: Some(VaultBots::Chosen(vec![local.bot])),
+        }),
+    )
+    .await;
+    assert_eq!(edited, json!({"entry": entry, "user": owner}));
+    decide_approval(&mut local.socket, third_approval, true, false).await;
+    let (id, action, env) = match next_host_frame(&mut local.device).await {
+        HostFrame::Action {
+            id, action, env, ..
+        } => (id, action, env),
+        other => panic!("expected the third action, got {other:?}"),
+    };
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "printf three".to_owned()
+        }
+    );
+    assert!(
+        env.contains(&("SITE_API_KEY".to_owned(), value.to_owned())),
+        "restoring the Bot brings the entry back: {env:?}"
+    );
+    reply_action(
+        &mut local.device,
+        id,
+        ActionStatus::Succeeded,
+        &format!("printed {value}"),
+    )
+    .await;
+    let finished = wait_run(&mut local.socket, run).await;
+    assert_eq!(finished["status"], "succeeded");
+    assert_eq!(
+        last_message(&mut local.socket, local.chat).await["text"],
+        "done"
+    );
+
+    // The action that carried the entry scrubs its result; the one that did
+    // not leaves the value alone; the last one scrubs it again.
+    let events = live_record(&running).await;
+    let actions = events_of_run(&events, EventKind::ActionFinished, run);
+    assert_eq!(actions.len(), 3);
+    assert_eq!(actions[0].data["output"], json!("printed [redacted]"));
+    assert_eq!(
+        actions[1].data["output"],
+        json!(format!("printed {value}")),
+        "an entry the Bot may no longer use does not scrub the record"
+    );
+    assert_eq!(actions[2].data["output"], json!("printed [redacted]"));
+    // The audit marks only the actions that carried the entry, and the edits
+    // were recorded before the actions they changed.
+    let started = events_of_run(&events, EventKind::ActionStarted, run);
+    assert_eq!(started.len(), 3);
+    let used: Vec<&neha::record::Event> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::VaultUsed && event.data["entry"] == json!(entry))
+        .collect();
+    assert_eq!(used.len(), 2, "two actions used the entry");
+    assert_eq!(used[0].data["bot"], json!(local.bot));
+    assert_eq!(used[1].data["bot"], json!(local.bot));
+    assert!(
+        !used
+            .iter()
+            .any(|event| event.seq > started[1].seq && event.seq < actions[1].seq),
+        "the action without the entry records no use"
+    );
+    let updates = events_of_kind(&events, EventKind::VaultUpdated);
+    assert_eq!(updates.len(), 2);
+    assert!(
+        updates[0].seq < started[1].seq,
+        "the first Bots edit precedes the second action"
+    );
+    assert!(
+        updates[1].seq < started[2].seq,
+        "the second Bots edit precedes the third action"
+    );
+    let listed = command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    assert_eq!(
+        listed["entries"][0]["bots"],
+        json!({"chosen": [local.bot]}),
+        "the listing shows the restored Bots"
+    );
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vault_update_and_replace_replay_their_recorded_results() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let old = "sk-replayed-old-value-33";
+    let new = "sk-replayed-new-value-44";
+    let entry = save_secret(
+        &mut socket,
+        "site-api-key",
+        "Site API key",
+        "Call the site",
+        old,
+    )
+    .await;
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    let owner = id_of(&listed["entries"][0]["owner"]);
+    let home = running.server_home();
+
+    // The same update id and payload answers with the recorded result, once.
+    let update_call = CommandCall::VaultUpdate(VaultUpdate {
+        entry,
+        label: Some("Replayed label".to_owned()),
+        hint: None,
+        bots: None,
+    });
+    let update_id = Id::new();
+    let first = command(&mut socket, update_id, update_call.clone()).await;
+    assert_eq!(first, json!({"entry": entry, "user": owner}));
+    let second = command(&mut socket, update_id, update_call).await;
+    assert_eq!(second, first, "a recorded update replays its result");
+    let events = live_record(&running).await;
+    assert_eq!(
+        events_of_kind(&events, EventKind::VaultUpdated).len(),
+        1,
+        "a replayed update records no second event"
+    );
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    assert_eq!(listed["entries"][0]["label"], json!("Replayed label"));
+
+    // The same replace id and payload answers with the recorded result and
+    // seals nothing again.
+    let replace_call = CommandCall::VaultReplace {
+        entry,
+        value: new.to_owned().into(),
+    };
+    let replace_id = Id::new();
+    let first = command(&mut socket, replace_id, replace_call.clone()).await;
+    assert_eq!(first, json!({"entry": entry, "user": owner}));
+    let replaced_generation =
+        projected_generation(&running, entry).expect("the replacement generation");
+    let replaced_path = generation_path(&home, entry, replaced_generation);
+    let sealed_after_replace = std::fs::read(&replaced_path).unwrap();
+    let second = command(&mut socket, replace_id, replace_call).await;
+    assert_eq!(second, first, "a recorded replacement replays its result");
+    assert_eq!(
+        std::fs::read(&replaced_path).unwrap(),
+        sealed_after_replace,
+        "a replayed replacement seals nothing again"
+    );
+    let events = live_record(&running).await;
+    let updates = events_of_kind(&events, EventKind::VaultUpdated);
+    assert_eq!(updates.len(), 2, "one update and one replacement");
+    assert_eq!(updates[0].data["value_replaced"], json!(false));
+    assert_eq!(updates[1].data["value_replaced"], json!(true));
+    assert_eq!(updates[1].data["entry"], json!(entry));
+    assert_eq!(updates[1].data["sealed"], json!(replaced_generation));
+    assert_eq!(projected_vault_value(&running, entry), Some(new.to_owned()));
+    assert_not_on_disk(&running.server_home(), old);
+    let record: Vec<Value> = events.iter().map(|event| event.data.clone()).collect();
+    for secret in [old, new] {
+        assert_no_plaintext("the record", secret, &record);
+        for form in encoded_forms(secret) {
+            assert_no_plaintext("the record", &form, &record);
+        }
+    }
+
+    socket.close(None).await.unwrap();
     running.shutdown().await;
 }
 
@@ -20386,7 +21772,7 @@ async fn vault_list_reports_a_chats_answered_and_pending_requests() {
         Id::new(),
         CommandCall::VaultSubmit {
             request: first_request,
-            value: "sk-first-value".to_owned(),
+            value: "sk-first-value".to_owned().into(),
         },
     )
     .await;
@@ -21256,7 +22642,7 @@ async fn a_version_eleven_approval_scope_replays_after_the_upgrade() {
 
     let dir = tempfile::tempdir().unwrap();
     let home = neha_space::Home::open(dir.path()).unwrap();
-    let first = start(home.clone(), 0).await.unwrap();
+    let first = crate::start(home.clone(), 0).await.unwrap();
     let invite = first.invite.clone().expect("a fresh Space invites");
     let mut local = local_bot(
         &first,
@@ -21333,7 +22719,7 @@ async fn a_version_eleven_approval_scope_replays_after_the_upgrade() {
 
     // Opening the database migrates it to version 12 and replays it: a scope
     // recorded as an old sentence is read back into the range it named.
-    let restarted = start(home.clone(), 0).await.unwrap();
+    let restarted = crate::start(home.clone(), 0).await.unwrap();
     assert!(restarted.invite.is_none());
     restarted.shutdown().await;
 }
@@ -21348,7 +22734,7 @@ async fn a_version_twelve_record_replays_after_the_upgrade() {
 
     let dir = tempfile::tempdir().unwrap();
     let home = neha_space::Home::open(dir.path()).unwrap();
-    let first = start(home.clone(), 0).await.unwrap();
+    let first = crate::start(home.clone(), 0).await.unwrap();
     let invite = first.invite.clone().expect("a fresh Space invites");
     let (base, provider_task, gates, _recorded) =
         gated_provider(vec![text("done"), hold("the interrupted reply")]).await;
@@ -21387,7 +22773,7 @@ async fn a_version_twelve_record_replays_after_the_upgrade() {
     connection.close().await.unwrap();
 
     // Opening the database migrates it and replays the record.
-    let restarted = start(home, 0).await.unwrap();
+    let restarted = crate::start(home, 0).await.unwrap();
     let token = sign_in(&restarted, "Ada").await;
     let mut socket = open_socket(&restarted, &token).await;
     let shown = show_run(&mut socket, succeeded).await;
@@ -22678,7 +24064,7 @@ async fn a_hosted_run_never_asks_for_a_folder() {
 async fn a_restored_run_keeps_its_directory_as_a_write_root() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
-    let first = start(home, 0).await.unwrap();
+    let first = crate::start(home, 0).await.unwrap();
     let invite = first.invite.clone().expect("a fresh Space invites");
     let work = tempfile::tempdir().unwrap();
     let cwd = work.path().to_string_lossy().into_owned();
@@ -22703,7 +24089,7 @@ async fn a_restored_run_keeps_its_directory_as_a_write_root() {
     let root = first.server_home();
     first.shutdown().await;
 
-    let second = start(test_home(&root), 0).await.unwrap();
+    let second = crate::start(test_home(&root), 0).await.unwrap();
     let token = sign_in(&second, "Ada").await;
     let mut socket = open_socket(&second, &token).await;
     assert_eq!(
@@ -22850,7 +24236,7 @@ async fn a_waiting_run_keeps_the_access_it_started_with() {
 async fn a_restored_run_replays_its_pinned_access() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
-    let first = start(home, 0).await.unwrap();
+    let first = crate::start(home, 0).await.unwrap();
     let invite = first.invite.clone().expect("a fresh Space invites");
     let mut local = local_bot(
         &first,
@@ -22893,7 +24279,7 @@ async fn a_restored_run_replays_its_pinned_access() {
     let root = first.server_home();
     first.shutdown().await;
 
-    let second = start(test_home(&root), 0).await.unwrap();
+    let second = crate::start(test_home(&root), 0).await.unwrap();
     let token = sign_in(&second, "Ada").await;
     let mut socket = open_socket(&second, &token).await;
     assert_eq!(
@@ -23795,7 +25181,7 @@ async fn a_bot_update_sets_full_access_and_grants_for_its_owner() {
     // The versioned answer replays: a restart keeps full access on.
     socket.close(None).await.unwrap();
     running.shutdown().await;
-    let restarted = start(test_home(dir.path()), 0).await.unwrap();
+    let restarted = crate::start(test_home(dir.path()), 0).await.unwrap();
     let token = sign_in(&restarted, "Ada").await;
     let mut socket = open_socket(&restarted, &token).await;
     let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
@@ -24040,7 +25426,7 @@ async fn a_bot_owner_renames_its_bot() {
     // A rename replays from the record after a restart.
     socket.close(None).await.unwrap();
     running.shutdown().await;
-    let restarted = start(test_home(dir.path()), 0).await.unwrap();
+    let restarted = crate::start(test_home(dir.path()), 0).await.unwrap();
     let token = sign_in(&restarted, "Ada").await;
     let mut socket = open_socket(&restarted, &token).await;
     let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
@@ -24267,7 +25653,7 @@ async fn a_bot_owner_resets_its_model_and_thinking() {
     // A restart replays both resets.
     socket.close(None).await.unwrap();
     running.shutdown().await;
-    let restarted = start(test_home(dir.path()), 0).await.unwrap();
+    let restarted = crate::start(test_home(dir.path()), 0).await.unwrap();
     let token = sign_in(&restarted, "Ada").await;
     let mut socket = open_socket(&restarted, &token).await;
     let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
@@ -24332,7 +25718,7 @@ async fn a_model_reset_checks_the_inherited_model_can_call_tools() {
     // replay the seeded record into the projection.
     socket.close(None).await.unwrap();
     running.shutdown().await;
-    let running = start(test_home(dir.path()), 0).await.unwrap();
+    let running = crate::start(test_home(dir.path()), 0).await.unwrap();
     let token = sign_in(&running, "Ada").await;
     let mut socket = open_socket(&running, &token).await;
 
@@ -24704,7 +26090,7 @@ async fn the_admin_makes_one_model_the_space_default() {
     // The default replays from the record after a restart.
     socket.close(None).await.unwrap();
     running.shutdown().await;
-    let restarted = start(test_home(dir.path()), 0).await.unwrap();
+    let restarted = crate::start(test_home(dir.path()), 0).await.unwrap();
     let token = sign_in(&restarted, "Ada").await;
     let mut socket = open_socket(&restarted, &token).await;
     let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
@@ -27502,7 +28888,7 @@ async fn a_refused_script_call_survives_a_restart() {
         text("replayed done"),
     ])
     .await;
-    let second = start(test_home(&root), 0).await.unwrap();
+    let second = crate::start(test_home(&root), 0).await.unwrap();
     let token = sign_in(&second, "Ada").await;
     let mut socket = open_socket(&second, &token).await;
     command(&mut socket, Id::new(), provider_add(second_base)).await;
@@ -27623,7 +29009,7 @@ async fn an_instructions_only_space_offers_no_scripts() {
         text("ran"),
     ])
     .await;
-    let second = start(test_home(&root), 0).await.unwrap();
+    let second = crate::start(test_home(&root), 0).await.unwrap();
     let token = sign_in(&second, "Ada").await;
     let mut second_socket = open_socket(&second, &token).await;
     command(&mut second_socket, Id::new(), provider_add(second_base)).await;
@@ -27709,7 +29095,7 @@ async fn a_waiting_script_does_not_consume_consent_after_a_switch_to_instruction
         "[skills]\ninstructions_only = true\n",
     )
     .unwrap();
-    let second = start(test_home(&root), 0).await.unwrap();
+    let second = crate::start(test_home(&root), 0).await.unwrap();
     let token = sign_in(&second, "Ada").await;
     let mut second_socket = open_socket(&second, &token).await;
     decide_approval(&mut second_socket, approval, true, false).await;
@@ -27764,7 +29150,7 @@ async fn a_waiting_script_does_not_consume_consent_after_a_switch_to_instruction
         "[skills]\ninstructions_only = false\n",
     )
     .unwrap();
-    let third = start(test_home(&root), 0).await.unwrap();
+    let third = crate::start(test_home(&root), 0).await.unwrap();
     let token = sign_in(&third, "Ada").await;
     let mut third_socket = open_socket(&third, &token).await;
     let queued = submit(&mut third_socket, chat, "run it again", None).await;
@@ -28704,11 +30090,12 @@ async fn an_unreadable_vault_entry_fails_the_next_mcp_call_value_free() {
     // The first call is held by the fake server: corrupt the entry's sealed
     // file, then let the first answer through.
     held.arrived.notified().await;
-    let sealed = running
-        .server_home()
-        .join("secrets")
-        .join(format!("vault-{entry}.key"));
-    std::fs::write(&sealed, b"corrupted sealed bytes").unwrap();
+    let fingerprint = projected_generation(&running, entry).expect("the saved generation");
+    std::fs::write(
+        generation_path(&running.server_home(), entry, fingerprint),
+        b"corrupted sealed bytes",
+    )
+    .unwrap();
     held.release.notify_one();
     let finished = wait_run(&mut socket, run).await;
     assert_eq!(finished["status"], "succeeded", "{}", finished["error"]);
@@ -32315,7 +33702,7 @@ async fn a_package_servers_configured_headers_reach_discovery() {
         .await
         .unwrap();
     store.close().await.unwrap();
-    let running = start(home, 0).await.unwrap();
+    let running = crate::start(home, 0).await.unwrap();
     let invite = running.invite.clone().expect("a fresh Space invites");
     let mut socket = admin_socket(&running, &invite).await;
 
@@ -34345,7 +35732,7 @@ async fn a_long_chat_compacts_before_the_run() {
     old.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     running.shutdown().await;
-    let restarted = start(test_home(dir.path()), 0).await.unwrap();
+    let restarted = crate::start(test_home(dir.path()), 0).await.unwrap();
     let mut socket = open_socket(&restarted, &token).await;
     let replayed = command(
         &mut socket,
@@ -35396,7 +36783,7 @@ async fn a_message_sent_while_a_credential_request_waits_redirects_the_run() {
         Id::new(),
         CommandCall::VaultSubmit {
             request,
-            value: "typed-too-late".to_owned(),
+            value: "typed-too-late".to_owned().into(),
         },
     )
     .await;
@@ -35467,7 +36854,7 @@ async fn a_stop_ends_a_waiting_run_and_ends_its_request() {
         Id::new(),
         CommandCall::VaultSubmit {
             request,
-            value: "typed-too-late".to_owned(),
+            value: "typed-too-late".to_owned().into(),
         },
     )
     .await;

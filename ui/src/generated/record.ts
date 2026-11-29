@@ -561,7 +561,7 @@ data: Record<string, unknown>, };
 /**
  * The kinds of event the record carries.
  */
-export type EventKind = "neha.user.joined" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.provider.added" | "neha.provider.models_updated" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.computer.created" | "neha.computer.updated" | "neha.chat.created" | "neha.message.added" | "neha.file.added" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.approval.requested" | "neha.approval.decided" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.vault.removed" | "neha.vault.used";
+export type EventKind = "neha.user.joined" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.provider.added" | "neha.provider.models_updated" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.computer.created" | "neha.computer.updated" | "neha.chat.created" | "neha.message.added" | "neha.file.added" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.approval.requested" | "neha.approval.decided" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated";
 
 /**
  * The data of `neha.file.added`.
@@ -1329,7 +1329,8 @@ replace?: string | null, };
  *
  * One entry the acting User saved: its metadata, the request it answers when a
  * card asked for it, and the entry it replaces. The value is not here: the
- * Space seals it in its own store under `entry`.
+ * Space seals it into a generation of its own store, and `sealed` makes one of
+ * them the entry's active value.
  */
 export type VaultSaved = { 
 /**
@@ -1367,7 +1368,55 @@ request?: string | null,
 /**
  * The entry it replaces, when it replaced one.
  */
-replaced?: string | null, };
+replaced?: string | null, 
+/**
+ * The sealed generation that holds the entry's value, when this write
+ * names one; absent on a record written before generations existed, whose
+ * value is the legacy `vault-<entry>.key` file.
+ */
+sealed?: string | null, };
+
+/**
+ * The data of `neha.vault.updated`.
+ *
+ * One change the acting User made to an entry they own: the label and hint the
+ * User reads, and the Bots that may use it. `value_replaced` says whether the
+ * same command replaced the sealed value; `sealed` names the generation that
+ * holds it, so the committed record selects the entry's active value. The value
+ * itself is never part of an event. The entry keeps its identifier, kind, and
+ * name, so a Bot's environment variable keeps naming the same entry after an
+ * edit.
+ */
+export type VaultUpdated = { 
+/**
+ * The entry.
+ */
+entry: string, 
+/**
+ * The User whose Vault holds it.
+ */
+owner: string, 
+/**
+ * The text the User reads for it.
+ */
+label: string, 
+/**
+ * When a Bot should use it.
+ */
+hint: string, 
+/**
+ * The Bots that may use it.
+ */
+bots: VaultBots, 
+/**
+ * Whether the same command replaced the entry's sealed value.
+ */
+value_replaced: boolean, 
+/**
+ * The sealed generation that holds the entry's value, when this update
+ * replaced it; absent for a metadata edit, which names no bytes.
+ */
+sealed?: string | null, };
 
 /**
  * The data of `neha.vault.used`.

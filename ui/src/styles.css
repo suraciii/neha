@@ -1552,18 +1552,30 @@ code,
   flex: 1;
 }
 
-/* A Model row opens its thinking-level editor under the row, so the row wraps
-   and the editor takes the whole width. */
-.row--model {
+/* A row that opens an editor under itself wraps, and the editor takes the whole
+   width. A Model opens its thinking levels this way; a Vault entry opens its
+   metadata or its value. */
+.row--model,
+.row--vault {
   flex-wrap: wrap;
   align-items: flex-start;
 }
-.model-thinking {
+.model-thinking,
+.row__editor {
   display: grid;
   gap: 10px;
   flex-basis: 100%;
   padding-top: 10px;
   border-top: 1px solid var(--line-soft);
+}
+
+/* The actions a row carries beside its text. */
+.row__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  justify-content: flex-end;
+  margin-left: auto;
 }
 
 /* One offered level: the enable control beside the value it sends. */
@@ -3505,6 +3517,13 @@ html[lang="zh-CN"] .library__name h3 {
   .package-detail__intro .library__actions {
     flex-basis: 100%;
     justify-content: flex-start;
+  }
+  /* A row's actions take their own line when they cannot share one with the
+     entry's text, so every control stays reachable. */
+  .row__actions {
+    flex-basis: 100%;
+    justify-content: flex-start;
+    margin-left: 0;
   }
   .desktop__choice {
     grid-template-columns: auto minmax(0, 1fr);

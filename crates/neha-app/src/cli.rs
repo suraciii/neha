@@ -13,7 +13,7 @@ use neha::seq::Seq;
 use neha::surface::{
     BotComputer, BotCreate, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate, McpAdd,
     McpSignInStart, MessageSend, ModelSpec, ProviderAdd, ProviderConnect, ProviderProtocol, Search,
-    SkillAdd, SkillAddScript, ThinkingLevel, ThinkingLevelInput, VaultSet,
+    SkillAdd, SkillAddScript, ThinkingLevel, ThinkingLevelInput, VaultSet, VaultUpdate,
 };
 use neha::vault::{VaultBots, VaultKind};
 use neha_space::Home;
@@ -187,7 +187,7 @@ enum Top {
         #[command(subcommand)]
         command: McpCommand,
     },
-    /// List your Vault entries and answer credential requests.
+    /// Manage your Vault entries and answer credential requests.
     Vault {
         #[command(subcommand)]
         command: VaultCommand,
@@ -848,6 +848,35 @@ enum VaultCommand {
         #[arg(long)]
         hint: String,
     },
+    /// Change one of your Vault entries' label, hint, or Bots.
+    ///
+    /// The entry's name never changes: it is the shell variable a Bot reads and
+    /// the name its tools use. An edit names at least one change.
+    Edit {
+        /// The entry identifier.
+        entry: Id,
+        /// The new label you read for the entry.
+        #[arg(long)]
+        label: Option<String>,
+        /// The new hint that tells a Bot when to use the entry.
+        #[arg(long)]
+        hint: Option<String>,
+        /// Offer the entry to every Bot.
+        #[arg(long = "all-bots", conflicts_with = "bot")]
+        all_bots: bool,
+        /// Offer the entry to this Bot, repeatable; replaces the recorded list.
+        #[arg(long = "bot", value_name = "BOT")]
+        bot: Vec<Id>,
+    },
+    /// Replace the value of one of your Vault entries.
+    ///
+    /// The value comes from NEHA_VAULT_VALUE or a prompt that hides it at a
+    /// terminal; it is never an argument. The entry's name, label, hint, and
+    /// Bots stay as they are.
+    Replace {
+        /// The entry identifier.
+        entry: Id,
+    },
     /// Remove one of your Vault entries.
     Remove {
         /// The entry identifier.
@@ -1051,7 +1080,11 @@ async fn serve(port: u16, ui: Option<std::path::PathBuf>, domain: Option<String>
             return Err(error).context("the Space cannot start");
         }
     };
-    let home = match Home::from_env() {
+    // Locate the home but do not prepare it: the Space takes the home lock
+    // first, and only then creates directories, clears scratch, and renames a
+    // legacy database. Resolving here keeps a refused second start from
+    // touching a Space that already serves the home.
+    let home = match Home::resolve_from_env() {
         Ok(home) => home,
         Err(error) => {
             let (error_kind, message) = diag::home_failure(&error);
@@ -1073,7 +1106,23 @@ async fn serve(port: u16, ui: Option<std::path::PathBuf>, domain: Option<String>
         Ok(running) => running,
         Err(error) => {
             let (phase, error_kind, message) = diag::startup_failure(&error);
-            report_start_failure(&failure_home, phase, error_kind, &message);
+            // A busy home belongs to the Space already serving it: the refusal
+            // is logged, but no report is written into that Space's home.
+            if matches!(
+                &error,
+                neha_space::ServerError::HomeLock(neha_space::HomeLockError::Busy)
+            ) {
+                tracing::error!(
+                    target: "neha::space",
+                    event = "space.start.failed",
+                    phase,
+                    error_kind,
+                    error_message = message.as_str(),
+                    "the Space could not start"
+                );
+            } else {
+                report_start_failure(&failure_home, phase, error_kind, &message);
+            }
             return Err(error).context("the Space cannot start");
         }
     };
@@ -1129,7 +1178,7 @@ async fn serve(port: u16, ui: Option<std::path::PathBuf>, domain: Option<String>
 /// home. When the home is usable the private report is written; otherwise the
 /// event alone carries the typed summary.
 fn report_before_home(phase: &str, error_kind: &str, message: &str) {
-    match Home::from_env() {
+    match Home::resolve_from_env() {
         Ok(home) => report_start_failure(&home, phase, error_kind, message),
         Err(error) => {
             let (_, home_message) = diag::home_failure(&error);
@@ -3920,8 +3969,8 @@ fn mcp_remove_lines(result: &Value) -> Vec<String> {
     lines
 }
 
-/// Lists Vault entries and credential requests, saves and removes entries, and
-/// answers a waiting credential request.
+/// Lists Vault entries and credential requests, saves, edits, replaces the
+/// value of, and removes entries, and answers a waiting credential request.
 async fn vault_command(command: VaultCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
@@ -3955,11 +4004,42 @@ async fn vault_command(command: VaultCommand) -> Result<()> {
                     name,
                     label,
                     hint,
-                    value,
+                    value: value.into(),
                 }),
             )
             .await?;
             println!("Saved Vault entry {} ({shown}).", id_of(&result, "entry")?);
+        }
+        VaultCommand::Edit {
+            entry,
+            label,
+            hint,
+            all_bots,
+            bot,
+        } => {
+            // The Space refuses an edit that names no change too, but the
+            // command answers with the flags a User typed here.
+            let update = vault_edit(entry, label, hint, all_bots, bot)?;
+            let result = client::command(&credential, CommandCall::VaultUpdate(update)).await?;
+            println!("Updated Vault entry {}.", id_of(&result, "entry")?);
+        }
+        VaultCommand::Replace { entry } => {
+            // Name the entry in the prompt: a value is written once, and the
+            // User checks which entry receives it before typing it.
+            let (label, name) = vault_entry_naming(&credential, entry).await?;
+            let value = vault_value(&format!("New value for {label} ({name}): "))?;
+            let result = client::command(
+                &credential,
+                CommandCall::VaultReplace {
+                    entry,
+                    value: value.into(),
+                },
+            )
+            .await?;
+            println!(
+                "Replaced the value of Vault entry {}.",
+                id_of(&result, "entry")?
+            );
         }
         VaultCommand::Remove { entry } => {
             let result = client::command(&credential, CommandCall::VaultRemove { entry }).await?;
@@ -3972,8 +4052,14 @@ async fn vault_command(command: VaultCommand) -> Result<()> {
             let card = credential_card(&credential, request).await?;
             println!("{}", card.render());
             let value = vault_value(&card.prompt())?;
-            let result =
-                client::command(&credential, CommandCall::VaultSubmit { request, value }).await?;
+            let result = client::command(
+                &credential,
+                CommandCall::VaultSubmit {
+                    request,
+                    value: value.into(),
+                },
+            )
+            .await?;
             println!("{}", submitted_line(&result, request)?);
         }
     }
@@ -3987,6 +4073,57 @@ fn accept_vault_kind(kind: VaultKind) -> Result<()> {
         return Ok(());
     }
     bail!("`neha vault set` saves a secret entry; this build cannot store a {kind} Vault entry")
+}
+
+/// Builds the `vault_update` an edit sends.
+///
+/// Only the fields the command named change; an edit that names none is
+/// refused here rather than sent as a command the Space would refuse anyway.
+fn vault_edit(
+    entry: Id,
+    label: Option<String>,
+    hint: Option<String>,
+    all_bots: bool,
+    bot: Vec<Id>,
+) -> Result<VaultUpdate> {
+    if label.is_none() && hint.is_none() && !all_bots && bot.is_empty() {
+        bail!("a Vault edit changes --label, --hint, --all-bots, or --bot");
+    }
+    let bots = if all_bots {
+        Some(VaultBots::All)
+    } else if bot.is_empty() {
+        None
+    } else {
+        Some(VaultBots::Chosen(bot))
+    };
+
+    Ok(VaultUpdate {
+        entry,
+        label,
+        hint,
+        bots,
+    })
+}
+
+/// Reads the label and name of one of the caller's Vault entries, for a
+/// prompt.
+///
+/// An entry the caller does not hold is refused here rather than as a Space
+/// error: a replacement would otherwise collect a value it cannot store.
+async fn vault_entry_naming(credential: &Credential, entry: Id) -> Result<(String, String)> {
+    let list = client::command(credential, CommandCall::VaultList { chat: None }).await?;
+    let wanted = entry.to_string();
+    let found = list["entries"]
+        .as_array()
+        .context("no Vault entries in the answer")?
+        .iter()
+        .find(|view| view["entry"].as_str() == Some(wanted.as_str()))
+        .with_context(|| format!("Vault entry {entry} is not found in your Vault"))?;
+
+    Ok((
+        visible_text(text_of(found, "label")?),
+        visible_text(text_of(found, "name")?),
+    ))
 }
 
 /// One row per Vault entry: entry, label, kind, hint, and who may use it.
@@ -5950,7 +6087,14 @@ async fn answer_credential(
         println!("{}", credential_advice(run, request));
         return Ok(CredentialFollow::Waiting);
     };
-    let result = client::command(credential, CommandCall::VaultSubmit { request, value }).await?;
+    let result = client::command(
+        credential,
+        CommandCall::VaultSubmit {
+            request,
+            value: value.into(),
+        },
+    )
+    .await?;
     println!("{}", submitted_line(&result, request)?);
 
     Ok(CredentialFollow::Submitted)
@@ -6191,8 +6335,9 @@ mod tests {
     use neha::record::McpScope;
     use neha::surface::{
         ClientFrame, CommandCall, McpAdd, McpSignInStart, PROTOCOL_VERSION, ServerFrame,
+        VaultUpdate,
     };
-    use neha::vault::VaultKind;
+    use neha::vault::{VaultBots, VaultKind};
     use serde_json::json;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio_tungstenite::tungstenite::Message;
@@ -6234,7 +6379,8 @@ mod tests {
     };
 
     use super::{
-        VaultCommand, accept_vault_kind, parse_vault_kind, vault_entry_row, vault_request_row,
+        VaultCommand, accept_vault_kind, parse_vault_kind, vault_edit, vault_entry_row,
+        vault_request_row,
     };
 
     /// Parses a CLI command line.
@@ -7562,6 +7708,155 @@ mod tests {
         }
         assert!(Cli::try_parse_from(["neha", "vault", "remove"]).is_err());
         assert!(Cli::try_parse_from(["neha", "vault", "submit"]).is_err());
+
+        // `vault edit` changes only the fields it names.
+        let first_bot = Id::new();
+        let second_bot = Id::new();
+        let entry_text = entry.to_string();
+        match parse(&["vault", "edit", &entry_text, "--label", "Deploy key v2"]) {
+            Top::Vault {
+                command:
+                    VaultCommand::Edit {
+                        entry: changed,
+                        label,
+                        hint,
+                        all_bots,
+                        bot,
+                    },
+            } => {
+                assert_eq!(changed, entry);
+                assert_eq!(label.as_deref(), Some("Deploy key v2"));
+                assert!(hint.is_none(), "an unnamed hint stays");
+                assert!(!all_bots, "the Bots are not named");
+                assert!(bot.is_empty(), "the Bots are not named");
+            }
+            _ => panic!("vault edit did not parse its contract shape"),
+        }
+        match parse(&["vault", "edit", &entry_text, "--all-bots"]) {
+            Top::Vault {
+                command:
+                    VaultCommand::Edit {
+                        all_bots,
+                        bot,
+                        label,
+                        hint,
+                        ..
+                    },
+            } => {
+                assert!(all_bots);
+                assert!(bot.is_empty());
+                assert!(label.is_none() && hint.is_none());
+            }
+            _ => panic!("vault edit --all-bots did not parse"),
+        }
+        match parse(&[
+            "vault",
+            "edit",
+            &entry_text,
+            "--bot",
+            &first_bot.to_string(),
+            "--bot",
+            &second_bot.to_string(),
+        ]) {
+            Top::Vault {
+                command: VaultCommand::Edit { all_bots, bot, .. },
+            } => {
+                assert!(!all_bots);
+                assert_eq!(bot, vec![first_bot, second_bot]);
+            }
+            _ => panic!("vault edit --bot did not parse"),
+        }
+        // `--all-bots` and `--bot` answer the same question two ways.
+        assert!(
+            Cli::try_parse_from([
+                "neha",
+                "vault",
+                "edit",
+                &entry_text,
+                "--all-bots",
+                "--bot",
+                &first_bot.to_string(),
+            ])
+            .is_err(),
+            "--all-bots and --bot contradict each other"
+        );
+        // Every edit names the entry.
+        assert!(Cli::try_parse_from(["neha", "vault", "edit"]).is_err());
+
+        // `vault replace` names the entry and takes no value.
+        match parse(&["vault", "replace", &entry_text]) {
+            Top::Vault {
+                command: VaultCommand::Replace { entry: replaced },
+            } => assert_eq!(replaced, entry),
+            _ => panic!("vault replace did not parse"),
+        }
+        let help = Cli::try_parse_from(["neha", "vault", "replace", "--help"])
+            .err()
+            .expect("--help is reported as an error")
+            .to_string();
+        assert!(help.contains("NEHA_VAULT_VALUE"), "{help}");
+        assert!(!help.contains("--value"), "{help}");
+        assert!(
+            Cli::try_parse_from(["neha", "vault", "replace", &entry_text, "--value", "x"]).is_err(),
+            "the value is never an argument"
+        );
+        assert!(
+            Cli::try_parse_from(["neha", "vault", "edit", &entry_text, "--value", "x"]).is_err(),
+            "the value is never an argument"
+        );
+    }
+
+    #[test]
+    fn a_vault_edit_names_at_least_one_change() {
+        let entry = Id::new();
+        let bot = Id::new();
+
+        // An edit that names no change is refused before anything is sent.
+        let refused = vault_edit(entry, None, None, false, Vec::new())
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("--label"), "{refused}");
+        assert!(refused.contains("--hint"), "{refused}");
+        assert!(refused.contains("--all-bots"), "{refused}");
+        assert!(refused.contains("--bot"), "{refused}");
+
+        // Only the named fields change; an unnamed Bots list stays absent.
+        let label_only = vault_edit(
+            entry,
+            Some("Deploy key v2".to_owned()),
+            None,
+            false,
+            Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            label_only,
+            VaultUpdate {
+                entry,
+                label: Some("Deploy key v2".to_owned()),
+                hint: None,
+                bots: None,
+            }
+        );
+
+        // The Bots change only when the edit names them.
+        let every = vault_edit(entry, None, None, true, Vec::new()).unwrap();
+        assert_eq!(every.bots, Some(VaultBots::All));
+        let chosen = vault_edit(entry, None, None, false, vec![bot]).unwrap();
+        assert_eq!(chosen.bots, Some(VaultBots::Chosen(vec![bot])));
+
+        // A label, a hint, and Bots can change together.
+        let both = vault_edit(
+            entry,
+            Some("Deploy key v2".to_owned()),
+            Some("Use it for releases".to_owned()),
+            false,
+            vec![bot],
+        )
+        .unwrap();
+        assert_eq!(both.label.as_deref(), Some("Deploy key v2"));
+        assert_eq!(both.hint.as_deref(), Some("Use it for releases"));
+        assert_eq!(both.bots, Some(VaultBots::Chosen(vec![bot])));
     }
 
     #[test]

@@ -71,41 +71,130 @@ impl Secrets {
         let _ = fs::remove_file(self.directory.join(provider_file(provider)));
     }
 
-    /// Seals one Vault entry's value to its file.
+    /// Seals one Vault entry's value generation to its immutable file.
     ///
-    /// The record keeps the entry's metadata as `neha.vault.saved`; the value
-    /// is only here, sealed under the same master key as a Provider's key.
-    pub fn store_vault_value(&self, entry: Id, value: &str) -> Result<(), SecretsError> {
-        let sealed = self.seal(value.as_bytes())?;
-        write_private(&self.directory.join(vault_file(entry)), &sealed)
+    /// A value's file is named by the entry and by the generation its record
+    /// event names (`vault-<entry>-<sealed>.key`), so a save and a replacement
+    /// never overwrite bytes a reader may already be opening. The write and
+    /// the directory entry are synced before this returns: the caller appends
+    /// the event that names the generation next.
+    pub fn store_vault_value(
+        &self,
+        entry: Id,
+        sealed: Id,
+        value: &str,
+    ) -> Result<(), SecretsError> {
+        let bytes = self.seal(value.as_bytes())?;
+        // A generation is immutable: an existing file is never truncated, so a
+        // reused identifier is refused instead of destroying sealed bytes.
+        write_private_new(
+            &self.directory.join(vault_generation_file(entry, sealed)),
+            &bytes,
+        )?;
+        sync_directory(&self.directory)
     }
 
-    /// Opens one Vault entry's value, when one is stored.
+    /// Seals one Vault entry's replacement value as a new generation.
     ///
-    /// A missing file is `Ok(None)`: a record can name an entry whose value
-    /// was discarded, and the caller then simply skips it.
-    pub fn vault_value(&self, entry: Id) -> Result<Option<String>, SecretsError> {
-        let path = self.directory.join(vault_file(entry));
-        let sealed = match fs::read(&path) {
-            Ok(sealed) => sealed,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+    /// The write is the same as a save's: the record's `VaultUpdated.sealed`
+    /// names the new generation, and the previous generation is deleted only
+    /// after the record holds the replacement.
+    pub fn replace_vault_value(
+        &self,
+        entry: Id,
+        sealed: Id,
+        value: &str,
+    ) -> Result<(), SecretsError> {
+        self.store_vault_value(entry, sealed, value)
+    }
+
+    /// Opens one Vault entry's value through the generation its record names.
+    ///
+    /// `Some(generation)` reads exactly that immutable file. A missing or
+    /// corrupt generation is an error, never a fallback to an older value: the
+    /// record names the value the User expects, and delivering an older one
+    /// would be delivering a value the record replaced. `None` is a record
+    /// written before the sealed reference existed; its value lives in the
+    /// legacy `vault-<entry>.key`, and a missing legacy file is `Ok(None)`
+    /// because such a record can name an entry whose value was discarded.
+    pub fn vault_value(
+        &self,
+        entry: Id,
+        sealed: Option<Id>,
+    ) -> Result<Option<String>, SecretsError> {
+        let path = match sealed {
+            Some(sealed) => self.directory.join(vault_generation_file(entry, sealed)),
+            None => self.directory.join(vault_legacy_file(entry)),
+        };
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return match sealed {
+                    Some(_) => Err(SecretsError::Missing),
+                    None => Ok(None),
+                };
+            }
             Err(error) => return Err(SecretsError::Io(error)),
         };
-        let plain = self.open(&sealed)?;
+        let plain = self.open(&bytes)?;
         String::from_utf8(plain)
             .map(Some)
             .map_err(|_| SecretsError::Corrupt)
     }
 
-    /// Removes one Vault entry's value.
+    /// Removes one Vault generation's file.
     ///
-    /// A value that is already gone is success: the caller removed what it
-    /// could, and a missing file leaves nothing behind.
+    /// The caller uses this after an append proved the replacement did not
+    /// commit, and as best-effort cleanup of the generation a replacement
+    /// superseded.
+    pub fn discard_sealed_vault_value(&self, entry: Id, sealed: Id) {
+        let _ = fs::remove_file(self.directory.join(vault_generation_file(entry, sealed)));
+    }
+
+    /// Removes the legacy value file of one entry, when it has one.
+    pub fn discard_legacy_vault_value(&self, entry: Id) {
+        let _ = fs::remove_file(self.directory.join(vault_legacy_file(entry)));
+    }
+
+    /// Removes every file the Space keeps for one Vault entry.
+    ///
+    /// That is every generation, the legacy file, and any staging leftovers an
+    /// older build wrote. Removal paths use this so no sealed value stays on
+    /// disk for an entry the record no longer names; a file already gone is
+    /// success and a failure is reported after the rest were removed.
     pub fn discard_vault_value(&self, entry: Id) -> Result<(), SecretsError> {
-        match fs::remove_file(self.directory.join(vault_file(entry))) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(SecretsError::Io(error)),
+        let prefix = format!("vault-{entry}");
+        let listing = match fs::read_dir(&self.directory) {
+            Ok(listing) => listing,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(SecretsError::Io(error)),
+        };
+        let mut first_error = None;
+        for file in listing {
+            let file = file.map_err(SecretsError::Io)?;
+            let name = file.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            // Entry identifiers are fixed width, so this prefix names this
+            // entry and no other.
+            if !name.starts_with(&prefix) {
+                continue;
+            }
+            match fs::remove_file(file.path()) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    if first_error.is_none() {
+                        first_error = Some(SecretsError::Io(error));
+                    }
+                }
+            }
+        }
+
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
         }
     }
 
@@ -240,13 +329,20 @@ fn provider_file(provider: Id) -> String {
     format!("provider-{provider}.key")
 }
 
-/// The file that holds one Vault entry's value.
+/// The file that holds the legacy value of one Vault entry.
 ///
-/// The file is named by the entry, never by its name: renaming an entry's
-/// label or reusing a name comes from the record, and the sealed value stays
-/// where the entry says it is.
-fn vault_file(entry: Id) -> String {
+/// A record written before the sealed reference existed names no generation;
+/// its value is read from this path.
+fn vault_legacy_file(entry: Id) -> String {
     format!("vault-{entry}.key")
+}
+
+/// The file that holds one immutable generation of a Vault entry's value.
+///
+/// The record event names the generation, so a replacement writes a new file
+/// instead of overwriting one a reader may be opening.
+fn vault_generation_file(entry: Id, sealed: Id) -> String {
+    format!("vault-{entry}-{sealed}.key")
 }
 
 /// The directory that holds one MCP server's credentials.
@@ -298,6 +394,19 @@ fn decode_hex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// Makes a creation, rename, or removal in the secrets directory durable.
+///
+/// A directory handle is a Unix concept; on Windows the entries and their
+/// contents are flushed by the writable handles that wrote them.
+fn sync_directory(directory: &std::path::Path) -> Result<(), SecretsError> {
+    #[cfg(unix)]
+    fs::File::open(directory)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = directory;
+
+    Ok(())
+}
+
 fn write_private(path: &PathBuf, bytes: &[u8]) -> Result<(), SecretsError> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -305,6 +414,31 @@ fn write_private(path: &PathBuf, bytes: &[u8]) -> Result<(), SecretsError> {
     options.mode(0o600);
     let mut file = options.open(path)?;
     file.write_all(bytes)?;
+    // Syncing the writable handle is what makes this durable on Windows too:
+    // FlushFileBuffers needs write access, and a reopened read-only handle
+    // cannot provide it.
+    file.sync_all()?;
+
+    Ok(())
+}
+
+/// Creates a new private file, refusing to replace an existing one.
+///
+/// A Vault generation is immutable: its identifier is unique, and a file that
+/// already holds it is never truncated or overwritten. An existing path is an
+/// error, so a bug that reuses a generation cannot destroy the bytes a reader
+/// may already be opening.
+fn write_private_new(path: &PathBuf, bytes: &[u8]) -> Result<(), SecretsError> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    // Syncing the writable handle is what makes this durable on Windows too:
+    // FlushFileBuffers needs write access, and a reopened read-only handle
+    // cannot provide it.
+    file.sync_all()?;
 
     Ok(())
 }
@@ -324,6 +458,9 @@ pub enum SecretsError {
     /// Sealing failed.
     #[error("cannot seal the credential")]
     Encrypt,
+    /// The generation a record names has no sealed file.
+    #[error("the sealed Vault value is missing")]
+    Missing,
     /// Opening failed, most likely because the master key changed.
     #[error("cannot open the credential")]
     Decrypt,
@@ -444,21 +581,30 @@ mod tests {
         assert!(secrets.discard_mcp_server(server).is_err());
     }
 
+    /// The directory that holds one Space's sealed files.
+    fn secrets_dir(home: &Home) -> std::path::PathBuf {
+        home.root().join("secrets")
+    }
+
     #[tokio::test]
-    async fn seals_and_opens_a_vault_value_without_writing_it() {
+    async fn a_saved_generation_reads_its_own_value() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let secrets = Secrets::load(&home).unwrap();
         let entry = Id::new();
+        let generation = Id::new();
         let value = "sk-vault-never-on-disk";
 
-        secrets.store_vault_value(entry, value).unwrap();
-        assert_eq!(secrets.vault_value(entry).unwrap(), Some(value.to_owned()));
+        secrets.store_vault_value(entry, generation, value).unwrap();
 
-        let path = home
-            .root()
-            .join("secrets")
-            .join(format!("vault-{entry}.key"));
+        assert_eq!(
+            secrets
+                .vault_value(entry, Some(generation))
+                .unwrap()
+                .as_deref(),
+            Some(value)
+        );
+        let path = secrets_dir(&home).join(super::vault_generation_file(entry, generation));
         let raw = fs::read(&path).unwrap();
         assert!(
             !raw.windows(value.len())
@@ -474,31 +620,160 @@ mod tests {
                 "the sealed value is private to the Space"
             );
         }
-
-        // A record can name an entry whose value is gone; the caller skips it.
-        secrets.discard_vault_value(entry).unwrap();
-        assert_eq!(secrets.vault_value(entry).unwrap(), None);
-        // Discarding an absent value leaves nothing to clean.
-        secrets.discard_vault_value(entry).unwrap();
     }
 
-    #[test]
-    fn a_vault_file_that_does_not_open_is_an_error() {
+    #[tokio::test]
+    async fn a_missing_or_corrupt_generation_never_falls_back_to_an_older_value() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let secrets = Secrets::load(&home).unwrap();
         let entry = Id::new();
+        let old = Id::new();
+        let new = Id::new();
+        secrets
+            .store_vault_value(entry, old, "sk-vault-old-value")
+            .unwrap();
+        secrets
+            .store_vault_value(entry, new, "sk-vault-new-value")
+            .unwrap();
+        let path = secrets_dir(&home).join(super::vault_generation_file(entry, new));
+
+        // The generation a record names is gone; the older generation is still
+        // on disk, but it is not the value the record names.
+        fs::remove_file(&path).unwrap();
+        assert!(matches!(
+            secrets.vault_value(entry, Some(new)),
+            Err(SecretsError::Missing)
+        ));
+        assert_eq!(
+            secrets.vault_value(entry, Some(old)).unwrap().as_deref(),
+            Some("sk-vault-old-value"),
+            "the older generation was not silently substituted"
+        );
+
+        // A corrupt generation is an error too, never the older value.
+        fs::write(&path, b"not sealed").unwrap();
+        assert!(matches!(
+            secrets.vault_value(entry, Some(new)),
+            Err(SecretsError::Corrupt)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_legacy_record_reads_the_legacy_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let secrets = Secrets::load(&home).unwrap();
+        let entry = Id::new();
+
+        // A record written before the sealed reference can name an entry whose
+        // value was discarded.
+        assert_eq!(secrets.vault_value(entry, None).unwrap(), None);
+
+        let sealed = secrets.seal(b"sk-legacy-value").unwrap();
+        super::write_private(
+            &secrets_dir(&home).join(super::vault_legacy_file(entry)),
+            &sealed,
+        )
+        .unwrap();
+        assert_eq!(
+            secrets.vault_value(entry, None).unwrap().as_deref(),
+            Some("sk-legacy-value")
+        );
+
+        // A legacy file that does not open is an error, not a missing value.
         fs::write(
-            home.root()
-                .join("secrets")
-                .join(format!("vault-{entry}.key")),
+            secrets_dir(&home).join(super::vault_legacy_file(entry)),
             b"not sealed",
         )
         .unwrap();
-
         assert!(matches!(
-            secrets.vault_value(entry),
+            secrets.vault_value(entry, None),
             Err(SecretsError::Corrupt)
         ));
+    }
+
+    #[test]
+    fn discarding_an_entry_removes_every_generation_and_legacy_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let secrets = Secrets::load(&home).unwrap();
+        let entry = Id::new();
+        let first = Id::new();
+        let second = Id::new();
+        let other = Id::new();
+        let other_generation = Id::new();
+        secrets
+            .store_vault_value(entry, first, "sk-vault-first-value")
+            .unwrap();
+        secrets
+            .store_vault_value(entry, second, "sk-vault-second-value")
+            .unwrap();
+        secrets
+            .store_vault_value(other, other_generation, "sk-other-value")
+            .unwrap();
+        // Staging leftovers an older build could have written, and a legacy
+        // file for the entry: all of them belong to the entry.
+        let directory = secrets_dir(&home);
+        fs::write(directory.join(format!("vault-{entry}.key.next")), b"stale").unwrap();
+        fs::write(directory.join(format!("vault-{entry}.pending")), b"stale").unwrap();
+        fs::write(directory.join(super::vault_legacy_file(entry)), b"stale").unwrap();
+
+        secrets.discard_vault_value(entry).unwrap();
+
+        let leftovers: Vec<String> = fs::read_dir(&directory)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|file| file.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(&format!("vault-{entry}")))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "every generation is gone: {leftovers:?}"
+        );
+        assert_eq!(
+            secrets
+                .vault_value(other, Some(other_generation))
+                .unwrap()
+                .as_deref(),
+            Some("sk-other-value"),
+            "another entry's generation is untouched"
+        );
+        // Discarding an absent entry is success.
+        secrets.discard_vault_value(entry).unwrap();
+    }
+
+    #[test]
+    fn a_generation_never_overwrites_an_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let secrets = Secrets::load(&home).unwrap();
+        let entry = Id::new();
+        let generation = Id::new();
+
+        secrets
+            .store_vault_value(entry, generation, "sk-first-value")
+            .unwrap();
+        let path = secrets_dir(&home).join(super::vault_generation_file(entry, generation));
+        let bytes_before = fs::read(&path).unwrap();
+
+        let refused = secrets.store_vault_value(entry, generation, "sk-second-value");
+
+        assert!(
+            matches!(
+                refused,
+                Err(SecretsError::Io(ref error))
+                    if error.kind() == std::io::ErrorKind::AlreadyExists
+            ),
+            "a reused generation is refused, never truncated: {refused:?}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes_before);
+        assert_eq!(
+            secrets
+                .vault_value(entry, Some(generation))
+                .unwrap()
+                .as_deref(),
+            Some("sk-first-value")
+        );
     }
 }
