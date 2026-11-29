@@ -153,6 +153,34 @@ describe("App roster", () => {
     await drain();
   });
 
+  it("keeps one line under the name: a state replaces the preview", async () => {
+    // The row keeps its two-line anatomy: the line under the name is the
+    // Chat's one state when it has one, and the latest Message otherwise. A
+    // row that stacked both would grow past the reference's height.
+    space.chats = [space.chat, space.otherChat];
+    const view = await openChat();
+    record("neha.run.started", { chat: "h2", run: "r2", bot: "b2", command: "c2", message: "m2" });
+
+    await waitFor(() =>
+      expect(rosterRow(view, "Quill").querySelector(".roster__state")).toBeTruthy(),
+    );
+    const working = rosterRow(view, "Quill");
+    expect(working.querySelector(".roster__preview")).toBeNull();
+
+    // The idle row beside it carries the preview, not a state.
+    const idle = rosterRow(view, "Scout");
+    expect(idle.querySelector(".roster__preview")).toBeTruthy();
+    expect(idle.querySelector(".roster__state")).toBeNull();
+
+    // The Run ends, so the state line goes and the preview line returns.
+    record("neha.run.finished", { run: "r2", status: "succeeded", reply: null, usage: null });
+    await waitFor(() =>
+      expect(rosterRow(view, "Quill").querySelector(".roster__state")).toBeNull(),
+    );
+    expect(rosterRow(view, "Quill").querySelector(".roster__preview")).toBeTruthy();
+    await drain();
+  });
+
   it("opens the Chat a Bot names when this page has not read it yet", async () => {
     // The roster lists a Bot whose Chat this page does not carry: the Space
     // still names the Chat, so the row offers to start it and the read opens it.
@@ -187,37 +215,47 @@ describe("App roster", () => {
 
   it("shows Waiting over Working over Unread, and the reason the row waits", async () => {
     space.chats = [space.chat, space.otherChat];
-    space.statuses.h2 = "working";
     const view = await openChat();
-    // The other Bot works, and its row says so.
-    expect(rowState(view, "Quill")).toBe("Working");
 
-    // Its Run answers, and the reply lands while the reader is in another Chat:
-    // the activity is unread, and Working still comes first.
+    // The other Bot starts a Run, and its row says so; the row's picture takes
+    // the component's medium default, the roster size.
+    record("neha.run.started", { chat: "h2", run: "r2", bot: "b2", command: "c2", message: "m2" });
+    await waitFor(() => expect(rowState(view, "Quill")).toBe("Working"));
+    expect(rosterRow(view, "Quill").querySelector(".bav")?.className).toContain("bav--working");
+    expect(rosterRow(view, "Quill").querySelector(".bav")?.className).toContain("bav--md");
+
+    // A Bot Message lands there while the reader is in another Chat: the
+    // activity is unread *and* the Run still works. Working comes first, so the
+    // row keeps saying Working; a row that overstated unread would drop it.
     record("neha.message.added", {
       chat: "h2",
       message: "m9",
       text: "an answer",
       file: null,
-      run: "r9",
+      run: null,
     });
-    record("neha.run.finished", {
-      run: "r9",
-      status: "succeeded",
-      reply: "m9",
-      usage: null,
-      error: null,
-    });
-    await waitFor(() => expect(rowState(view, "Quill")).toBe("Unread activity"));
-    // The event's own time reaches the row, so a live Message needs no read.
-    expect(rosterRow(view, "Quill").querySelector(".roster__time")?.textContent).toBeTruthy();
+    await waitFor(() =>
+      expect(rosterRow(view, "Quill").querySelector(".roster__time")?.textContent).toBeTruthy(),
+    );
+    expect(rowState(view, "Quill")).toBe("Working");
+    expect(rosterRow(view, "Quill").querySelector(".bav")?.className).toContain("bav--working");
+    expect(rosterRow(view, "Quill").querySelector(".bav")?.className).not.toContain("bav--unread");
 
-    // The record then asks for an approval there: Waiting outranks the rest, and
+    // The record then asks for an approval there: Waiting outranks both, and
     // the row names what waits.
-    asksApproval("h2", "r9", "shell", "printf hi > a.txt");
+    asksApproval("h2", "r2", "shell", "printf hi > a.txt");
     await waitFor(() =>
       expect(rowState(view, "Quill")).toBe("Waiting for you: shell · printf hi > a.txt"),
     );
+    expect(rosterRow(view, "Quill").querySelector(".bav")?.className).toContain("bav--waiting");
+
+    // The Run ends, the wait is gone, and only the unread activity is left: the
+    // row names it and the picture carries the unread mark, not the idle one.
+    record("neha.run.finished", { run: "r2", status: "succeeded", reply: null, usage: null });
+    await waitFor(() => expect(rowState(view, "Quill")).toBe("Unread activity"));
+    const picture = rosterRow(view, "Quill").querySelector(".bav");
+    expect(picture?.className).toContain("bav--unread");
+    expect(picture?.querySelector(".bav__dot")).toBeTruthy();
   });
 
   it("says a Chat waits from the attention list before its status does", async () => {

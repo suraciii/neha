@@ -340,20 +340,21 @@ export default function Roster(props: RosterProps) {
   return (
     <aside class="roster" aria-label={t("roster.list")}>
       <header class="roster__head">
-        <Brand />
+        <Brand compact />
+        <Show when={props.canCreateBot && !naming()}>
+          <button
+            class="roster__new"
+            type="button"
+            aria-label={t("bots.new")}
+            title={t("bots.new")}
+            aria-keyshortcuts="Meta+Alt+N Control+Alt+N"
+            onClick={nameBot}
+          >
+            <Icon name="plus" size="sm" />
+            <span class="roster__new-label">{t("bots.new")}</span>
+          </button>
+        </Show>
       </header>
-
-      <Show when={props.canCreateBot && !naming()}>
-        <button
-          class="roster__new"
-          type="button"
-          aria-keyshortcuts="Meta+Alt+N Control+Alt+N"
-          onClick={nameBot}
-        >
-          <Icon name="plus" size="sm" />
-          {t("bots.new")}
-        </button>
-      </Show>
 
       <button
         class="roster__search"
@@ -364,7 +365,7 @@ export default function Roster(props: RosterProps) {
         onClick={props.onSearch}
       >
         <Icon name="search" size="sm" />
-        {t("search.open")}
+        <span class="roster__search-text">{t("search.open")}</span>
       </button>
 
       <nav class="roster__nav" aria-label={t("roster.nav")}>
@@ -427,12 +428,14 @@ export default function Roster(props: RosterProps) {
                             {(at) => <span class="roster__time">{at()}</span>}
                           </Show>
                         </span>
-                        <Show when={state() !== null}>
+                        <Show
+                          when={state() !== null}
+                          fallback={<span class="roster__preview">{preview()}</span>}
+                        >
                           <span class={`roster__state roster__state--${state()}`}>
                             {stateLabel()}
                           </span>
                         </Show>
-                        <span class="roster__preview">{preview()}</span>
                       </span>
                     </button>
                   );
@@ -444,18 +447,22 @@ export default function Roster(props: RosterProps) {
       </nav>
 
       <footer class="roster__foot">
-        <button
-          class={`roster__plugins${props.libraryOpen ? " is-active" : ""}`}
-          type="button"
-          aria-current={props.libraryOpen ? "page" : undefined}
-          onClick={props.onPlugins}
-        >
-          <Icon name="server" size="sm" />
-          {t("roster.plugins")}
-        </button>
+        <div class="roster__utilities">
+          <button
+            class={`roster__plugins${props.libraryOpen ? " is-active" : ""}`}
+            type="button"
+            aria-current={props.libraryOpen ? "page" : undefined}
+            onClick={props.onPlugins}
+          >
+            <Icon name="server" size="sm" />
+            {t("roster.plugins")}
+          </button>
+          <div class="roster__quiet">
+            <LocaleSwitch class="locale-switch--foot" />
+            <NotificationSetting />
+          </div>
+        </div>
         <div class="roster__account-row">
-          <LocaleSwitch class="locale-switch--foot" />
-          <NotificationSetting />
           <div class="roster__account-wrap" ref={account}>
             <button
               class="roster__account"

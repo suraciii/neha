@@ -50,7 +50,7 @@ A Bot's picture carries its color; the eleven picture colors each keep 3:1 again
 
 Inter carries the interface; Noto Sans SC carries Chinese. Geist Mono is limited to code, commands, URLs, and machine data.
 
-Functional text keeps a 13px floor, and body text is 14px. A details row draws its label and value on the body step, at medium and regular weight; a roster name is body-step medium. A Chat author and the roster's meta text use the functional step, at semibold and regular weight.
+Functional text keeps a 13px floor, and body text is 14px. A details row draws its label and value on the body step, at medium and regular weight; a roster name is body-step medium. A Chat author uses the functional step at semibold, and the roster's state, preview, and time use it at medium and regular.
 
 A management surface's title uses the display step, and its sections use the title step; a full-screen sheet takes the title step for its title. A surface title never repeats its own value.
 
@@ -90,8 +90,9 @@ The product owns the narrow breakpoint and the Computer panel's breakpoint; the 
 | --- | --- | --- | --- |
 | Auth card | Card, title, fields, error, locale switch | Join, sign in, working, error | [AuthView.tsx](../../ui/src/components/AuthView.tsx) |
 | Setup | Two-step progress, provider and Bot panels | Step 1/2, working, error | [SetupView.tsx](../../ui/src/components/SetupView.tsx) |
-| Roster | Brand, New Bot, Search, Bot rows, Plugins row, account menu | Empty, selected, waiting, working, unread | [Roster.tsx](../../ui/src/components/Roster.tsx) |
-| Roster row | Bot picture, name, latest Message, time, state | Idle, selected, waiting, working, unread | [Roster.tsx](../../ui/src/components/Roster.tsx) |
+| Roster | Brand mark, New Bot, Search entry, Bot rows, Plugins row, language and notification controls, account menu | Empty, selected, waiting, working, unread | [Roster.tsx](../../ui/src/components/Roster.tsx) |
+| Roster row | Bot picture, name, time, and one line: the Chat's state or the latest Message's preview | Idle, selected, waiting, working, unread | [Roster.tsx](../../ui/src/components/Roster.tsx) |
+| Search entry | Magnifier, placeholder, field-shaped pill | Closed, open | [Roster.tsx](../../ui/src/components/Roster.tsx) |
 | Account menu | Name, role, Settings, Sign out | Closed, open | [Roster.tsx](../../ui/src/components/Roster.tsx) |
 | Bot details panel | Back, Bot picture and name, four tabs, label-value rows | Activity, Computer, Info, Library; working, failed, loading | [BotPanel.tsx](../../ui/src/components/BotPanel.tsx) |
 | Details row | Label, optional explanation, value or control | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/components/BotPanel.tsx) |
@@ -100,7 +101,7 @@ The product owns the narrow breakpoint and the Computer panel's breakpoint; the 
 | Chat header | Bot picture and name, Computer kind, online state, state marks, Stop | Online, offline, working, waiting, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Attention pill | Button, waiting label, compact icon | Waiting | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Chat empty | Bot picture, heading, body, prompt chips | No Messages | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
-| Bot picture | Shape, eyes, state dot | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/components/BotAvatar.tsx) |
+| Bot picture | Solid shape, the same pair of eyes, state mark | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/components/BotAvatar.tsx) |
 | Message | Grey Bot bubble at the start, ink User bubble at the end, File card, hidden author label | Text, File, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Time group | Centred time above a span of Messages; a five-minute lull or the day's first span opens one, and the day's label carries that span's time | First span of a day, later span | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Activity | Card shell, Bot picture, 14px medium title, state, plan progress or step, tools | Working, failed, stopped, expanded | [ActivityCard.tsx](../../ui/src/components/ActivityCard.tsx) |
@@ -130,6 +131,17 @@ The reference's conversation values the client applies:
 | Composer | Full-round pill, 50px tall (52px on a phone), 1px `--control-line`; 36px ink send circle, 40px on a phone |
 | In-chat card | Raised surface, 1px `--line`, 14px corner; 14px semibold titles on the Approval and Credential cards, 14px medium on the activity title |
 | File card | 10px corner; a compact row inside the Message bubble, with no card shell or answers |
+
+The reference's roster values the client applies:
+
+| Part | Value |
+| --- | --- |
+| Roster row | 48px tall, 6px 10px padding, 10px corner, 10px between the picture and the text; a soft filled pill when selected; no rules between rows; 44px minimum touch height at 900px and narrower (45–47px measured) |
+| Roster picture | A solid saturated shape carrying the same pair of eyes: 32px in a row, 26px in a Chat header, 42px in the Bot details panel |
+| Roster type | A 14px medium name over one 13px line: the state at medium, or the preview in tertiary grey; the time in quaternary grey |
+| Search entry | A field-shaped pill, 34px tall (44px at 900px and narrower), 8px corner, `--sunken` fill, magnifier and placeholder in quaternary grey |
+| Roster top | One line with the brand mark and the `+` New Bot action (44px at 900px and narrower); New Bot keeps the name for a reader |
+| Roster foot | The Plugins row and the account row as quiet label rows; the language and notification controls sit beside Plugins as quiet glyph buttons; no rule above them |
 
 ### Patterns
 
@@ -178,7 +190,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 | Space | 4px scale; the shared steps are tokens. | `--sp-*` in [styles.css](../../ui/src/styles.css) |
 | Radius | Chat bubbles 18px; the composer is a full-round pill; raised cards and panels 12–14px; fields and File cards 10px; controls 8–10px; pills for small controls. | `--r-*` in [styles.css](../../ui/src/styles.css) |
 | Elevation | Border or shadow, not both; no default card shadow. | `--line`, `--line-strong`, `--control-line` in [styles.css](../../ui/src/styles.css) |
-| Picture | Eleven colors, each 3:1 on the ground (not on a selected fill); the shape and the eyes come from the name. | `--bav-c-*` in [styles.css](../../ui/src/styles.css) |
+| Picture | Eleven colors, each 3:1 on the ground (not on a selected fill); the shape and the color come from the name and every picture carries the same eyes. The eyes take `--raised` — the light theme's white or the dark theme's raised near-black — so they stay at least 3.2:1 on every picture color in light and 3.5:1 in dark. | `--bav-c-*` in [styles.css](../../ui/src/styles.css) |
 | Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [styles.css](../../ui/src/styles.css) |
 | Touch | 40px primary controls; 36px compact language switch. | [styles.css](../../ui/src/styles.css) |
 | Breakpoints | 900px product boundary; 1280px Computer panel boundary; 1080, 560, and 360px visual breakpoints. | [product.md](product.md), [ComputerPanel.tsx](../../ui/src/components/ComputerPanel.tsx), [styles.css](../../ui/src/styles.css) |

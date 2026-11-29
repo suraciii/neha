@@ -81,14 +81,14 @@
   --bav-c-black: #0a0a0a;
   --bav-c-blue: #1080f8;
   --bav-c-brown: #906838;
-  --bav-c-cyan: #00a28d;
+  --bav-c-teal: #00a28d;
   --bav-c-gray: #8e8e93;
   --bav-c-green: #00a45c;
   --bav-c-magenta: #f83098;
   --bav-c-orange: #f65f00;
   --bav-c-red: #f82038;
   --bav-c-violet: #9058f8;
-  --bav-c-yellow: #cb7d00;
+  --bav-c-amber: #cb7d00;
 
   --text-sm: 13px;
   --text-md: 14px;
@@ -168,14 +168,14 @@
   --bav-c-black: #c7c7c7;
   --bav-c-blue: #1080f8;
   --bav-c-brown: #906838;
-  --bav-c-cyan: #00b8a0;
+  --bav-c-teal: #00b8a0;
   --bav-c-gray: #8e8e93;
   --bav-c-green: #00c870;
   --bav-c-magenta: #f83098;
   --bav-c-orange: #f86000;
   --bav-c-red: #f82038;
   --bav-c-violet: #9058f8;
-  --bav-c-yellow: #f89800;
+  --bav-c-amber: #f89800;
 
   --scrim: rgba(0, 0, 0, 0.6);
   --shadow-pop: 0 8px 24px rgb(0 0 0 / 40%);
@@ -633,6 +633,12 @@ code,
   background: var(--bg);
 }
 
+/* -------------------------------------------------------------- roster --- */
+
+/* The roster is the client's only navigation: the shell keeps it beside every
+   signed-in surface. It reads like the reference's sidebar: one compact top
+   line, a search field, the list, and the quiet way out to the libraries and
+   the account. No rule divides its parts. */
 .roster {
   display: flex;
   flex-direction: column;
@@ -642,11 +648,21 @@ code,
   background: var(--sidebar);
 }
 
+/* The top line: the brand mark, and the action that makes a Bot. It stays one
+   line so the search entry and the list start high. */
 .roster__head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
   flex: none;
-  padding: var(--sp-5) 18px 10px;
+  padding: 14px 14px 10px;
+}
+
+.roster__head .brand__mark {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--r-sm);
 }
 
 .brand {
@@ -677,44 +693,53 @@ code,
   letter-spacing: -0.02em;
 }
 
-/* The action that makes a Bot, above the roster it joins. */
+/* The action that makes a Bot: one `+` beside the brand, with its name for a
+   reader that cannot see the glyph. */
 .roster__new {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
+  position: relative;
+  display: grid;
+  place-items: center;
   flex: none;
-  margin: 0 12px var(--sp-1);
-  padding: 10px var(--sp-3);
-  border: 1px dashed var(--line);
-  border-radius: var(--r-md);
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-sm);
   color: var(--ink-3);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  text-align: left;
   transition:
-    border-color 140ms var(--ease-soft),
-    color 140ms var(--ease-soft),
-    transform 140ms var(--ease-soft);
+    background-color 140ms var(--ease-soft),
+    color 140ms var(--ease-soft);
 }
 
 .roster__new:hover {
-  border-color: var(--ink-4);
+  background: var(--ink-hover-soft);
   color: var(--ink);
 }
 
-/* The search entry, between the action that makes a Bot and the roster it
-   joins. It opens the surface that searches everything the User can read. */
+.roster__new-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* The search entry, between the top line and the list: a field-shaped pill
+   that opens the search surface everything the User can read. */
 .roster__search {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
+  gap: 8px;
   flex: none;
-  margin: 0 12px var(--sp-2);
-  padding: 9px var(--sp-3);
-  border-radius: var(--r-md);
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-  font-weight: 500;
+  height: 34px;
+  margin: 0 14px 10px;
+  padding: 0 10px;
+  border-radius: var(--r-sm);
+  background: var(--sunken);
+  color: var(--ink-4);
+  font-size: var(--text-md);
   text-align: left;
   transition:
     background-color 140ms var(--ease-soft),
@@ -722,11 +747,12 @@ code,
 }
 
 .roster__search:hover {
-  background: var(--ink-hover-soft);
-  color: var(--ink);
+  background: var(--accent-soft);
+  color: var(--ink-3);
 }
 
 .roster__search .icon {
+  flex: none;
   color: var(--ink-4);
 }
 
@@ -744,25 +770,30 @@ code,
 }
 
 .roster__list {
+  display: flex;
   flex: 1;
+  flex-direction: column;
+  gap: 8px;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: var(--sp-2) 10px var(--sp-3);
+  padding: 2px 10px var(--sp-2);
 }
 
-/* One Bot: its picture carries the Bot's state, and the text under its name
-   carries the latest Message and the state the Chat is in. */
+/* One Bot: its picture carries the Chat's state, and the line under its name
+   carries either the latest Message or the one state that applies. The row is
+   a soft filled pill when it is the Chat on screen; no rule divides rows. */
 .roster__row {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
   width: 100%;
-  padding: 9px;
+  min-height: 48px;
+  padding: 6px 10px;
   border-radius: var(--r-md);
   text-align: left;
   transition:
-    background 140ms var(--ease-soft),
+    background-color 140ms var(--ease-soft),
     transform 140ms var(--ease-soft);
 }
 
@@ -776,21 +807,34 @@ code,
 
 .roster__avatar {
   position: relative;
+  display: grid;
   flex: none;
+  place-items: center;
+}
+
+/* The state mark's ring takes the ground the picture stands on, which is the
+   row's fill: the quiet sidebar, or the selected pill. */
+.roster__row .bav {
+  --bav-ground: var(--sidebar);
+}
+
+.roster__row.is-active .bav {
+  --bav-ground: var(--accent-soft);
 }
 
 .roster__text {
-  min-width: 0;
-  flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
 }
 
 .roster__top {
   display: flex;
   align-items: baseline;
   gap: 8px;
+  min-width: 0;
 }
 
 .roster__name {
@@ -801,6 +845,7 @@ code,
   color: var(--ink);
   font-size: var(--text-md);
   font-weight: 500;
+  line-height: 1.25;
 }
 
 .roster__time {
@@ -808,16 +853,24 @@ code,
   margin-left: auto;
   color: var(--ink-4);
   font-size: var(--text-sm);
+  line-height: 1.25;
   font-variant-numeric: tabular-nums;
 }
 
-/* The state the Chat is in, said once and next to the picture: the waiting
-   reason, the working count, or the activity the User has not read. */
-.roster__state {
+/* The one state a row says when one applies: the waiting reason, the working
+   count, or the activity the User has not read. It takes the preview's line,
+   so the row keeps its two-line anatomy. */
+.roster__state,
+.roster__preview {
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--text-sm);
+  line-height: 1.3;
+}
+
+.roster__state {
   font-weight: 500;
 }
 
@@ -826,7 +879,7 @@ code,
 }
 
 .roster__state--working {
-  color: var(--accent-2);
+  color: var(--ink-3);
 }
 
 .roster__state--unread {
@@ -834,37 +887,42 @@ code,
 }
 
 .roster__preview {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ink-4);
-  font-size: var(--text-sm);
+  color: var(--ink-3);
 }
 
-/* The Plugins row and the account menu stand at the foot of the roster: they
-   are how the User leaves the Bots for the libraries and for Settings. */
+/* The foot of the roster: the way to the libraries, the quiet utilities, and
+   the account. It is the same ground as the list, with no rule above it. */
 .roster__foot {
   flex: none;
-  border-top: 1px solid var(--line);
+  padding: 2px 10px 10px;
+}
+
+.roster__utilities {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .roster__plugins {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
-  width: calc(100% - 24px);
-  margin: var(--sp-2) 12px;
-  padding: 8px 10px;
+  gap: 9px;
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
   border-radius: var(--r-md);
-  color: var(--ink-3);
+  color: var(--ink-2);
   font-size: var(--text-sm);
   font-weight: 500;
   text-align: left;
   transition:
-    background 140ms var(--ease-soft),
-    color 140ms var(--ease-soft),
-    transform 140ms var(--ease-soft);
+    background-color 140ms var(--ease-soft),
+    color 140ms var(--ease-soft);
+}
+
+.roster__plugins .icon {
+  flex: none;
+  color: var(--ink-3);
 }
 
 .roster__plugins:hover {
@@ -877,11 +935,53 @@ code,
   color: var(--ink);
 }
 
+/* The language and notification controls are quiet glyph buttons beside the
+   Plugins row, not pill controls of their own. */
+.roster__quiet {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.roster__quiet .locale-switch {
+  height: 28px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
+.roster__quiet .locale-switch:hover {
+  background: var(--ink-hover-soft);
+  color: var(--ink);
+}
+
+.roster__quiet .notify__button {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-4);
+}
+
+.roster__quiet .notify__button:hover {
+  background: var(--ink-hover-soft);
+  color: var(--ink);
+}
+
+.roster__quiet .notify__dot {
+  top: 3px;
+  right: 3px;
+}
+
 .roster__account-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: var(--sp-2) var(--sp-3) var(--sp-3);
+  margin-top: 4px;
 }
 
 .roster__account-wrap {
@@ -893,19 +993,25 @@ code,
 .roster__account {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
   min-width: 0;
-  padding: 5px 6px;
+  padding: 6px 10px;
   border-radius: var(--r-md);
   text-align: left;
   transition:
-    background 140ms var(--ease-soft),
+    background-color 140ms var(--ease-soft),
     transform 140ms var(--ease-soft);
 }
 
 .roster__account:hover {
   background: var(--ink-hover-soft);
+}
+
+.roster__account .avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
 }
 
 .roster__who {
@@ -921,15 +1027,21 @@ code,
   color: var(--ink);
   font-size: var(--text-sm);
   font-weight: 500;
+  line-height: 1.3;
 }
 
 .roster__who-role {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--ink-4);
   font-size: var(--text-sm);
+  line-height: 1.3;
 }
 
 .roster__account-caret {
   flex: none;
+  margin-left: auto;
   color: var(--ink-4);
 }
 
@@ -942,8 +1054,8 @@ code,
   z-index: 30;
   min-width: 208px;
   padding: 6px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
   background: var(--raised);
   box-shadow: var(--shadow-pop);
 }
@@ -980,7 +1092,7 @@ code,
   font-size: var(--text-sm);
   text-align: left;
   transition:
-    background 140ms var(--ease-soft),
+    background-color 140ms var(--ease-soft),
     transform 140ms var(--ease-soft);
 }
 
@@ -1010,7 +1122,6 @@ code,
   font-size: var(--text-sm);
   line-height: 1.5;
 }
-
 .side-empty {
   padding: 22px 18px;
 }
@@ -3127,6 +3238,18 @@ textarea.library__script__content {
   .roster__account,
   .roster__menu-item {
     min-height: 44px;
+  }
+  /* The `+` is a glyph button on the top line: on a phone it keeps the touch
+     target a finger needs. */
+  .roster__new {
+    width: 44px;
+    height: 44px;
+    margin: -6px -6px -6px 0;
+  }
+  .roster__quiet .notify__button,
+  .roster__quiet .locale-switch {
+    height: 36px;
+    min-height: 36px;
   }
   .setup {
     width: calc(100% - 28px);

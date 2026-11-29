@@ -59,7 +59,9 @@ The client has one roster and one main area.
 
 The roster is the client's only navigation. It lists the Bots the User owns or can use, in record order, and it holds the account menu at its foot.
 
-The top of the roster offers `+ New Bot`. A Space with no Provider creates no Bot, so it offers no such action.
+The roster's top line holds the brand mark and the `+ New Bot` action. Below it, a search field opens Search. The list scrolls between the field and the roster's foot; no rule divides the roster's parts.
+
+A Space with no Provider creates no Bot, so the roster offers no `+ New Bot` action.
 
 | Row | What it opens |
 | --- | --- |
@@ -108,7 +110,11 @@ After the Bot is created, the client opens its Chat.
 
 The Chat list is the roster of Bots: one row for each Bot the User owns or can use, in record order.
 
-A row shows the Bot's picture, the Bot's name, the latest Message's preview and time, and the Chat's state. The Bot's picture carries the state, and the row states it in words.
+A row shows the Bot's picture and name, the time of the latest Message, and one line under the name. That line is the Chat's state when one applies, and otherwise the latest Message's preview.
+
+The Bot's picture carries the state, and the row states it in words. A row never stacks a state line and a preview line, so it keeps two lines.
+
+The row of the Chat on screen is a filled pill. The roster draws no rule between rows.
 
 A Chat that works on a Run with a [Plan](../bot/product.md#plan) shows the done count in its Working state, such as `3/7`.
 
@@ -120,7 +126,7 @@ A waiting row names the reason the Bot waits: `Waiting for you: {reason}`.
 
 ## Search
 
-The top of the roster offers Search, and Cmd/Ctrl+K opens it.
+The roster's search field opens Search, and Cmd/Ctrl+K opens it.
 
 Search covers the newest matching Messages, Files, and Bots the User can read, grouped by kind. A User can widen the search to older matches. A File result is matched by its File name, and a Bot result by its name.
 
