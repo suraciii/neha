@@ -39,6 +39,7 @@ import {
   type ShortcutMatch,
   shortcutFor,
 } from "./lib/shortcuts";
+import { watchSystemTheme } from "./lib/theme";
 import { sameVaultBots } from "./lib/vault";
 import { watchViewportHeight } from "./lib/viewport";
 import { Commands, ProtocolError } from "./lib/ws";
@@ -702,6 +703,7 @@ export default function App() {
   let onPopState: (() => void) | null = null;
   let onKeydown: ((event: KeyboardEvent) => void) | null = null;
   let stopViewport: (() => void) | null = null;
+  let stopTheme: (() => void) | null = null;
 
   // The Run this page follows: the newest one it submitted, or the one its Chat
   // was already running when it opened. It only moves forward, queued → running,
@@ -1407,6 +1409,8 @@ export default function App() {
     onWideChange = (event) => setIsWide(event.matches);
     wideQuery.addEventListener("change", onWideChange);
     stopViewport = watchViewportHeight();
+    // A device preference change reaches the open page while System is chosen.
+    stopTheme = watchSystemTheme();
 
     onKeydown = (event: KeyboardEvent) => {
       const press = shortcutFor(event);
@@ -1461,6 +1465,7 @@ export default function App() {
     if (onPopState) window.removeEventListener("popstate", onPopState);
     if (onKeydown) document.removeEventListener("keydown", onKeydown);
     if (stopViewport) stopViewport();
+    if (stopTheme) stopTheme();
     if (handoffTimer !== null) {
       window.clearTimeout(handoffTimer);
       handoffTimer = null;

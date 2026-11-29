@@ -18,6 +18,9 @@
   <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6.2 9.4a5.8 5.8 0 0 1 11.6 0c0 4.6 1.9 5.8 1.9 5.8H4.3s1.9-1.2 1.9-5.8Z"/><path d="M10 19.2a2 2 0 0 0 4 0"/></symbol>
   <symbol id="i-settings" viewBox="0 0 24 24"><path d="M3.6 7.2h8.2M17.2 7.2h3.2M3.6 12h3.2M12.2 12h8.2M3.6 16.8h6.2M15.2 16.8h5.2"/><circle cx="14.6" cy="7.2" r="2.1"/><circle cx="9.6" cy="12" r="2.1"/><circle cx="12.6" cy="16.8" r="2.1"/></symbol>
   <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2.8" y="4.2" width="18.4" height="13" rx="2"/><path d="M8.2 20.8h7.6M12 17.2v3.6"/></symbol>
+  <symbol id="i-contrast" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.4"/><path d="M12 3.6v16.8"/><path d="M12 3.6a8.4 8.4 0 0 1 0 16.8Z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.9 1.9M16.6 16.6l1.9 1.9M18.5 5.5l-1.9 1.9M7.4 16.6l-1.9 1.9"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.2 14.9A8.7 8.7 0 0 1 9.1 3.8a8.7 8.7 0 1 0 11.1 11.1Z"/></symbol>
   <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="6.8" y="6.8" width="10.4" height="10.4" rx="1.8"/><rect x="9.9" y="9.9" width="4.2" height="4.2" rx="0.8"/><path d="M9.2 2.8v4M14.8 2.8v4M9.2 17.2v4M14.8 17.2v4M2.8 9.2h4M2.8 14.8h4M17.2 9.2h4M17.2 14.8h4"/></symbol>
   <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.2 19 6v5.9c0 4.4-3 7.3-7 8.9-4-1.6-7-4.5-7-8.9V6Z"/><path d="m9 12 2.1 2.1 4.1-4.2"/></symbol>
   <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="8" r="3.6"/><path d="m10.6 10.6 8.6 8.6M16.9 16.9l2.3-2.3M13.8 13.8l2.3-2.3"/></symbol>

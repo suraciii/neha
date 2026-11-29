@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 import App from "../App";
 import { setLocale } from "../i18n";
 import { api } from "../lib/api";
+import { setTheme, THEME_MEDIA_QUERY, THEME_STORAGE_KEY } from "../lib/theme";
 import type { Account, Author, EventKind } from "../types";
 import { space } from "./fakeSpace";
 
@@ -181,14 +182,30 @@ export async function drain() {
 // width with `setViewWidth`, and the listeners the client registered hear the
 // change as a real window's do.
 let viewWidth = 1024;
+// The device colour preference the client's theme query hears, as the harness
+// answers it. `setSystemTheme` moves it and tells the listeners.
+let systemTheme: "light" | "dark" = "light";
 const viewportListeners = new Map<string, Set<(event: MediaQueryListEvent) => void>>();
 
 // Whether one of the client's queries matches the harness's width. A query the
 // harness does not know answers no, as jsdom did.
 function matchesViewport(query: string): boolean {
+  if (query === THEME_MEDIA_QUERY) return systemTheme === "dark";
   if (query.includes("max-width: 900px")) return viewWidth <= 900;
   if (query.includes("min-width: 1280px")) return viewWidth >= 1280;
   return false;
+}
+
+// Moves the device's colour preference and tells the client's theme query, as a
+// real device change does.
+export function setSystemTheme(theme: "light" | "dark") {
+  if (theme === systemTheme) return;
+  systemTheme = theme;
+  const event = {
+    matches: theme === "dark",
+    media: THEME_MEDIA_QUERY,
+  } as MediaQueryListEvent;
+  for (const listener of [...(viewportListeners.get(THEME_MEDIA_QUERY) ?? [])]) listener(event);
 }
 
 // One MediaQueryList the harness answers from its width, with the listeners the
@@ -257,6 +274,7 @@ export function useView() {
 
   beforeEach(() => {
     viewWidth = 1024;
+    systemTheme = "light";
     space.reset();
   });
 
@@ -265,6 +283,11 @@ export function useView() {
     vi.restoreAllMocks();
     flush(() => setLocale("en-US"));
     viewWidth = 1024;
+    systemTheme = "light";
+    // A test that chose a theme leaves the document and the stored choice as
+    // the next test would find a fresh browser.
+    flush(() => setTheme("system"));
+    localStorage.removeItem(THEME_STORAGE_KEY);
     viewportListeners.clear();
     Object.defineProperty(window, "matchMedia", { writable: true, value: viewportQuery });
   });

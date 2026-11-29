@@ -199,6 +199,7 @@ describe("the Settings dialog", () => {
       "Devices",
       "Catalog",
       "Account",
+      "Appearance",
     ];
     for (const name of names) {
       flush(() => fireEvent.click(settingsSection(view, name)));

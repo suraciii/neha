@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { liveRetained } from "./App";
 import { setLocale, t } from "./i18n";
 import { DEFAULT_CARD_CSP, MAX_CARD_BYTES } from "./lib/cards";
+import { setTheme } from "./lib/theme";
 import { appCard, appFile, appHtml, serveFiles, space } from "./test/fakeSpace";
 import { drain, element, openChat, record, useView, type View } from "./test/view";
 import type { Card, FileSummary, Message } from "./types";
@@ -545,12 +546,12 @@ describe("App with an app Card", () => {
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
   });
 
-  it("tells the app the fixed light theme and a language change while it is open", async () => {
+  it("tells the app the reader's theme and language while it is open", async () => {
     const view = await openCard();
     const { frame, spy } = await mountedApp(view);
     await handshake(frame, spy);
 
-    // The Space fixes a light theme in `color-scheme`, so the Card is told light.
+    // The Card starts on the client's theme, which this browser draws light.
     const init = postsToApp(spy).find((message) => message.id === 1);
     expect(init?.result.hostContext).toMatchObject({ theme: "light", locale: "en" });
 
@@ -570,6 +571,21 @@ describe("App with an app Card", () => {
     );
     expect(changed?.jsonrpc).toBe("2.0");
     expect(changed?.params).toEqual({ theme: "light", locale: "zh" });
+
+    // The reader switches to Dark while the app is open, so the app is told the
+    // theme it must paint with too.
+    flush(() => setTheme("dark"));
+    await waitFor(() =>
+      expect(
+        postsToApp(spy)
+          .filter((message) => message.method === "ui/notifications/host-context-changed")
+          .some((message) => message.params.theme === "dark"),
+      ).toBe(true),
+    );
+    const themed = postsToApp(spy).filter(
+      (message) => message.method === "ui/notifications/host-context-changed",
+    );
+    expect(themed.at(-1)?.params).toEqual({ theme: "dark", locale: "zh" });
   });
 
   it("opens a safe link and refuses every other scheme", async () => {

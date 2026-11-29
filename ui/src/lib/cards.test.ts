@@ -1,3 +1,4 @@
+import { flush } from "solid-js";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -14,6 +15,7 @@ import {
   plainJson,
   readCard,
 } from "./cards";
+import { setTheme } from "./theme";
 
 describe("cards", () => {
   it("gives a card the host's safe policy when it names none of its own", () => {
@@ -170,23 +172,14 @@ describe("cards", () => {
     expect(readCard({ kind: "  " })).toBeNull();
   });
 
-  it("always tells a card the light theme the Space draws", () => {
-    const original = window.matchMedia;
-    Object.defineProperty(window, "matchMedia", {
-      configurable: true,
-      writable: true,
-      value: () => ({ matches: true }),
-    });
-    try {
-      // The page prefers a dark scheme, but the Space fixes a light one in
-      // `color-scheme`, so the Card is still told light.
-      expect(cardTheme()).toBe("light");
-    } finally {
-      Object.defineProperty(window, "matchMedia", {
-        configurable: true,
-        writable: true,
-        value: original,
-      });
-    }
+  it("tells a card the theme the client shows", () => {
+    // A Card paints the client around it, so a pinned theme reaches the app.
+    flush(() => setTheme("dark"));
+    expect(cardTheme()).toBe("dark");
+    flush(() => setTheme("light"));
+    expect(cardTheme()).toBe("light");
+    // System follows the device, which jsdom reports as light here.
+    flush(() => setTheme("system"));
+    expect(cardTheme()).toBe("light");
   });
 });

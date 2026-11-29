@@ -1,0 +1,269 @@
+// The theme's stylesheet contract and the script that applies it before the
+// client paints. Both palettes stand behind one set of semantic tokens: no
+// component carries a raw colour, every pair that carries text, a boundary, a
+// focus ring, or a Bot's picture meets its contrast target, and the pre-paint
+// script answers exactly as the client module does.
+import { readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+import {
+  DARK_THEME_COLOR,
+  LIGHT_THEME_COLOR,
+  parseThemePreference,
+  resolveTheme,
+  THEME_MEDIA_QUERY,
+} from "./lib/theme";
+
+const ui = process.cwd();
+
+function uiFile(...parts: string[]): string {
+  return resolve(ui, ...parts);
+}
+
+function read(...parts: string[]): string {
+  return readFileSync(uiFile(...parts), "utf8");
+}
+
+// The custom properties one block of styles.css declares.
+function tokenBlock(css: string, selector: string): Record<string, string> {
+  const start = css.indexOf(`${selector} {`);
+  if (start < 0) throw new Error(`styles.css has no ${selector} block`);
+  const open = css.indexOf("{", start);
+  const end = css.indexOf("}", open);
+  const tokens: Record<string, string> = {};
+  for (const match of css.slice(open + 1, end).matchAll(/(--[a-z0-9-]+):\s*([^;]+);/g)) {
+    const name = match[1];
+    const value = match[2];
+    if (!name || !value) continue;
+    tokens[name] = value.trim();
+  }
+  return tokens;
+}
+
+const COLOR_VALUE = /^(#[0-9a-fA-F]{3,8}|rgba?\([^()]*\)|hsl[a]?\([^()]*\))$/;
+
+// The tokens whose value is a colour. Every one of them has a dark counterpart.
+function colorTokens(tokens: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(tokens).filter(([, value]) => COLOR_VALUE.test(value)));
+}
+
+function luminance(color: string): number {
+  if (!/^#[0-9a-fA-F]{6}$/.test(color)) throw new Error(`not a six-digit hex colour: ${color}`);
+  const channels = [0, 2, 4].map((start) => {
+    const value = Number.parseInt(color.slice(1 + start, 3 + start), 16) / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * channels[0]! + 0.7152 * channels[1]! + 0.0722 * channels[2]!;
+}
+
+// WCAG 2.1 relative luminance and contrast ratio, the method design-system.md
+// names for both palettes.
+function contrast(first: string, second: string): number {
+  const [high, low] = [luminance(first), luminance(second)].sort((a, b) => b - a);
+  return (high! + 0.05) / (low! + 0.05);
+}
+
+const styles = read("src", "styles.css");
+const light = colorTokens(tokenBlock(styles, ":root"));
+const dark = colorTokens(tokenBlock(styles, ':root[data-theme="dark"]'));
+
+// Every pair a component draws as text or machine data. 4.5:1 is the floor
+// design-system.md gives body text, secondary text, and placeholders.
+const TEXT_PAIRS: [string, string][] = [
+  ["--ink", "--bg"],
+  ["--ink", "--raised"],
+  ["--ink", "--sunken"],
+  ["--ink", "--sidebar"],
+  ["--ink", "--ground"],
+  ["--ink-2", "--bg"],
+  ["--ink-2", "--raised"],
+  ["--ink-3", "--bg"],
+  ["--ink-3", "--raised"],
+  ["--ink-3", "--sunken"],
+  ["--ink-4", "--bg"],
+  ["--ink-4", "--raised"],
+  ["--ink-4", "--sunken"],
+  ["--accent", "--bg"],
+  ["--accent", "--raised"],
+  ["--accent", "--accent-soft"],
+  ["--accent", "--accent-wash"],
+  ["--accent-2", "--bg"],
+  ["--accent-2", "--raised"],
+  ["--accent-2", "--sunken"],
+  ["--attention", "--attention-soft"],
+  ["--attention", "--bg"],
+  ["--danger", "--danger-soft"],
+  ["--danger", "--bg"],
+  ["--success", "--bg"],
+  // The primary button draws the ground on the ink, and a selection draws the
+  // ink on the accent's wash.
+  ["--bg", "--ink"],
+  ["--ink", "--accent-soft"],
+];
+
+// A boundary or a focus ring: 3:1 is the floor.
+const BOUNDARY_PAIRS: [string, string][] = [
+  ["--control-line", "--raised"],
+  ["--control-line", "--bg"],
+  ["--accent", "--bg"],
+  ["--attention", "--raised"],
+];
+
+// The eleven picture colours stand on the ground.
+const PICTURE_COLORS = [
+  "--bav-c-black",
+  "--bav-c-blue",
+  "--bav-c-brown",
+  "--bav-c-cyan",
+  "--bav-c-gray",
+  "--bav-c-green",
+  "--bav-c-magenta",
+  "--bav-c-orange",
+  "--bav-c-red",
+  "--bav-c-violet",
+  "--bav-c-yellow",
+];
+
+const palettes: [string, Record<string, string>][] = [
+  ["light", light],
+  ["dark", dark],
+];
+
+describe("the theme's palette", () => {
+  it("keeps both themes behind the same semantic colour tokens", () => {
+    // The dark palette is the light palette's role list, values swapped: a
+    // component never needs a second, hand-written dark rule.
+    expect(Object.keys(dark).sort()).toEqual(Object.keys(light).sort());
+    expect(light["--bg"]).toBe(LIGHT_THEME_COLOR);
+    expect(dark["--bg"]).toBe(DARK_THEME_COLOR);
+    // `color-scheme` makes the browser draw native controls and scrollbars in
+    // the theme, and each palette states its own.
+    expect(styles).toMatch(/:root \{[^}]*color-scheme:\s*light;/);
+    expect(styles).toMatch(/:root\[data-theme="dark"\] \{[^}]*color-scheme:\s*dark;/);
+  });
+
+  it("meets 4.5:1 for every pair that carries text", () => {
+    for (const [name, palette] of palettes) {
+      for (const [foreground, background] of TEXT_PAIRS) {
+        expect(
+          contrast(palette[foreground]!, palette[background]!),
+          `${name}: ${foreground} on ${background}`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it("meets 3:1 for a field boundary and a focus ring", () => {
+    for (const [name, palette] of palettes) {
+      for (const [foreground, background] of BOUNDARY_PAIRS) {
+        expect(
+          contrast(palette[foreground]!, palette[background]!),
+          `${name}: ${foreground} on ${background}`,
+        ).toBeGreaterThanOrEqual(3);
+      }
+    }
+  });
+
+  it("keeps every picture colour 3:1 on the ground in both themes", () => {
+    for (const [name, palette] of palettes) {
+      for (const picture of PICTURE_COLORS) {
+        expect(
+          contrast(palette[picture]!, palette["--ground"]!),
+          `${name}: ${picture} on the ground`,
+        ).toBeGreaterThanOrEqual(3);
+      }
+    }
+  });
+
+  it("leaves no raw colour in a component's stylesheet", () => {
+    // Every colour a component paints comes from a token, so the dark palette
+    // covers it. Only the two token blocks above may spell a colour value.
+    const sheets = readdirSync(uiFile("src"), { recursive: true })
+      .map(String)
+      .filter((name) => name.endsWith(".css"));
+    expect(sheets.length).toBeGreaterThan(0);
+    for (const name of sheets) {
+      let css = read("src", name);
+      if (name === "styles.css") {
+        css = css
+          .replace(/:root \{[\s\S]*?\n\}/, "")
+          .replace(/:root\[data-theme="dark"\] \{[\s\S]*?\n\}/, "");
+      }
+      expect(css, `${name} spells a raw colour`).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+      expect(css, `${name} spells a raw colour`).not.toMatch(/\brgba?\(/);
+      expect(css, `${name} spells a raw colour`).not.toMatch(/\bhsl[a]?\(/);
+    }
+  });
+});
+
+// The source of the script the pages load before the module graph.
+const bootSource = read("public", "theme-boot.js");
+
+// What the script names when the browser holds `stored` and its device prefers
+// the given scheme. It runs against the page's two real objects, so a change to
+// the script's own words fails this test rather than a copy of them.
+function prePaint(stored: string | null, prefersDark: boolean, storageBlocked = false) {
+  const meta = {
+    content: "",
+    setAttribute(_name: string, value: string) {
+      this.content = value;
+    },
+  };
+  const documentElement = {
+    dataset: {} as Record<string, string>,
+    setAttribute(name: string, value: string) {
+      if (name === "data-theme") this.dataset.theme = value;
+    },
+  };
+  const window = {
+    localStorage: {
+      getItem: () => {
+        if (storageBlocked) throw new Error("storage is blocked");
+        return stored;
+      },
+    },
+    matchMedia: (query: string) => ({
+      matches: query === THEME_MEDIA_QUERY && prefersDark,
+    }),
+  };
+  const document = {
+    documentElement,
+    querySelector: (selector: string) => (selector === 'meta[name="theme-color"]' ? meta : null),
+  };
+  new Function("window", "document", bootSource)(window, document);
+  return { theme: documentElement.dataset.theme, color: meta.content };
+}
+
+describe("the theme before the first paint", () => {
+  it("loads as a classic script before the module graph, on both pages", () => {
+    for (const page of ["index.html", "desktop.html"]) {
+      const html = read(page);
+      const boot = html.indexOf('<script src="/theme-boot.js">');
+      expect(boot, `${page} loads the pre-paint script`).toBeGreaterThan(-1);
+      // The script reads the address-bar colour, so the meta it moves is above.
+      expect(html.indexOf('name="theme-color"')).toBeLessThan(boot);
+      // It must run while the head parses, and before the app's module does.
+      expect(html).not.toMatch(/<script[^>]*src="\/theme-boot\.js"[^>]*(defer|async)/);
+      const module = html.indexOf('<script type="module"');
+      if (module >= 0) expect(boot).toBeLessThan(module);
+    }
+  });
+
+  it("names the same theme the client module resolves, for every choice", () => {
+    for (const stored of [null, "system", "light", "dark", "blue"]) {
+      for (const prefersDark of [false, true]) {
+        const named = prePaint(stored, prefersDark);
+        const expected = resolveTheme(parseThemePreference(stored), prefersDark);
+        expect(
+          named.theme,
+          `stored ${String(stored)} with device dark ${String(prefersDark)}`,
+        ).toBe(expected);
+        expect(named.color).toBe(expected === "dark" ? DARK_THEME_COLOR : LIGHT_THEME_COLOR);
+      }
+    }
+    // A browser that blocks storage follows the device, as System does.
+    expect(prePaint("dark", true, true).theme).toBe("dark");
+    expect(prePaint("dark", false, true).theme).toBe("light");
+  });
+});
