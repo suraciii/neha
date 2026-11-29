@@ -2055,6 +2055,12 @@ async fn a_second_message_redirects_the_run_in_progress_and_prints_its_place() {
     let (first, first_lines, _) = spawn_cli(&home, &credential, &["chat", "send", "first"]);
     let mut first_output = String::new();
     read_until(&first_lines, &mut first_output, "running");
+    // `running` only says the Run's start is recorded. Wait until it has asked
+    // the Provider: a redirect can otherwise cancel the Run at its pre-request
+    // check, before the held reply is in flight.
+    wait_until("the first run to ask the Provider", || {
+        script.requests() >= 1
+    });
 
     // A Message sent while the Run works redirects it: the Run in progress
     // ends stopped, and the new Message takes its place.
@@ -3980,6 +3986,9 @@ async fn a_local_computers_messages_redirect_and_queue_in_order() {
     script.hold("First reply.");
     script.hold("Second reply.");
     script.hold("Third reply.");
+    // The fixture's first use made two requests; the working Run's request is
+    // the next one.
+    let fixture_requests = script.requests();
 
     let (first, first_lines, _stderr) = spawn_cli(
         &computer.home,
@@ -3988,6 +3997,12 @@ async fn a_local_computers_messages_redirect_and_queue_in_order() {
     );
     let mut first_output = String::new();
     read_until(&first_lines, &mut first_output, "running");
+    // `running` only says the Run's start is recorded. Wait until it has asked
+    // the Provider: a redirect can otherwise cancel the Run at its pre-request
+    // check, before the held reply is in flight.
+    wait_until("the first run to ask the Provider", || {
+        script.requests() > fixture_requests
+    });
     // The second Message redirects the working Run: it takes the first place
     // in the queue, and the redirected Run's reply is discarded.
     let (second, second_lines, _stderr) = spawn_cli(
