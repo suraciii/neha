@@ -3,8 +3,7 @@
    tokens they use live in styles.css. */
 
 .approval {
-  align-self: flex-start;
-  max-width: min(100%, 560px);
+  min-width: 0;
   padding: 14px 16px;
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
@@ -159,4 +158,42 @@
 
 .approval__outcome--denied {
   color: var(--danger);
+}
+
+/* An offer that ended without an answer. It is quiet, not a failure: nothing
+   ran, and the reader takes no answer from here. */
+.approval__outcome--expired {
+  color: var(--ink-3);
+}
+
+/* Where the card stands among the cards that wait, and the way to the others.
+   The stream shows one card at a time, so the row names the place. */
+.approval__stack {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.approval__stack-place {
+  margin-right: auto;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.approval__stack .btn {
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: var(--text-sm);
+}
+
+@media (max-width: 900px) {
+  /* A waiting card's controls meet the touch floor on a phone. */
+  .approval__stack .btn {
+    min-height: 40px;
+  }
 }

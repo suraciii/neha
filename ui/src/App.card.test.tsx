@@ -250,7 +250,7 @@ describe("App with an app Card", () => {
     expect(view.container.querySelector("img")).toBeNull();
 
     // The Message's own text still reads.
-    expect(view.container.querySelector(".msg__text")?.textContent).toBe("Here is the result.");
+    expect(view.container.querySelector(".chat__text")?.textContent).toBe("Here is the result.");
   });
 
   it("carries each card's own policy in the proxy's query", async () => {
@@ -643,7 +643,7 @@ describe("App with an app Card", () => {
     expect(row.textContent).toContain(t("chat.card.placeholder"));
     expect(row.textContent).toContain("chart");
     expect(view.container.querySelector("iframe")).toBeNull();
-    expect(view.container.querySelector(".msg__text")?.textContent).toBe("A chart arrived.");
+    expect(view.container.querySelector(".chat__text")?.textContent).toBe("A chart arrived.");
   });
 
   it("never turns an unknown kind into markup", async () => {
@@ -762,7 +762,7 @@ describe("App with an app Card", () => {
 
     await waitFor(() =>
       expect(
-        Array.from(view.container.querySelectorAll(".msg__text")).map((node) => node.textContent),
+        Array.from(view.container.querySelectorAll(".chat__text")).map((node) => node.textContent),
       ).toEqual(["Earlier.", "Later."]),
     );
     expect(view.container.querySelector("iframe.app-card__frame")).toBe(frame);
@@ -779,7 +779,7 @@ describe("App with an app Card", () => {
     }));
     await refreshRecord();
     await waitFor(() =>
-      expect(view.container.querySelector(".msg__text")?.textContent).toBe(
+      expect(view.container.querySelector(".chat__text")?.textContent).toBe(
         "The result was updated.",
       ),
     );
@@ -1134,7 +1134,7 @@ describe("App with an app Card", () => {
     expect(element<HTMLElement>(view, ".chat__stream").textContent).not.toContain(
       "An other-chat card.",
     );
-    expect(view.container.querySelector(".msg__text")).toBeNull();
+    expect(view.container.querySelector(".chat__text")).toBeNull();
   });
 
   it("keeps a Card that only a live message event named", async () => {

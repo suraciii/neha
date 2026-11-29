@@ -159,7 +159,7 @@ describe("App with Files", () => {
     expect(card.getAttribute("href")).toBe("/api/files/f9");
     expect(card.textContent).toContain("report.pdf");
     expect(card.textContent).toContain("2.0 MiB");
-    expect(view.container.querySelector(".msg__text")?.textContent).toBe("Here it is.");
+    expect(view.container.querySelector(".chat__text")?.textContent).toBe("Here it is.");
   });
 
   it("uploads the file before sending the Message, which then shows its card", async () => {
@@ -197,7 +197,7 @@ describe("App with Files", () => {
     expect(card.textContent).toContain("notes.txt");
     expect(card.textContent).toContain("5 B");
     // A File alone is a Message, without an empty text.
-    expect(view.container.querySelectorAll(".msg__text")).toHaveLength(0);
+    expect(view.container.querySelectorAll(".chat__text")).toHaveLength(0);
     expect(view.container.querySelector(".attachment")).toBeNull();
   });
 

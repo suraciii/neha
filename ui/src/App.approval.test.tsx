@@ -67,6 +67,33 @@ function lines(view: View, selector: string) {
   return [...view.container.querySelectorAll(selector)].map((line) => line.textContent);
 }
 
+// The place the one waiting card names among the cards that wait.
+function place(view: View): string | null {
+  return view.container.querySelector(".approval__stack-place")?.textContent ?? null;
+}
+
+// Moves the one waiting card the stream shows to the next or the previous one.
+// The two controls keep their places in the stack row whatever the language.
+function move(view: View, direction: "next" | "previous") {
+  const found =
+    view.container.querySelectorAll<HTMLButtonElement>(".approval__stack button")[
+      direction === "previous" ? 0 : 1
+    ];
+  if (!found) throw new Error(`no ${direction} control in the view`);
+  flush(() => fireEvent.click(found));
+}
+
+// What the cards say, read one waiting card at a time: the stream shows one at
+// a time, so a test moves through them.
+function cardLines(view: View, selector: string, total: number): string[] {
+  const read: string[] = [];
+  for (let at = 0; at < total; at += 1) {
+    read.push(...lines(view, selector).map((line) => line ?? ""));
+    if (at + 1 < total) move(view, "next");
+  }
+  return read;
+}
+
 // A Chat whose newest request waits for an approval.
 function waitingRun() {
   space.messages.push({
@@ -132,7 +159,10 @@ describe("App with approvals", () => {
     );
     const view = await openChat();
 
-    expect(lines(view, ".approval__caution")).toEqual([
+    // One card at a time: each card shows the cautions of its own action, and
+    // a card the record names nothing for shows none.
+    expect(place(view)).toBe("1 of 3");
+    expect(cardLines(view, ".approval__caution", 3)).toEqual([
       "This can't be undone",
       "This can't be undone",
       "This changes sign-in or security settings",
@@ -158,8 +188,10 @@ describe("App with approvals", () => {
       tool: "read_file",
       summary: "read_file: notes.txt",
     });
-    await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(2));
-    expect(lines(view, ".approval__caution")).toHaveLength(1);
+    // The second card waits behind the first:
+    await waitFor(() => expect(place(view)).toBe("1 of 2"));
+    expect(view.container.querySelectorAll(".approval")).toHaveLength(1);
+    expect(cardLines(view, ".approval__caution", 2)).toHaveLength(1);
   });
 
   it("words what an Always allow would cover in the reader's language", async () => {
@@ -179,17 +211,21 @@ describe("App with approvals", () => {
     );
     const view = await openChat();
 
-    expect(lines(view, ".approval__scope")).toEqual([
+    expect(place(view)).toBe("1 of 4");
+    expect(cardLines(view, ".approval__scope", 4)).toEqual([
       'Always allow covers: shell commands starting with "git"',
       'Always allow covers: shell commands starting with "git"',
       'Always allow covers: files under "logs"',
       'Always allow covers: files under "cache"',
     ]);
-
-    // The range the record names and the one this page derives are worded the
-    // same way, in the reader's language.
+    // Back to the first card, then read every card's range in the reader's
+    // language: the range the record names and the one this page derives are
+    // worded the same way.
+    move(view, "previous");
+    move(view, "previous");
+    move(view, "previous");
     flush(() => fireEvent.click(element(view, ".locale-switch")));
-    expect(lines(view, ".approval__scope")).toEqual([
+    expect(cardLines(view, ".approval__scope", 4)).toEqual([
       '总是允许的范围：以 "git" 开头的 shell 命令',
       '总是允许的范围：以 "git" 开头的 shell 命令',
       '总是允许的范围："logs" 下的文件',
@@ -252,18 +288,18 @@ describe("App with approvals", () => {
     );
     const view = await openChat();
 
-    // Both cards are on the page: the listing keeps them apart by approval.
-    await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(2));
-    expect(lines(view, ".approval__reason")).toEqual([
-      "A rule you set asks before this action.",
-      "A rule you set asks before this action.",
-    ]);
-    expect(buttons(view).map((button) => button.textContent)).toEqual([
-      "Allow once",
-      "Deny",
-      "Allow once",
-      "Deny",
-    ]);
+    // The stream shows one waiting card at a time; both are cards of the
+    // stack, and neither names a lasting range.
+    await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
+    expect(place(view)).toBe("1 of 2");
+    expect(lines(view, ".approval__reason")).toEqual(["A rule you set asks before this action."]);
+    expect(buttons(view).map((button) => button.textContent)).toEqual(["Allow once", "Deny"]);
+    expect(view.container.querySelector(".approval__scope")).toBeNull();
+
+    move(view, "next");
+    expect(place(view)).toBe("2 of 2");
+    expect(lines(view, ".approval__reason")).toEqual(["A rule you set asks before this action."]);
+    expect(buttons(view).map((button) => button.textContent)).toEqual(["Allow once", "Deny"]);
     expect(view.container.querySelector(".approval__scope")).toBeNull();
   });
 
@@ -332,12 +368,12 @@ describe("App with approvals", () => {
     );
     const view = await openChat();
 
-    expect(view.container.querySelectorAll(".approval__scope")).toHaveLength(0);
-    for (const approval of view.container.querySelectorAll(".approval")) {
-      expect([...approval.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
-        "Allow once",
-        "Deny",
-      ]);
+    // Each of the three cards offers no lasting answer and promises no scope.
+    expect(place(view)).toBe("1 of 3");
+    for (let at = 0; at < 3; at += 1) {
+      expect(view.container.querySelectorAll(".approval__scope")).toHaveLength(0);
+      expect(buttons(view).map((button) => button.textContent)).toEqual(["Allow once", "Deny"]);
+      if (at < 2) move(view, "next");
     }
   });
 
@@ -350,17 +386,21 @@ describe("App with approvals", () => {
     );
     const view = await openChat();
 
-    expect(lines(view, ".approval__reason")).toEqual([
+    expect(place(view)).toBe("1 of 3");
+    expect(cardLines(view, ".approval__reason", 3)).toEqual([
       "This action has a form no rule can judge.",
       "A rule you set asks before this action.",
       "This is the first time Scout uses your Computer.",
     ]);
 
+    // The card the test moved to stays the one on screen when the language
+    // changes: the first two reasons are translated.
+    move(view, "previous");
+    move(view, "previous");
     flush(() => fireEvent.click(element(view, ".locale-switch")));
-    expect(lines(view, ".approval__reason").slice(0, 2)).toEqual([
-      "规则无法判断这个操作的形式。",
-      "你设置的规则要求先确认这个动作。",
-    ]);
+    expect(lines(view, ".approval__reason")).toEqual(["规则无法判断这个操作的形式。"]);
+    move(view, "next");
+    expect(lines(view, ".approval__reason")).toEqual(["你设置的规则要求先确认这个动作。"]);
   });
 
   it("sends Allow once, waits for the Space, and then shows the outcome", async () => {
@@ -555,7 +595,9 @@ describe("App with approvals", () => {
     const view = await openChat();
 
     expect(header(view)).toContain("Waiting for your approval");
-    expect(view.container.querySelectorAll(".approval")).toHaveLength(2);
+    // One card at a time, and its place among the two that wait.
+    expect(view.container.querySelectorAll(".approval")).toHaveLength(1);
+    expect(place(view)).toBe("1 of 2");
     expect(element(view, ".attention__count").textContent).toBe("2");
 
     // The first approval is allowed: its Run works again, and the Chat still
@@ -641,13 +683,14 @@ describe("App with approvals", () => {
     };
     space.approvals.push(said);
     requested(said);
-    await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(2));
+    // The second card waits behind the first, which still shows its own answer.
+    await waitFor(() => expect(place(view)).toBe("1 of 2"));
+    expect(view.container.querySelector(".approval__scope")).toBeNull();
+    move(view, "next");
     expect(lines(view, ".approval__scope")).toEqual([
       'Always allow covers: shell commands starting with "git"',
     ]);
     expect(buttons(view).map((button) => button.textContent)).toEqual([
-      "Allow once",
-      "Deny",
       "Allow once",
       "Always allow",
       "Deny",
@@ -770,6 +813,90 @@ describe("App with approvals", () => {
     await waitFor(() =>
       expect(lines(view, ".approval__caution")).toEqual(["This can't be undone"]),
     );
+  });
+
+  it("answers every waiting card with Allow all, one answer at a time", async () => {
+    space.approvals.push(
+      { ...byRule, approval: "a1", tool: "shell", summary: "shell: printf 42" },
+      { ...byRule, approval: "a2", tool: "write_file", summary: "write_file: notes.txt" },
+    );
+    const view = await openChat();
+    await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
+
+    // Hold the first answer open: the page sends the next card's only after
+    // the first has settled.
+    space.holdDecide();
+    const allowAll = [
+      ...view.container.querySelectorAll<HTMLButtonElement>(".approval__stack button"),
+    ].find((button) => button.textContent === "Allow all");
+    if (!allowAll) throw new Error("no Allow all control in the view");
+    flush(() => fireEvent.click(allowAll));
+    await waitFor(() => expect(space.decisions).toHaveLength(1));
+    expect(space.decisions[0]).toEqual({ approval: "a1", allow: true, lasting: false });
+    space.releaseDecide();
+
+    await waitFor(() => expect(space.decisions).toHaveLength(2));
+    expect(space.decisions).toEqual([
+      { approval: "a1", allow: true, lasting: false },
+      { approval: "a2", allow: true, lasting: false },
+    ]);
+    await waitFor(() =>
+      expect(lines(view, ".approval__outcome")).toEqual(["Action approved", "Action approved"]),
+    );
+  });
+
+  it("shows the card that followed the one the reader answered", async () => {
+    space.approvals.push(
+      { ...byRule, approval: "a1", tool: "shell", summary: "shell: one" },
+      { ...byRule, approval: "a2", tool: "shell", summary: "shell: two" },
+      { ...byRule, approval: "a3", tool: "write_file", summary: "write_file: three" },
+    );
+    const view = await openChat();
+    await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
+    expect(place(view)).toBe("1 of 3");
+    move(view, "next");
+    expect(place(view)).toBe("2 of 3");
+    expect(lines(view, ".approval__summary")).toEqual(["shell: two"]);
+
+    // Answering the middle card leaves the reader on the card that followed
+    // it, not back at the first one.
+    press(view, "Allow once");
+    await waitFor(() =>
+      expect(element(view, '[data-approval="a3"] .approval__summary').textContent).toBe(
+        "write_file: three",
+      ),
+    );
+    expect(place(view)).toBe("2 of 2");
+  });
+
+  it("closes a waiting card's offer after the period without an answer", async () => {
+    // The record holds no time, so the page keeps the moment it saw the card and
+    // closes the offer itself after the period the Space allows it by default.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      space.approvals.push(firstUse);
+      const view = await openChat();
+      expect(view.container.querySelector(".approval__outcome")).toBeNull();
+      expect(buttons(view).map((button) => button.textContent)).toEqual(["Allow once", "Deny"]);
+
+      // The page saw the card; the first tick inside the period keeps it.
+      const seen = Date.now();
+      vi.setSystemTime(seen + 29 * 60 * 1000);
+      vi.advanceTimersByTime(30 * 1000);
+      await drain();
+      expect(view.container.querySelector(".approval__outcome")).toBeNull();
+      expect(buttons(view).map((button) => button.textContent)).toEqual(["Allow once", "Deny"]);
+
+      // The first tick after the period closes the offer.
+      vi.setSystemTime(seen + 30 * 60 * 1000);
+      vi.advanceTimersByTime(30 * 1000);
+      await waitFor(() => expect(card(view)).toContain("Approval expired"));
+      // The offer takes no answer: the page no longer sends one.
+      expect(buttons(view)).toEqual([]);
+      expect(space.decisions).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows control characters in a command as escapes", async () => {

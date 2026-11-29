@@ -1,0 +1,326 @@
+/* The Run's live row. It is one line in the stream — the state, the plan's
+   progress or the step, and the tools — that opens in place to show the work.
+   It is a row, not a card: no border, no surface of its own. The component owns
+   these styles; the tokens they use live in styles.css. */
+
+.activity {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin-top: var(--sp-1);
+}
+
+.activity__head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--r-md);
+  text-align: left;
+  color: var(--ink-2);
+  transition:
+    background 140ms var(--ease-soft),
+    transform 140ms var(--ease-soft);
+}
+
+.activity__head:hover {
+  background: var(--ink-hover-soft);
+}
+
+.activity__head:active {
+  transform: translateY(1px);
+}
+
+.activity__head .bav,
+.activity__head .icon,
+.activity__head .work-bars {
+  flex: none;
+}
+
+.activity__head .bav {
+  --bav-size: 22px;
+}
+
+.activity__head .work-bars {
+  margin-top: 0;
+}
+
+.activity__title {
+  flex: none;
+  font-size: var(--text-md);
+  font-weight: 500;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.activity--failed .activity__title {
+  color: var(--danger);
+}
+
+/* The tools the Run used, named once each. They take the rest of the row, so
+   the line reads as what the Bot is doing now. */
+.activity__tools {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-4);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+/* A Run with a plan states how much of it is done: the bar shows the share and
+   the count beside it says the numbers, so progress never rests on color. */
+.activity__progress {
+  display: block;
+  flex: 1;
+  min-width: 24px;
+  max-width: 180px;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--line);
+}
+
+.activity__progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent-2);
+  transition: width 140ms var(--ease-soft);
+}
+
+.activity__count {
+  flex: none;
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.activity__chev {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--ink-4);
+  transition: transform 140ms var(--ease-soft);
+}
+
+.activity__head[aria-expanded="false"] .activity__chev {
+  transform: rotate(-90deg);
+}
+
+/* What the Run did, under the row it belongs to. The work is indented to the
+   row's text, so the line above stays one line. */
+.activity__steps,
+.activity__plan {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  margin: 0;
+  padding: 2px var(--sp-2) var(--sp-1) 40px;
+  list-style: none;
+}
+
+.activity__step {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}
+
+.activity__mark {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--ink-4);
+}
+
+.activity__mark--running {
+  background: var(--accent-2);
+}
+
+.activity__mark--succeeded {
+  background: var(--success);
+}
+
+.activity__mark--failed {
+  background: var(--danger);
+}
+
+.activity__step-no {
+  flex: none;
+  color: var(--ink-4);
+  font-variant-numeric: tabular-nums;
+}
+
+.activity__tool {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+}
+
+.activity__note {
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
+.activity__status {
+  flex: none;
+  margin-left: auto;
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
+/* The plan's entries, shown before the action rows: each line and how far it
+   stands. The state's word carries the meaning so no one reads the shape or the
+   color alone. */
+.activity__plan-entry {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  min-width: 0;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}
+
+.activity__plan-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  align-self: center;
+  width: 16px;
+  height: 16px;
+  color: var(--ink-4);
+}
+
+.activity__plan-entry--done .activity__plan-mark {
+  color: var(--success);
+}
+
+.activity__plan-entry--doing .activity__plan-mark {
+  color: var(--accent-2);
+}
+
+.activity__plan-dot {
+  display: block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* A pending line's marker is hollow, so its shape tells it from a working one
+   even where color does not. */
+.activity__plan-entry--pending .activity__plan-dot {
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid var(--line-strong);
+  background: transparent;
+}
+
+.activity__plan-title {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.activity__plan-entry--done .activity__plan-title {
+  color: var(--ink-2);
+}
+
+.activity__plan-state {
+  flex: none;
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
+/* The label above the action rows, when the plan shares the row with them. */
+.activity__label {
+  margin: 0;
+  padding: 2px var(--sp-2) var(--sp-1) 40px;
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.activity__files {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 var(--sp-2) var(--sp-1) 40px;
+}
+
+.activity__reason {
+  margin: 0;
+  padding: 0 var(--sp-2) var(--sp-2) 40px;
+  color: var(--danger);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* The indicator that the Run is working: three bars that rise, so the row
+   reads as live even when its words do not change. */
+.work-bars {
+  display: flex;
+  gap: 3px;
+  align-items: flex-end;
+  height: 16px;
+}
+
+.work-bars i {
+  display: block;
+  width: 3px;
+  height: 5px;
+  border-radius: 2px;
+  background: var(--accent-2);
+  animation: bars 1.15s ease-in-out infinite;
+}
+
+.work-bars i:nth-child(2) {
+  animation-delay: 0.16s;
+}
+
+.work-bars i:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
+@keyframes bars {
+  0%,
+  100% {
+    height: 4px;
+    opacity: 0.45;
+  }
+  50% {
+    height: 14px;
+    opacity: 1;
+  }
+}
+
+@media (max-width: 560px) {
+  .activity__steps,
+  .activity__plan,
+  .activity__label,
+  .activity__files,
+  .activity__reason {
+    padding-left: 26px;
+    padding-right: 0;
+  }
+
+  .activity__progress {
+    max-width: 120px;
+  }
+}

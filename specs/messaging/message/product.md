@@ -57,7 +57,9 @@ The client words that range in the reader's language. The recorded prefix, path,
 
 It offers Allow once, Always allow, and Deny. The first use of a Local Computer shows no Always allow.
 
-A card that the User answered shows its outcome in place of its actions: Action approved or Action denied.
+A card that the User answered shows its outcome in place of its actions: Action approved or Action denied. A card whose offer ended without an answer shows Approval expired and takes no answer.
+
+A Chat can hold more than one waiting approval. The client shows one waiting card at a time, names its place such as "1 of 3", and offers the next card, the previous card, and Allow all while several wait. Allow all answers every waiting card with Allow once.
 
 After first use, an approval for a folder the owner has not granted offers Always allow, which grants that folder for later runs, only when a grant can store the folder. [Bot design](../../bot/design.md#approvals) states which folders a grant can store. That reason also names the first action of a Local Computer, whose card shows no Always allow.
 

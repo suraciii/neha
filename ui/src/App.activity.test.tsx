@@ -322,8 +322,8 @@ describe("App run activity", () => {
     expect(element(view, ".activity__reason").textContent).toContain("the shell is not reachable");
     // The Chat reads the record again, and the Bot's failure Message is in the
     // stream, in its place.
-    await waitFor(() => expect(view.container.querySelectorAll(".msg__text")).toHaveLength(2));
-    const texts = Array.from(view.container.querySelectorAll(".msg__text")).map(
+    await waitFor(() => expect(view.container.querySelectorAll(".chat__text")).toHaveLength(2));
+    const texts = Array.from(view.container.querySelectorAll(".chat__text")).map(
       (node) => node.textContent ?? "",
     );
     expect(texts).toEqual(["please work", "I could not finish this."]);
@@ -418,7 +418,7 @@ describe("App run activity", () => {
     expect(stepRows(view)).toEqual(["Step 1shellSucceeded", "Step 2read_fileSucceeded"]);
     expect(cardText(view)).toContain("Step 2");
     // The Run's reply is in the stream beside the card.
-    const texts = Array.from(view.container.querySelectorAll(".msg__text")).map(
+    const texts = Array.from(view.container.querySelectorAll(".chat__text")).map(
       (node) => node.textContent ?? "",
     );
     expect(texts).toContain("the report is ready");

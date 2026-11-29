@@ -1,0 +1,499 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { timeOfDay } from "../lib/format";
+import type { Account, Approval, Bot, ChatStatus, Computer, Message } from "../types";
+import ChatView from "./ChatView";
+
+const account: Account = {
+  id: "u1",
+  display_name: "Mira",
+  is_admin: true,
+  role: "owner",
+};
+
+const bot: Bot = {
+  id: "b1",
+  owner: "u1",
+  name: "Scout",
+  computer: "p1",
+  chat: "h1",
+  full_access: false,
+  grants: [],
+  thinking: null,
+  model: null,
+  skills: [],
+  mcps: [],
+};
+
+const computer: Computer = {
+  id: "p1",
+  owner: "u1",
+  kind: "local",
+  online: true,
+  workspace: "/work",
+  name: "Studio Laptop",
+  sharing: "exclusive",
+  space: false,
+  supports_grants: true,
+  supports_full_access: false,
+};
+
+// One Message the record holds. The author names the turn's owner and `acting`
+// names the User a Bot worked for.
+function message(
+  text: string,
+  author: "user" | "bot",
+  at: string,
+  id: string,
+  acting: string | null = null,
+): Message {
+  return {
+    id,
+    chat: "h1",
+    author: { kind: author, id: author === "bot" ? "b1" : "u1" },
+    acting,
+    text,
+    file: null,
+    at,
+    seq: id,
+    run: null,
+  };
+}
+
+// The first action of a Bot on the User's own Computer.
+const firstUse: Approval = {
+  approval: "a1",
+  run: "r1",
+  bot: "b1",
+  chat: "h1",
+  action: "act1",
+  step: 1,
+  tool: "shell",
+  summary: "printf hi > a.txt",
+  reason: "first_use_local",
+  rule: null,
+};
+
+const secondUse: Approval = {
+  ...firstUse,
+  approval: "a2",
+  action: "act2",
+  tool: "write_file",
+  summary: "write_file: notes.txt",
+  reason: "rule",
+};
+
+interface Overrides {
+  messages?: Message[];
+  approvals?: Approval[];
+  expired?: Record<string, boolean>;
+  status?: ChatStatus;
+  busy?: boolean;
+  activity?: ChatViewProps["activity"];
+  onSend?: ChatViewProps["onSend"];
+  onDecide?: ChatViewProps["onDecide"];
+  onAllowAll?: ChatViewProps["onAllowAll"];
+}
+
+type ChatViewProps = Parameters<typeof ChatView>[0];
+
+// The page owns the draft and its edit count; the view only reads them and
+// writes them back, so the test stands in for the page.
+function view(overrides: Overrides = {}) {
+  const [draft, setDraft] = createSignal("");
+  const [edits, setEdits] = createSignal(0);
+  const onSend: ChatViewProps["onSend"] = overrides.onSend ?? (async () => "sent");
+  const base = {
+    account,
+    bot,
+    computer,
+    messages: overrides.messages ?? [],
+    files: {},
+    approvals: overrides.approvals ?? [],
+    credentials: [],
+    expired: overrides.expired ?? {},
+    answering: null,
+    onSaveCredential: () => undefined,
+    onDeclineCredential: () => undefined,
+    submitting: false,
+    status: overrides.status ?? ("idle" as ChatStatus),
+    queue: null,
+    busy: overrides.busy ?? false,
+    activity: overrides.activity ?? null,
+    focus: null,
+    focusMessage: null,
+    onFocused: () => undefined,
+    deciding: null,
+    error: null,
+    onDecide: overrides.onDecide ?? (() => undefined),
+    onAllowAll: overrides.onAllowAll ?? (() => undefined),
+    onBack: () => undefined,
+  };
+  const Harness = () => (
+    <ChatView
+      {...base}
+      draft={draft()}
+      edits={edits()}
+      onDraft={(text) => setDraft(text)}
+      onEdit={(text) => {
+        setEdits((count) => count + 1);
+        setDraft(text);
+      }}
+      onSend={onSend}
+    />
+  );
+  return render(() => <Harness />);
+}
+
+function element<T extends Element>(container: HTMLElement, selector: string): T {
+  const found = container.querySelector<T>(selector);
+  if (!found) throw new Error(`no ${selector} in the view`);
+  return found;
+}
+
+function texts(container: HTMLElement, selector: string): string[] {
+  return [...container.querySelectorAll(selector)].map((node) => node.textContent ?? "");
+}
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("ChatView", () => {
+  it("sends on Enter and keeps Shift+Enter for a new line", async () => {
+    const sent: string[] = [];
+    const screen = view({
+      onSend: async (text) => {
+        sent.push(text);
+        return "sent";
+      },
+    });
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+
+    flush(() => fireEvent.input(input, { target: { value: "one" } }));
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+    expect(sent).toEqual([]);
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(sent).toEqual(["one"]));
+    // The composer takes the Message it sent.
+    expect(input.value).toBe("");
+  });
+
+  it("refuses an empty Message", async () => {
+    const sent: string[] = [];
+    const screen = view({
+      onSend: async (text) => {
+        sent.push(text);
+        return "sent";
+      },
+    });
+
+    fireEvent.submit(element<HTMLFormElement>(screen.container, ".composer"));
+    await Promise.resolve();
+    expect(sent).toEqual([]);
+    // The send action stays out of reach while there is nothing to send.
+    expect(element<HTMLButtonElement>(screen.container, ".btn--primary").disabled).toBe(true);
+  });
+
+  it("attaches a file and lets it be removed", () => {
+    const screen = view();
+    const picker = element<HTMLInputElement>(screen.container, "input[type=file]");
+    const file = new File(["x"], "notes.txt", { type: "text/plain" });
+
+    fireEvent.change(picker, { target: { files: [file] } });
+    flush();
+    expect(screen.container.querySelector(".attachment__name")?.textContent).toBe("notes.txt");
+
+    fireEvent.click(element(screen.container, ".attachment__remove"));
+    flush();
+    expect(screen.container.querySelector(".attachment")).toBeNull();
+  });
+
+  it("keeps the Message when the send fails", async () => {
+    const screen = view({ onSend: async () => "failed" });
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+
+    flush(() => fireEvent.input(input, { target: { value: "keep me" } }));
+    fireEvent.submit(element<HTMLFormElement>(screen.container, ".composer"));
+    await waitFor(() => expect(input.value).toBe("keep me"));
+  });
+
+  it("takes no Message while a Run works", () => {
+    const screen = view({ busy: true, status: "working" });
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+
+    expect(input.disabled).toBe(true);
+    expect(element<HTMLButtonElement>(screen.container, ".composer__attach").disabled).toBe(true);
+  });
+
+  it("names the Bot, the Computer kind, and the wait in the header", () => {
+    const screen = view({ status: "waiting", approvals: [firstUse] });
+    const header = element(screen.container, ".chat__head").textContent ?? "";
+    expect(header).toContain("Scout");
+    expect(header).toContain("Local Computer");
+    expect(header).toContain("Online");
+    expect(element(screen.container, ".chat__attention").textContent).toContain("Waiting");
+  });
+
+  it("keeps one author line, with the Bot's picture, for a run of Bot turns", () => {
+    const screen = view({
+      messages: [
+        message("one", "bot", "2026-01-01T09:00:00.000Z", "m1"),
+        message("two", "bot", "2026-01-01T09:00:01.000Z", "m2"),
+        message("three", "bot", "2026-01-01T09:00:02.000Z", "m3"),
+      ],
+    });
+
+    // Three turns, one author line: the name and time are stated once.
+    expect(texts(screen.container, ".chat__text")).toEqual(["one", "two", "three"]);
+    const at = "2026-01-01T09:00:00.000Z";
+    expect(texts(screen.container, ".chat__author")).toEqual([`Scout${timeOfDay(at)}`]);
+    expect(screen.container.querySelectorAll(".chat__author .bav")).toHaveLength(1);
+  });
+
+  it("opens a new author line when the author changes", () => {
+    const screen = view({
+      messages: [
+        message("ask", "user", "2026-01-01T09:00:00.000Z", "m1"),
+        message("answer", "bot", "2026-01-01T09:00:01.000Z", "m2"),
+        message("again", "user", "2026-01-01T09:00:02.000Z", "m3"),
+      ],
+    });
+
+    const at = "2026-01-01T09:00:00.000Z";
+    expect(texts(screen.container, ".chat__author")).toEqual([
+      `Mira${timeOfDay(at)}`,
+      `Scout${timeOfDay(at)}`,
+      `Mira${timeOfDay(at)}`,
+    ]);
+    expect(screen.container.querySelectorAll(".chat__author--user")).toHaveLength(2);
+  });
+
+  it("separates the days and starts the day's author line after the break", () => {
+    const screen = view({
+      messages: [
+        message("one", "user", "2026-01-01T09:00:00.000Z", "m1"),
+        message("two", "bot", "2026-01-01T09:00:01.000Z", "m2"),
+        message("three", "user", "2026-01-02T09:00:00.000Z", "m3"),
+      ],
+    });
+
+    // One divider per day, and the first turn of the second day waits for no
+    // author line above it.
+    expect(screen.container.querySelectorAll(".chat__day")).toHaveLength(2);
+    expect(texts(screen.container, ".chat__day")[1]).toContain("Jan 2");
+    expect(screen.container.querySelectorAll(".chat__author")).toHaveLength(3);
+  });
+
+  it("starts the day's author line even when the same author speaks again", () => {
+    const screen = view({
+      messages: [
+        message("yesterday", "user", "2026-01-01T09:00:00.000Z", "m1"),
+        message("today", "user", "2026-01-02T09:00:00.000Z", "m2"),
+      ],
+    });
+
+    // Two days, two author lines, even though one author speaks in both.
+    expect(screen.container.querySelectorAll(".chat__day")).toHaveLength(2);
+    expect(texts(screen.container, ".chat__author")).toHaveLength(2);
+    expect(screen.container.querySelectorAll(".chat__author--user")).toHaveLength(2);
+  });
+
+  it("does not mark a Bot's turn that acted for another User", () => {
+    // The turn starts the run, so its author line is the one the marker would
+    // sit on: a marker for another User would show here.
+    const screen = view({
+      messages: [message("one", "bot", "2026-01-01T09:00:00.000Z", "m1", "u2")],
+    });
+
+    expect(screen.container.querySelectorAll(".chat__acting")).toHaveLength(0);
+  });
+
+  it("folds the next card's summary when the reader moves through the stack", () => {
+    const long = "x".repeat(300);
+    const screen = view({
+      approvals: [
+        { ...firstUse, approval: "a1", action: "act1", summary: `shell: ${long}` },
+        { ...secondUse, approval: "a2", action: "act2", summary: `write_file: ${long}` },
+      ],
+    });
+
+    // The first card starts folded; the reader opens it.
+    const summary = () => element<HTMLPreElement>(screen.container, ".approval__summary");
+    expect(summary().classList.contains("approval__summary--folded")).toBe(true);
+    flush(() => fireEvent.click(element(screen.container, ".approval__expand")));
+    expect(summary().classList.contains("approval__summary--folded")).toBe(false);
+
+    // The next card is a new card: its summary starts folded too.
+    const next = screen.container.querySelectorAll<HTMLButtonElement>(".approval__stack button")[1];
+    if (!next) throw new Error("no Next approval control in the view");
+    flush(() => fireEvent.click(next));
+    expect(summary().textContent).toContain("write_file:");
+    expect(summary().classList.contains("approval__summary--folded")).toBe(true);
+  });
+
+  it("marks the Bot's turn that acted for the User", () => {
+    const screen = view({
+      messages: [
+        message("one", "bot", "2026-01-01T09:00:00.000Z", "m1", null),
+        message("two", "bot", "2026-01-01T09:00:01.000Z", "m2", "u1"),
+      ],
+    });
+
+    // The marker belongs to the author line, so one mark covers the run.
+    expect(screen.container.querySelectorAll(".chat__acting")).toHaveLength(0);
+
+    const acting = view({
+      messages: [message("one", "bot", "2026-01-01T09:00:00.000Z", "m1", "u1")],
+    });
+    expect(element(acting.container, ".chat__acting").textContent).toBe("On your behalf");
+  });
+
+  it("aligns the User's turns to the end and the Bot's to the start", () => {
+    const screen = view({
+      messages: [
+        message("ask", "user", "2026-01-01T09:00:00.000Z", "m1"),
+        message("answer", "bot", "2026-01-01T09:00:01.000Z", "m2"),
+      ],
+    });
+
+    // Each turn keeps the identity the notification and attention surfaces
+    // follow.
+    expect(element(screen.container, '[data-message="m1"]').className).toContain(
+      "chat__turn--user",
+    );
+    expect(element(screen.container, '[data-message="m2"]').className).toContain("chat__turn--bot");
+    expect(element(screen.container, '[data-message="m1"] .chat__bubble').textContent).toBe("ask");
+    expect(element(screen.container, '[data-message="m2"] .chat__text').textContent).toBe("answer");
+  });
+
+  it("keeps a compaction marker in the stream", () => {
+    const screen = view({
+      messages: [
+        {
+          ...message("kept", "bot", "2026-01-01T09:00:00.000Z", "m1"),
+          compacted: true,
+          compacted_summary: "the summary",
+        },
+      ],
+    });
+
+    const mark = element<HTMLButtonElement>(screen.container, ".chat__compacted");
+    expect(mark.getAttribute("aria-expanded")).toBe("false");
+    flush(() => fireEvent.click(mark));
+    expect(element(screen.container, ".chat__compacted-summary").textContent).toBe("the summary");
+  });
+
+  it("shows one waiting Approval at a time and names its place", () => {
+    const decided: string[] = [];
+    const screen = view({
+      approvals: [firstUse, secondUse],
+      onDecide: (approval) => decided.push(approval.approval),
+    });
+
+    // One card, its place, and the way to the other one.
+    expect(screen.container.querySelectorAll(".approval")).toHaveLength(1);
+    expect(element(screen.container, ".approval__head h3").textContent).toContain(
+      "run a command on your computer",
+    );
+    expect(element(screen.container, ".approval__stack-place").textContent).toBe("1 of 2");
+    expect(
+      element<HTMLButtonElement>(screen.container, ".approval__stack .btn--quiet").disabled,
+    ).toBe(true);
+
+    flush(() =>
+      fireEvent.click(
+        [
+          ...screen.container.querySelectorAll<HTMLButtonElement>(".approval__stack .btn--quiet"),
+        ][1]!,
+      ),
+    );
+    expect(element(screen.container, ".approval__head h3").textContent).toContain(
+      "access your files",
+    );
+    expect(element(screen.container, ".approval__stack-place").textContent).toBe("2 of 2");
+
+    // Each card is answered on its own.
+    const deny = [
+      ...screen.container.querySelectorAll<HTMLButtonElement>(".approval__actions .btn"),
+    ].find((button) => button.textContent === "Deny");
+    if (!deny) throw new Error("no Deny button in the card");
+    flush(() => fireEvent.click(deny));
+    expect(decided).toEqual(["a2"]);
+  });
+
+  it("answers every waiting card with Allow all", () => {
+    const allowed: string[][] = [];
+    const screen = view({
+      approvals: [firstUse, secondUse],
+      onAllowAll: (approvals) => allowed.push(approvals.map((approval) => approval.approval)),
+    });
+
+    const allowAll = [...screen.container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent === "Allow all",
+    );
+    if (!allowAll) throw new Error("no Allow all button in the card");
+    flush(() => fireEvent.click(allowAll));
+    expect(allowed).toEqual([["a1", "a2"]]);
+  });
+
+  it("keeps an answered card's outcome and shows an ended offer as expired", () => {
+    const screen = view({
+      approvals: [{ ...firstUse, decided: true }, { ...secondUse, decided: false }, firstUse],
+      expired: { a1: true },
+    });
+
+    expect(texts(screen.container, ".approval__outcome")).toEqual([
+      "Action approved",
+      "Action denied",
+      "Approval expired",
+    ]);
+    // No waiting card is left, so no actions are offered anywhere.
+    expect(screen.container.querySelectorAll(".approval__actions")).toHaveLength(0);
+  });
+
+  it("shows the Run's activity as one row whose name is its state", () => {
+    const screen = view({
+      messages: [message("please work", "user", "2026-01-01T09:00:00.000Z", "m1")],
+      status: "working",
+      busy: true,
+      activity: {
+        run: "r1",
+        step: 2,
+        actions: [
+          {
+            step: 1,
+            action: "act1",
+            tool: "shell",
+            status: "succeeded",
+            error: null,
+          },
+        ],
+        plan: [],
+        files: [],
+        error: null,
+      },
+    });
+
+    const row = element(screen.container, ".activity");
+    // The Chat header names the Bot; the row names the Run's state instead of
+    // repeating the Bot's identity.
+    expect(row.textContent).not.toContain("Scout");
+    expect(element(screen.container, ".activity__title").textContent).toBe("Working · Step 2");
+    expect(element(screen.container, ".activity__tools").textContent).toBe("shell");
+    expect(element(screen.container, ".activity__head").getAttribute("aria-expanded")).toBe(
+      "false",
+    );
+  });
+
+  it("shows the Bot's picture and starting prompts in an empty Chat", () => {
+    const screen = view();
+    expect(element(screen.container, ".chat__empty-avatar .bav")).toBeTruthy();
+    expect(element(screen.container, ".chat__empty h2").textContent).toContain("Scout");
+    expect(screen.container.querySelectorAll(".chat__empty .chip").length).toBeGreaterThan(0);
+  });
+});

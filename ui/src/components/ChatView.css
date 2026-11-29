@@ -1,0 +1,447 @@
+/* The conversation: one reading column, a run of turns under one author line,
+   a bubble at the User's end, and the day the turns belong to. The component
+   owns these styles; the tokens they use live in styles.css. The composer keeps
+   its own rules in styles.css until its own redesign. */
+
+.chat {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.chat__head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex: none;
+  min-height: 64px;
+  padding: 10px 22px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.chat__back {
+  display: none;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: 8px;
+  color: var(--ink-3);
+  transition: transform 140ms var(--ease-soft);
+}
+
+.chat__back:active {
+  transform: translateY(1px);
+}
+
+.chat__titles {
+  min-width: 0;
+  flex: 1;
+}
+
+.chat__titles h1 {
+  font-size: var(--text-xl);
+  line-height: 1.2;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.chat__sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 2px;
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
+.chat__dot {
+  width: 2px;
+  height: 2px;
+  border-radius: 50%;
+  background: var(--ink-4);
+}
+
+/* The header names what the reader must act on: the wait, or the failure.
+   Working shows in the activity row alone, so the stream has one mark of work. */
+.chat__attention {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--attention-line);
+  border-radius: 999px;
+  background: var(--attention-soft);
+  color: var(--attention);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.chat__attention .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.chat__attention-short {
+  display: none;
+}
+
+/* A pill beside the header: the Bot works, or its Run failed. It never carries
+   the whole state alone; the activity row and the Approval Card say more. */
+.chat__state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-2);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.chat__state .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.chat__state--failed {
+  border-color: var(--danger-line);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+/* The stream is one reading column: the turns, the Approval Cards, the activity
+   row and the composer all share its width and its left edge. */
+.chat__stream {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--sp-3);
+  min-height: 0;
+  overflow-y: auto;
+  padding: 28px var(--sp-6) var(--sp-4);
+  scroll-behavior: smooth;
+}
+
+.chat-row,
+.chat__stream > .approval,
+.chat__stream > .activity,
+.chat__empty {
+  width: min(100%, 760px);
+  margin-inline: auto;
+}
+
+/* A row the Chat retired keeps its Card's frame alive until the app answers the
+   host's teardown request. Re-parenting an iframe resets its document, so the
+   row keeps its place in the stream and is only hidden: `visibility` hides it
+   without discarding the frame's browsing context, and the absolute position
+   takes it out of the reader's layout. */
+.chat-row--closing {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.chat__empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  padding: var(--sp-8) var(--sp-1) 72px;
+}
+
+.chat__empty-avatar {
+  margin-bottom: 18px;
+}
+
+.chat__empty-avatar .bav {
+  --bav-size: 44px;
+}
+
+.chat__empty h2 {
+  font-size: clamp(24px, 3vw, 34px);
+  line-height: 1.1;
+  letter-spacing: -0.035em;
+  font-weight: 500;
+}
+
+.chat__empty-text {
+  max-width: 52ch;
+  margin-top: var(--sp-3);
+  color: var(--ink-3);
+  font-size: var(--text-md);
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+
+.chat__empty .chips {
+  margin-top: var(--sp-5);
+}
+
+/* The day a run of turns belongs to. It separates the days without repeating
+   the date on every turn. */
+.chat__day {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin: 10px 0 2px;
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.chat__day::before,
+.chat__day::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line-soft);
+}
+
+/* One turn: its author line, then what it says. A run of turns by one author
+   keeps the author line on the turn that starts it. */
+.chat__turn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.chat__turn--user {
+  align-items: flex-end;
+}
+
+.chat__author {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
+.chat__author .bav {
+  flex: none;
+}
+
+.chat__author-name {
+  min-width: 0;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat__author-time {
+  flex: none;
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The Bot acted for the reader: one quiet marker, not a second heading. */
+.chat__acting {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--sunken);
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.chat__author--user {
+  justify-content: flex-end;
+}
+
+.chat__body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  min-width: 0;
+  max-width: min(100%, 640px);
+}
+
+/* A Bot's turn reads as the Bot's words: no bubble, aligned under its name. */
+.chat__turn--bot .chat__body {
+  padding-left: 34px;
+}
+
+/* The User's turn is the raised end of the conversation. */
+.chat__turn--user .chat__body {
+  align-items: flex-end;
+  max-width: min(86%, 560px);
+}
+
+.chat__text-block {
+  min-width: 0;
+}
+
+.chat__bubble {
+  min-width: 0;
+  padding: 9px 13px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-lg) var(--r-lg) 5px var(--r-lg);
+  background: var(--raised);
+}
+
+.chat__text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--text-base);
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+
+.chat__bubble .chat__text {
+  overflow-wrap: anywhere;
+}
+
+.chat__bubble .file-card {
+  margin-top: var(--sp-2);
+  background: var(--sunken);
+}
+
+/* The boundary a Chat's compaction left: every Message above it still shows,
+   and choosing the mark opens the summary the Model reads in their place. */
+.chat__compaction {
+  margin-top: var(--sp-3);
+}
+
+.chat__compacted {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-4);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+  transition:
+    color 140ms var(--ease-soft),
+    transform 140ms var(--ease-soft);
+}
+
+.chat__compacted:hover {
+  color: var(--ink-2);
+}
+
+.chat__compacted:not(.chat__compacted--static):active {
+  transform: translateY(1px);
+}
+
+.chat__compacted--static {
+  cursor: default;
+}
+
+.chat__compacted--static:hover {
+  color: var(--ink-4);
+}
+
+.chat__compacted::before,
+.chat__compacted::after {
+  content: "";
+  height: 1px;
+  flex: 1;
+  background: var(--line-soft);
+}
+
+.chat__compacted-chev {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  transition: transform 140ms var(--ease-soft);
+}
+
+.chat__compacted[aria-expanded="false"] .chat__compacted-chev {
+  transform: rotate(-90deg);
+}
+
+.chat__compacted-summary {
+  margin: 10px auto 0;
+  max-width: 720px;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 900px) {
+  .chat__head {
+    padding-top: calc(10px + env(safe-area-inset-top, 0px));
+  }
+
+  .chat__back {
+    display: grid;
+    width: 40px;
+    height: 40px;
+  }
+
+  .chat__head {
+    gap: 10px;
+    padding-inline: var(--sp-3);
+  }
+
+  .chat__stream {
+    padding: var(--sp-5) 14px var(--sp-3);
+  }
+
+  .chat__empty {
+    padding: 28px var(--sp-1) 48px;
+  }
+}
+
+@media (max-width: 560px) {
+  .chat__attention-long {
+    display: none;
+  }
+
+  .chat__attention-short {
+    display: inline;
+  }
+
+  .chat__turn--bot .chat__body {
+    padding-left: 30px;
+  }
+
+  .chat__turn--user .chat__body {
+    max-width: 100%;
+  }
+
+  .chat__author {
+    gap: 6px;
+  }
+}
+
+@media (max-width: 360px) {
+  .chat__attention {
+    width: 30px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .chat__attention-short {
+    display: none;
+  }
+}

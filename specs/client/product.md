@@ -109,7 +109,9 @@ Unread is the client's own memory of a Message that landed while the User was no
 
 ## A Chat
 
-A Chat shows its Messages oldest first, grouped by day. A User Message aligns to the end of the stream; a Bot Message aligns to the start.
+A Chat shows its Messages oldest first, under the day they arrived. A run of Messages by one author states the author and the time once; a Bot's run carries the Bot's picture. A User Message aligns to the end of the stream; a Bot Message aligns to the start.
+
+A Bot Message records the User the Bot acted for, and the Chat marks a Bot's run as on the reader's behalf when the Bot acted for them.
 
 Every User who reads the Chat sees a marker where a compacted part ends, and it says that earlier Messages were compacted. The marker starts collapsed and shows no summary; choosing it expands the summary that stands in for that part, and choosing it again closes the summary.
 
@@ -119,7 +121,13 @@ A Message that carries a File shows a file card with the File's name and size. C
 
 The Chat header names the Bot, the Computer kind (Local Computer or Hosted Computer), and whether the Computer is online.
 
-The header shows the Chat's [state](../space/design.md#chat-state): working, waiting for an Approval or a Credential request, or failed. The Approval Card and the Credential request Card remain in the stream while the Run waits. An Approval for a server's tool names the server and the tool.
+The header shows the Chat's [state](../space/design.md#chat-state): working, waiting for an Approval or a Credential request, or failed. The Approval Card and the Credential request Card remain in the stream while the Run waits.
+
+The page holds a waiting card's offer for 30 minutes, the unattended default [Bot product](../bot/product.md#asking-before-an-action) states. After that the card shows Approval expired and takes no answer. The Space has not expired the request, so the Run still waits and the header still reads Waiting.
+
+The offer belongs to the page: a newly loaded page starts a new offer. The page closes every card it holds, including one from a run the User started, because the client cannot tell whether the User is with the run.
+
+An Approval for a server's tool names the server and the tool.
 
 A Message MAY carry an interactive Card from a tool; [Plugin](../plugin/product.md#cards) states what the Card can do.
 
@@ -143,13 +151,13 @@ A failed Run leaves a Bot Message that states the failure. The Chat keeps the Me
 
 ## Tool activity
 
-While a Run works, the Chat shows one collapsible activity card for that Run. The card starts collapsed.
+While a Run works, the Chat shows one collapsible activity row for that Run. The row starts collapsed, and it opens in place.
 
 A Run with a [Plan](../bot/product.md#plan) shows its state in the title row, with a progress bar and the count of done lines, such as `3 / 7`. A Run with no Plan shows the state, the step, and the tools in use in its title row, and no progress bar.
 
-Expanding the card shows the Plan's entries with their states, then the tools the Run used.
+Expanding the row shows the Plan's entries with their states, then the tools the Run used.
 
-An action appears when it starts and updates with its result when it completes. A failed Run expands the card and shows its reason. The card never shows raw arguments.
+An action appears when it starts and updates with its result when it completes. A failed Run expands the row and shows its reason. The row never shows raw arguments.
 
 ## Needs attention
 
@@ -296,3 +304,4 @@ A failed command keeps the record the client already shows. The client retries n
 ## Gaps
 
 - Changing who else can use a Bot is not yet available; the Bot's page shows that access read-only.
+- The Space's unattended-approval expiry is not yet available ([Bot product](../bot/product.md#gaps)); the page's 30-minute offer ends only the card's offer, a reload starts a new one, and the header keeps reading Waiting.
