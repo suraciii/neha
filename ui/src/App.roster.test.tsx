@@ -245,7 +245,7 @@ describe("App roster", () => {
     // the row names what waits.
     asksApproval("h2", "r2", "shell", "printf hi > a.txt");
     await waitFor(() =>
-      expect(rowState(view, "Quill")).toBe("Waiting for you: shell · printf hi > a.txt"),
+      expect(rowState(view, "Quill")).toBe("Waiting on you: shell · printf hi > a.txt"),
     );
     expect(rosterRow(view, "Quill").querySelector(".bav")?.className).toContain("bav--waiting");
 
@@ -292,7 +292,7 @@ describe("App roster", () => {
 
       await waitFor(() => expect(element(view, ".roster__row")).toBeTruthy());
       await waitFor(() =>
-        expect(rowState(view, "Quill")).toBe("Waiting for you: shell · printf hi > a.txt"),
+        expect(rowState(view, "Quill")).toBe("Waiting on you: shell · printf hi > a.txt"),
       );
       const avatar = rosterRow(view, "Quill").querySelector(".bav");
       expect(avatar?.className).toContain("bav--waiting");
@@ -306,7 +306,7 @@ describe("App roster", () => {
     // An approval the record asks for in the Chat behind this one.
     asksApproval("h1", "r2", "shell", "printf hi > a.txt");
     await waitFor(() =>
-      expect(rowState(view, "Scout")).toBe("Waiting for you: shell · printf hi > a.txt"),
+      expect(rowState(view, "Scout")).toBe("Waiting on you: shell · printf hi > a.txt"),
     );
     // The waiting state stands on the picture too.
     expect(rosterRow(view, "Scout").querySelector(".bav")?.className).toContain("bav--waiting");
@@ -316,7 +316,7 @@ describe("App roster", () => {
     waitingCredentialIn("h2", "r2");
     space.chats = [space.chat, space.otherChat];
     const view = await openChat();
-    await waitFor(() => expect(rowState(view, "Quill")).toBe("Waiting for you: Site API key"));
+    await waitFor(() => expect(rowState(view, "Quill")).toBe("Waiting on you: Site API key"));
     // Answering it clears the row's wait.
     space.vaultRequests = space.vaultRequests.map((request) => ({
       ...request,
@@ -337,7 +337,7 @@ describe("App roster", () => {
     expect(view.container.querySelector(".attention")).toBeNull();
     expect(view.container.querySelector(".attention__row")).toBeNull();
     expect(maybeButton(view, "Needs attention")).toBeNull();
-    expect(rowState(view, "Quill")).toContain("Waiting for you");
+    expect(rowState(view, "Quill")).toContain("Waiting on you");
     await drain();
   });
 

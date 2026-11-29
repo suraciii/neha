@@ -1,7 +1,13 @@
 import { cleanup, render } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it } from "vitest";
 
-import BotAvatar, { BOT_COLOURS, BOT_SHAPES, type BotState } from "./BotAvatar";
+import BotAvatar, {
+  BOT_COLOURS,
+  BOT_SHAPES,
+  type BotState,
+  botColour,
+  botShape,
+} from "./BotAvatar";
 
 afterEach(cleanup);
 
@@ -10,6 +16,53 @@ const SIZES = ["sm", "md", "lg"] as const;
 
 // A deterministic corpus: the hash never sees a clock or a random seed.
 const NAMES = Array.from({ length: 200 }, (_, index) => `Bot ${index}`);
+// The derivation is pure, so reachability can be checked over a much larger
+// corpus without rendering anything.
+const CORPUS = Array.from({ length: 5000 }, (_, index) => `Bot ${index}`);
+
+// The product's catalogues, in the order the product lists them: the order is
+// part of the derivation, so it is stated here rather than derived.
+const PRODUCT_SHAPES = [
+  "arch",
+  "bean",
+  "blob",
+  "capsule",
+  "cloud",
+  "clover",
+  "crystal",
+  "cylinder",
+  "dome",
+  "egg",
+  "flower",
+  "gem",
+  "heart",
+  "hex",
+  "house",
+  "leaf",
+  "pebble",
+  "pumpkin",
+  "shield",
+  "sparkle",
+  "square",
+  "squircle",
+  "star",
+  "tablet",
+  "teardrop",
+  "wedge",
+];
+const PRODUCT_COLOURS = [
+  "black",
+  "blue",
+  "brown",
+  "cyan",
+  "gray",
+  "green",
+  "magenta",
+  "orange",
+  "red",
+  "violet",
+  "yellow",
+];
 
 type Picture = {
   shape: string;
@@ -55,28 +108,94 @@ describe("BotAvatar", () => {
     }
   });
 
-  it("spreads a corpus over every shape and every colour", () => {
-    const shapes = new Set<string>();
-    const colours = new Set<string>();
-    for (const name of NAMES) {
-      const picture = draw(name);
-      shapes.add(picture.shape);
-      colours.add(picture.colour);
-    }
-
-    expect(shapes.size).toBe(BOT_SHAPES.length);
-    expect(colours.size).toBe(BOT_COLOURS.length);
+  it("carries the product's twenty-six shapes and eleven colours, in product order", () => {
+    // The index is the contract: shape = hash % 26 and colour = the next band
+    // % 11. Reordering either list would repaint every Bot, so the lists are
+    // stated literally, not only counted.
+    expect(BOT_SHAPES).toEqual(PRODUCT_SHAPES);
+    expect(BOT_COLOURS).toEqual(PRODUCT_COLOURS);
   });
 
-  it("draws from the declared shapes and colours, and from nothing else", () => {
-    expect(BOT_SHAPES).toHaveLength(8);
-    expect(BOT_COLOURS).toHaveLength(11);
+  it("reaches every one of the 26 x 11 pictures, and only those", () => {
+    // The derivation is deterministic and pure, so the corpus covers every
+    // shape, every colour, and every combination: 286 pairs out of 5000 names.
+    const shapes = new Set<string>();
+    const colours = new Set<string>();
+    const pictures = new Set<string>();
+    for (const name of CORPUS) {
+      const shape = botShape(name);
+      const colour = botColour(name);
+      shapes.add(shape);
+      colours.add(colour);
+      pictures.add(`${shape}/${colour}`);
+    }
 
+    expect(shapes.size).toBe(26);
+    expect(colours.size).toBe(11);
+    expect(pictures.size).toBe(26 * 11);
     for (const name of NAMES) {
       const picture = draw(name);
       expect(BOT_SHAPES).toContain(picture.shape);
       expect(BOT_COLOURS).toContain(picture.colour);
+      expect(picture.shape).toBe(botShape(name));
+      expect(picture.colour).toBe(botColour(name));
     }
+  });
+
+  it("keeps the pinned picture for a name, so a derivation change repaints every Bot", () => {
+    // The derivation is the contract: FNV-1a then SplitMix32, shape = hash % 26
+    // and colour = the next band % 11. A different divisor, a reordered list, or
+    // a changed finalizer would repaint every Bot; these names pin the result.
+    const PINNED: [string, string, string][] = [
+      ["Ada", "hex", "violet"],
+      ["Budgeteer", "blob", "brown"],
+      ["Ember", "sparkle", "blue"],
+      ["Kite", "egg", "magenta"],
+      ["Nova", "star", "blue"],
+      ["Onyx", "flower", "magenta"],
+      ["Quill", "shield", "orange"],
+      ["Sage", "egg", "cyan"],
+      ["Scout", "tablet", "green"],
+    ];
+    for (const [name, shape, colour] of PINNED) {
+      expect(botShape(name), name).toBe(shape);
+      expect(botColour(name), name).toBe(colour);
+      const picture = draw(name);
+      expect(picture.shape, name).toBe(shape);
+      expect(picture.colour, name).toBe(colour);
+      cleanup();
+    }
+  });
+
+  it("draws every silhouette as one closed path, and no two silhouettes alike", () => {
+    // The picture is drawn, not assembled from images: each shape is one
+    // filled path in the 32-unit box, and the 26 paths are distinct.
+    const seen = new Map<string, string>();
+    for (const name of CORPUS) {
+      const shape = botShape(name);
+      if (seen.has(shape)) continue;
+      const view = render(() => <BotAvatar name={name} />);
+      const paths = Array.from(view.container.querySelectorAll(".bav__shape"));
+      expect(paths, `${shape} draws one path`).toHaveLength(1);
+      const data = paths[0]!.getAttribute("d");
+      expect(data, `${shape} has path data`).toBeTruthy();
+      seen.set(shape, data!);
+      cleanup();
+    }
+    expect(seen.size).toBe(26);
+    expect(new Set(seen.values()).size).toBe(26);
+  });
+
+  it("keeps the shared eye pair identical on every silhouette", () => {
+    const pairs = new Set<string>();
+    for (const name of CORPUS.slice(0, 600)) {
+      const view = render(() => <BotAvatar name={name} />);
+      const eyes = Array.from(view.container.querySelectorAll(".bav__eye"));
+      expect(eyes, `${botShape(name)} carries the pair`).toHaveLength(2);
+      pairs.add(eyes.map((eye) => eye.getAttribute("d") ?? "").join("|"));
+      cleanup();
+    }
+    expect(pairs.size).toBe(1);
   });
 
   it("draws the same pair of eyes for every Bot", () => {

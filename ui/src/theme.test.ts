@@ -107,8 +107,24 @@ const TEXT_PAIRS: [string, string][] = [
   // draws its name, state, and meta text on it: every one of those roles keeps
   // the floor on the selected fill too.
   ["--ink-2", "--accent-soft"],
+  ["--ink-3", "--accent-soft"],
   ["--ink-4", "--accent-soft"],
   ["--accent-2", "--accent-soft"],
+  // The quiet surfaces the warm palette adds: the sidebar, the sunken field,
+  // and the accent's wash all carry the same text roles.
+  ["--ink-3", "--sidebar"],
+  ["--ink-4", "--sidebar"],
+  ["--ink-2", "--sunken"],
+  ["--ink-3", "--accent-wash"],
+  ["--ink-4", "--accent-wash"],
+  ["--attention-ink", "--attention"],
+  // The screen's dark picture is the same surface in both palettes: its note,
+  // error, and retry text draw on it, and the live badge draws the ground on
+  // the accent instead of the screen's white ink.
+  ["--screen-note", "--screen-ground"],
+  ["--screen-note", "--screen-control"],
+  ["--screen-error", "--screen-ground"],
+  ["--bg", "--accent"],
 ];
 
 // A boundary or a focus ring: 3:1 is the floor.
@@ -119,19 +135,19 @@ const BOUNDARY_PAIRS: [string, string][] = [
   ["--attention", "--raised"],
 ];
 
-// The eleven picture colours stand on the ground.
+// The product's eleven picture colours stand on the ground.
 const PICTURE_COLORS = [
   "--bav-c-black",
   "--bav-c-blue",
   "--bav-c-brown",
-  "--bav-c-teal",
+  "--bav-c-cyan",
   "--bav-c-gray",
   "--bav-c-green",
   "--bav-c-magenta",
   "--bav-c-orange",
   "--bav-c-red",
   "--bav-c-violet",
-  "--bav-c-amber",
+  "--bav-c-yellow",
 ];
 
 // The semantic roles that carry no hue, so the chrome stays one neutral grey
@@ -232,11 +248,86 @@ describe("the theme's palette", () => {
     }
   });
 
-  it("keeps every chrome colour neutral in both themes", () => {
-    // The visual system is neutral monochrome: a grey carries the same value in
-    // all three channels, within the two levels display antialiasing adds. The
-    // overlays and shadows are neutral too, so no warm paper, olive, or forest
-    // tint can survive in the chrome of either theme.
+  it("paints the product's measured warm off-white ground and derives the light surfaces from it", () => {
+    // The product app's Theme.Grok window background is #f8f7f5 (Android
+    // `color/appBackground`), not the neutral white the design article's
+    // mockups draw. The raised surfaces stay white; the sunken, sidebar,
+    // selected, and line roles are the same warm off-white family, so the
+    // chrome reads as one palette rather than a white ground with warm patches.
+    // The dark ground keeps the product's #0a0a0a.
+    const LIGHT_MEASURED: [string, string][] = [
+      ["--ground", "#f8f7f5"],
+      ["--bg", "#f8f7f5"],
+      ["--raised", "#ffffff"],
+      ["--sunken", "#ece9e2"],
+      ["--sidebar", "#f3f1ec"],
+      ["--line", "#e8e5df"],
+      ["--line-soft", "#efede8"],
+      ["--line-strong", "#d5d2cb"],
+      ["--control-line", "#8b8880"],
+      ["--accent-soft", "#e5e1d9"],
+      ["--accent-line", "#d5d2cb"],
+      ["--accent-wash", "#f1efea"],
+      ["--attention-soft", "#eae6de"],
+      ["--attention-line", "#d2cec6"],
+      ["--attention-ink", "#f8f7f5"],
+    ];
+    for (const [token, value] of LIGHT_MEASURED) {
+      expect(light[token], `light: ${token}`).toBe(value);
+    }
+    expect(dark["--ground"]).toBe("#0a0a0a");
+    expect(dark["--bg"]).toBe("#0d0d0d");
+    // The address-bar colour the client's module and the pre-paint script
+    // write is the same measured ground (asserted again below).
+    expect(LIGHT_THEME_COLOR).toBe("#f8f7f5");
+  });
+
+  it("keeps the installed client's launch colours on the measured ground", () => {
+    // The manifest colours are painted before the client runs; a stale value
+    // would flash the old white on every launch.
+    const manifest = JSON.parse(read("public", "manifest.webmanifest")) as {
+      background_color: string;
+      theme_color: string;
+    };
+    expect(manifest.background_color).toBe(LIGHT_THEME_COLOR);
+    expect(manifest.theme_color).toBe(LIGHT_THEME_COLOR);
+  });
+
+  it("never sets type below the 13px functional floor", () => {
+    // design-system.md gives every functional label a 13px floor; the scale
+    // tokens carry the sizes, so a raw size below it is a floor regression.
+    const sheets = [
+      styles,
+      ...readdirSync(uiFile("src", "components"))
+        .filter((name) => name.endsWith(".css"))
+        .map((name) => read("src", "components", name)),
+    ];
+    for (const sheet of sheets) {
+      for (const match of stripComments(sheet).matchAll(/font-size:\s*([0-9.]+)(px|rem)/g)) {
+        const size = Number(match[1]) * (match[2] === "rem" ? 16 : 1);
+        expect(size, match[0]).toBeGreaterThanOrEqual(13);
+      }
+    }
+  });
+
+  it("draws the screen's picture on the same surface in both themes", () => {
+    // The screen is a picture of a desktop, so its frame, grid, and ink do not
+    // follow the theme: a theme-specific rule would repaint the picture.
+    const screenTokens = Object.keys(light).filter((name) => name.startsWith("--screen-"));
+    expect(screenTokens.length).toBeGreaterThan(0);
+    for (const name of screenTokens) {
+      expect(dark[name], name).toBe(light[name]);
+    }
+  });
+
+  it("keeps the light chrome one warm-neutral family and the dark chrome neutral", () => {
+    // The light ground is warm off-white, so every light chrome role steps the
+    // channels down red > green > blue by a small amount; a neutral channel
+    // order is fine too (the ink and the white raised surface). The bound keeps
+    // the tint below what the old Neha paper/forest palette spent: the sage
+    // ground (#e9eae3) and the forest accent (#1d4a3b) both put green above
+    // red, so they cannot land here. The dark chrome keeps the neutral product
+    // ground, so its channels still match within the two antialiasing levels.
     const NEUTRAL = [
       ...NEUTRAL_TOKENS,
       "--ink-hover",
@@ -245,16 +336,29 @@ describe("the theme's palette", () => {
       "--shadow-pop",
       "--dialog-shadow",
     ];
-    for (const [name, palette] of palettes) {
-      for (const token of NEUTRAL) {
-        const value = palette[token];
-        expect(value, `${name}: ${token} is a colour`).toBeTruthy();
-        const levels = colourLevels(value!);
-        expect(levels.length, `${name}: ${token} spells a colour`).toBeGreaterThan(0);
-        for (const [red, green, blue] of levels) {
-          const spread = Math.max(red, green, blue) - Math.min(red, green, blue);
-          expect(spread, `${name}: ${token} is neutral (${value})`).toBeLessThanOrEqual(2);
-        }
+    for (const token of NEUTRAL) {
+      const value = light[token];
+      expect(value, `light: ${token} is a colour`).toBeTruthy();
+      const levels = colourLevels(value!);
+      expect(levels.length, `light: ${token} spells a colour`).toBeGreaterThan(0);
+      for (const [red, green, blue] of levels) {
+        expect(red, `light: ${token} keeps the warm direction (${value})`).toBeGreaterThanOrEqual(
+          green,
+        );
+        expect(green, `light: ${token} keeps the warm direction (${value})`).toBeGreaterThanOrEqual(
+          blue,
+        );
+        expect(red - blue, `light: ${token} stays a warm neutral (${value})`).toBeLessThanOrEqual(
+          14,
+        );
+      }
+    }
+    for (const token of NEUTRAL) {
+      const value = dark[token];
+      expect(value, `dark: ${token} is a colour`).toBeTruthy();
+      for (const [red, green, blue] of colourLevels(value!)) {
+        const spread = Math.max(red, green, blue) - Math.min(red, green, blue);
+        expect(spread, `dark: ${token} is neutral (${value})`).toBeLessThanOrEqual(2);
       }
     }
   });
@@ -262,7 +366,9 @@ describe("the theme's palette", () => {
   it("keeps saturated colour for the picture and the semantic marks only", () => {
     // A Bot's picture and the danger/success marks are the only chromatic
     // values: the accent, the attention state, every surface, and every line
-    // are neutral. A new warm token cannot land without failing here.
+    // are warm neutral in the light theme and neutral in the dark one. A new
+    // warm token cannot land without failing here, and neither can the old
+    // palette: its paper ground and forest accent are listed as forbidden.
     const CHROMATIC = new Set([
       ...PICTURE_COLORS,
       "--danger",
@@ -270,16 +376,47 @@ describe("the theme's palette", () => {
       "--danger-line",
       "--success",
     ]);
+    const OLD_NEHA: [number, number, number][] = [
+      [233, 234, 227], // paper ground
+      [29, 74, 59], // forest accent
+      [42, 99, 80], // forest accent-2
+    ];
     for (const [name, palette] of palettes) {
       for (const [token, value] of Object.entries(palette)) {
-        if (CHROMATIC.has(token)) continue;
-        for (const [red, green, blue] of colourLevels(value)) {
+        for (const levels of colourLevels(value)) {
+          const [red, green, blue] = levels;
+          expect(
+            OLD_NEHA.some(([r, g, b]) => r === red && g === green && b === blue),
+            `${name}: ${token} keeps out the old Neha palette (${value})`,
+          ).toBe(false);
+          if (CHROMATIC.has(token)) continue;
           const spread = Math.max(red, green, blue) - Math.min(red, green, blue);
           expect(
             spread,
             `${name}: ${token} keeps the chrome neutral (${value})`,
-          ).toBeLessThanOrEqual(2);
+          ).toBeLessThanOrEqual(name === "light" ? 14 : 2);
         }
+      }
+    }
+  });
+
+  it("keeps the eyes at least 3.3:1 on every picture colour", () => {
+    // The eyes take --raised: the light theme's white, the dark theme's raised
+    // near-black. They are the one mark every picture carries, so every one of
+    // the eleven colours has to keep them legible.
+    const avatar = read("src", "components", "BotAvatar.css");
+    expect(avatar).toMatch(/--bav-eye:\s*var\(--raised\)/);
+    const floors: [string, number][] = [
+      ["light", 3.3],
+      ["dark", 3.5],
+    ];
+    for (const [name, floor] of floors) {
+      const palette = name === "light" ? light : dark;
+      for (const picture of PICTURE_COLORS) {
+        expect(
+          contrast(palette["--raised"]!, palette[picture]!),
+          `${name}: the eyes on ${picture}`,
+        ).toBeGreaterThanOrEqual(floor);
       }
     }
   });

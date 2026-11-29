@@ -214,7 +214,7 @@ function createWindow() {
     height: 800,
     minWidth: 720,
     minHeight: 520,
-    backgroundColor: "#fcfcfc",
+    backgroundColor: "#f8f7f5",
     show: false,
     title: "Neha",
     icon: app.isPackaged
