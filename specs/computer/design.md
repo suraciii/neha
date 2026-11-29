@@ -179,6 +179,8 @@ Control is live state: the Space holds it while it runs, carries it across a cli
 
 Every change of a screen's control, and every wait or resume the change records, is one step under that screen's guard: one wait records one resume, and the Computer hears only the hold the record holds. A client that reconnects takes its account's waiting control back under the same guard, and a grace that already ended grants nothing.
 
+The record takes a control change before the Space applies it: a change the record refused changes nothing, and a retry records one transition.
+
 A session's held keys and buttons belong to it: ending or replacing its control puts up only what it held, and another viewer's departure changes nothing. A key or button the channel cannot deliver ends that input session.
 
 A Bot asks for control with a takeover request. The User takes control or declines, and the Bot continues either way.

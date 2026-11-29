@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use neha::id::Id;
+use neha_computer::screen_driver::ScreenCommand;
 use neha_computer::{
     Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, Picture, ToolOutput,
 };
@@ -117,16 +118,19 @@ impl RemoteRuntime {
             .and_then(|mut picture| picture.take())
     }
 
-    /// Records the picture one result carried, when it is a JPEG the loop can
-    /// read.
+    /// Records the picture one result carried, when the action was a
+    /// screenshot and it is a JPEG the loop can read.
     ///
-    /// The slot holds at most the last action's picture: an action that made
-    /// none, failed, or timed out leaves none behind. A picture this build
-    /// cannot use is ignored, because the action itself still succeeded and its
-    /// result must not be lost over a broken image.
-    fn keep_picture(&self, status: ActionStatus, picture: Option<PictureBytes>) {
+    /// Only the built-in screenshot makes a picture: a paired Computer that
+    /// answers another action with a JPEG must not make a text-only Model read
+    /// pixels it never asked for. The slot holds at most the last action's
+    /// picture: an action that made none, failed, or timed out leaves none
+    /// behind. A picture this build cannot use is ignored, because the action
+    /// itself still succeeded and its result must not be lost over a broken
+    /// image.
+    fn keep_picture(&self, screenshot: bool, status: ActionStatus, picture: Option<PictureBytes>) {
         let picture = picture
-            .filter(|_| status == ActionStatus::Succeeded)
+            .filter(|_| screenshot && status == ActionStatus::Succeeded)
             .and_then(PictureBytes::into_picture);
         if let Ok(mut slot) = self.picture.lock() {
             *slot = picture;
@@ -139,6 +143,15 @@ impl ComputerRuntime for RemoteRuntime {
     #[allow(clippy::manual_async_fn)]
     fn execute(&self, action: Action) -> impl std::future::Future<Output = ActionResult> + Send {
         async move {
+            // The picture a result may carry belongs to this action alone, and
+            // only the built-in screenshot makes one. The kind is read before
+            // the action leaves, so nothing the answer says can change it.
+            let screenshot = matches!(
+                &action,
+                Action::Screen {
+                    command: ScreenCommand::Screenshot,
+                }
+            );
             let id = self.next_id();
             let mut access = self.access.clone();
             if let Ok(mut once) = self.once_grant.lock()
@@ -190,7 +203,7 @@ impl ComputerRuntime for RemoteRuntime {
                     )
                 }
             };
-            self.keep_picture(result.status, picture);
+            self.keep_picture(screenshot, result.status, picture);
             result
         }
     }
@@ -585,6 +598,39 @@ mod tests {
         );
         assert_eq!(waiting.await.unwrap().status, ActionStatus::Succeeded);
         assert!(runtime.take_picture().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_non_screenshot_action_cannot_carry_a_picture() {
+        let (runtime, link, _bot, mut outgoing) = remote();
+        let runtime = Arc::new(runtime);
+
+        // A paired-but-faulty Computer answers a file read with a valid JPEG.
+        let waiting = tokio::spawn({
+            let runtime = Arc::clone(&runtime);
+            async move {
+                runtime
+                    .execute(Action::ReadFile {
+                        path: "notes.txt".to_owned(),
+                    })
+                    .await
+            }
+        });
+        let HostFrame::Action { id, .. } = outgoing.recv().await.unwrap() else {
+            panic!("expected an action frame");
+        };
+        link.deliver(
+            id,
+            Answer::ActionResult {
+                result: neha_computer::ActionResult::succeeded(ToolOutput::full("hello")),
+                picture: Some(jpeg()),
+            },
+        );
+        assert_eq!(waiting.await.unwrap().status, ActionStatus::Succeeded);
+        assert!(
+            runtime.take_picture().is_none(),
+            "only the built-in screenshot makes a picture the loop reads"
+        );
     }
 
     #[tokio::test]

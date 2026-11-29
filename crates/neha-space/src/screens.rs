@@ -153,22 +153,32 @@ struct Inner {
 }
 
 impl Inner {
+    /// Returns the change giving back one account's control, without applying
+    /// it.
+    fn pending_release(&self, computer: Id, bot: Id, account: Id) -> Option<ControlChange> {
+        let control = self.controls.get(&(computer, bot))?;
+        if control.account != account {
+            return None;
+        }
+        Some(ControlChange::Released {
+            session: control
+                .session
+                .clone()
+                .unwrap_or_else(|| control.last_session.clone()),
+            computer,
+            bot,
+            controller: control.account,
+        })
+    }
+
     /// Takes back the control a screen's account holds.
     ///
     /// One implementation for both ways a control ends by the User's choice:
     /// a viewer's release and a command that releases the screen by name.
     fn release_control(&mut self, computer: Id, bot: Id, account: Id) -> Option<ControlChange> {
-        let control = self.controls.get(&(computer, bot))?;
-        if control.account != account {
-            return None;
-        }
-        let control = self.controls.remove(&(computer, bot))?;
-        Some(ControlChange::Released {
-            session: control.session.unwrap_or(control.last_session),
-            computer,
-            bot,
-            controller: control.account,
-        })
+        let change = self.pending_release(computer, bot, account)?;
+        self.controls.remove(&(computer, bot));
+        Some(change)
     }
 }
 
@@ -563,6 +573,32 @@ impl Screens {
         }
     }
 
+    /// Returns what one session's claim would do, without changing the screen.
+    ///
+    /// The caller holds the screen's guard and persists what a claim records
+    /// before it applies the change, so a store failure leaves the live lease
+    /// as it was and a retry records exactly one transition.
+    pub fn claim_intent(&self, session: &str) -> Result<ControlClaim, ControlRefusal> {
+        let Ok(inner) = self.inner.lock() else {
+            return Err(ControlRefusal::Taken);
+        };
+        let Some(entry) = inner.sessions.get(session) else {
+            return Err(ControlRefusal::Taken);
+        };
+        match Self::claim_state_locked(&inner, session) {
+            ClaimState::Free | ClaimState::Expired => {
+                Ok(ControlClaim::Claimed(ControlChange::Claimed {
+                    session: session.to_owned(),
+                    computer: entry.computer,
+                    bot: entry.bot,
+                    controller: entry.account,
+                }))
+            }
+            ClaimState::ThisSession | ClaimState::Waiting => Ok(ControlClaim::AlreadyHeld),
+            ClaimState::OtherSession | ClaimState::OtherAccount => Err(ControlRefusal::Taken),
+        }
+    }
+
     /// Takes one session's screen for its account.
     ///
     /// A screen has one controller, and this session's account must be it: a
@@ -577,28 +613,7 @@ impl Screens {
             return Err(ControlRefusal::Taken);
         };
         let (computer, bot, account) = (entry.computer, entry.bot, entry.account);
-        // The grace a waiting control runs out while no timer noticed it is
-        // not a hold: a claim then takes the screen anew instead of reviving
-        // a control that already ended.
-        let state = match inner.controls.get(&(computer, bot)) {
-            None => ClaimState::Free,
-            Some(control) if control.account == account => {
-                if control.session.as_deref() == Some(session) {
-                    ClaimState::ThisSession
-                } else if control.session.is_some() {
-                    ClaimState::OtherSession
-                } else if control
-                    .deadline
-                    .is_some_and(|deadline| Instant::now() < deadline)
-                {
-                    ClaimState::Waiting
-                } else {
-                    ClaimState::Expired
-                }
-            }
-            Some(_) => ClaimState::OtherAccount,
-        };
-        match state {
+        match Self::claim_state_locked(&inner, session) {
             ClaimState::Free | ClaimState::Expired => {
                 inner.controls.insert(
                     (computer, bot),
@@ -633,6 +648,36 @@ impl Screens {
         }
     }
 
+    /// Returns what one claim finds of the screen one session shows.
+    ///
+    /// The grace a waiting control runs out while no timer noticed it is not a
+    /// hold: a claim then takes the screen anew instead of reviving a control
+    /// that already ended.
+    fn claim_state_locked(inner: &Inner, session: &str) -> ClaimState {
+        let Some(entry) = inner.sessions.get(session) else {
+            return ClaimState::OtherSession;
+        };
+        let (computer, bot, account) = (entry.computer, entry.bot, entry.account);
+        match inner.controls.get(&(computer, bot)) {
+            None => ClaimState::Free,
+            Some(control) if control.account == account => {
+                if control.session.as_deref() == Some(session) {
+                    ClaimState::ThisSession
+                } else if control.session.is_some() {
+                    ClaimState::OtherSession
+                } else if control
+                    .deadline
+                    .is_some_and(|deadline| Instant::now() < deadline)
+                {
+                    ClaimState::Waiting
+                } else {
+                    ClaimState::Expired
+                }
+            }
+            Some(_) => ClaimState::OtherAccount,
+        }
+    }
+
     /// Gives back the screen one session shows.
     ///
     /// Control belongs to the account, so any session of the controlling
@@ -643,6 +688,17 @@ impl Screens {
         let entry = inner.sessions.get(session)?;
         let (computer, bot, account) = (entry.computer, entry.bot, entry.account);
         inner.release_control(computer, bot, account)
+    }
+
+    /// Returns the change giving back the screen one session shows, without
+    /// applying it.
+    ///
+    /// The caller holds the screen's guard and persists the change before it
+    /// applies it.
+    pub fn release_intent(&self, session: &str) -> Option<ControlChange> {
+        let inner = self.inner.lock().ok()?;
+        let entry = inner.sessions.get(session)?;
+        inner.pending_release(entry.computer, entry.bot, entry.account)
     }
 
     /// Gives back control of one screen by the Bot whose screen it is.
@@ -661,6 +717,18 @@ impl Screens {
             let _ = viewer.to_viewer.try_send(ScreenEvent::ControlReleased);
         }
         Some(change)
+    }
+
+    /// Returns the change giving back one screen's held control, without
+    /// applying it.
+    ///
+    /// The caller holds the screen's guard and persists the change before it
+    /// applies it.
+    pub fn release_held_intent(&self, computer: Id, bot: Id, account: Id) -> Option<ControlChange> {
+        self.inner
+            .lock()
+            .ok()?
+            .pending_release(computer, bot, account)
     }
 
     /// Returns the guard ordering every control change of one screen.
@@ -834,13 +902,40 @@ impl Screens {
         let Ok(mut inner) = self.inner.lock() else {
             return None;
         };
+        let change = Self::pending_expire(&inner, computer, bot, controller, now)?;
+        inner.controls.remove(&(computer, bot));
+        Some(change)
+    }
+
+    /// Returns the change ending one screen's grace, without applying it.
+    ///
+    /// The caller holds the screen's guard and persists the change before it
+    /// applies it.
+    pub fn expire_intent(
+        &self,
+        computer: Id,
+        bot: Id,
+        controller: Id,
+        now: Instant,
+    ) -> Option<ControlChange> {
+        let inner = self.inner.lock().ok()?;
+        Self::pending_expire(&inner, computer, bot, controller, now)
+    }
+
+    /// Returns the change ending one screen's grace, without applying it.
+    fn pending_expire(
+        inner: &Inner,
+        computer: Id,
+        bot: Id,
+        controller: Id,
+        now: Instant,
+    ) -> Option<ControlChange> {
         let control = inner.controls.get(&(computer, bot))?;
         if control.account != controller || control.deadline.is_none_or(|deadline| now < deadline) {
             return None;
         }
-        let control = inner.controls.remove(&(computer, bot))?;
         Some(ControlChange::Expired {
-            session: control.last_session,
+            session: control.last_session.clone(),
             computer,
             bot,
             controller,
@@ -1600,6 +1695,59 @@ mod tests {
         assert_eq!(throttle.wait(start), None);
         assert_eq!(throttle.take_due(start + Duration::from_millis(100)), None);
         assert_eq!(throttle.offer(5, 5, start), Some((5, 5)));
+    }
+
+    #[test]
+    fn a_planned_change_holds_nothing_until_it_is_applied() {
+        let screens = screens();
+        let (computer, bot, account) = (Id::new(), Id::new(), Id::new());
+        let controller = viewer(&screens, computer, bot, account);
+
+        // A claim's plan names the change without taking the screen.
+        let intent = screens
+            .claim_intent(&controller.session)
+            .expect("the screen is free");
+        assert!(matches!(intent, ControlClaim::Claimed(_)));
+        assert!(
+            !screens.controlled(computer, bot),
+            "a store failure before the plan applies leaves the screen free"
+        );
+        assert_eq!(
+            screens
+                .claim(&controller.session)
+                .expect("the plan applies"),
+            intent,
+            "applying the plan makes the change it named"
+        );
+
+        // A release's plan names the change without giving the screen back.
+        let intent = screens
+            .release_intent(&controller.session)
+            .expect("the screen is held");
+        assert!(
+            screens.controlled(computer, bot),
+            "a store failure before the plan applies leaves the screen held"
+        );
+        assert_eq!(screens.release(&controller.session), Some(intent));
+
+        // An expired grace's plan works the same way.
+        let waiting = viewer(&screens, computer, bot, account);
+        screens.claim(&waiting.session).expect("the screen is free");
+        screens.close(&waiting.session).expect("the session ends");
+        let deadline = screens
+            .grace_deadline(computer, bot)
+            .expect("the grace runs");
+        let intent = screens
+            .expire_intent(computer, bot, account, deadline)
+            .expect("the grace ended");
+        assert!(
+            screens.controlled(computer, bot),
+            "a store failure before the plan applies keeps the control"
+        );
+        assert_eq!(
+            screens.expire(computer, bot, account, deadline),
+            Some(intent)
+        );
     }
 
     #[test]

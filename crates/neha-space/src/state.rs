@@ -17,7 +17,8 @@ use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
     ActionStatus, ApprovalReason, ApprovalScope, Author, CardData, Caution, ComputerSharing, Event,
     EventData, FULL_ACCESS_CONSENT_VERSION, McpScope, McpTransport, PlanEntry, PlanState,
-    RuleEffect, RunReply, RunResumeReason, RunWaitReason, SkillLibrary, TakeoverAnswer,
+    RuleEffect, RunReply, RunResumeReason, RunWaitReason, ScreenControlAction, SkillLibrary,
+    TakeoverAnswer,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -1261,6 +1262,20 @@ pub struct State {
     /// skipped, by run. A completed step's own record replaces the entry, so
     /// this holds only the skips a resume has to read before its step ends.
     pub wait_skips: HashMap<Id, Vec<neha::record::SkippedCall>>,
+    /// How many handoffs each screen has had, by Computer and Bot.
+    ///
+    /// A handoff is one control change or one resume that ends it. The count
+    /// comes from the record, so replaying the events derives the same number
+    /// at every point in the record. A screenshot records the count it was
+    /// taken at, and a screen whose count moved makes the picture stale.
+    screen_generations: HashMap<(Id, Id), u64>,
+    /// The handoff generation each run last took a screenshot at.
+    run_observations: HashMap<Id, u64>,
+    /// The Computer each Bot moved from most recently.
+    ///
+    /// The end of a moved screen's control belongs to the screen the Bot left,
+    /// and the record writes the move before that end.
+    screen_moved_from: HashMap<Id, Id>,
     /// The address this Space answers at, once it is bound.
     pub url: Option<String>,
     /// Short-lived credentials a Bot's shell uses to reach this Space. They
@@ -1836,6 +1851,30 @@ impl State {
         self.handoff_observed.contains(&run)
     }
 
+    /// Returns how many handoffs one screen has had.
+    #[must_use]
+    pub fn screen_generation(&self, computer: Id, bot: Id) -> u64 {
+        self.screen_generations
+            .get(&(computer, bot))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Returns whether one run's last picture of its screen is older than the
+    /// screen's current handoff generation.
+    ///
+    /// The run records the generation in force when its last successful
+    /// built-in screenshot's picture was recorded. A control change or a
+    /// resume after it moved the screen under the picture, so an input action
+    /// the run's reply chose from those coordinates must wait for a fresh
+    /// look. A run that never took a picture has no observation to be stale.
+    #[must_use]
+    pub fn screen_observation_is_stale(&self, run: Id, computer: Id, bot: Id) -> bool {
+        self.run_observations
+            .get(&run)
+            .is_some_and(|observed| *observed != self.screen_generation(computer, bot))
+    }
+
     /// Returns whether one step's reply was recorded before the handoff its
     /// run resumed from.
     ///
@@ -2277,6 +2316,7 @@ impl Projection for State {
                         mcps: Vec::new(),
                     },
                 );
+                self.screen_moved_from.remove(&data.bot);
             }
             EventData::BotMoved(data) => {
                 let Some(current) = self.bots.get(&data.bot) else {
@@ -2301,6 +2341,9 @@ impl Projection for State {
                     return Err("an exclusive Computer cannot hold more than one Bot".to_owned());
                 }
                 bot.computer = data.to;
+                // The end of the screen's control follows this event, and it
+                // belongs to the screen the Bot left.
+                self.screen_moved_from.insert(data.bot, data.from);
             }
             EventData::BotUpdated(data) => {
                 let bot = self
@@ -2674,6 +2717,7 @@ impl Projection for State {
                 self.handoff_since.remove(&data.run);
                 self.handoff_observed.remove(&data.run);
                 self.wait_skips.remove(&data.run);
+                self.run_observations.remove(&data.run);
                 self.reply_seqs.retain(|(run, _), _| *run != data.run);
                 self.follow_run(data.run);
             }
@@ -2750,6 +2794,7 @@ impl Projection for State {
                     .runs
                     .get_mut(&data.run)
                     .ok_or("a finished action must belong to a started run")?;
+                let pair = run.computer.map(|computer| (computer, run.bot));
                 let action = run
                     .actions
                     .iter_mut()
@@ -2768,16 +2813,22 @@ impl Projection for State {
                 // for: after it the run may act on what it sees. A failed
                 // screenshot, and a server's tool that merely shares the name,
                 // leave the guard on.
-                if data.server.is_none()
+                let screenshot = data.server.is_none()
                     && data.tool == tools::SCREENSHOT
                     && data.status == neha::record::ActionStatus::Succeeded
-                    && recorded_image
-                    && self.handoff_runs.contains(&data.run)
-                {
+                    && recorded_image;
+                if screenshot && self.handoff_runs.contains(&data.run) {
                     // The observation is recorded, but the reply that asked
                     // the input without it is still running: the guard clears
                     // when the step completes.
                     self.handoff_observed.insert(data.run);
+                }
+                // The picture shows the screen as the generation at this
+                // point holds it: a later control change or resume makes it
+                // stale, whichever step the picture belonged to.
+                if screenshot && let Some(pair) = pair {
+                    let generation = self.screen_generations.get(&pair).copied().unwrap_or(0);
+                    self.run_observations.insert(data.run, generation);
                 }
             }
             EventData::RunReply(data) => {
@@ -3567,14 +3618,41 @@ impl Projection for State {
                     self.handoff_runs.insert(data.run);
                     self.handoff_since.insert(data.run, event.seq);
                     self.handoff_observed.remove(&data.run);
+                    // The resume ends a handoff, so a picture recorded before
+                    // it is never the fresh look it asks for. A start that
+                    // resumes a wait for control records this event too, so a
+                    // hold whose live state died with the previous process
+                    // still counts as one.
+                    if let Some(computer) = run.computer {
+                        *self
+                            .screen_generations
+                            .entry((computer, run.bot))
+                            .or_default() += 1;
+                    }
                 }
                 self.follow_run(data.run);
             }
-            EventData::ScreenControl(_) => {
+            EventData::ScreenControl(data) => {
                 // Who holds a screen's keyboard and mouse is the live state of
                 // the screens, which the Space keeps while a viewer is
-                // connected; the record replay reads on. The event is
-                // recorded for the record's readers, not projected.
+                // connected. What a replayed projection needs is how many
+                // handoffs the screen has had: a picture a run took before one
+                // shows a screen a User has changed since.
+                let pair = match data.action {
+                    ScreenControlAction::Moved => self
+                        .screen_moved_from
+                        .get(&data.bot)
+                        .copied()
+                        .map(|from| (from, data.bot)),
+                    ScreenControlAction::Claimed
+                    | ScreenControlAction::Released
+                    | ScreenControlAction::Expired => {
+                        self.bots.get(&data.bot).map(|bot| (bot.computer, bot.id))
+                    }
+                };
+                if let Some(pair) = pair {
+                    *self.screen_generations.entry(pair).or_default() += 1;
+                }
             }
             EventData::RunPlanned(data) => {
                 // Every check runs before anything changes: a refused event
@@ -5653,6 +5731,272 @@ mod tests {
             (ChatStatus::Idle, None),
             "a succeeded latest run leaves the Chat idle"
         );
+    }
+
+    #[test]
+    fn a_screen_handoff_generation_is_rebuilt_from_the_record() {
+        let owner = Id::new();
+        let (computer, bot, chat) = (Id::new(), Id::new(), Id::new());
+        let run = Id::new();
+        let mut state = State::default();
+        let mut events = Vec::new();
+        let mut apply = |state: &mut State, event: Event| {
+            state.apply(&event).unwrap();
+            events.push(event);
+        };
+        // The Space's own events first, so the replay below rebuilds the same
+        // Bot and Computer the generations name.
+        apply(
+            &mut state,
+            event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "managed",
+                    "workspace": "/tmp/workspace",
+                }),
+                1,
+            ),
+        );
+        apply(
+            &mut state,
+            event(
+                EventKind::BotCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": chat,
+                }),
+                2,
+            ),
+        );
+        apply(
+            &mut state,
+            event(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+                3,
+            ),
+        );
+        apply(
+            &mut state,
+            event(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                serde_json::json!({"message": Id::new(), "chat": chat, "text": "look"}),
+                4,
+            ),
+        );
+        apply(
+            &mut state,
+            acted_event(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                owner,
+                run_data(chat, bot, run),
+                5,
+            ),
+        );
+        apply(
+            &mut state,
+            acted_event(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                owner,
+                run_data(chat, bot, run),
+                6,
+            ),
+        );
+        assert_eq!(state.screen_generation(computer, bot), 0);
+        assert!(
+            !state.screen_observation_is_stale(run, computer, bot),
+            "a run that never looked has no stale picture"
+        );
+
+        // A claim and a release are two handoffs of the same screen.
+        let control = |action: &str, seq: i64| {
+            acted_event(
+                EventKind::ScreenControl,
+                Author::User(owner),
+                owner,
+                serde_json::json!({
+                    "session": "session-1",
+                    "bot": bot,
+                    "controller": owner,
+                    "action": action,
+                }),
+                seq,
+            )
+        };
+        apply(&mut state, control("claimed", 7));
+        assert_eq!(state.screen_generation(computer, bot), 1);
+        apply(&mut state, control("released", 8));
+        assert_eq!(state.screen_generation(computer, bot), 2);
+
+        // A successful built-in screenshot records the generation its picture
+        // was taken at, so it is the fresh look the screen needs.
+        let started = |action: Id, tool: &str, seq: i64| {
+            acted_event(
+                EventKind::ActionStarted,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "action": action,
+                    "tool": tool,
+                    "server": null,
+                    "arguments": {},
+                    "skill": null,
+                    "script": null,
+                    "script_sha256": null,
+                }),
+                seq,
+            )
+        };
+        let finished = |action: Id, tool: &str, image: Option<&str>, seq: i64| {
+            acted_event(
+                EventKind::ActionFinished,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "action": action,
+                    "tool": tool,
+                    "server": null,
+                    "status": "succeeded",
+                    "output": "",
+                    "truncated": false,
+                    "omitted_bytes": 0,
+                    "error": null,
+                    "image": image,
+                }),
+                seq,
+            )
+        };
+        let first = Id::new();
+        apply(&mut state, started(first, "screenshot", 9));
+        apply(
+            &mut state,
+            finished(first, "screenshot", Some("digest"), 10),
+        );
+        assert!(
+            !state.screen_observation_is_stale(run, computer, bot),
+            "the picture matches the generation the screen is at"
+        );
+
+        // A handoff after the picture makes it stale; another action's
+        // picture never is a look at the screen.
+        apply(&mut state, control("claimed", 11));
+        assert!(state.screen_observation_is_stale(run, computer, bot));
+        let read = Id::new();
+        apply(&mut state, started(read, "read_file", 12));
+        apply(&mut state, finished(read, "read_file", Some("other"), 13));
+        assert!(
+            state.screen_observation_is_stale(run, computer, bot),
+            "only the built-in screenshot observes the screen"
+        );
+        let second = Id::new();
+        apply(&mut state, started(second, "screenshot", 14));
+        apply(
+            &mut state,
+            finished(second, "screenshot", Some("fresh"), 15),
+        );
+        assert!(
+            !state.screen_observation_is_stale(run, computer, bot),
+            "a look taken after the change is fresh again"
+        );
+
+        // A resume that ends a wait for control is a handoff too: the picture
+        // the run takes before it cannot count as the look it asks for.
+        apply(
+            &mut state,
+            acted_event(
+                EventKind::RunWaiting,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"run": run, "reason": "control"}),
+                16,
+            ),
+        );
+        apply(
+            &mut state,
+            acted_event(
+                EventKind::RunResumed,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "reason": "control",
+                    "instruction": AFTER_CONTROL_NOTE,
+                }),
+                17,
+            ),
+        );
+        assert!(
+            state.screen_observation_is_stale(run, computer, bot),
+            "the resume moved the generation past the old picture"
+        );
+
+        // A move counts its control end against the screen the Bot left.
+        let other = Id::new();
+        apply(
+            &mut state,
+            event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": other,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/other",
+                }),
+                18,
+            ),
+        );
+        let left = state.screen_generation(computer, bot);
+        let arrived = state.screen_generation(other, bot);
+        apply(
+            &mut state,
+            event(
+                EventKind::BotMoved,
+                Author::User(owner),
+                serde_json::json!({"bot": bot, "from": computer, "to": other}),
+                19,
+            ),
+        );
+        apply(&mut state, control("moved", 20));
+        assert_eq!(
+            state.screen_generation(computer, bot),
+            left + 1,
+            "the end belongs to the screen the Bot left"
+        );
+        assert_eq!(
+            state.screen_generation(other, bot),
+            arrived,
+            "the screen the Bot arrived on had no handoff"
+        );
+
+        // Replaying the same events derives the same generations at every
+        // point.
+        let mut replayed = State::default();
+        for event in &events {
+            replayed.apply(event).unwrap();
+        }
+        for pair in [(computer, bot), (other, bot)] {
+            assert_eq!(
+                replayed.screen_generation(pair.0, pair.1),
+                state.screen_generation(pair.0, pair.1)
+            );
+        }
+        assert!(replayed.screen_observation_is_stale(run, computer, bot));
     }
 
     #[test]

@@ -87,6 +87,8 @@ A resumed run reads one sentence in its first request: the User has finished usi
 
 A run that resumes after a User held its screen does not run the Computer calls its reply made before the handoff, a skill's script included. The step completes with those calls recorded as not run, and the Model reads that result. The run's first input action then waits for a fresh screenshot.
 
+A run that was working while the screen changed hands stands aside before its next input action, even with no wait recorded for it: its resume reads the same sentence.
+
 An answer the User gave while holding the screen is no approval to run: the wait records the approved call as not run, and a restart reads the same.
 
 A wait names the Computer the run pinned, so the release of that screen resumes the run after the Bot moved away.

@@ -171,6 +171,13 @@ pub struct Store {
     writer: mpsc::Sender<WriteRequest>,
     reader: SqlitePool,
     writer_task: Option<tokio::task::JoinHandle<()>>,
+    /// The append fingerprints a test makes the record refuse, under
+    /// `test-support`.
+    ///
+    /// A store failure is the one path a test cannot reach through the command
+    /// surface, so this seam injects it at the append that would write.
+    #[cfg(feature = "test-support")]
+    refused_appends: std::sync::Mutex<Vec<String>>,
 }
 
 impl Store {
@@ -196,11 +203,36 @@ impl Store {
             writer,
             reader,
             writer_task: Some(writer_task),
+            #[cfg(feature = "test-support")]
+            refused_appends: std::sync::Mutex::new(Vec::new()),
         })
+    }
+
+    /// Makes the next append whose fingerprint starts with `prefix` fail,
+    /// once.
+    ///
+    /// A test injects the store failure a control change must survive: the
+    /// record refuses that one write, and the Space must leave the live state
+    /// as it was and record exactly one transition on the retry.
+    #[cfg(feature = "test-support")]
+    pub fn refuse_next_append_matching_for_test(&self, prefix: impl Into<String>) {
+        self.refused_appends
+            .lock()
+            .expect("the refused-append list is not poisoned")
+            .push(prefix.into());
     }
 
     /// Appends the events of one command, or returns the ones it wrote before.
     pub async fn append(&self, request: AppendRequest) -> Result<AppendResult, StoreError> {
+        #[cfg(feature = "test-support")]
+        if let Ok(mut refused) = self.refused_appends.lock()
+            && let Some(index) = refused
+                .iter()
+                .position(|prefix| request.fingerprint.starts_with(prefix.as_str()))
+        {
+            refused.remove(index);
+            return Err(StoreError::Corrupt("a test refused this append".to_owned()));
+        }
         let (reply, answer) = oneshot::channel();
 
         self.writer

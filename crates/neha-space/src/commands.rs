@@ -1705,8 +1705,10 @@ async fn control_release(
     // guard: the state the Space applies and the truth the Computer hears are
     // ordered with every claim and with a reconnect's restatement.
     let ordering = context.screens.lock_control(computer, bot).await;
-    let change = context.screens.release_held(computer, bot, account.id);
-    let Some(change) = change else {
+    let Some(change) = context
+        .screens
+        .release_held_intent(computer, bot, account.id)
+    else {
         // The screen's guard stays held: answering the accepted takeover is a
         // wait transition of the same screen, ordered with every claim and
         // with a claim's conversion of the same request.
@@ -1721,7 +1723,6 @@ async fn control_release(
         )
         .await;
     };
-    notify_control_change(context.links, &change);
     let resumed = control_resume_drafts(context.state, change.computer(), change.bot());
     // The release reads the waits its screen held, then records them: the
     // screen's guard stays held across both, so another resume path cannot
@@ -1738,6 +1739,9 @@ async fn control_release(
         "action": change.action(),
         "resumed": !resumed.is_empty(),
     });
+    // The record takes the change and the resumes it settles before the live
+    // lease moves or the Computer hears the release: a store failure leaves
+    // the control held, so a retry records one release and wakes the run.
     let appended = append(
         context.store,
         context.state,
@@ -1748,10 +1752,17 @@ async fn control_release(
         None,
     )
     .await?;
-    drop(ordering);
     if appended.existing {
+        drop(ordering);
         return recorded_outcome(context.store, command_id).await;
     }
+    let released = context.screens.release_held(computer, bot, account.id);
+    debug_assert!(
+        released.is_some(),
+        "the screen's guard holds the control the release planned on"
+    );
+    notify_control_change(context.links, &change);
+    drop(ordering);
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -16666,11 +16677,21 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
 
     // The loop asks before an action would start: while a User holds the
     // Bot's screen, nothing the Bot does may land on it, so the run stands
-    // aside and the action waits for the resume.
+    // aside and the action waits for the resume. A screen whose handoff
+    // generation moved since the run last looked is the same case for an input
+    // action: its coordinates came from a picture the User changed.
     #[allow(clippy::manual_async_fn)]
-    fn yield_point(&self) -> impl std::future::Future<Output = Option<Yield>> + Send {
+    fn yield_point(
+        &self,
+        screen_input: bool,
+    ) -> impl std::future::Future<Output = Option<Yield>> + Send {
         let controlled = self.screens.controlled(self.computer, self.bot);
-        async move { controlled.then_some(Yield::Control) }
+        let stale = !controlled
+            && screen_input
+            && self.state.lock().is_ok_and(|state| {
+                state.screen_observation_is_stale(self.run, self.computer, self.bot)
+            });
+        async move { (controlled || stale).then_some(Yield::Control) }
     }
 
     fn standing_aside(&self) -> Option<Yield> {

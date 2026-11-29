@@ -569,8 +569,12 @@ pub trait Runtime: ComputerRuntime {
     ///
     /// The loop asks right before an action would start: a run whose screen a
     /// User holds ends without running or recording that action, and resumes
-    /// from the record once the User is done.
-    fn yield_point(&self) -> impl Future<Output = Option<Yield>> + Send {
+    /// from the record once the User is done. `screen_input` says the action
+    /// changes the screen's keyboard or mouse; a screen that changed hands
+    /// since the run last observed it makes such an action stale even while no
+    /// User holds it.
+    fn yield_point(&self, screen_input: bool) -> impl Future<Output = Option<Yield>> + Send {
+        let _ = screen_input;
         std::future::ready(None)
     }
 
@@ -946,13 +950,18 @@ where
                 // A run stands aside before its next Computer action: the
                 // action runs nothing and is recorded neither as started nor
                 // as finished, so the resumed run meets it as new work. The
-                // check comes before the approval, because an action the Bot
-                // will not run needs no card. A skill script is a Computer
-                // action too, even though the Space delivers it: it waits for
-                // a held screen like every other action on the Computer.
+                // check runs at every dispatch, an approved or Vault-answered
+                // call's resume included: a screen that changed hands while
+                // the call waited is just as stale. It comes before the
+                // approval card, because an action the Bot will not run needs
+                // no card. A skill script is a Computer action too, even
+                // though the Space delivers it: it waits for a held screen
+                // like every other action on the Computer.
+                let screen_input = matches!(&call.parsed, Ok(tools::Call::Computer(_)))
+                    && tools::is_screen_input(&call.recorded.tool);
                 if call.recorded.refused.is_none()
                     && runs_on_computer(&call.parsed)
-                    && let Some(reason) = runtime.yield_point().await
+                    && let Some(reason) = runtime.yield_point(screen_input).await
                 {
                     // The User answered while the screen was held, so the
                     // reply the approved call belongs to was made before the
@@ -1726,6 +1735,9 @@ mod tests {
         /// The reasons each `yield_point` answers with, in order; `None` once
         /// they run out.
         yields: Mutex<VecDeque<Option<Yield>>>,
+        /// Whether each `yield_point` call was for an action that changes the
+        /// screen's keyboard or mouse.
+        input_checks: Mutex<Vec<bool>>,
         /// The reason a served call stands the run aside with, once.
         aside_after_serve: Mutex<Option<Yield>>,
         /// The picture every action hands back after it runs.
@@ -1840,7 +1852,8 @@ mod tests {
         }
 
         #[allow(clippy::manual_async_fn)]
-        fn yield_point(&self) -> impl Future<Output = Option<Yield>> + Send {
+        fn yield_point(&self, screen_input: bool) -> impl Future<Output = Option<Yield>> + Send {
+            self.input_checks.lock().unwrap().push(screen_input);
             let reason = self.yields.lock().unwrap().pop_front().flatten();
             async move { reason }
         }
@@ -4878,6 +4891,43 @@ mod tests {
             recorded("call-2", "left_click", json!({"x": 10, "y": 20})),
             recorded("call-3", "type", json!({"text": "hello"})),
         ]
+    }
+
+    #[tokio::test]
+    async fn the_loop_marks_which_computer_actions_change_the_screen() {
+        // The runtime decides what a stale screen pauses; the loop tells it
+        // which actions could touch the keyboard or mouse.
+        let model = FakeModel::with(vec![
+            calls_reply(vec![
+                call("call-1", "shell", json!({"command": "pwd"})),
+                call("call-2", "left_click", json!({"x": 1, "y": 2})),
+            ]),
+            reply("done"),
+        ]);
+        let runtime = FakeRuntime::default();
+        let mut recorder = TestRecorder::default();
+        let tools = tools::specs()
+            .into_iter()
+            .chain(tools::screen_specs())
+            .collect();
+
+        let (text, _, succeeded) = reply_outcome(
+            run(
+                &runtime,
+                &model,
+                &mut recorder,
+                RunRequest::new("system", vec![Message::user("go")], 100).with_tools(tools),
+            )
+            .await,
+        );
+
+        assert_eq!(text, "done");
+        assert!(succeeded);
+        assert_eq!(
+            *runtime.input_checks.lock().unwrap(),
+            vec![false, true],
+            "only the click changes the screen's desktop"
+        );
     }
 
     #[tokio::test]
