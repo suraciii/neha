@@ -297,7 +297,7 @@ The Skills view lists the skills the Space holds and the skills of the User's Bo
 
 The account menu opens the Space's settings in a dialog over the client. Every User reads them, and only an Admin changes them.
 
-The dialog shows one list of sections on the left and the chosen section on the right: Providers, Models, Computers, Vault, People, Devices, Catalog, and Account. On a wide viewport it shows the section the User chose last while the page lives, and the first section when the page has none; the narrow sheet opens on its list.
+The dialog shows one list of sections on the left and the chosen section on the right: Providers, Models, Computers, Vault, People, Devices, Catalog, Account, and Appearance. On a wide viewport it shows the section the User chose last while the page lives, and the first section when the page has none; the narrow sheet opens on its list.
 
 The dialog is modal. It states its role as `dialog`, marks itself `aria-modal`, and holds the keyboard while it is open: Tab and Shift and Tab stay on its own controls, and Escape closes it. It opens on its Close control, and the account menu that opened it takes the focus back when it closes.
 
@@ -324,6 +324,16 @@ The Account section shows who the signed-in User is, the role they hold now, and
 The User signs one session out there, or signs out everywhere after a second press names what it ends. A client whose session is removed stops at once and shows the sign-in screen, including a session removed from another client.
 
 The User changes their password there with the current password and a new one they type twice. The Space ends the account's other sessions, and the panel says so while the current client stays signed in.
+
+### Appearance
+
+The Appearance section offers the User three themes for this browser: System, Light, and Dark. System follows the device's light or dark preference and follows it while the client is open. Light and Dark pin the client to that theme, whatever the device prefers.
+
+The choice applies at once to the page it is chosen on, and it applies before the client paints when it opens again, so a Dark choice shows no light flash. The choice belongs to this browser, for this Space's origin, and never changes the record. The default is System.
+
+A tab of the client that is already open keeps the theme it painted until it opens again.
+
+The client states the theme it draws to an embedded Card, so an app paints the surface its Chat shows.
 
 ### Vault
 
@@ -389,3 +399,5 @@ A failed command keeps the record the client already shows. The client retries n
 - Changing who else can use a Bot is not yet available; the Bot's details panel shows that access read-only.
 - The Space's unattended-approval expiry is not yet available ([Bot product](../bot/product.md#gaps)); the page's 30-minute offer ends only the card's offer, a reload starts a new one, and the header keeps reading Waiting.
 - The Chat's Computer panel does not show a live screen yet; [A Chat](#the-computer-panel) states what the panel shows and what arrives with screen streaming.
+- An installed client's launch screen uses the web app manifest's one light background, because the browser draws it before the client runs and reads the stored theme. A reader who chose Dark MAY see a light launch frame before the first paint.
+- A preference chosen in one tab of the client does not repaint another tab that is already open; the other tab takes the choice the next time it opens.

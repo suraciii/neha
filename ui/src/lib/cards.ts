@@ -1,5 +1,7 @@
 import type { Card, FileSummary } from "../types";
 import { MAX_FILE_BYTES } from "./files";
+import type { ResolvedTheme } from "./theme";
+import { resolvedTheme } from "./theme";
 
 // The MCP Apps protocol version the host answers with.
 export const CARD_PROTOCOL_VERSION = "2026-01-26";
@@ -46,10 +48,10 @@ export function plainJson<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-// The theme a Card shows: the Space draws one light theme and fixes it in
-// `color-scheme`, so a Card is told light whatever the host OS prefers.
-export function cardTheme(): "light" {
-  return "light";
+// The theme a Card shows: the theme the reader sees, so an app paints with the
+// client around it instead of staying on its own default.
+export function cardTheme(): ResolvedTheme {
+  return resolvedTheme();
 }
 
 // The policy a Card's frame runs under: the Card's own policy when it names

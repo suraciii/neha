@@ -16,6 +16,8 @@ import {
   loadCardHtml,
   plainJson,
 } from "../lib/cards";
+import type { ResolvedTheme } from "../lib/theme";
+import { resolvedTheme } from "../lib/theme";
 import type { Card, FileSummary, SendOutcome } from "../types";
 
 interface AppCardProps {
@@ -80,7 +82,7 @@ interface ProxyPost {
 
 // The host context a Card reads, per the MCP Apps schema.
 interface CardHostContext {
-  theme: "light";
+  theme: ResolvedTheme;
   locale: string;
   containerDimensions: { width: number; height: number };
 }
@@ -163,8 +165,9 @@ export default function AppCard(props: AppCardProps) {
   // The Card's inner document navigated: the relay is dead for good, and no
   // further app data may reach that frame.
   let revoked = false;
-  // The language the Card last heard, so a change is told once.
+  // The theme and the language the Card last heard, so a change is told once.
   let toldLocale: string | null = null;
+  let toldTheme: ResolvedTheme | null = null;
   // The teardown request the host sent for this Card's document, if it sent
   // one: the request id an answer must name, and the row-removal wait. The
   // request goes at most once, whether the Chat retired the row (`closing`) or
@@ -236,6 +239,7 @@ export default function AppCard(props: AppCardProps) {
       answered = false;
       ready = false;
       toldLocale = null;
+      toldTheme = null;
       if (id === null) {
         setFailed(true);
         return;
@@ -264,9 +268,8 @@ export default function AppCard(props: AppCardProps) {
     return Math.max(0, Math.round(width));
   }
 
-  // What a Card reads about its host: the Space's one light theme, the reader's
-  // language, and the size the frame occupies. The Space fixes a light theme in
-  // `color-scheme`, so the Card is never told the host OS's dark preference.
+  // What a Card reads about its host: the client's current theme, the reader's
+  // language, and the size the frame occupies.
   function hostContext(): CardHostContext {
     return {
       theme: cardTheme(),
@@ -275,17 +278,24 @@ export default function AppCard(props: AppCardProps) {
     };
   }
 
-  // Tells the Card the reader's language when it changes while the Card is
-  // open, so an open app does not stay in the previous one.
-  function tellLocale(current: string) {
-    if (!ready || current === toldLocale) return;
-    toldLocale = current;
+  // Tells the Card the reader's theme and language when either changes while
+  // the Card is open, so an open app does not stay in the previous one.
+  function tellHostContext() {
+    const language = cardLocale();
+    const theme = resolvedTheme();
+    if (!ready || (language === toldLocale && theme === toldTheme)) return;
+    toldLocale = language;
+    toldTheme = theme;
     post({
       method: "ui/notifications/host-context-changed",
-      params: { theme: cardTheme(), locale: current },
+      params: { theme, locale: language },
     });
   }
-  createEffect(cardLocale, tellLocale);
+  // The effect tracks both; it waits for the handshake through `ready`.
+  createEffect(
+    () => ({ language: cardLocale(), theme: resolvedTheme() }),
+    () => tellHostContext(),
+  );
 
   // Answers the Card's initialize request. The Host offers the Card no tools
   // and no resources of its own, so it advertises neither. The tool's call and
@@ -295,6 +305,7 @@ export default function AppCard(props: AppCardProps) {
     answered = true;
     ready = false;
     toldLocale = context.locale;
+    toldTheme = context.theme;
     answer(id, {
       protocolVersion: CARD_PROTOCOL_VERSION,
       hostInfo: { ...CARD_HOST_INFO },
@@ -316,8 +327,9 @@ export default function AppCard(props: AppCardProps) {
       method: "ui/notifications/tool-result",
       params: cardToolResult(props.card),
     });
-    // The reader may have changed the language while the handshake ran.
-    tellLocale(cardLocale());
+    // The reader may have changed the theme or the language while the handshake
+    // ran.
+    tellHostContext();
   }
 
   function dispatch(message: CardMessage) {

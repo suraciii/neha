@@ -1,6 +1,7 @@
-import { createSignal, Show } from "solid-js";
+import { createSignal, onCleanup, onSettled, Show } from "solid-js";
 
 import { t } from "../i18n";
+import { watchSystemTheme } from "../lib/theme";
 import Brand from "./Brand";
 import Icon from "./Icon";
 import LocaleSwitch from "./LocaleSwitch";
@@ -21,6 +22,14 @@ export default function DesktopLauncher() {
   const [useLocalComputer, setUseLocalComputer] = createSignal(false);
   const [busy, setBusy] = createSignal<"local" | "remote" | null>(null);
   const [error, setError] = createSignal<string | null>(null);
+
+  // The chooser draws the same theme as the client, so a device change reaches
+  // it while System is chosen.
+  let stopTheme: (() => void) | null = null;
+  onSettled(() => {
+    stopTheme = watchSystemTheme();
+  });
+  onCleanup(() => stopTheme?.());
 
   const bridge = () => window.nehaDesktop;
   const localComputerText = () =>

@@ -5,6 +5,7 @@ import { locale, type MessageKey, t } from "../i18n";
 import { holdFocusIn } from "../lib/focusTrap";
 import { dayLabel, timeOfDay } from "../lib/format";
 import { reachesOnlyLocally } from "../lib/reach";
+import { setTheme, type ThemePreference, themePreference } from "../lib/theme";
 import { sameVaultBots } from "../lib/vault";
 import type {
   Account,
@@ -28,8 +29,9 @@ import type {
 import Icon from "./Icon";
 
 // What the Settings dialog lists: the Providers, the Models, the Computers, the
-// Vault, the People, the Devices, the catalog, or the reader's own account. The
-// dialog shows one list of sections, and the chosen section beside it.
+// Vault, the People, the Devices, the catalog, the reader's own account, or the
+// theme this browser draws. The dialog shows one list of sections, and the
+// chosen section beside it.
 export type SettingsSection =
   | "providers"
   | "models"
@@ -38,7 +40,8 @@ export type SettingsSection =
   | "people"
   | "devices"
   | "catalog"
-  | "account";
+  | "account"
+  | "appearance";
 
 // What each section is called in the User's words, and the glyph its row shows.
 export const SETTINGS_SECTIONS: { section: SettingsSection; icon: string }[] = [
@@ -50,6 +53,35 @@ export const SETTINGS_SECTIONS: { section: SettingsSection; icon: string }[] = [
   { section: "devices", icon: "key" },
   { section: "catalog", icon: "book" },
   { section: "account", icon: "shield" },
+  { section: "appearance", icon: "contrast" },
+];
+
+// The three theme choices the Appearance section offers, in the order it offers
+// them: the default first, then the two pinned themes.
+const THEME_CHOICES: {
+  value: ThemePreference;
+  label: MessageKey;
+  hint: MessageKey;
+  icon: string;
+}[] = [
+  {
+    value: "system",
+    label: "settings.appearance.system",
+    hint: "settings.appearance.system.hint",
+    icon: "monitor",
+  },
+  {
+    value: "light",
+    label: "settings.appearance.light",
+    hint: "settings.appearance.light.hint",
+    icon: "sun",
+  },
+  {
+    value: "dark",
+    label: "settings.appearance.dark",
+    hint: "settings.appearance.dark.hint",
+    icon: "moon",
+  },
 ];
 
 // The protocols a connection may name under Advanced.
@@ -2099,6 +2131,36 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                       </button>
                     </div>
                   </form>
+                </section>
+              </Show>
+
+              <Show when={shown() === "appearance"}>
+                <section class="settings-section">
+                  <h2 class="settings-section__title">{t("settings.section.appearance")}</h2>
+                  <p class="panel__note">{t("settings.appearance.hint")}</p>
+                  <div class="rows" role="radiogroup" aria-label={t("settings.appearance.choices")}>
+                    <For each={THEME_CHOICES}>
+                      {(choice) => (
+                        <label class="row settings-choice">
+                          <span class="settings-choice__icon">
+                            <Icon name={choice.icon} size="sm" />
+                          </span>
+                          <span class="row__text">
+                            <span class="row__name">{t(choice.label)}</span>
+                            <span class="row__meta">{t(choice.hint)}</span>
+                          </span>
+                          <input
+                            class="settings-choice__input"
+                            type="radio"
+                            name="theme"
+                            value={choice.value}
+                            checked={themePreference() === choice.value}
+                            onChange={() => setTheme(choice.value)}
+                          />
+                        </label>
+                      )}
+                    </For>
+                  </div>
                 </section>
               </Show>
             </section>

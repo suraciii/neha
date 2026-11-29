@@ -69,6 +69,12 @@
   --danger-line: #e7c6be;
   --success: #2c6a4d;
 
+  /* The dimmed ground a dialog covers the client with, and the two shadows the
+     client raises: a popover's and the dialog's. */
+  --scrim: rgba(24, 28, 24, 0.3);
+  --shadow-pop: 0 10px 28px rgb(0 0 0 / 12%);
+  --dialog-shadow: 0 30px 80px rgba(24, 28, 24, 0.24);
+
   /* A Bot's picture: eleven colours, each 3:1 on the ground it stands on. */
   --bav-c-black: #242424;
   --bav-c-blue: #2f63c4;
@@ -105,6 +111,70 @@
   --r-lg: 14px;
   --r-xl: 16px;
   --ease-soft: cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+
+/* The dark palette sits behind the same semantic names, so every component
+   keeps one set of rules and the tokens decide the surface. The values keep the
+   light palette's warm ground, forest accent, and amber attention; the pairs
+   that carry text, boundaries, or a picture meet the contrast targets in
+   specs/client/design-system.md. The classic `/theme-boot.js` script the
+   pages load in the head names the theme before the first paint, and
+   `color-scheme` makes the browser draw native controls, scrollbars, and the
+   caret in the same theme. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --ground: #0f110c;
+  --bg: #151713;
+  --raised: #1d201a;
+  --sunken: #111310;
+  --sidebar: #121410;
+
+  --ink: #e9ebe4;
+  --ink-2: #c6cbbf;
+  --ink-3: #a9b1a1;
+  --ink-4: #9aa391;
+
+  --line: #2d3229;
+  --line-soft: #242821;
+  --line-strong: #3d4337;
+  --control-line: #77816d;
+
+  --ink-hover: rgba(233, 235, 228, 0.07);
+  --ink-hover-soft: rgba(233, 235, 228, 0.05);
+
+  --accent: #8fc7a8;
+  --accent-2: #a3d4b6;
+  --accent-soft: #1d2f26;
+  --accent-line: #34523f;
+  --accent-wash: #182a20;
+
+  --attention: #e6ab66;
+  --attention-soft: #2f2416;
+  --attention-line: #4b3a24;
+  --attention-ink: #151713;
+
+  --danger: #e28f80;
+  --danger-soft: #33201c;
+  --danger-line: #55352e;
+  --success: #7cc39d;
+
+  /* The eleven picture colours, each at least 3:1 on the dark ground. */
+  --bav-c-black: #b9bdaf;
+  --bav-c-blue: #6b95e0;
+  --bav-c-brown: #bd8b62;
+  --bav-c-cyan: #4fb6c4;
+  --bav-c-gray: #9aa08f;
+  --bav-c-green: #63b07f;
+  --bav-c-magenta: #cc7fb5;
+  --bav-c-orange: #d1914f;
+  --bav-c-red: #d47f74;
+  --bav-c-violet: #9a86db;
+  --bav-c-yellow: #c7b34f;
+
+  --scrim: rgba(0, 0, 0, 0.55);
+  --shadow-pop: 0 10px 28px rgb(0 0 0 / 45%);
+  --dialog-shadow: 0 30px 80px rgb(0 0 0 / 60%);
 }
 
 /* Controls that change their surface on hover ease that change; the same rate
@@ -871,7 +941,7 @@ code,
   border: 1px solid var(--line-strong);
   border-radius: var(--r-md);
   background: var(--raised);
-  box-shadow: var(--shadow-pop, 0 10px 28px rgb(0 0 0 / 12%));
+  box-shadow: var(--shadow-pop);
 }
 
 .roster__menu-head {
@@ -2653,7 +2723,7 @@ textarea.library__script__content {
   grid-template-rows: minmax(0, 1fr);
   place-items: center;
   padding: var(--sp-6);
-  background: rgba(24, 28, 24, 0.3);
+  background: var(--scrim);
 }
 
 .dialog {
@@ -2666,7 +2736,7 @@ textarea.library__script__content {
   overflow: hidden;
   border-radius: var(--r-xl);
   background: var(--raised);
-  box-shadow: 0 30px 80px rgba(24, 28, 24, 0.24);
+  box-shadow: var(--dialog-shadow);
 }
 
 .dialog__head {
@@ -2756,6 +2826,10 @@ textarea.library__script__content {
   font: inherit;
   font-size: var(--text-base);
   outline: none;
+}
+
+.search__input::placeholder {
+  color: var(--ink-4);
 }
 
 .search__filters {
@@ -2983,6 +3057,36 @@ textarea.library__script__content {
 .settings-section__meta {
   color: var(--ink-4);
   font-size: var(--text-sm);
+}
+
+/* One theme choice in the Appearance section: a row the whole label answers,
+   with a native radio that follows the theme through `color-scheme`. */
+.settings-choice {
+  cursor: pointer;
+}
+
+.settings-choice__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--r-sm);
+  background: var(--sunken);
+  color: var(--ink-3);
+}
+
+.settings-choice:hover .settings-choice__icon {
+  color: var(--ink);
+}
+
+.settings-choice__input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
 }
 
 .select-chat {

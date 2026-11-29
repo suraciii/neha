@@ -82,7 +82,7 @@ A reference that starts a program on a Computer counts as code. A skill's script
 
 ## Cards
 
-A tool MAY answer with an interactive Card in the Chat. The Card cannot read the User's session, and it shows the Space's theme and language.
+A tool MAY answer with an interactive Card in the Chat. The Card cannot read the User's session, and it shows the client's current theme and language.
 
 ## Skills
 

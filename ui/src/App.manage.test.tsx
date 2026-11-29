@@ -1938,7 +1938,7 @@ describe("App management", () => {
     expect(dialog.getAttribute("role")).toBe("dialog");
     expect(dialog.getAttribute("aria-modal")).toBe("true");
     expect(dialog.getAttribute("aria-labelledby")).toBe("settings-title");
-    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(8);
+    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(9);
     expect(element(view, ".settings__item").textContent).toBe("Providers");
     // The dialog opens on Close, so the keyboard is inside it at once.
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Close Settings");

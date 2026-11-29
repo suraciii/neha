@@ -224,6 +224,8 @@ The Bot works in its own directory on the machine, `~/.neha/workspaces/<bot-id>`
 
 The signed-in client shows your Bots in one roster. Choose a Bot to open its Chat, then choose the Bot's name or picture in the Chat header to open its details panel. Settings is in the account menu at the foot of the roster.
 
+Settings → Appearance offers System, Light, and Dark for this browser. System follows the device's light or dark setting and follows it when it changes; Light and Dark pin the client. The choice applies at once, applies before the client paints when it opens again, and stays in the browser without changing the record.
+
 The roster offers New Bot. Name the Bot there and pick its Computer: the choice lists the Computers you own, and one that is offline cannot be picked. Leave the choice on its default and the Bot starts on its Space Computer. The client opens the new Bot's Chat when it is made, and a roster with no Bot offers the same action. The CLI makes one the same way:
 
 ```bash

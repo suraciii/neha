@@ -72,6 +72,20 @@ describe("i18n", () => {
     expect(t("settings.people.invite.member")).toContain("成员");
   });
 
+  it("names the Appearance choices and their meaning", () => {
+    expect(t("settings.section.appearance")).toBe("Appearance");
+    expect(t("settings.appearance.system")).toBe("System");
+    expect(t("settings.appearance.light")).toBe("Light");
+    expect(t("settings.appearance.dark")).toBe("Dark");
+    expect(t("settings.appearance.system.hint")).toContain("device");
+    flush(() => setLocale("zh-CN"));
+    expect(t("settings.section.appearance")).toBe("外观");
+    expect(t("settings.appearance.system")).toBe("跟随系统");
+    expect(t("settings.appearance.light")).toBe("浅色");
+    expect(t("settings.appearance.dark")).toBe("深色");
+    expect(t("settings.appearance.system.hint")).toContain("设备");
+  });
+
   it("invites a User to join as a Member, never as the Admin", () => {
     expect(t("auth.join.hint")).not.toContain("Admin");
     flush(() => setLocale("zh-CN"));
