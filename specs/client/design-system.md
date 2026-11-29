@@ -36,31 +36,33 @@ Warm neutral monochrome: the product app's warm off-white ground, black ink, and
 
 #### Color
 
-The client draws one palette of neutral roles in two themes. The light ground is the product app's measured warm off-white `#f8f7f5` (`Theme.Grok`'s `color/appBackground`), and its surfaces, lines, and ink all derive from it. The dark theme keeps the product's `#0a0a0a` ground and turns the same roles over into light ink and hairlines raised just enough to see.
+The client draws one palette of neutral roles in two themes. The light ground is the warm off-white the product app paints its window background, and its surfaces, lines, and ink all derive from it. The dark theme keeps the product's near-black ground and turns the same roles over into light ink and hairlines raised just enough to see.
+
+The exact role values live in [styles.css](../../ui/src/styles.css).
 
 The light chrome is one warm-neutral family: every surface, line, and text role runs red, then green, then blue, within a small tint, and the dark chrome stays neutral. Only a Bot's picture and the danger and success marks spend real saturation; the accent and the attention state are the ink itself.
 
 The roles the two themes share:
 
-| Role | Light | Dark | Use |
-| --- | --- | --- | --- |
-| Ground | `#f8f7f5` | `#0a0a0a` | App and Chat ground |
-| Raised | `#ffffff` | `#1a1a1a` | Panels, dialog, composer |
-| Sunken | `#ece9e2` | `#242424` | Search and field fill |
-| Sidebar | `#f3f1ec` | `#121212` | Roster ground |
-| Selected fill | `#e5e1d9` | `#2a2a2a` | Selected row, chosen pill |
-| Hairline | `#e8e5df` | `#2a2a2a` | Column and row rules |
-| Strong line | `#d5d2cb` | `#3a3a3a` | Quiet control edges |
-| Field boundary | `#8b8880` | `#6b6b6b` | Field and pill edge |
+| Role | Use |
+| --- | --- |
+| Ground | App and Chat ground |
+| Raised | Panels, dialog, composer |
+| Sunken | Search and field fill |
+| Sidebar | Roster ground |
+| Selected fill | Selected row, chosen pill |
+| Hairline | Column and row rules |
+| Strong line | Quiet control edges |
+| Field boundary | Field and pill edge |
 
-The floors hold in both themes, and the measured minima stand above them:
+The floors hold in both themes:
 
-| Pair | Floor | Light | Dark |
-| --- | --- | --- | --- |
-| Body, secondary, and placeholder text | 4.5:1 | 4.8:1 | 5.1:1 |
-| A form-field boundary on its surface | 3:1 | 3.3:1 | 3.2:1 |
-| A picture color on the ground | 3:1 | 3.1:1 | 3.9:1 |
-| The eyes on every picture color | 3.2:1 | 3.3:1 | 3.5:1 |
+| Pair | Floor |
+| --- | --- |
+| Body, secondary, and placeholder text | 4.5:1 |
+| A form-field boundary on its surface | 3:1 |
+| A picture color on the ground | 3:1 |
+| The eyes on every picture color | 3.2:1 |
 
 Components use semantic tokens, not raw colors, and carry no theme-specific rule: one token list decides both themes. The client names the resolved theme on the document root as `data-theme`, and the stylesheet sets `color-scheme` from it, so native controls, scrollbars, and the caret draw in the same theme.
 
@@ -72,7 +74,7 @@ A Bot's picture carries its color; the eleven picture colors each keep 3:1 again
 
 Inter carries the interface; Noto Sans SC carries Chinese. Geist Mono is limited to code, commands, URLs, and machine data.
 
-The product's type family is Chirp, X's proprietary brand sans, bundled in the Android app as light, regular, medium, bold, and heavy. Neha ships Inter, the closest open OFL grotesk, as a deliberate substitute, because Chirp's license does not allow bundling it; the scale and weights match the product, the letterforms do not.
+The product's type family is Chirp, X's proprietary brand sans, bundled in the Android app as light, regular, medium, bold, and heavy. Neha ships Inter, the closest open OFL grotesk, as a deliberate substitute, because Chirp's license does not allow bundling it. Neha keeps its own scale and weights; only the letterforms stand in for the product's.
 
 Functional text keeps a 13px floor, and body text is 14px. A details row draws its label and value on the body step, at medium and regular weight; a roster name is body-step medium. A Chat author uses the functional step at semibold, and the roster's state, preview, and time use it at medium and regular.
 
@@ -265,7 +267,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 | Space | 4px scale; the shared steps are tokens. | `--sp-*` in [styles.css](../../ui/src/styles.css) |
 | Radius | Chat bubbles 18px, and 24px on a phone; the composer is a full-round pill; raised cards and panels 12–14px, and 16px for phone inline cards; fields and File cards 10px; controls 8–10px; pills for small controls. | `--r-*` in [styles.css](../../ui/src/styles.css) |
 | Elevation | Border or shadow, not both; no default card shadow. | `--line`, `--line-strong`, `--control-line` in [styles.css](../../ui/src/styles.css) |
-| Picture | The product's twenty-six shapes and eleven colors, each color 3:1 on the ground (not on a selected fill); the shape and the color come from the name and every picture carries the same eyes. The eyes take `--raised` — the light theme's white or the dark theme's raised near-black — so they stay at least 3.3:1 on every picture color in light and 3.5:1 in dark. | `--bav-c-*` in [styles.css](../../ui/src/styles.css) |
+| Picture | The product's twenty-six shapes and eleven colors, each color 3:1 on the ground (not on a selected fill); the shape and the color come from the name and every picture carries the same eyes. The eyes take `--raised` — the light theme's white or the dark theme's raised near-black — so they keep the 3.2:1 eye floor on every picture color in both themes. | `--bav-c-*` in [styles.css](../../ui/src/styles.css) |
 | Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [styles.css](../../ui/src/styles.css) |
 | Touch | 40px primary controls; 44px navigation and attachment circles on a phone; 36px compact language switch. | [styles.css](../../ui/src/styles.css) |
 | Breakpoints | 900px product boundary; 1280px Computer panel boundary; 1080, 560, and 360px visual breakpoints. | [product.md](product.md), [ComputerPanel.tsx](../../ui/src/components/ComputerPanel.tsx), [styles.css](../../ui/src/styles.css) |

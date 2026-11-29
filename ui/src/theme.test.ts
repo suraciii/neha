@@ -283,29 +283,91 @@ describe("the theme's palette", () => {
   });
 
   it("keeps the installed client's launch colours on the measured ground", () => {
-    // The manifest colours are painted before the client runs; a stale value
-    // would flash the old white on every launch.
+    // Three places carry the launch colour before the client paints: the two
+    // HTML documents, the pre-paint script's runtime meta, and the manifest.
+    // A stale static meta flashes the old white on every launch.
     const manifest = JSON.parse(read("public", "manifest.webmanifest")) as {
       background_color: string;
       theme_color: string;
     };
     expect(manifest.background_color).toBe(LIGHT_THEME_COLOR);
     expect(manifest.theme_color).toBe(LIGHT_THEME_COLOR);
+    for (const page of ["index.html", "desktop.html"]) {
+      const html = read(page);
+      expect(html, `${page} carries the launch colour`).toContain(
+        `<meta name="theme-color" content="${LIGHT_THEME_COLOR}" />`,
+      );
+      expect(html, `${page} carries no other theme-color`).not.toMatch(
+        /name="theme-color" content="(?!#f8f7f5")/,
+      );
+    }
+  });
+
+  it("draws the live screen badge in the ground on the accent", () => {
+    // The token pair test alone cannot catch the badge's rule going back to
+    // the screen's white ink: this reads the rule and resolves the pair it
+    // names, then demands that pair carries the text floor in the contract.
+    const rule = stripComments(styles).match(/\.screen__state--live\s*\{([^}]*)\}/);
+    expect(rule, "styles.css has the live badge rule").toBeTruthy();
+    const found = declarations(`{${rule![1] ?? ""}}`);
+    const tokenOf = (property: string) => {
+      const value = found.find((declaration) => declaration.property === property)?.value;
+      expect(value, `the badge sets ${property}`).toBeTruthy();
+      const token = value!.match(/^var\((--[a-z0-9-]+)\)$/);
+      expect(token, `the badge's ${property} names one token`).toBeTruthy();
+      return token![1]!;
+    };
+    const foreground = tokenOf("color");
+    const background = tokenOf("background");
+    expect([foreground, background]).toEqual(["--bg", "--accent"]);
+    expect(TEXT_PAIRS, "the badge's pair is in the floor list").toContainEqual([
+      foreground,
+      background,
+    ]);
+    for (const theme of [light, dark]) {
+      expect(
+        contrast(theme[foreground]!, theme[background]!),
+        `${foreground} on ${background}`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
   });
 
   it("never sets type below the 13px functional floor", () => {
-    // design-system.md gives every functional label a 13px floor; the scale
-    // tokens carry the sizes, so a raw size below it is a floor regression.
+    // design-system.md gives every functional label a 13px floor. A raw size
+    // below it is a regression, and so is a type-scale token below it: most
+    // labels take `--text-sm`, so the token must be checked too, not only the
+    // literal declarations that bypass it.
     const sheets = [
       styles,
       ...readdirSync(uiFile("src", "components"))
         .filter((name) => name.endsWith(".css"))
         .map((name) => read("src", "components", name)),
     ];
+    const sizeOf = (value: string): number | null => {
+      const px = value.match(/^([0-9.]+)px$/);
+      if (px) return Number(px[1]);
+      const rem = value.match(/^([0-9.]+)rem$/);
+      if (rem) return Number(rem[1]) * 16;
+      return null;
+    };
+    const lightTokens = tokenBlock(styles, ":root");
+    const typeTokens = Object.keys(lightTokens).filter((name) => name.startsWith("--text-"));
+    expect(typeTokens.length).toBeGreaterThan(0);
+    for (const name of typeTokens) {
+      const size = sizeOf(lightTokens[name] ?? "");
+      expect(size, `${name} is a type size`).not.toBeNull();
+      expect(size!, `${name} keeps the floor`).toBeGreaterThanOrEqual(13);
+    }
     for (const sheet of sheets) {
       for (const match of stripComments(sheet).matchAll(/font-size:\s*([0-9.]+)(px|rem)/g)) {
         const size = Number(match[1]) * (match[2] === "rem" ? 16 : 1);
         expect(size, match[0]).toBeGreaterThanOrEqual(13);
+      }
+      for (const match of stripComments(sheet).matchAll(/font-size:\s*var\((--[a-z0-9-]+)\)/g)) {
+        const token = match[1]!;
+        const size = sizeOf(lightTokens[token] ?? "");
+        expect(size, `${token} feeds a font-size and is a type token`).not.toBeNull();
+        expect(size!, `${token} keeps the floor`).toBeGreaterThanOrEqual(13);
       }
     }
   });
