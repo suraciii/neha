@@ -31786,7 +31786,7 @@ mod search_tests {
     use neha::time::Timestamp;
     use neha::vault::{VaultBots, VaultKind};
 
-    use super::{search, search_preview, search_snippet};
+    use super::{MAX_SEARCH_QUERY_BYTES, search, search_preview, search_snippet};
     use crate::state::{
         BotView, ChatStatus, ChatView, FileView, MemoryView, MessageView, State, VaultView,
     };
@@ -32259,6 +32259,152 @@ mod search_tests {
     }
 
     #[test]
+    fn a_search_reads_at_most_its_query_cap() {
+        let viewer = Id::new();
+        let state = State::default();
+        let longest = Search {
+            query: "a".repeat(MAX_SEARCH_QUERY_BYTES),
+            ..query()
+        };
+        assert!(
+            search(&state, viewer, &longest).is_ok(),
+            "the cap itself is inside it"
+        );
+        let longer = Search {
+            query: "a".repeat(MAX_SEARCH_QUERY_BYTES + 1),
+            ..query()
+        };
+        let error = search(&state, viewer, &longer).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("a search looks for at most {MAX_SEARCH_QUERY_BYTES} bytes")
+        );
+    }
+
+    #[test]
+    fn a_widened_search_still_answers_one_bounded_page() {
+        let viewer = Id::new();
+        let scout = Id::new();
+        let scout_chat = Id::new();
+        let mut state = State::default();
+        state
+            .chats
+            .insert(scout_chat, chat(scout_chat, viewer, scout));
+        state
+            .bots
+            .insert(scout, bot(scout, viewer, "Scout", scout_chat, at(1)));
+        for index in 0..125 {
+            state.messages.push(message(
+                scout_chat,
+                Author::User(viewer),
+                at(100 + i64::from(index)),
+                seq(i64::from(index) + 2),
+                &format!("budget line {index}"),
+            ));
+        }
+
+        let widened = search(
+            &state,
+            viewer,
+            &Search {
+                older: true,
+                ..query()
+            },
+        )
+        .unwrap();
+        let group = widened
+            .groups
+            .iter()
+            .find(|group| group.kind == SearchKind::Message)
+            .unwrap();
+        assert_eq!(group.results.len(), 100, "a widened answer is one page");
+        assert!(group.more, "the page that remains is named");
+        assert_eq!(
+            group.results[0].snippet.as_deref(),
+            Some("budget line 124"),
+            "the newest match comes first"
+        );
+        assert_eq!(
+            group.results.last().unwrap().snippet.as_deref(),
+            Some("budget line 25"),
+            "the page holds the newest hundred"
+        );
+    }
+
+    #[test]
+    fn a_search_orders_matching_bots_newest_first() {
+        let viewer = Id::new();
+        let mut state = State::default();
+        for (name, created) in [
+            ("Budgeteer", 10),
+            ("Budget Scout", 30),
+            ("Budget Keeper", 20),
+        ] {
+            let id = Id::new();
+            state
+                .bots
+                .insert(id, bot(id, viewer, name, Id::new(), at(created)));
+        }
+
+        let answer = search(&state, viewer, &query()).unwrap();
+
+        assert_eq!(
+            texts(&answer, SearchKind::Bot),
+            ["Budget Scout", "Budget Keeper", "Budgeteer"],
+            "the newest Bot comes first"
+        );
+    }
+
+    #[test]
+    fn a_search_scope_the_caller_cannot_read_answers_nothing() {
+        let viewer = Id::new();
+        let stranger = Id::new();
+        let viewer_bot = Id::new();
+        let viewer_chat = Id::new();
+        let stranger_bot = Id::new();
+        let stranger_chat = Id::new();
+        let mut state = State::default();
+        state
+            .chats
+            .insert(viewer_chat, chat(viewer_chat, viewer, viewer_bot));
+        state
+            .chats
+            .insert(stranger_chat, chat(stranger_chat, stranger, stranger_bot));
+        state.bots.insert(
+            viewer_bot,
+            bot(viewer_bot, viewer, "Scout", viewer_chat, at(10)),
+        );
+        state.bots.insert(
+            stranger_bot,
+            bot(stranger_bot, stranger, "Budgeteer", stranger_chat, at(20)),
+        );
+        state.messages.push(message(
+            viewer_chat,
+            Author::User(viewer),
+            at(100),
+            seq(2),
+            "the budget of the caller",
+        ));
+
+        for scoped in [
+            Search {
+                chat: Some(stranger_chat),
+                ..query()
+            },
+            Search {
+                bot: Some(stranger_bot),
+                ..query()
+            },
+        ] {
+            let answer = search(&state, viewer, &scoped).unwrap();
+            assert!(
+                answer.groups.is_empty(),
+                "a scope the caller cannot read answers nothing, and never widens the search"
+            );
+        }
+    }
+
+    #[test]
     fn a_search_refuses_no_words_and_a_backwards_range() {
         let viewer = Id::new();
         let state = State::default();
@@ -32294,6 +32440,18 @@ mod search_tests {
         assert!(snippet.contains("budget"));
         assert!(snippet.starts_with('…') && snippet.ends_with('…'));
         assert!(snippet.chars().count() <= 162);
+        // A match longer than the window widens it, so the whole match shows
+        // rather than being cut in half.
+        let long_query = format!("budget-ish{}", "é".repeat(130));
+        let long_match = format!(
+            "{}budget-ish{}{}",
+            "é".repeat(20),
+            "é".repeat(130),
+            "é".repeat(20)
+        );
+        let snippet = search_snippet(&long_match, &long_query).unwrap();
+        assert!(snippet.contains(&long_query), "the whole match shows");
+        assert!(snippet.chars().count() > 160);
         assert_eq!(
             search_preview("  the   budget\nsheet ").as_deref(),
             Some("the budget sheet")

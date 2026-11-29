@@ -34,6 +34,7 @@ import { indexFiles, MAX_FILE_BYTES, MAX_FILE_LABEL, mediaTypeFor } from "./lib/
 import { planProgress } from "./lib/run";
 import {
   closeShortcutLayer,
+  forgetShortcutLayers,
   openShortcutLayer,
   type ShortcutMatch,
   shortcutFor,
@@ -2991,6 +2992,9 @@ export default function App() {
   // here too: a refused session cannot be resumed.
   function leaveSession(): void {
     if (state.account === null) return;
+    // The surfaces unmount with the session; their Escape registrations must
+    // not outlive them.
+    forgetShortcutLayers();
     resetAccountReads();
     following = false;
     pageGen += 1;

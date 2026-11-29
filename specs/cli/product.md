@@ -208,7 +208,7 @@ A `neha chat send` that meets a waiting Credential request asks for the value wi
 
 `neha search <query>` prints the matches the caller can read, grouped by kind. Each match prints where it is, who wrote it, when the record holds it, and the words that matched.
 
-`--chat <chat>` and `--bot <bot>` narrow the search to one Chat. `--file` narrows it to Messages that carry a File.
+`--chat <chat>` narrows the search to that Chat's Messages and Files. `--bot <bot>` narrows it to that Bot's Chat and to the Bot itself. `--file` narrows it to Messages that carry a File, and to the Files it names.
 
 `--since <time>` and `--until <time>` narrow the search to a time range, as RFC 3339 instants. `--older` widens the search to older matches.
 

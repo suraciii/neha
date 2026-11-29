@@ -28,8 +28,9 @@ Recent results come first. A User can widen a search to older Messages, or narro
 
 ## Results
 
-Results are grouped by kind, each showing where it is, who wrote it, when, and a snippet. Choosing a result opens it at its place.
+Results are grouped by kind, each showing where it is, who wrote it, when, and a snippet. A snippet shows up to 160 characters around the match; a longer match widens the window so the whole match shows. Choosing a result opens it at its place.
 
 ## Gaps
 
 - The record holds no Groups yet, so a search returns no Group result.
+- A search answers one bounded page: the newest 20 matches per kind, and up to 100 after a widening. It offers no further page or cursor, so matches beyond the widened page are unreachable from a search.

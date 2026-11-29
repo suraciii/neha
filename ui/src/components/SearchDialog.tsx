@@ -19,7 +19,7 @@ const SEARCH_RANGES = {
   month: 24 * 30,
 } as const;
 
-export type SearchRange = keyof typeof SEARCH_RANGES;
+type SearchRange = keyof typeof SEARCH_RANGES;
 
 const RANGE_LABELS: Record<SearchRange, MessageKey> = {
   any: "search.filter.any",
@@ -66,6 +66,7 @@ export default function SearchDialog(props: SearchDialogProps) {
   let generation = 0;
   let timer: number | undefined;
   let input: HTMLInputElement | undefined;
+  let panel: HTMLDivElement | undefined;
 
   // The instant a time range reaches back to, as the Space reads a time.
   function since(): string | null {
@@ -145,6 +146,57 @@ export default function SearchDialog(props: SearchDialogProps) {
   });
   onCleanup(clearTimer);
 
+  // The dialog is modal: it holds the keyboard while it is open. Tab and
+  // Shift+Tab stay on its own controls, and a focus that lands outside comes
+  // back to the field. A click on the dialog's words can leave the focus on the
+  // page body, and the keys must still be the dialog's.
+  const focusable = (): HTMLElement[] => {
+    if (!panel) return [];
+
+    return Array.from(
+      panel.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+      ),
+    );
+  };
+  function holdKey(event: KeyboardEvent) {
+    if (event.key !== "Tab") return;
+    const items = focusable();
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (first === undefined || last === undefined) {
+      // The dialog is open but its controls are not rendered yet: a Tab that
+      // reached the client behind it belongs to the dialog all the same.
+      event.preventDefault();
+      return;
+    }
+    const active = document.activeElement;
+    const inside = panel !== undefined && active instanceof Node && panel.contains(active);
+    if (!inside) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+      return;
+    }
+    if (event.shiftKey && active === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+  function holdFocus(event: FocusEvent) {
+    const target = event.target;
+    if (!panel?.isConnected || !(target instanceof Node) || panel.contains(target)) return;
+    input?.focus();
+  }
+  document.addEventListener("keydown", holdKey, true);
+  document.addEventListener("focusin", holdFocus, true);
+  onCleanup(() => {
+    document.removeEventListener("keydown", holdKey, true);
+    document.removeEventListener("focusin", holdFocus, true);
+  });
+
   // The Chat or Bot a result sits in, in the User's words.
   function placeName(place: string | null | undefined): string | null {
     if (place == null) return null;
@@ -202,7 +254,13 @@ export default function SearchDialog(props: SearchDialogProps) {
 
   return (
     <div class="dialog-layer">
-      <div class="dialog search" role="dialog" aria-modal="true" aria-labelledby="search-title">
+      <div
+        class="dialog search"
+        ref={panel}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="search-title"
+      >
         <header class="dialog__head">
           <h1 class="dialog__title" id="search-title">
             {t("search.title")}

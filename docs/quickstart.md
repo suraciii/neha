@@ -318,10 +318,12 @@ target/debug/neha search budget --bot "$BOT_ID" --since 2026-01-01T00:00:00Z
 | Shortcut | What it does |
 | --- | --- |
 | Cmd/Ctrl+K | Opens Search |
-| Cmd/Ctrl+N | Opens New Bot |
+| Cmd/Ctrl+Alt+N | Opens New Bot |
 | Cmd/Ctrl+1–9 | Opens the Chat of the Nth roster row |
 | Alt+↑ and Alt+↓ | Opens the previous or next Chat in roster order |
 | Escape | Closes the surface that covers the others and returns the focus |
+
+Every shortcut in the table reaches the page. Browsers keep Cmd/Ctrl+N for a new window and Cmd/Ctrl+Shift+N for a private one, so New Bot uses Cmd/Ctrl+Alt+N; the roster's New Bot entry does the same.
 
 A shortcut other than Cmd/Ctrl+K and Escape does nothing while the focus is in a text field.
 

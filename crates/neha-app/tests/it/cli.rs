@@ -7769,6 +7769,22 @@ async fn a_user_searches_the_record_from_the_cli() {
         &["chat", "send", "the budget is approved"],
     );
     assert!(sent.contains("Hello from fake"), "{sent}");
+    // A second Bot and its Chat hold the word too, so a Chat narrowing can
+    // leave a match out.
+    let other = run(&home, &credential, &["bot", "create", "Quill"]);
+    let other_chat = field(&other, "Chat:");
+    let other_sent = run(
+        &home,
+        &credential,
+        &[
+            "chat",
+            "send",
+            "--chat",
+            &other_chat,
+            "the budget note is elsewhere",
+        ],
+    );
+    assert!(other_sent.contains("Hello from fake"), "{other_sent}");
     let sheet = directory.path().join("budget.csv");
     std::fs::write(&sheet, "a,b\n").unwrap();
     run(
@@ -7812,6 +7828,28 @@ async fn a_user_searches_the_record_from_the_cli() {
     let files = run(&home, &credential, &["search", "budget", "--file"]);
     assert!(!files.contains("the budget is approved"), "{files}");
     assert!(files.contains("budget.csv"), "{files}");
+
+    // A Chat narrowing holds one Chat's record, and a widening that already
+    // holds every match answers the same page.
+    let scoped = run(&home, &credential, &["search", "budget", "--chat", &chat]);
+    assert!(scoped.contains("the budget is approved"), "{scoped}");
+    assert!(!scoped.contains("the budget note is elsewhere"), "{scoped}");
+    let widened = run(&home, &credential, &["search", "budget", "--older"]);
+    assert_eq!(
+        widened.trim(),
+        found.trim(),
+        "a complete page reads the same"
+    );
+    assert!(!widened.contains("Older matches exist"), "{widened}");
+    let from_beginning = run(
+        &home,
+        &credential,
+        &["search", "budget", "--since", "2000-01-01T00:00:00Z"],
+    );
+    assert!(
+        from_beginning.contains("the budget is approved"),
+        "a range that reaches back to the beginning holds every match:\n{from_beginning}"
+    );
 
     // A filter the command cannot read is refused before it reaches the Space.
     let refused = cli(

@@ -154,6 +154,11 @@ const fn true_capability() -> bool {
     true
 }
 
+/// Records written before a Bot carried its creation time read as old.
+fn unix_epoch() -> Timestamp {
+    Timestamp::UNIX_EPOCH
+}
+
 /// The thinking levels a record written before `off` existed knows.
 ///
 /// Such a record accepts only these five; replaying it must never add `off`,
@@ -271,6 +276,7 @@ pub struct BotView {
     ///
     /// A reader that predates the field ignores it; a search names it as the
     /// time a Bot matched.
+    #[serde(default = "unix_epoch")]
     pub created: Timestamp,
     /// Whether it may write outside its Workspace fence.
     #[serde(default)]

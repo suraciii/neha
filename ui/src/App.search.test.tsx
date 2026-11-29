@@ -4,6 +4,9 @@
 // against a real record. These tests read the surface the client shows for one
 // answer, and the keyboard that reaches it: one registry, one Escape, and no
 // shortcut that fires where the User is typing.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
@@ -138,10 +141,10 @@ async function openSearch(view: View): Promise<HTMLButtonElement> {
 
 // The last search command the client sent, with its arguments.
 function lastSearch(): Record<string, unknown> {
-  const frame = [...space.frames].reverse().find((known) => known.name === "search");
-  if (!frame) throw new Error("the client sent no search command");
+  const asked = space.searches.at(-1);
+  if (asked === undefined) throw new Error("the client sent no search command");
 
-  return (frame.args ?? {}) as Record<string, unknown>;
+  return asked;
 }
 
 // The search results on screen, by the words each row shows.
@@ -156,6 +159,16 @@ function rows(view: View): HTMLElement[] {
 }
 
 describe("the search surface", () => {
+  it("keeps the query field at 16px on a narrow viewport, so iOS does not zoom", () => {
+    // iOS zooms a focused field under 16px and leaves the page scrolled. The
+    // stylesheet is where the rule lives, so the test reads the rule.
+    const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
+    const narrow = css.slice(css.indexOf("@media (max-width: 900px)"));
+    expect(narrow).toMatch(
+      /\.input,\s*\.composer__input,\s*\.search__input\s*\{\s*font-size:\s*16px/,
+    );
+  });
+
   it("opens from the roster and from Cmd/Ctrl+K, and Escape closes it", async () => {
     const view = await openChat();
     const entry = await openSearch(view);
@@ -201,6 +214,41 @@ describe("the search surface", () => {
     // The day speaks the language the User chose.
     flush(() => setLocale("zh-CN"));
     await waitFor(() => expect(rows(view)[0]?.textContent).toContain("11 月 20 日"));
+  });
+
+  it("holds the keyboard while it is open: Tab stays in, an outside focus comes back", async () => {
+    const view = await openChat();
+    await openSearch(view);
+    const field = element<HTMLInputElement>(view, ".search__input");
+    expect(document.activeElement).toBe(field);
+
+    const dialog = element(view, ".search");
+    const items = Array.from(
+      dialog.querySelectorAll<HTMLElement>(
+        "button:not([disabled]), input:not([disabled]), select:not([disabled])",
+      ),
+    );
+    const first = items[0]!;
+    const last = items[items.length - 1]!;
+
+    // A click on the dialog's words leaves the focus on the page body; the
+    // next Tab still belongs to the dialog.
+    flush(() => fireEvent.click(element(view, ".dialog__title")));
+    (document.activeElement as HTMLElement | null)?.blur();
+    flush(() => fireEvent.keyDown(document.body, { key: "Tab" }));
+    expect(document.activeElement).toBe(first);
+
+    // Tab from the last control wraps to the first, and Shift+Tab back.
+    last.focus();
+    flush(() => fireEvent.keyDown(last, { key: "Tab" }));
+    expect(document.activeElement).toBe(first);
+    first.focus();
+    flush(() => fireEvent.keyDown(first, { key: "Tab", shiftKey: true }));
+    expect(document.activeElement).toBe(last);
+
+    // A focus outside the open dialog comes back to its field.
+    element<HTMLTextAreaElement>(view, "textarea").focus();
+    expect(document.activeElement).toBe(field);
   });
 
   it("shows the loading, empty, and failed states, and reads again after a retry", async () => {
@@ -329,7 +377,10 @@ describe("the keyboard layer", () => {
     space.chats = [space.chat, space.otherChat, space.thirdChat];
     const view = await openChat();
 
-    press("n", { metaKey: true });
+    // Cmd/Ctrl+Alt+N: Chrome, Firefox, and Safari reserve Cmd/Ctrl+N for a new
+    // window before the page sees it, so the app's shortcut takes the extra
+    // Alt and the browser keeps its own.
+    press("n", { metaKey: true, altKey: true });
     await waitFor(() => expect(view.container.querySelector(".roster__form")).toBeTruthy());
     flush(() =>
       fireEvent.click(
@@ -339,6 +390,11 @@ describe("the keyboard layer", () => {
       ),
     );
     await waitFor(() => expect(view.container.querySelector(".roster__form")).toBeNull());
+
+    // The browser's own chord is not ours: Cmd/Ctrl+N only opens a window.
+    press("n", { metaKey: true });
+    await drain();
+    expect(view.container.querySelector(".roster__form")).toBeNull();
 
     // Cmd/Ctrl+1–9 opens the row at that place in the roster.
     press("3", { metaKey: true });
@@ -366,7 +422,7 @@ describe("the keyboard layer", () => {
 
     // A numbered row, a new Bot, and a walk all wait for the field to be left.
     pressOn(composer, "1", { metaKey: true });
-    pressOn(composer, "n", { metaKey: true });
+    pressOn(composer, "n", { metaKey: true, altKey: true });
     pressOn(composer, "ArrowDown", { altKey: true });
     await drain();
     expect(element(view, ".chat__titles h1").textContent).toBe(opened);

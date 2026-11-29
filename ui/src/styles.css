@@ -3081,7 +3081,8 @@ textarea.library__script__content {
   }
   /* iOS zooms a focused field under 16px, then leaves the page scrolled. */
   .input,
-  .composer__input {
+  .composer__input,
+  .search__input {
     font-size: 16px;
   }
   button,

@@ -627,7 +627,11 @@ describe("ChatView", () => {
       await waitFor(() => expect(scrolled).toContain("m1"));
       stream.scrollTop = 300;
       setMessages((held) => [...held, message("third", "bot", "2026-01-01T00:02:00.000Z", "m3")]);
-      await Promise.resolve();
+      // Solid flushes the update and the stream's own scroll on deferred turns.
+      // Drain both before reading where the stream sits, so a missing guard is
+      // caught rather than read a moment before the foot-scroll lands.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => setTimeout(resolve, 0));
       expect(stream.scrollTop).toBe(300);
 
       // Sending joins the conversation at the foot again.

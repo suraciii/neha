@@ -26,16 +26,6 @@ export interface ShortcutMatch {
   row?: number;
 }
 
-/** The keys the product documentation names for each shortcut. */
-export const SHORTCUT_KEYS: Record<ShortcutId, string> = {
-  search: "Cmd/Ctrl+K",
-  "new-bot": "Cmd/Ctrl+N",
-  "roster-row": "Cmd/Ctrl+1–9",
-  "previous-chat": "Alt+↑",
-  "next-chat": "Alt+↓",
-  escape: "Escape",
-};
-
 /** Whether the shortcut runs while the focus is in a text field. */
 const WHILE_TYPING: Record<ShortcutId, boolean> = {
   // The browser reserves Cmd/Ctrl+K in a text field for the app's search, and
@@ -102,10 +92,16 @@ export function shortcutFor(event: KeyboardEvent): ShortcutMatch | null {
 
 function matchEvent(event: KeyboardEvent): ShortcutMatch | null {
   if (event.key === "Escape" && !anyModifier(event)) return { id: "escape" };
+  // New Bot takes the platform modifier and Alt together: every browser
+  // reserves Cmd/Ctrl+N for its own new window before the page sees it, and
+  // Cmd/Ctrl+Shift+N for a private one. The extra Alt is delivered to the page
+  // in Chrome, Firefox, and Safari, and no browser claims it.
+  if (anyModifier(event) && event.altKey && !event.shiftKey && event.key.toLowerCase() === "n") {
+    return { id: "new-bot" };
+  }
   if (platformModifier(event)) {
     const key = event.key.toLowerCase();
     if (key === "k") return { id: "search" };
-    if (key === "n") return { id: "new-bot" };
     const row = NUMBERED_ROWS[event.key];
     if (row !== undefined) return { id: "roster-row", row };
     return null;
@@ -158,7 +154,11 @@ export function closeShortcutLayer(): boolean {
   return true;
 }
 
-/** Removes every open layer, as leaving the signed-in client does. */
-export function closeShortcutLayers(): void {
-  while (layers.length > 0) layers.pop()?.close();
+/**
+ * Forgets every open layer without closing it, as leaving the signed-in client
+ * does: the surfaces unmount with the client, and a close that ran here would
+ * take the history step the leaving client no longer owns.
+ */
+export function forgetShortcutLayers(): void {
+  layers.length = 0;
 }

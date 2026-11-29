@@ -344,7 +344,12 @@ export default function Roster(props: RosterProps) {
       </header>
 
       <Show when={props.canCreateBot && !naming()}>
-        <button class="roster__new" type="button" onClick={nameBot}>
+        <button
+          class="roster__new"
+          type="button"
+          aria-keyshortcuts="Meta+Alt+N Control+Alt+N"
+          onClick={nameBot}
+        >
           <Icon name="plus" size="sm" />
           {t("bots.new")}
         </button>
