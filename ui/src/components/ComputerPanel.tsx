@@ -1,6 +1,7 @@
 import { Show } from "solid-js";
 
 import { t } from "../i18n";
+import { computerKind, computerSharing } from "../lib/computer";
 import { planProgress, runningTool } from "../lib/run";
 import type { Bot, ChatStatus, Computer, RunActivity } from "../types";
 import BotAvatar from "./BotAvatar";
@@ -89,9 +90,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
             </div>
             <div class="computer__fact">
               <dt>{t("bot.computer.kind")}</dt>
-              <dd>
-                {computer().kind === "local" ? t("chat.localComputer") : t("chat.hostedComputer")}
-              </dd>
+              <dd>{computerKind(computer())}</dd>
             </div>
             <div class="computer__fact">
               <dt>{t("bot.computer.status")}</dt>
@@ -103,11 +102,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
             </div>
             <div class="computer__fact">
               <dt>{t("bot.computer.sharing")}</dt>
-              <dd>
-                {computer().sharing === "exclusive"
-                  ? t("computer.sharing.exclusive")
-                  : t("computer.sharing.shared")}
-              </dd>
+              <dd>{computerSharing(computer().sharing)}</dd>
             </div>
             {/* A Local Computer's record names no Workspace: the machine keeps
                 it, and the Space holds no copy. Say nothing rather than invent

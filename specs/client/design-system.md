@@ -72,7 +72,7 @@ The Settings dialog covers the client, because it is the one surface a User MUST
 
 At 1280 CSS pixels and wider, the Chat adds the Computer panel as a third column beside the roster and the conversation. The panel keeps the shell's surface, border, and type, and it scrolls on its own; below the breakpoint it is absent and the conversation keeps the main area.
 
-The product owns the narrow breakpoint and the Computer panel's breakpoint; the visual breakpoints and shell sizes live in [styles.css](../../ui/src/styles.css). The setup steps fill the main area on a narrow viewport; the roster and Chat share that viewport after setup.
+The product owns the narrow breakpoint and the Computer panel's breakpoint; the visual breakpoints and shell sizes live in the client ([styles.css](../../ui/src/styles.css), [ComputerPanel.css](../../ui/src/components/ComputerPanel.css), [ComputerPanel.tsx](../../ui/src/components/ComputerPanel.tsx)). The setup steps fill the main area on a narrow viewport; the roster and Chat share that viewport after setup.
 
 ### Components
 

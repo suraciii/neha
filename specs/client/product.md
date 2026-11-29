@@ -351,4 +351,4 @@ A failed command keeps the record the client already shows. The client retries n
 
 - Changing who else can use a Bot is not yet available; the Bot's details panel shows that access read-only.
 - The Space's unattended-approval expiry is not yet available ([Bot product](../bot/product.md#gaps)); the page's 30-minute offer ends only the card's offer, a reload starts a new one, and the header keeps reading Waiting.
-- The Chat's Computer panel shows no live screen, and Watch, Take control, and I'm done are not yet available. The panel states that they arrive with screen streaming.
+- The Chat's Computer panel does not show a live screen yet; [A Chat](#the-computer-panel) states what the panel shows and what arrives with screen streaming.

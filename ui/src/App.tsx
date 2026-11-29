@@ -29,6 +29,7 @@ import { isWaitingApproval, knownCautions, legacyCautions } from "./lib/approval
 import { attentionId } from "./lib/attention";
 import { readCard } from "./lib/cards";
 import { indexFiles, MAX_FILE_BYTES, MAX_FILE_LABEL, mediaTypeFor } from "./lib/files";
+import { planProgress } from "./lib/run";
 import { watchViewportHeight } from "./lib/viewport";
 import { Commands, ProtocolError } from "./lib/ws";
 import type {
@@ -4577,10 +4578,8 @@ export default function App() {
         // The record named this Run's plan: a cleared one carries no count,
         // whatever the cold answer said before.
         if (plan.length === 0) continue;
-        progress[chat.id] = {
-          done: plan.filter((entry) => entry.state === "done").length,
-          total: plan.length,
-        };
+        // The roster badge and the Chat's plan bar read one count rule.
+        progress[chat.id] = planProgress(plan);
       } else if (chat.active_run === working && chat.plan) {
         // The saved count names the run the Chat follows, so it stays with that
         // run even when the saved status is older than the live one.

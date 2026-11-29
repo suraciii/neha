@@ -2,7 +2,7 @@
 // roster and the conversation. It states what the record knows about the
 // visible Chat's Computer and work, and its screen frame says plainly that the
 // live screen and its controls are not here yet.
-import { cleanup, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
@@ -15,7 +15,7 @@ import {
   openBotPanel,
   openChat,
   record,
-  renderApp,
+  setViewWidth,
   useView,
   type View,
 } from "./test/view";
@@ -97,9 +97,14 @@ describe("the Chat's Computer panel", () => {
     expect(element(view, ".computer__note").textContent).toBe(
       "Watch, Take control, and I'm done arrive with screen streaming.",
     );
-    // No control stands in the panel, and nothing pretends to show a screen.
-    expect(panel.querySelectorAll("button, a, input, textarea, select").length).toBe(0);
-    expect(panel.querySelectorAll("iframe, video, canvas, img").length).toBe(0);
+    // No control stands in the panel, and nothing pretends to show a screen. A
+    // fake control or preview would have to carry a role or a tab stop to be
+    // reachable, so those count too.
+    expect(
+      panel.querySelectorAll("button, a, input, textarea, select, [role='button'], [tabindex]")
+        .length,
+    ).toBe(0);
+    expect(panel.querySelectorAll("iframe, video, canvas, img, [role='img']").length).toBe(0);
   });
 
   it("shows a Hosted Computer and hides a Workspace the Space does not name", async () => {
@@ -187,12 +192,12 @@ describe("the Chat's Computer panel", () => {
 
   it("names a wait for the User and a failure", async () => {
     desktop();
-    space.statuses["h1"] = "waiting";
+    space.statuses.h1 = "waiting";
     const waiting = await openChat();
     expect(stateText(waiting)).toBe("Waiting for you");
     cleanup();
 
-    space.statuses["h1"] = "failed";
+    space.statuses.h1 = "failed";
     const failed = await openChat();
     expect(stateText(failed)).toBe("Failed");
   });
@@ -208,6 +213,34 @@ describe("the Chat's Computer panel", () => {
     expect(element(view, ".chat__stream")).toBeTruthy();
     // The shell still calls the surface the Chat.
     expect(element(view, ".app").className).toContain("app--chat");
+  });
+
+  it("adds and removes the panel as the window crosses its breakpoint", async () => {
+    desktop();
+    const view = await openChat();
+    // The Chat is a wide Chat: the panel is its third column.
+    const chat = element(view, ".chat");
+    const composer = element(view, "form.composer");
+    const input = element<HTMLTextAreaElement>(view, ".composer__input");
+    expect(element(view, ".computer")).toBeTruthy();
+    const draft = "half a message";
+    fireEvent.input(input, { target: { value: draft } });
+    await waitFor(() => expect(input.value).toBe(draft));
+
+    // The window narrows below the breakpoint: the panel leaves the DOM, and
+    // the Chat keeps its view, its composer, and the draft it held.
+    flush(() => setViewWidth(1279));
+    expect(view.container.querySelector(".computer")).toBeNull();
+    expect(element(view, ".chat")).toBe(chat);
+    expect(element(view, "form.composer")).toBe(composer);
+    expect(input.value).toBe(draft);
+
+    // The breakpoint itself has room for the third column.
+    flush(() => setViewWidth(1280));
+    expect(element(view, ".computer")).toBeTruthy();
+    expect(element(view, ".computer__state").textContent).toBe("Not running");
+    expect(element(view, ".chat")).toBe(chat);
+    expect(input.value).toBe(draft);
   });
 
   it("does not follow the Chat onto the Bot's details panel", async () => {
