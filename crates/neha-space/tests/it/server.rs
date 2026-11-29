@@ -19628,6 +19628,144 @@ async fn a_stop_ends_a_socket_still_waiting_for_hello() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_stop_ends_every_silent_socket_before_the_home_opens() {
+    let (dir, running, invite) = running().await;
+    let (_admin_socket, token) = admin(&running, &invite).await;
+    // Two raw clients hold two connection handlers. The stop must count both
+    // out before it returns, so the home opens without a retry even under load.
+    let mut first = open_silent_socket(&running, &token).await;
+    let mut second = open_silent_socket(&running, &token).await;
+
+    running.shutdown().await;
+    let restarted = neha_space::start(test_home(dir.path()), 0)
+        .await
+        .expect("the home opens immediately after a stop");
+
+    for silent in [&mut first, &mut second] {
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), silent.next())
+            .await
+            .expect("the silent socket ended");
+        assert!(
+            matches!(ended, None | Some(Ok(Message::Close(_))) | Some(Err(_))),
+            "the stopped Space ends every socket still waiting for hello: {ended:?}"
+        );
+    }
+    restarted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_after_repeated_subscriptions_reopens_immediately() {
+    let (dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    // Every repeated Subscribe replaces the event forwarder, and each replaced
+    // forwarder owns a server handle until its teardown completes.
+    for _ in 0..8 {
+        let (_cursor, _events) = snapshot_events(&mut socket).await;
+    }
+
+    running.shutdown().await;
+    let restarted = neha_space::start(test_home(dir.path()), 0)
+        .await
+        .expect("the home opens immediately after a stop");
+
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(5), socket.next())
+        .await
+        .expect("the socket ended");
+    assert!(
+        matches!(ended, None | Some(Ok(Message::Close(_))) | Some(Err(_))),
+        "the stopped Space ends the socket: {ended:?}"
+    );
+
+    restarted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_ends_active_screens_before_the_home_opens() {
+    let (dir, running, invite) = running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let mut device = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    let (bot, _chat, _bot_computer) = create_bot(&mut socket).await;
+    let moved = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMove { bot, computer },
+    )
+    .await;
+    assert_eq!(moved["bot"]["computer"], json!(computer));
+
+    // An active browser viewer and the Computer's screen line for it: both
+    // upgrades hold a server handle when the stop starts.
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    let (session, served_bot) = next_screen_open(&mut device).await;
+    assert_eq!(served_bot, bot.to_string());
+    let mut picture_request = format!(
+        "ws://{}/api/computer/screen?session={session}",
+        running.addr
+    )
+    .into_client_request()
+    .unwrap();
+    picture_request.headers_mut().insert(
+        "authorization",
+        format!("Bearer {machine}").parse().unwrap(),
+    );
+    let (mut picture, _) = tokio_tungstenite::connect_async(picture_request)
+        .await
+        .unwrap();
+    // A Computer frame reaches the viewer, so both handlers are live: the
+    // relay test covers the viewer-to-Computer direction.
+    picture
+        .send(Message::Binary(vec![1, 2, 3].into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        viewer.next().await.unwrap().unwrap(),
+        Message::Binary(vec![1, 2, 3].into())
+    );
+
+    running.shutdown().await;
+    let restarted = neha_space::start(test_home(dir.path()), 0)
+        .await
+        .expect("the home opens immediately after a stop");
+
+    for (label, peer) in [
+        ("browser viewer", &mut viewer),
+        ("computer screen", &mut picture),
+    ] {
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                match peer.next().await {
+                    None | Some(Ok(Message::Close(_))) | Some(Err(_)) => return,
+                    Some(Ok(_)) => continue,
+                }
+            }
+        })
+        .await;
+        assert!(
+            ended.is_ok(),
+            "the stopped Space ends the {label} connection"
+        );
+    }
+    let device_ended = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match device.next().await {
+                None | Some(Ok(Message::Close(_))) | Some(Err(_)) => return,
+                Some(Ok(_)) => continue,
+            }
+        }
+    })
+    .await;
+    assert!(
+        device_ended.is_ok(),
+        "the stopped Space ends the Computer channel"
+    );
+
+    drop(socket);
+    restarted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_bot_asks_for_a_credential_and_the_run_resumes_with_it() {
     let (_dir, running, invite) = running().await;
     let (mut socket, token) = admin(&running, &invite).await;

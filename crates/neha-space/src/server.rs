@@ -246,6 +246,14 @@ pub struct SpaceServer {
     closed: AtomicBool,
     /// Connected browser WebSockets, for the metrics gauge.
     pub(crate) ws_clients: AtomicU64,
+    /// Accepted sockets whose upgrade task has not finished, for the stop wait.
+    ///
+    /// It counts from the upgrade response until the handler task ends, not the
+    /// clients the metrics gauge counts: the task axum spawns may not be polled
+    /// yet, but it already owns a server handle, and the home lock lives as long
+    /// as the last one, so `shutdown` waits for this count to reach zero instead
+    /// of guessing from the reference count.
+    live_sockets: AtomicU64,
     /// Provisioned worker containers, for the metrics gauge.
     pub(crate) workers_running: AtomicU64,
     /// Worker provisioning, when this Space runs Hosted Computers in containers.
@@ -372,6 +380,30 @@ fn is_real_directory(path: &std::path::Path) -> bool {
     std::fs::symlink_metadata(path)
         .map(|metadata| !metadata.file_type().is_symlink() && metadata.is_dir())
         .unwrap_or(false)
+}
+
+/// Counts one accepted upgrade from its response until its task ends.
+///
+/// The stop waits for these tasks themselves: each one holds a server handle,
+/// and the home lock lives as long as the last one. The guard is created before
+/// `.on_upgrade` so the count exists before axum's task can start; it is dropped
+/// by the handler when it returns, and by the failed-upgrade callback when the
+/// handler never runs, so it cannot leak.
+struct AcceptedSocket(Arc<SpaceServer>);
+
+impl AcceptedSocket {
+    /// Counts one handler in before it starts.
+    fn enter(server: Arc<SpaceServer>) -> Self {
+        server.live_sockets.fetch_add(1, Ordering::SeqCst);
+
+        Self(server)
+    }
+}
+
+impl Drop for AcceptedSocket {
+    fn drop(&mut self) {
+        self.0.live_sockets.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl SpaceServer {
@@ -502,6 +534,7 @@ impl SpaceServer {
             start_ticket: Mutex::new(None),
             closed: AtomicBool::new(false),
             ws_clients: AtomicU64::new(0),
+            live_sockets: AtomicU64::new(0),
             workers_running: AtomicU64::new(0),
             worker_config,
             runs: Arc::new(RunQueue::new()),
@@ -558,6 +591,32 @@ impl SpaceServer {
     /// Returns whether the Space has stopped accepting work.
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    /// Waits for every accepted upgrade handler to end, bounded.
+    ///
+    /// Each handler owns a server handle and the home lock lives as long as the
+    /// last one, so a stop must wait for the handlers themselves: a fixed
+    /// reference-count deadline could return while a starved handler still owned
+    /// the lock. The count starts at the upgrade response, before axum spawns
+    /// the task, so a handler the runtime has not polled yet is still counted.
+    /// A handler stuck past the bound is reported and the stop continues: it
+    /// must never hang, and the OS releases the lock at process exit anyway.
+    async fn wait_for_accepted_sockets(&self) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while self.live_sockets.load(Ordering::SeqCst) > 0 && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let sockets_left = self.live_sockets.load(Ordering::SeqCst);
+        if sockets_left > 0 {
+            tracing::warn!(
+                target: "neha::space",
+                event = "space.shutdown.sockets",
+                remaining = sockets_left,
+                "accepted sockets are still running after the stop deadline"
+            );
+        }
     }
 
     /// Refuses new work, then lets the queue drain.
@@ -723,8 +782,11 @@ impl Running {
     /// It refuses new work first, then stops the queues, so a command that
     /// arrives during the stop cannot start a run. A run still working is
     /// abandoned the way it was before a stop. Accepted sockets are told to
-    /// end; the stop waits briefly for their handles so the home becomes
-    /// available again without racing the previous Space's teardown.
+    /// end; the stop waits for their handlers to return (bounded), then briefly
+    /// for other in-flight requests, so the home becomes available again
+    /// without racing the previous Space's teardown. A handler that is still
+    /// running after the deadline is logged and the stop returns anyway: the OS
+    /// releases the lock when the process exits.
     pub async fn shutdown(mut self) {
         self.server.close();
         self.server.runs.shutdown().await;
@@ -740,13 +802,11 @@ impl Running {
             task.abort();
             let _ = task.await;
         }
-        // The listener's accepted sockets are axum's tasks. `close` told them
-        // to end; wait for their handles so the home lock this server holds is
-        // released before the stop returns. A machine under load can take a
-        // while to finish a socket's teardown, so the wait is generous; the
-        // bound keeps a task stuck on a peer from hanging the stop, and the OS
-        // releases the lock when the process exits anyway.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        self.server.wait_for_accepted_sockets().await;
+        // Other request handlers (a streaming response, an HTTP call in flight)
+        // hold a server handle without being counted above: give them the old
+        // budget once the sockets are gone.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         while Arc::strong_count(&self.server) > 1 && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -4031,10 +4091,19 @@ async fn computer_socket(
         computer_id = %computer,
         otel.kind = "internal",
     );
+    // Count the accepted channel before axum spawns its upgrade task, so a
+    // stop waits for it even when the runtime has not polled it yet.
+    let live_socket = Arc::new(AcceptedSocket::enter(Arc::clone(&server)));
+    let failed_upgrade = Arc::clone(&live_socket);
     Ok(ws
         .max_message_size(MAX_CHANNEL_FRAME_BYTES)
         .max_frame_size(MAX_CHANNEL_FRAME_BYTES)
+        .on_failed_upgrade(move |_error| {
+            // The handler never ran; its count ends with the failed upgrade.
+            drop(failed_upgrade);
+        })
         .on_upgrade(move |socket| {
+            let live_socket = Arc::clone(&live_socket);
             let span = span.clone();
             let token = token.to_owned();
             async move {
@@ -4047,6 +4116,8 @@ async fn computer_socket(
                 span.in_scope(|| {
                     tracing::debug!(target: "neha::computer", event = "computer.disconnected", computer_id = %computer, "a Computer disconnected");
                 });
+                // The stop waits for this handler to end before it returns.
+                drop(live_socket);
             }
         }))
 }
@@ -4080,27 +4151,41 @@ async fn screen(
     // The session belongs to the account that signed in for the watch: only
     // that account may take control through it.
     let account_id = account.id;
+    // Count the accepted watch before axum spawns its upgrade task, so a stop
+    // waits for it even when the runtime has not polled it yet.
+    let live_socket = Arc::new(AcceptedSocket::enter(Arc::clone(&server)));
+    let failed_upgrade = Arc::clone(&live_socket);
     Ok(ws
         .max_message_size(MAX_SCREEN_FRAME_BYTES)
         .max_frame_size(MAX_SCREEN_FRAME_BYTES)
-        .on_upgrade(move |socket| async move {
-            // Registration and a move cannot interleave: the move holds this
-            // lock while it commits, so a watch either registered before the
-            // move (and ends with it) or reads the new assignment here.
-            let _assignment = server.computer_assignments.lock().await;
-            let current = {
-                let state = server.state.lock().expect("the state is not poisoned");
-                state.bots.get(&bot).map(|bot| bot.computer)
-            };
-            if current != Some(computer) {
-                let (mut sink, _) = socket.split();
-                let text = serde_json::json!({ "error": "the Bot moved" }).to_string();
-                let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
-                return;
+        .on_failed_upgrade(move |_error| {
+            // The handler never ran; its count ends with the failed upgrade.
+            drop(failed_upgrade);
+        })
+        .on_upgrade(move |socket| {
+            let live_socket = Arc::clone(&live_socket);
+            async move {
+                // Registration and a move cannot interleave: the move holds
+                // this lock while it commits, so a watch either registered
+                // before the move (and ends with it) or reads the new
+                // assignment here.
+                let _assignment = server.computer_assignments.lock().await;
+                let current = {
+                    let state = server.state.lock().expect("the state is not poisoned");
+                    state.bots.get(&bot).map(|bot| bot.computer)
+                };
+                if current != Some(computer) {
+                    let (mut sink, _) = socket.split();
+                    let text = serde_json::json!({ "error": "the Bot moved" }).to_string();
+                    let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
+                    return;
+                }
+                let viewer = server.screens.open(computer, bot, account_id);
+                drop(_assignment);
+                serve_viewer(server, bot, viewer, socket).await;
+                // The stop waits for this handler to end before it returns.
+                drop(live_socket);
             }
-            let viewer = server.screens.open(computer, bot, account_id);
-            drop(_assignment);
-            serve_viewer(server, bot, viewer, socket).await
         }))
 }
 
@@ -5173,10 +5258,25 @@ async fn computer_screen(
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let computer = authenticate_computer(&server, &headers).await?;
+    // Count the accepted picture line before axum spawns its upgrade task, so
+    // a stop waits for it even when the runtime has not polled it yet.
+    let live_socket = Arc::new(AcceptedSocket::enter(Arc::clone(&server)));
+    let failed_upgrade = Arc::clone(&live_socket);
     Ok(ws
         .max_message_size(MAX_SCREEN_FRAME_BYTES)
         .max_frame_size(MAX_SCREEN_FRAME_BYTES)
-        .on_upgrade(move |socket| serve_screen_line(server, computer, query.session, socket)))
+        .on_failed_upgrade(move |_error| {
+            // The handler never ran; its count ends with the failed upgrade.
+            drop(failed_upgrade);
+        })
+        .on_upgrade(move |socket| {
+            let live_socket = Arc::clone(&live_socket);
+            async move {
+                serve_screen_line(server, computer, query.session, socket).await;
+                // The stop waits for this handler to end before it returns.
+                drop(live_socket);
+            }
+        }))
 }
 
 /// The query a Computer's screen connection carries.
@@ -5822,9 +5922,19 @@ async fn socket(
         connection_id = %connection_id,
         otel.kind = "internal",
     );
+    // Count the accepted socket before axum spawns its upgrade task: under
+    // load the task may not run before a stop begins, and the stop must still
+    // wait for the server handle and home lock it owns.
+    let live_socket = Arc::new(AcceptedSocket::enter(Arc::clone(&server)));
+    let failed_upgrade = Arc::clone(&live_socket);
     ws.max_message_size(MAX_FRAME_BYTES)
         .max_frame_size(MAX_FRAME_BYTES)
+        .on_failed_upgrade(move |_error| {
+            // The handler never ran; its count ends with the failed upgrade.
+            drop(failed_upgrade);
+        })
         .on_upgrade(move |socket| {
+            let live_socket = Arc::clone(&live_socket);
             let span = span.clone();
             async move {
                 let clients = Arc::clone(&server);
@@ -5839,6 +5949,8 @@ async fn socket(
                     tracing::debug!(target: "neha::ws", event = "ws.disconnect", connection_id = %connection_id, "a client disconnected");
                 });
                 clients.ws_clients.fetch_sub(1, Ordering::Relaxed);
+                // The stop waits for this handler to end before it returns.
+                drop(live_socket);
             }
         })
 }
@@ -6103,7 +6215,12 @@ async fn handle_socket(
                             }
                         }
                         if let Some(task) = forwarder.take() {
+                            // Await the abort: a replaced forwarder owns a
+                            // server handle, and the home lock lives as long
+                            // as the last one. Abort alone only schedules the
+                            // teardown, so a stop could still miss the handle.
                             task.abort();
+                            let _ = task.await;
                         }
                         let receiver = server.events.subscribe();
                         forwarder = Some(spawn_forwarder(
@@ -6328,7 +6445,10 @@ async fn handle_socket(
     }
 
     if let Some(task) = forwarder.take() {
+        // Await the abort so the forwarder's server handle is dropped before
+        // this handler ends: the home lock lives as long as the last handle.
         task.abort();
+        let _ = task.await;
     }
     drop(out);
     let _ = writer.await;
@@ -8632,6 +8752,74 @@ mod tests {
                 .any(|field| field == "event=vault.sweep.failed")),
             "the sweep failure is logged: {events:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_stop_waits_for_a_live_socket_before_it_returns() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let server = std::sync::Arc::new(super::SpaceServer::open(home).await.unwrap());
+        let live = super::AcceptedSocket::enter(std::sync::Arc::clone(&server));
+        let mut wait = Box::pin(server.wait_for_accepted_sockets());
+
+        // One poll and no sleep: the wait must be pending while a socket is
+        // live, not complete on a guess.
+        let polled = futures_util::future::poll_immediate(wait.as_mut()).await;
+        assert!(
+            polled.is_none(),
+            "the wait completed while a socket was live"
+        );
+        assert_eq!(
+            server
+                .live_sockets
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+
+        drop(live);
+        tokio::time::timeout(std::time::Duration::from_secs(1), wait)
+            .await
+            .expect("the wait completes once the socket ends");
+        assert_eq!(
+            server
+                .live_sockets
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the wait leaves no live socket behind"
+        );
+        drop(server);
+    }
+
+    #[tokio::test]
+    async fn an_accepted_socket_is_counted_until_its_handler_returns() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let server = std::sync::Arc::new(super::SpaceServer::open(home).await.unwrap());
+        assert_eq!(
+            server
+                .live_sockets
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a new server has no accepted socket"
+        );
+
+        let live = super::AcceptedSocket::enter(std::sync::Arc::clone(&server));
+        assert_eq!(
+            server
+                .live_sockets
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "an accepted socket is counted while its handler runs"
+        );
+        drop(live);
+        assert_eq!(
+            server
+                .live_sockets
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the count returns to zero when the handler ends"
+        );
+        drop(server);
     }
 
     #[tokio::test]

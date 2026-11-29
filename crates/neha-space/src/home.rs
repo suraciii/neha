@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use neha::id::Id;
 use thiserror::Error;
@@ -15,6 +16,18 @@ pub use crate::schema::SCHEMA_VERSION;
 
 /// The file name of the Space's database inside `db`.
 const DATABASE_FILE: &str = "neha.sqlite3";
+
+/// How long a start ignores a busy home lock that may belong to a fork.
+///
+/// `flock` locks live on the open file description, which `fork` copies into
+/// the child: if another thread forks while this process holds the lock, the
+/// child keeps it until exec closes its copy (the descriptor is close-on-exec).
+/// That is a moment, not another Space, so a start retries within this grace
+/// before it reports the home busy.
+const HOME_LOCK_FORK_GRACE: Duration = Duration::from_millis(250);
+
+/// How long one retry of a busy home lock waits before trying again.
+const HOME_LOCK_RETRY: Duration = Duration::from_millis(5);
 
 /// The lock file that marks a home as served by one Space.
 ///
@@ -275,7 +288,21 @@ impl HomeLock {
             .create(true)
             .truncate(false)
             .open(&path)?;
-        lock_exclusive(&file)?;
+        // A fork copies the lock file's descriptor, and the OS keeps the
+        // flock busy until the child's exec closes the copy: the lock outlives
+        // this process's own close for that moment, so an immediate restart
+        // would see a false Busy. The window is not another Space, so wait it
+        // out briefly; a lock another Space really holds stays busy.
+        let deadline = std::time::Instant::now() + HOME_LOCK_FORK_GRACE;
+        loop {
+            match lock_exclusive(&file) {
+                Ok(()) => break,
+                Err(HomeLockError::Busy) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(HOME_LOCK_RETRY);
+                }
+                Err(error) => return Err(error),
+            }
+        }
 
         Ok(Self { _file: file })
     }
@@ -392,6 +419,46 @@ mod tests {
             "preparation renames the legacy record"
         );
         assert!(!dir.path().join("db").join("neha-1.sqlite3").exists());
+    }
+
+    #[test]
+    fn an_inherited_lock_descriptor_is_waited_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let first = super::HomeLock::acquire(&home).unwrap();
+        // `dup(2)` shares the open file description, exactly as a forked child
+        // does: the OS lock outlives the first handle's close until the copy is
+        // closed too. A start must wait that moment out, not report Busy.
+        let inherited = first._file.try_clone().unwrap();
+        drop(first);
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            drop(inherited);
+        });
+
+        let second = super::HomeLock::acquire(&home).expect("the transient lock is waited out");
+        release.join().unwrap();
+        drop(second);
+    }
+
+    #[test]
+    fn a_lock_another_owner_holds_is_still_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let held = super::HomeLock::acquire(&home).unwrap();
+        let started = std::time::Instant::now();
+
+        let refused = super::HomeLock::acquire(&home);
+
+        assert!(
+            matches!(refused, Err(super::HomeLockError::Busy)),
+            "a held lock is refused"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "the refusal is bounded"
+        );
+        drop(held);
     }
 
     #[test]
