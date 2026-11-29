@@ -22065,7 +22065,15 @@ async fn vault_list_reports_which_vault_values_it_can_read() {
         assert_eq!(
             keys,
             vec![
-                "bots", "entry", "hint", "kind", "label", "name", "owner", "readable"
+                "bots",
+                "entry",
+                "hint",
+                "kind",
+                "label",
+                "last_used",
+                "name",
+                "owner",
+                "readable"
             ],
             "the listing names only metadata and the flag: {entry}"
         );

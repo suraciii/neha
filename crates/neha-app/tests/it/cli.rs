@@ -7983,7 +7983,7 @@ fn the_cli_edits_a_vault_entry() {
     let entry = first_word(&field(&saved, "Saved Vault entry "));
     assert_eq!(
         vault_row(&run(&home, &credential, &["vault", "list"]), &entry),
-        format!("{entry}  Deploy key  secret  Use it for deploys  bots all")
+        format!("{entry}  Deploy key  secret  Use it for deploys  bots all  never used")
     );
 
     // A label edit changes only the label.
@@ -8030,14 +8030,14 @@ fn the_cli_edits_a_vault_entry() {
     );
     let row = vault_row(&run(&home, &credential, &["vault", "list"]), &entry);
     assert!(
-        row.ends_with(&format!("bots {first_bot},{second_bot}")),
+        row.contains(&format!("bots {first_bot},{second_bot}")),
         "the row names the chosen Bots: {row}"
     );
 
     // --all-bots offers it to every Bot again.
     run(&home, &credential, &["vault", "edit", &entry, "--all-bots"]);
     let row = vault_row(&run(&home, &credential, &["vault", "list"]), &entry);
-    assert!(row.ends_with("bots all"), "the row names every Bot: {row}");
+    assert!(row.contains("bots all"), "the row names every Bot: {row}");
 
     // An edit that names no change is refused and changes nothing.
     let refused = cli(&home, &credential, &["vault", "edit", &entry]);
@@ -8049,7 +8049,7 @@ fn the_cli_edits_a_vault_entry() {
     );
     let row = vault_row(&run(&home, &credential, &["vault", "list"]), &entry);
     assert!(row.contains("Deploy key v2"), "{row}");
-    assert!(row.ends_with("bots all"), "{row}");
+    assert!(row.contains("bots all"), "{row}");
 
     // --all-bots and --bot answer the same question two ways.
     let refused = cli(
@@ -8096,7 +8096,7 @@ fn the_cli_edits_a_vault_entry() {
     let row = vault_row(&run(&home, &credential, &["vault", "list"]), &entry);
     assert!(row.contains("Deploy key v2"), "{row}");
     assert!(row.contains("Use it for releases"), "{row}");
-    assert!(row.ends_with("bots all"), "{row}");
+    assert!(row.contains("bots all"), "{row}");
 
     drop(server);
 }
@@ -8210,7 +8210,7 @@ async fn the_cli_replaces_a_vault_value() {
     }
     let row = vault_row(&run(&home, &credential, &["vault", "list"]), &entry);
     assert!(row.contains("Deploy key"), "{row}");
-    assert!(row.ends_with("bots all"), "{row}");
+    assert!(row.contains("bots all"), "{row}");
 
     // The next action carries the new value: its recorded output is scrubbed,
     // and what remains is the new value's length, not the old one's.
@@ -8416,6 +8416,136 @@ async fn an_unreadable_vault_entry_needs_attention_until_its_value_is_replaced()
     );
     assert!(!shown.contains(NEW_VALUE), "{shown}");
     assert!(!shown.contains(VAULT_VALUE), "{shown}");
+
+    drop(server);
+    provider_task.abort();
+}
+
+/// Returns the record's latest `neha.vault.used` event for one Vault entry.
+///
+/// The event's timestamp is what a listing's last-use column derives from, so
+/// the test can assert the CLI shows the record's own fact. The store is opened
+/// for reading only; the running Space keeps the home lock.
+async fn recorded_vault_use(home: &Path, entry: &str) -> neha::record::Event {
+    let home = neha_space::Home::resolve(home).expect("the test home resolves");
+    let store = neha_space::store::Store::open(&home)
+        .await
+        .expect("the record opens for reading");
+    let page = store
+        .events_from(neha::seq::Seq::ZERO, 10_000)
+        .await
+        .expect("the record reads");
+
+    page.events
+        .into_iter()
+        .rev()
+        .find(|event| {
+            event.kind == neha::record::EventKind::VaultUsed
+                && event.data["entry"].as_str() == Some(entry)
+        })
+        .unwrap_or_else(|| panic!("the record holds a Vault use for entry {entry}"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cli_shows_a_vault_entry_never_used_then_its_last_use() {
+    let (base, script, provider_task) = scripted_provider().await;
+    // The Bot's one action reads the entry; the recorded output keeps only its
+    // redaction.
+    script.call(
+        "shell",
+        serde_json::json!({"command": "printf %s \"$SITE_API_KEY\""}),
+    );
+    script.say("The key was used.");
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let (server, _url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            &base,
+            "--model",
+            "test-model",
+        ],
+    );
+    let created = run(&home, &credential, &["bot", "create", "Scout"]);
+    let bot = first_word(&field(&created, "Created Bot "));
+    let chat = field(&created, "Chat:");
+
+    let saved = run_with_vault_value(
+        &home,
+        &credential,
+        VAULT_VALUE,
+        &[
+            "vault",
+            "set",
+            "secret",
+            "site-api-key",
+            "--label",
+            "Deploy key",
+            "--hint",
+            "Use it for deploys",
+        ],
+    );
+    let entry = first_word(&field(&saved, "Saved Vault entry "));
+
+    // A fresh entry was never used, and the row still shows its metadata.
+    let listed = run(&home, &credential, &["vault", "list"]);
+    let row = vault_row(&listed, &entry);
+    assert!(
+        row.ends_with("never used"),
+        "a fresh entry says it was never used: {row}"
+    );
+    assert!(!row.contains("last used"), "{row}");
+    assert!(!listed.contains(VAULT_VALUE), "{listed}");
+
+    // A Bot action carries the entry: the Space records the use, and the
+    // listing names the record's instant and the Bot's current name.
+    let sent = cli(
+        &home,
+        &credential,
+        &["chat", "send", "--chat", &chat, "use the key"],
+    );
+    assert!(
+        sent.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&sent.stderr)
+    );
+    let sent_stdout = String::from_utf8_lossy(&sent.stdout);
+    assert!(sent_stdout.contains("The key was used."), "{sent_stdout}");
+    assert!(
+        !sent_stdout.contains(VAULT_VALUE),
+        "a reply never carries the value: {sent_stdout}"
+    );
+
+    let recorded = recorded_vault_use(&home, &entry).await;
+    assert_eq!(
+        recorded.data["bot"].as_str(),
+        Some(bot.as_str()),
+        "the recorded use names the Bot"
+    );
+    let listed = run(&home, &credential, &["vault", "list"]);
+    let row = vault_row(&listed, &entry);
+    assert_eq!(
+        row,
+        format!(
+            "{entry}  Deploy key  secret  Use it for deploys  bots all  last used {} by Scout",
+            recorded.at
+        ),
+        "the row names the recorded instant and the Bot's current name"
+    );
+    assert!(!listed.contains(VAULT_VALUE), "{listed}");
+
+    // Reading the same record again shows the same use.
+    let again = run(&home, &credential, &["vault", "list"]);
+    assert_eq!(vault_row(&again, &entry), row);
 
     drop(server);
     provider_task.abort();

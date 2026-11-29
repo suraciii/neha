@@ -4140,6 +4140,7 @@ fn vault_entry_rows(list: &Value) -> Result<Vec<String>> {
 ///
 /// An entry whose sealed value the Space cannot read is marked as needing
 /// attention: its other fields still print, and replacing the value repairs it.
+/// The line ends with when a Bot last used the entry, or that it never did.
 fn vault_entry_row(entry: &Value) -> Result<String> {
     let mut row = format!(
         "{}  {}  {}  {}  {}",
@@ -4152,8 +4153,27 @@ fn vault_entry_row(entry: &Value) -> Result<String> {
     if entry["readable"].as_bool() == Some(false) {
         row.push_str("  needs attention");
     }
+    row.push_str("  ");
+    row.push_str(&vault_last_used_label(&entry["last_used"])?);
 
     Ok(row)
+}
+
+/// The way one Vault entry says when a Bot last used it.
+///
+/// The timestamp is the Space's RFC 3339 UTC instant. The Bot's current name
+/// follows when the record still holds that Bot; a removed Bot leaves the
+/// timestamp alone.
+fn vault_last_used_label(last_used: &Value) -> Result<String> {
+    if last_used.is_null() {
+        return Ok("never used".to_owned());
+    }
+    let at = text_of(last_used, "at")?;
+
+    Ok(match last_used["bot_name"].as_str() {
+        Some(name) => format!("last used {at} by {}", visible_text(name)),
+        None => format!("last used {at}"),
+    })
 }
 
 /// The way one Vault entry says which Bots may use it.
@@ -7881,11 +7901,12 @@ mod tests {
             "hint": "Use it for deploys",
             "bots": "all",
             "readable": true,
+            "last_used": null,
         }))
         .unwrap();
         assert_eq!(
             shared,
-            format!("{entry}  Deploy key  secret  Use it for deploys  bots all")
+            format!("{entry}  Deploy key  secret  Use it for deploys  bots all  never used")
         );
 
         // An entry whose value cannot be read keeps its fields and says it
@@ -7899,11 +7920,78 @@ mod tests {
             "hint": "Use it for deploys",
             "bots": "all",
             "readable": false,
+            "last_used": null,
         }))
         .unwrap();
         assert_eq!(
             unreadable,
-            format!("{entry}  Deploy key  secret  Use it for deploys  bots all  needs attention")
+            format!(
+                "{entry}  Deploy key  secret  Use it for deploys  bots all  needs attention  \
+                 never used"
+            )
+        );
+
+        // A use ends the row with its RFC 3339 instant and the Bot's current
+        // name; no value is printed.
+        let at = "2026-11-29T11:33:00.123456Z";
+        let used = vault_entry_row(&json!({
+            "entry": entry,
+            "owner": Id::new(),
+            "kind": "secret",
+            "name": "site-api-key",
+            "label": "Deploy key",
+            "hint": "Use it for deploys",
+            "bots": "all",
+            "readable": true,
+            "last_used": {"at": at, "bot": bot, "bot_name": "Scout"},
+        }))
+        .unwrap();
+        assert_eq!(
+            used,
+            format!(
+                "{entry}  Deploy key  secret  Use it for deploys  bots all  last used {at} by Scout"
+            )
+        );
+
+        // A Bot the record no longer holds leaves the name out, keeping the
+        // instant.
+        let removed_bot = vault_entry_row(&json!({
+            "entry": entry,
+            "owner": Id::new(),
+            "kind": "secret",
+            "name": "site-api-key",
+            "label": "Deploy key",
+            "hint": "Use it for deploys",
+            "bots": "all",
+            "readable": true,
+            "last_used": {"at": at, "bot": other, "bot_name": null},
+        }))
+        .unwrap();
+        assert_eq!(
+            removed_bot,
+            format!("{entry}  Deploy key  secret  Use it for deploys  bots all  last used {at}")
+        );
+
+        // Both signals keep their order: `needs attention` follows the Bots,
+        // and the use stays last.
+        let both = vault_entry_row(&json!({
+            "entry": entry,
+            "owner": Id::new(),
+            "kind": "secret",
+            "name": "site-api-key",
+            "label": "Deploy key",
+            "hint": "Use it for deploys",
+            "bots": "all",
+            "readable": false,
+            "last_used": {"at": at, "bot": bot, "bot_name": "Scout"},
+        }))
+        .unwrap();
+        assert_eq!(
+            both,
+            format!(
+                "{entry}  Deploy key  secret  Use it for deploys  bots all  needs attention  \
+                 last used {at} by Scout"
+            )
         );
 
         // A chosen list names its Bots, and text that carries a line break
@@ -7918,7 +8006,10 @@ mod tests {
             "bots": {"chosen": [bot, other]},
         }))
         .unwrap();
-        assert!(chosen.ends_with(&format!("bots {bot},{other}")), "{chosen}");
+        assert!(
+            chosen.contains(&format!("bots {bot},{other}  never used")),
+            "{chosen}"
+        );
         assert!(chosen.contains("Deploy\\nkey"), "{chosen}");
         assert!(!chosen.contains("needs attention"), "{chosen}");
 

@@ -1925,6 +1925,12 @@ export default function App() {
       void refreshVault();
       return;
     }
+    if (event.kind === "neha.vault.used") {
+      // A delivery is what the Settings row reports, so it refreshes the list
+      // while the dialog is open; a closed dialog reads the list when it opens.
+      if (settingsOpen()) void refreshVault();
+      return;
+    }
     if (chat && state.activeChat?.id === chat) {
       queueRefresh();
     }
@@ -5474,9 +5480,19 @@ function byRequest(left: VaultRequest, right: VaultRequest): number {
 }
 
 // The entries a Vault read keeps: the ones the page already shows, as long as
-// the read says the same about them. The Settings dialog's rows are keyed by the
-// entry object, so an unchanged entry keeps its element and an editor open on it
-// stays open while another read answers.
+// the read says the same about them. The Settings rows are index-keyed, so a
+// changed entry updates its row in place and an editor open on it keeps its
+// draft; an unchanged entry keeps its object, and so needs no update.
+// Whether two listings name the same last use. A Space written before the field
+// answers no use at all, which is not the same as "never used".
+function sameLastUse(left: VaultEntry["last_used"], right: VaultEntry["last_used"]): boolean {
+  // Only like compares equal: an absent field is not a recorded null, and
+  // neither is the same as a use that names a time.
+  if (left === undefined || right === undefined) return left === right;
+  if (left === null || right === null) return left === right;
+  return left.at === right.at && left.bot === right.bot && left.bot_name === right.bot_name;
+}
+
 function mergeEntries(listed: VaultEntry[], shown: VaultEntry[]): VaultEntry[] {
   const known = new Map(shown.map((entry) => [entry.entry, entry]));
   return listed.map((entry) => {
@@ -5488,6 +5504,7 @@ function mergeEntries(listed: VaultEntry[], shown: VaultEntry[]): VaultEntry[] {
       current.label === entry.label &&
       current.hint === entry.hint &&
       current.readable === entry.readable &&
+      sameLastUse(current.last_used, entry.last_used) &&
       current.owner === entry.owner &&
       sameVaultBots(current.bots, entry.bots);
     return same ? current : entry;

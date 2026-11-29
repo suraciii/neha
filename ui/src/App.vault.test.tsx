@@ -5,6 +5,7 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
 import { setLocale } from "./i18n";
+import { dayLabel, timeOfDay } from "./lib/format";
 import { space } from "./test/fakeSpace";
 import {
   button,
@@ -32,8 +33,13 @@ const siteKey: VaultEntry = {
   hint: "Sign in to the site.",
   bots: "all",
   readable: true,
+  last_used: null,
   owner: "u1",
 };
+
+// One delivery the listing can name: a fixed past moment, so the test's date
+// never depends on when it runs.
+const usedAt = "2026-11-01T09:33:00.000Z";
 
 // Opens the Settings surface on the Vault section.
 async function openVault(): Promise<View> {
@@ -99,6 +105,84 @@ describe("App Vault settings", () => {
     expect(view.container.querySelector(".rows .row")?.textContent).not.toContain(
       "Needs attention",
     );
+  });
+
+  it("says when a Bot last used the entry", async () => {
+    space.vaultEntries = [{ ...siteKey, last_used: { at: usedAt, bot: "b1", bot_name: "Scout" } }];
+    const view = await openVault();
+
+    expect(panelText(view, "Vault")).toContain(
+      `Last used ${dayLabel(usedAt, "en-US")} · ${timeOfDay(usedAt)} by Scout`,
+    );
+  });
+
+  it("says an entry was never used", async () => {
+    space.vaultEntries = [{ ...siteKey }];
+    const view = await openVault();
+
+    expect(panelText(view, "Vault")).toContain("Never used");
+  });
+
+  it("shows the time without a name when the Bot that used it is gone", async () => {
+    space.vaultEntries = [{ ...siteKey, last_used: { at: usedAt, bot: "b9", bot_name: null } }];
+    const view = await openVault();
+
+    expect(panelText(view, "Vault")).toContain(
+      `Last used ${dayLabel(usedAt, "en-US")} · ${timeOfDay(usedAt)}`,
+    );
+    expect(panelText(view, "Vault")).not.toContain(" by ");
+  });
+
+  it("says the last use in the reader's language", async () => {
+    space.vaultEntries = [{ ...siteKey, last_used: { at: usedAt, bot: "b1", bot_name: "Scout" } }];
+    const view = await openVault();
+    flush(() => setLocale("zh-CN"));
+
+    await waitFor(() => expect(panelText(view, "Vault")).toContain("上次使用"));
+    expect(panelText(view, "Vault")).toContain(
+      `上次使用：${dayLabel(usedAt, "zh-CN")} · ${timeOfDay(usedAt)}，由 Scout`,
+    );
+    expect(panelText(view, "Vault")).not.toContain("Last used");
+    expect(panelText(view, "Vault")).not.toContain("Never used");
+  });
+
+  it("moves the last use after a Bot's action delivers the entry", async () => {
+    space.vaultEntries = [{ ...siteKey }];
+    const view = await openVault();
+    expect(panelText(view, "Vault")).toContain("Never used");
+
+    // The fake Space records the delivery the way the real one does; the open
+    // dialog reads the listing again and the row moves with it.
+    space.useVault("e1", "b1", usedAt);
+    await waitFor(() => expect(panelText(view, "Vault")).toContain("by Scout"));
+    expect(panelText(view, "Vault")).toContain(timeOfDay(usedAt));
+    expect(panelText(view, "Vault")).not.toContain("Never used");
+  });
+
+  it("shows the last use beside a needs-attention warning", async () => {
+    space.vaultEntries = [
+      {
+        ...siteKey,
+        readable: false,
+        last_used: { at: usedAt, bot: "b1", bot_name: "Scout" },
+      },
+    ];
+    const view = await openVault();
+
+    expect(panelText(view, "Vault")).toContain("Needs attention");
+    expect(panelText(view, "Vault")).toContain("by Scout");
+  });
+
+  it("shows no last-use line when a Space written before the field omits it", async () => {
+    // A Space written before the last use existed answers no field; the row says
+    // nothing rather than claiming the entry was never used.
+    const legacy = { ...siteKey } as Partial<VaultEntry>;
+    delete legacy.last_used;
+    space.vaultEntries = [legacy as VaultEntry];
+    const view = await openVault();
+
+    expect(panelText(view, "Vault")).not.toContain("Never used");
+    expect(panelText(view, "Vault")).not.toContain("Last used");
   });
 
   it("shows no warning when a Space written before the flag omits it", async () => {

@@ -1129,6 +1129,12 @@ pub struct State {
     /// so the runtime withholds that output instead of scrubbing bytes it can
     /// no longer name.
     vault_uses: HashSet<(Id, Id)>,
+    /// The latest `neha.vault.used` delivery of each entry, by entry.
+    ///
+    /// Derived from the record, so a replay rebuilds it; a removed entry drops
+    /// its use with it. It is not part of the wire model: the listing reads it
+    /// to say when and by which Bot the entry was last used.
+    vault_last_uses: HashMap<Id, (Timestamp, Id)>,
     /// Each Chat's current compaction boundary. A later compaction replaces
     /// the entry; the events it replaced stay in the record.
     pub compactions: HashMap<Id, CompactionView>,
@@ -1490,6 +1496,16 @@ impl State {
     #[must_use]
     pub(crate) fn vault_use_seen(&self, entry: Id, computer: Id) -> bool {
         self.vault_uses.contains(&(entry, computer))
+    }
+
+    /// Returns the latest recorded use of one Vault entry.
+    ///
+    /// The projection keeps the `neha.vault.used` event's timestamp and the Bot
+    /// whose action delivered the entry; the listing shows them. A replaced
+    /// value keeps the use, because the entry was used whichever value it held.
+    #[must_use]
+    pub(crate) fn vault_last_use(&self, entry: Id) -> Option<(Timestamp, Id)> {
+        self.vault_last_uses.get(&entry).copied()
     }
 
     /// Returns every Vault entry one Computer was delivered before, each once.
@@ -3294,6 +3310,10 @@ impl Projection for State {
                 // Every check ran before anything changed.
                 if let Some(replaced) = data.replaced {
                     self.vault.retain(|entry| entry.entry != replaced);
+                    // The replaced entry is gone, and its use goes with it: the
+                    // replacement entry starts with no last use until a Bot
+                    // uses it.
+                    self.vault_last_uses.remove(&replaced);
                 }
                 self.vault.push(VaultView {
                     entry: data.entry,
@@ -3405,6 +3425,7 @@ impl Projection for State {
                     return Err("only a Vault entry's owner removes it".to_owned());
                 }
                 self.vault.retain(|entry| entry.entry != data.entry);
+                self.vault_last_uses.remove(&data.entry);
             }
             // A use is audit for the record; the (entry, Computer) pair is kept
             // so a later action can tell that this Computer already holds a
@@ -3417,6 +3438,14 @@ impl Projection for State {
                     return Err("a Vault use must name an existing Computer".to_owned());
                 }
                 self.vault_uses.insert((data.entry, data.computer));
+                // A use admitted after the entry was removed between the
+                // selection and the audit is still audit for the Computer's
+                // exposure, but it must not give a non-existent entry a last
+                // use. A later use of a live entry replaces an earlier one.
+                if self.vault_entry(data.entry).is_some() {
+                    self.vault_last_uses
+                        .insert(data.entry, (event.at, data.bot));
+                }
             }
             // An edit changes what the User reads and which Bots may use the
             // entry. Its name and kind identify it to tools, and a replacement
@@ -7835,6 +7864,213 @@ mod tests {
         assert!(state.vault_entry(entry).is_some(), "a use changes no entry");
         assert!(state.apply(&used(Id::new(), computer)).is_err());
         assert!(state.apply(&used(bot, Id::new())).is_err());
+    }
+
+    #[test]
+    fn a_vault_use_keeps_the_latest_use_of_an_entry() {
+        let (mut state, owner, bot, _chat) = vault_state();
+        let computer = state.bots[&bot].computer;
+        let entry = Id::new();
+        state
+            .apply(&event(
+                EventKind::VaultSaved,
+                Author::User(owner),
+                vault_saved(entry, owner, "site-api-key", VaultBots::All, None, None),
+                4,
+            ))
+            .unwrap();
+        let used_at = |at: i64, seq: i64| {
+            let mut use_event = acted_event(
+                EventKind::VaultUsed,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"entry": entry, "bot": bot, "computer": computer}),
+                seq,
+            );
+            use_event.at = Timestamp::from_microseconds(at).unwrap();
+            use_event
+        };
+
+        assert_eq!(
+            state.vault_last_use(entry),
+            None,
+            "an entry that was never used has no last use"
+        );
+        state.apply(&used_at(1_000_000, 5)).unwrap();
+        assert_eq!(
+            state.vault_last_use(entry),
+            Some((Timestamp::from_microseconds(1_000_000).unwrap(), bot))
+        );
+        // A later use replaces the earlier timestamp.
+        state.apply(&used_at(2_000_000, 6)).unwrap();
+        assert_eq!(
+            state.vault_last_use(entry),
+            Some((Timestamp::from_microseconds(2_000_000).unwrap(), bot))
+        );
+    }
+
+    #[test]
+    fn removing_a_vault_entry_clears_its_last_use() {
+        let (mut state, owner, bot, _chat) = vault_state();
+        let computer = state.bots[&bot].computer;
+        let entry = Id::new();
+        state
+            .apply(&event(
+                EventKind::VaultSaved,
+                Author::User(owner),
+                vault_saved(entry, owner, "site-api-key", VaultBots::All, None, None),
+                4,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::VaultUsed,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"entry": entry, "bot": bot, "computer": computer}),
+                5,
+            ))
+            .unwrap();
+        assert!(state.vault_last_use(entry).is_some());
+
+        state
+            .apply(&event(
+                EventKind::VaultRemoved,
+                Author::User(owner),
+                serde_json::json!({"entry": entry}),
+                6,
+            ))
+            .unwrap();
+
+        assert_eq!(
+            state.vault_last_use(entry),
+            None,
+            "a removed entry takes its use with it"
+        );
+    }
+
+    #[test]
+    fn a_replacement_save_clears_the_replaced_entrys_last_use() {
+        let (mut state, owner, bot, chat) = vault_state();
+        let computer = state.bots[&bot].computer;
+        let old = Id::new();
+        let new = Id::new();
+        let run = Id::new();
+        let request = Id::new();
+        state
+            .apply(&event(
+                EventKind::VaultSaved,
+                Author::User(owner),
+                vault_saved(old, owner, "site-api-key", VaultBots::All, None, None),
+                4,
+            ))
+            .unwrap();
+        queue_run(&mut state, owner, bot, chat, run, 5);
+        state
+            .apply(&acted_event(
+                EventKind::VaultRequested,
+                Author::Bot(bot),
+                owner,
+                vault_requested(request, run, chat, bot, owner, "site-api-key", Some(old)),
+                6,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::VaultUsed,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"entry": old, "bot": bot, "computer": computer}),
+                7,
+            ))
+            .unwrap();
+        assert!(state.vault_last_use(old).is_some());
+
+        state
+            .apply(&acted_event(
+                EventKind::VaultSaved,
+                Author::User(owner),
+                owner,
+                vault_saved(
+                    new,
+                    owner,
+                    "site-api-key",
+                    VaultBots::All,
+                    Some(request),
+                    Some(old),
+                ),
+                8,
+            ))
+            .unwrap();
+
+        assert!(
+            state.vault_entry(old).is_none(),
+            "the old entry is replaced"
+        );
+        assert_eq!(
+            state.vault_last_use(old),
+            None,
+            "a replaced-away entry leaves no history"
+        );
+        assert_eq!(
+            state.vault_last_use(new),
+            None,
+            "the replacement was never used"
+        );
+        // The replacement starts its own history only when a Bot uses it.
+        state
+            .apply(&acted_event(
+                EventKind::VaultUsed,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"entry": new, "bot": bot, "computer": computer}),
+                9,
+            ))
+            .unwrap();
+        assert!(state.vault_last_use(new).is_some());
+    }
+
+    #[test]
+    fn a_use_of_a_removed_entry_leaves_no_last_use() {
+        let (mut state, owner, bot, _chat) = vault_state();
+        let computer = state.bots[&bot].computer;
+        let entry = Id::new();
+        state
+            .apply(&event(
+                EventKind::VaultSaved,
+                Author::User(owner),
+                vault_saved(entry, owner, "site-api-key", VaultBots::All, None, None),
+                4,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::VaultRemoved,
+                Author::User(owner),
+                serde_json::json!({"entry": entry}),
+                5,
+            ))
+            .unwrap();
+        assert!(state.vault_entry(entry).is_none());
+
+        // A use admitted after the removal (between selection and audit) is
+        // still evidence of the Computer's exposure, but it is not history for
+        // an entry that no longer exists.
+        state
+            .apply(&acted_event(
+                EventKind::VaultUsed,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"entry": entry, "bot": bot, "computer": computer}),
+                6,
+            ))
+            .unwrap();
+
+        assert_eq!(state.vault_last_use(entry), None);
+        assert!(
+            state.vault_use_seen(entry, computer),
+            "the Computer's exposure is still recorded"
+        );
     }
 
     #[test]

@@ -281,6 +281,19 @@ interface VaultEditor {
   form: "edit" | "replace";
 }
 
+// When one Vault entry last reached a Bot, in the reader's language. A Space
+// written before the field answers no last use, and the row says nothing rather
+// than claiming the entry was never used; a Bot that no longer exists leaves the
+// time without a name.
+function vaultLastUsedLabel(lastUsed: VaultEntry["last_used"]): string | null {
+  if (lastUsed === undefined) return null;
+  if (lastUsed === null) return t("settings.vault.neverUsed");
+  const time = `${dayLabel(lastUsed.at, locale())} · ${timeOfDay(lastUsed.at)}`;
+  return lastUsed.bot_name === null
+    ? t("settings.vault.lastUsed.unnamed", { time })
+    : t("settings.vault.lastUsed", { time, name: lastUsed.bot_name });
+}
+
 // One Vault entry, with the row's actions and the one editor it can open.
 // Editing starts from the entry as the record holds it and sends only the
 // fields the User changed, so an untouched field keeps its value. Replacing
@@ -313,10 +326,13 @@ function VaultRow(props: {
   const [error, setError] = createSignal<string | null>(null);
   // The editor that was open when the draft was last built, so opening another
   // editor (or reopening this one) starts from the entry again.
-  let opened: VaultEditor["form"] | null = null;
+  // The editor and entry the draft was built for. A last-use update keeps the
+  // same entry id, so the draft survives; a row that now shows another entry
+  // rebuilds from that entry instead of carrying a draft onto it.
+  let opened: { form: VaultEditor["form"]; entry: string } | null = null;
 
   createEffect(
-    () => ({ form: form(), entry: entry() }),
+    () => ({ form: form(), entry: entry(), id: entry().entry }),
     (draft) => {
       if (draft.form === null) {
         opened = null;
@@ -325,8 +341,8 @@ function VaultRow(props: {
         setValue("");
         return;
       }
-      if (draft.form === opened) return;
-      opened = draft.form;
+      if (opened?.form === draft.form && opened.entry === draft.id) return;
+      opened = { form: draft.form, entry: draft.id };
       setError(null);
       // Switching editors starts from nothing: a value typed into another form
       // or row is not this form's draft.
@@ -410,6 +426,9 @@ function VaultRow(props: {
           {vaultKindLabel(entry().kind)} · {entry().hint}
         </span>
         <span class="row__meta">{vaultBotsLabel(entry().bots, props.bots)}</span>
+        <Show when={vaultLastUsedLabel(entry().last_used)}>
+          {(label) => <span class="row__meta">{label()}</span>}
+        </Show>
         {/* Only an explicit false needs repair: a Space written before the
             flag answers no field, and its entries are readable. */}
         <Show when={entry().readable === false}>
@@ -1784,18 +1803,21 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                     }
                   >
                     <div class="rows">
-                      <For each={props.vault}>
+                      {/* keyed={false} rather than the default keyed list: a
+                          last-use update replaces the entry object, and the row
+                          must keep the draft its editor holds. */}
+                      <For each={props.vault} keyed={false}>
                         {(entry) => (
                           <VaultRow
-                            entry={entry}
+                            entry={entry()}
                             bots={props.bots}
                             busy={props.busy}
-                            armed={armedVaultRemove() === entry.entry}
+                            armed={armedVaultRemove() === entry().entry}
                             editor={vaultEditor()}
                             error={props.error}
-                            onOpen={(form) => openVaultEditor(entry.entry, form)}
+                            onOpen={(form) => openVaultEditor(entry().entry, form)}
                             onClose={closeVaultEditor}
-                            onRemove={() => void removeVault(entry.entry)}
+                            onRemove={() => void removeVault(entry().entry)}
                             onUpdate={(input) => props.onVaultUpdate(input)}
                             onReplace={(target, value) => props.onVaultReplace(target, value)}
                             onDone={(note) => noteVaultWrite(note)}

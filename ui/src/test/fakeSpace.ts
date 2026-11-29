@@ -1124,6 +1124,13 @@ export const space = {
     openVaultList = null;
     vaultListGate = null;
   },
+  // A Bot's action delivered one Vault entry: the record says so, and the
+  // listing's last use moves to this delivery.
+  useVault(entry: string, bot: string, at = "2026-01-01T00:00:00.000Z") {
+    const known = space.vaultEntries.find((candidate) => candidate.entry === entry);
+    if (known) known.last_used = { at, bot, bot_name: botFor(bot).name };
+    emit("neha.vault.used", { entry, bot, computer: space.computer.id }, at);
+  },
   // Holds a Vault answer open, so a test can see the card wait for the Space.
   holdVault() {
     vaultGate = new Promise<void>((resolve) => {
@@ -1278,13 +1285,13 @@ export const space = {
 // One event the Space writes to the record, delivered live to the page that
 // follows it. The commands that change the record write their event, so a page
 // hears about its own answer the same way it hears about everyone else's.
-function emit(kind: EventKind, data: Record<string, unknown>) {
+function emit(kind: EventKind, data: Record<string, unknown>, at = "2026-01-01T00:00:00.000Z") {
   space.seq += 1;
   space.handlers?.onEvent?.({
     seq: String(space.seq),
     kind,
     version: 1,
-    at: "2026-01-01T00:00:00.000Z",
+    at,
     author: { kind: "user", id: "u1" },
     acting: "u1",
     data,
@@ -1784,6 +1791,7 @@ export class FakeCommands {
           hint: waiting.purpose,
           bots: { chosen: [waiting.bot] },
           readable: true,
+          last_used: null,
           owner: account.id,
         };
         space.vaultEntries = [...space.vaultEntries, saved];
