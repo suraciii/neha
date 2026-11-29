@@ -4141,6 +4141,9 @@ fn vault_entry_rows(list: &Value) -> Result<Vec<String>> {
 /// An entry whose sealed value the Space cannot read is marked as needing
 /// attention: its other fields still print, and replacing the value repairs it.
 /// The line ends with when a Bot last used the entry, or that it never did.
+///
+/// A Space written before it answered last use omits the field; the row then
+/// ends after the metadata instead of claiming the entry was never used.
 fn vault_entry_row(entry: &Value) -> Result<String> {
     let mut row = format!(
         "{}  {}  {}  {}  {}",
@@ -4153,8 +4156,10 @@ fn vault_entry_row(entry: &Value) -> Result<String> {
     if entry["readable"].as_bool() == Some(false) {
         row.push_str("  needs attention");
     }
-    row.push_str("  ");
-    row.push_str(&vault_last_used_label(&entry["last_used"])?);
+    if let Some(last_used) = entry.get("last_used") {
+        row.push_str("  ");
+        row.push_str(&vault_last_used_label(last_used)?);
+    }
 
     Ok(row)
 }
@@ -7909,6 +7914,39 @@ mod tests {
             format!("{entry}  Deploy key  secret  Use it for deploys  bots all  never used")
         );
 
+        // A Space written before it answered last use omits the field; the row
+        // does not claim the entry was never used.
+        let older = vault_entry_row(&json!({
+            "entry": entry,
+            "owner": Id::new(),
+            "kind": "secret",
+            "name": "site-api-key",
+            "label": "Deploy key",
+            "hint": "Use it for deploys",
+            "bots": "all",
+            "readable": true,
+        }))
+        .unwrap();
+        assert_eq!(
+            older,
+            format!("{entry}  Deploy key  secret  Use it for deploys  bots all")
+        );
+        let older_unreadable = vault_entry_row(&json!({
+            "entry": entry,
+            "owner": Id::new(),
+            "kind": "secret",
+            "name": "site-api-key",
+            "label": "Deploy key",
+            "hint": "Use it for deploys",
+            "bots": "all",
+            "readable": false,
+        }))
+        .unwrap();
+        assert_eq!(
+            older_unreadable,
+            format!("{entry}  Deploy key  secret  Use it for deploys  bots all  needs attention")
+        );
+
         // An entry whose value cannot be read keeps its fields and says it
         // needs attention; no value or reason is printed.
         let unreadable = vault_entry_row(&json!({
@@ -8004,6 +8042,7 @@ mod tests {
             "label": "Deploy\nkey",
             "hint": "Use it",
             "bots": {"chosen": [bot, other]},
+            "last_used": null,
         }))
         .unwrap();
         assert!(
