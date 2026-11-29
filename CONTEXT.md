@@ -80,6 +80,34 @@ _Avoid_: team Computer, common Computer
 A Computer assigned to one Bot. Another Bot may use it only after its owner makes it shared.
 _Avoid_: private Computer, dedicated Computer, personal Computer
 
+**Screen**:
+What a Computer shows: a Hosted Computer gives each Bot one, while a Local Computer has one screen, the machine's. A screen holds what a Bot operates with a keyboard and a mouse, and its browser profile on a Hosted Computer belongs to that Bot.
+_Avoid_: desktop, display, monitor, view
+
+**Controller**:
+The actor holding a screen's keyboard and mouse. It is a User who took control, and otherwise the Bot.
+_Avoid_: owner, driver, holder
+
+**Watch**:
+To see a screen without its keyboard and mouse.
+_Avoid_: view, monitor, peek
+
+**Take control**:
+A User's action that gives them a screen's keyboard and mouse and pauses the Bots on it, until I'm done.
+_Avoid_: takeover, seize, grab, hijack
+
+**I'm done**:
+A User's action that gives a screen back to the Bots on it.
+_Avoid_: release, handoff, hand back
+
+**Takeover request**:
+A Bot's ask for a User to take control. The User may take control or decline, and the Bot continues either way.
+_Avoid_: escalation, interrupt, help request
+
+**Not now**:
+A User's answer to a Takeover request that declines it; the Bot continues without the User.
+_Avoid_: decline, skip, cancel
+
 **Workspace**:
 The durable file tree of one Computer. A Hosted Computer keeps its Workspace in the Space, and a Local Computer keeps it on the machine. Each Bot works in its own directory inside its Computer's Workspace. Bots on one Computer can reach each other's directories; the Space does not isolate them from each other.
 _Avoid_: home, volume, sandbox disk

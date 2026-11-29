@@ -85,6 +85,12 @@ A worker container runs with:
 - no public port and no host mounts outside the Computer's Workspace root;
 - the Computer token, which admits only its channel.
 
+A worker also carries the desktop each Bot sees: a headless X server, a window
+manager, one browser, and CJK fonts. The X server serves pixels only — it
+accepts no keyboard, pointer, or clipboard input — so a client watching a screen
+can see a Bot's desktop but cannot move it. The browser keeps its profile in the
+Bot's Workspace directory, so a sign-in survives a restart of the container.
+
 The container is the Computer's isolation boundary. The worker starts no nested sandbox. A compromised Bot can reach its Computer's Workspace and its short-lived Bot credential, but not the Space's record, Vault, File store, or another Computer. Bots assigned to one Computer share its worker and are not isolated from each other.
 
 Workers share the host kernel. A deployment that serves untrusted Users on the same host needs a stronger boundary, such as a VM-per-worker or a gVisor/Kata sandbox, and is outside this design.
@@ -150,7 +156,7 @@ workers      created by the Supervisor, not fixed Compose services
 The images are built from one checkout:
 
 - `deploy/space.Dockerfile` builds the Rust binary and the browser client; the Space image runs as UID 10001.
-- `deploy/worker.Dockerfile` builds the same Rust binary and the worker's shell tools; the worker image runs as UID 10001.
+- `deploy/worker.Dockerfile` builds the same Rust binary, the worker's shell tools, and the desktop programs a screen needs (`Xvnc`, `openbox`, `chromium`, CJK fonts); the worker image runs as UID 10001.
 - `deploy/supervisor/Dockerfile` packages the Python Supervisor.
 
 Images are built locally for the first deployment. Publishing them to a registry is a release step; the names in `deploy/.env.example` are local tags.

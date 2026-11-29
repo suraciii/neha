@@ -15,6 +15,7 @@ Contracts live in [../specs/](../specs/). Domain terms live in [../CONTEXT.md](.
 - [Notifications](notifications.md) — enable Web Push on a phone or desktop, mute the Space, and know what the push service can see.
 - [Computers](computer.md) — the Space Computer a new Bot starts on, extra Hosted Computers and their sharing, pairing the machine that runs the Space, and each write fence.
 - [Let a Bot work on its Computer](tools.md) — the shell and file tools, the Bot's directory inside its Workspace, and their limits.
+- [Watch and control a Bot's screen](screen.md) — watch a Hosted Bot's desktop, take control, and answer its takeover requests.
 - [Approvals](approvals.md) — when a Bot asks before an action, how to answer, and lasting Ask and Allow rules.
 - [Skills](skills.md) — give a Bot a skill, load its instructions, and run the scripts it carries.
 - [MCP servers](mcp.md) — connect an MCP server, give its tools to a Bot, and answer their first call.

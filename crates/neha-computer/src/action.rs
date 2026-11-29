@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::screen_driver::ScreenCommand;
+
 /// One action a Bot asks its Computer to run.
 ///
 /// The channel's wire spelling is [`WireAction`](crate::channel::WireAction);
@@ -30,6 +32,15 @@ pub enum Action {
     ListFiles {
         /// The path, relative to the workspace or absolute inside it.
         path: String,
+    },
+    /// Reads the Bot's screen, or touches it.
+    ///
+    /// A Bot on a Hosted Computer has a desktop of its own; this is how it
+    /// looks at that desktop and works it. A Computer without a screen refuses
+    /// the action instead of pretending.
+    Screen {
+        /// What to do on the screen.
+        command: ScreenCommand,
     },
     /// Runs a script the Space delivered.
     ///

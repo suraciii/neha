@@ -115,6 +115,17 @@
   /* A Chat bubble is rounder than any card the client raises. */
   --r-bubble: 18px;
   --ease-soft: cubic-bezier(0.2, 0.7, 0.3, 1);
+
+  /* The screen's desktop frame is the same dark surface in both palettes: a
+     monitor's picture does not follow the client's theme. */
+  --screen-ground: #000000;
+  --screen-grid: #111111;
+  --screen-grid-alt: #151515;
+  --screen-ink: #ffffff;
+  --screen-note: #d6d6d6;
+  --screen-line: #3a3a3a;
+  --screen-control: #262626;
+  --screen-error: #f5f5f5;
 }
 
 /* The dark palette sits behind the same semantic names, so every component
@@ -180,6 +191,17 @@
   --scrim: rgba(0, 0, 0, 0.6);
   --shadow-pop: 0 8px 24px rgb(0 0 0 / 40%);
   --dialog-shadow: 0 24px 64px rgb(0 0 0 / 60%);
+
+  /* The screen's desktop frame is the same dark surface in both palettes: a
+     monitor's picture does not follow the client's theme. */
+  --screen-ground: #000000;
+  --screen-grid: #111111;
+  --screen-grid-alt: #151515;
+  --screen-ink: #ffffff;
+  --screen-note: #d6d6d6;
+  --screen-line: #3a3a3a;
+  --screen-control: #262626;
+  --screen-error: #f5f5f5;
 }
 
 /* Controls that change their surface on hover ease that change; the same rate
@@ -3619,4 +3641,174 @@ html[lang="zh-CN"] .library__name h3 {
 .row__remove:not(:disabled):active,
 .desktop__choice:not(:disabled):active {
   transform: translateY(1px);
+}
+
+/* A Bot's screen: a picture of its desktop, beside the Messages. */
+.chat__screen {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  cursor: pointer;
+}
+
+.chat__screen:hover,
+.chat__screen--open {
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+.screen {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 16px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--screen-ground);
+  overflow: hidden;
+}
+
+.screen__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--raised);
+  border-bottom: 1px solid var(--line);
+}
+
+.screen__title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.screen__state {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--sunken);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.screen__state--live {
+  background: var(--accent);
+  color: var(--screen-ink);
+}
+
+.screen__close {
+  margin-left: auto;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.screen__close:hover {
+  color: var(--ink);
+  background: var(--sunken);
+}
+
+/* noVNC creates its own canvas here, so the box owns the size. */
+.screen__view {
+  height: min(60vh, 520px);
+  background: var(--screen-ground);
+}
+
+.screen__view canvas {
+  display: block;
+  outline: none;
+}
+
+/* The canvas holds the keyboard while the User controls the screen, so it
+   shows the focus ring a control shows. */
+.screen__view canvas:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.screen__view--failed {
+  background: repeating-linear-gradient(
+    45deg,
+    var(--screen-grid),
+    var(--screen-grid) 10px,
+    var(--screen-grid-alt) 10px,
+    var(--screen-grid-alt) 20px
+  );
+}
+
+.screen__note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 6px 10px 10px;
+  color: var(--screen-note);
+  font-size: 13px;
+}
+
+.screen__retry {
+  padding: 3px 10px;
+  border: 1px solid var(--screen-line);
+  border-radius: 6px;
+  background: var(--screen-control);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+/* Who holds the screen, and the one action that changes it: Take control, or
+   I'm done. The head wraps on a narrow viewport instead of squeezing them. */
+.screen__head {
+  flex-wrap: wrap;
+}
+
+.screen__control {
+  color: var(--ink-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.screen__control--you {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.screen__action {
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+/* A claim the Space refused reads as the error it is, on the dark picture. */
+.screen__note--error {
+  align-items: flex-start;
+  color: var(--screen-error);
+}
+
+/* The takeover Card reuses the Approval Card's raised shape and actions; its
+   reason is the Bot's own sentence, so it reads as the card's body. */
+.takeover__text {
+  margin-top: 8px;
+  color: var(--ink-2);
+  font-size: var(--text-md);
+  line-height: 1.5;
+}
+
+/* An accepted request says so above its actions: the Card stays answerable
+   until the User holds the screen, and Not now withdraws the acceptance. */
+.takeover__note {
+  margin-top: 6px;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
 }

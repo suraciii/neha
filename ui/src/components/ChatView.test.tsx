@@ -139,6 +139,14 @@ function view(overrides: Overrides = {}) {
     onAllowAll: overrides.onAllowAll ?? (() => undefined),
     onBack: () => undefined,
     onBot: () => undefined,
+    screenOpen: false,
+    onScreenToggle: () => undefined,
+    waiting: null,
+    waitingRun: null,
+    claim: false,
+    onClaimed: () => undefined,
+    takeoverPending: false,
+    onTakeover: () => undefined,
   };
   const Harness = () => (
     <ChatView
@@ -574,6 +582,7 @@ describe("ChatView", () => {
             tool: "shell",
             status: "succeeded",
             error: null,
+            image: null,
           },
         ],
         plan: [],
@@ -647,6 +656,14 @@ describe("ChatView", () => {
           onAllowAll={() => undefined}
           onBack={() => undefined}
           onBot={() => undefined}
+          screenOpen={false}
+          onScreenToggle={() => undefined}
+          waiting={null}
+          waitingRun={null}
+          claim={false}
+          onClaimed={() => undefined}
+          takeoverPending={false}
+          onTakeover={() => undefined}
           draft={draft()}
           edits={edits()}
           onDraft={(text) => setDraft(text)}

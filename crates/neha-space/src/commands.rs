@@ -61,7 +61,8 @@ use crate::runs::RunQueue;
 use crate::secrets::Secrets;
 use crate::server::{
     ApiError, MAX_PENDING_SIGN_INS, PairingAttempts, PendingSignIn, SIGN_IN_EXPIRED,
-    SIGN_IN_INCOMPLETE, SIGN_IN_REPLACED, SIGN_IN_TTL, SignInStatus, identity_error,
+    SIGN_IN_INCOMPLETE, SIGN_IN_REPLACED, SIGN_IN_TTL, SignInStatus, control_change_draft,
+    identity_error, notify_control_change,
 };
 use crate::state::{
     ApprovalView, BotView, ChatView, ComputerView, InvitationView, McpServerView, MemoryView,
@@ -74,13 +75,14 @@ use crate::store::{
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use neha_computer::{
-    Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, LocalRuntime, ToolOutput,
+    Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, LocalRuntime, Picture,
+    ToolOutput,
 };
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
 use neha_loop::tools::{MemoryCall, PlanCall};
 use neha_loop::{
     Decision, LoopError, RecordedCall as LoopCall, Recorder, Resume, RunOutcome, RunRequest,
-    SpaceCall, VaultAnswer, call_id,
+    SpaceCall, VaultAnswer, Yield, call_id,
 };
 
 const RESULT_RUNNING: &str = "running";
@@ -219,6 +221,8 @@ pub struct CommandContext<'a> {
     pub identity: &'a Identity,
     /// The live Computer channels.
     pub links: &'a ComputerLinks,
+    /// The screens clients are watching.
+    pub screens: &'a crate::screens::Screens,
     /// The Space's pairing attempts.
     pub pairings: &'a tokio::sync::Mutex<PairingAttempts>,
     /// Serializes answers and rule changes, so two clients cannot decide one
@@ -505,6 +509,25 @@ pub async fn execute(
                 lasting,
             )
             .await
+        }
+        CommandCall::TakeoverDecide {
+            run,
+            request,
+            take_control,
+        } => {
+            takeover_decide(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                run,
+                request,
+                take_control,
+            )
+            .await
+        }
+        CommandCall::ControlRelease { bot } => {
+            control_release(context, account, command_id, fingerprint, bot).await
         }
         CommandCall::RuleList { bot } => read(context.state, |state| {
             let rules: Vec<&RuleView> = state
@@ -884,6 +907,33 @@ fn members_after_transfer(state: &State, from: Id, to: Id) -> Value {
     json!(users)
 }
 
+/// Returns the rules a lasting answer to a first screen use records.
+///
+/// The answer covers the whole screen family, and a rule another answer
+/// already wrote for the same `(Bot, acting User, tool)` is reused rather than
+/// duplicated: two first-use cards both answered Always allow must leave one
+/// consent per tool, or removing one answer's rules would leave the other
+/// answer's duplicate covering the family. The second half of each entry is
+/// the tool only for a rule the answer creates.
+fn screen_answer_rules(state: &State, bot: Id, acting: Id) -> Vec<(Id, Option<&'static str>)> {
+    neha_loop::tools::SCREEN_NAMES
+        .iter()
+        .map(|tool| {
+            let active = state.rules.iter().find(|rule| {
+                rule.bot == bot
+                    && rule.user == acting
+                    && rule.effect == RuleEffect::Allow
+                    && rule.screen
+                    && rule.tool == *tool
+            });
+            match active {
+                Some(rule) => (rule.rule, None),
+                None => (Id::new(), Some(*tool)),
+            }
+        })
+        .collect()
+}
+
 /// Answers an approval the acting User is shown.
 async fn approval_decide(
     context: &CommandContext<'_>,
@@ -1036,7 +1086,22 @@ async fn approval_decide(
             ));
         }
     }
-    let lasting_rule = if lasting && view.reason != ApprovalReason::Grant {
+    // A lasting answer to the first screen use covers the whole screen
+    // family, so it writes one Allow rule per screen tool it does not already
+    // cover. Every other lasting answer writes one rule, and the decision
+    // names it.
+    let screen_rules: Option<Vec<(Id, Option<&'static str>)>> =
+        if lasting && view.reason == ApprovalReason::FirstScreenUse {
+            let state = context
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            Some(screen_answer_rules(&state, view.bot, view.acting))
+        } else {
+            None
+        };
+    let lasting_rule = if lasting && view.reason != ApprovalReason::Grant && screen_rules.is_none()
+    {
         Some(Id::new())
     } else {
         None
@@ -1062,7 +1127,40 @@ async fn approval_decide(
         "user": account.id,
         "status": if allow { "allowed" } else { "denied" },
     });
-    if let Some(rule) = lasting_rule {
+    if let Some(rules) = &screen_rules {
+        result["rules"] = json!(rules.iter().map(|(rule, _)| *rule).collect::<Vec<_>>());
+        for (rule, new_tool) in rules {
+            // A tool an earlier answer's rule already covers stays covered by
+            // that rule: the answer names it in `result.rules` and writes
+            // nothing, so no duplicate can outlive the rule it duplicates.
+            let Some(tool) = new_tool else {
+                continue;
+            };
+            drafts.push(
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(view.acting),
+                    json!({
+                        "rule": rule,
+                        "bot": view.bot,
+                        "user": view.acting,
+                        "effect": RuleEffect::Allow,
+                        "tool": tool,
+                        "command_prefix": Value::Null,
+                        "path_prefix": Value::Null,
+                        "server": Value::Null,
+                        "skill": Value::Null,
+                        "script": Value::Null,
+                        // Only a rule this consent wrote covers a screen
+                        // action; a rule that merely shares a tool name is
+                        // no consent.
+                        "screen": true,
+                    }),
+                )
+                .acting(view.acting),
+            );
+        }
+    } else if let Some(rule) = lasting_rule {
         let cwd = {
             let state = context
                 .state
@@ -1220,6 +1318,575 @@ async fn approval_decide(
     })
 }
 
+/// Answers one run's takeover request.
+///
+/// Take control records the User's acceptance and changes nothing else: the
+/// request stays answerable and visible until a claim for that User takes the
+/// screen, which turns it into a wait for control. Not now records the
+/// answer and resumes the run with the sentence that says the User could not
+/// take over; after an acceptance the same answer withdraws it.
+async fn takeover_decide(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    run: Id,
+    request: Id,
+    take_control: bool,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    // The answer is a wait transition of one run on one screen: the screen's
+    // guard is held from the read through the append, so a claim, a release,
+    // and another answer to the same request are ordered with it and can never
+    // record incompatible answers.
+    let first = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .runs
+            .get(&run)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such run"))?
+    };
+    if first.acting != account.id {
+        return Err(ApiError::forbidden(
+            "only the User the Bot acts for answers a takeover request",
+        ));
+    }
+    let computer = first
+        .computer
+        .ok_or_else(|| ApiError::internal("the run has no Computer"))?;
+    let ordering = context.screens.lock_control(computer, first.bot).await;
+    // One answer per request, even when two clients answer at once.
+    let _decisions = context.approvals.lock().await;
+    let view = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .runs
+            .get(&run)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such run"))?
+    };
+    // The answer names the request it answers. A delayed answer to an earlier
+    // request of the same run reads the run's current state and changes
+    // nothing, so a retry from a slow client cannot answer a later Card.
+    let Some(waiting) = view.waiting.clone().filter(|wait| {
+        wait.reason == neha::record::RunWaitReason::Takeover && wait.request == Some(request)
+    }) else {
+        drop(ordering);
+        return current_takeover(
+            context,
+            command_id,
+            fingerprint,
+            account,
+            &view,
+            "stale_request",
+        )
+        .await;
+    };
+    if waiting.answer == Some(neha::record::TakeoverAnswer::NotNow) {
+        drop(ordering);
+        return current_takeover(
+            context,
+            command_id,
+            fingerprint,
+            account,
+            &view,
+            "already_resolved",
+        )
+        .await;
+    }
+    let mut drafts = Vec::new();
+    let mut result = json!({
+        "run": run,
+        "user": account.id,
+        "request": request,
+    });
+    if take_control {
+        result["status"] = json!("taking_control");
+        // A second Take control for the same request is the same acceptance:
+        // it records nothing new and answers with the state it found.
+        if waiting.answer.is_some() {
+            drop(ordering);
+            return current_takeover(
+                context,
+                command_id,
+                fingerprint,
+                account,
+                &view,
+                "taking_control",
+            )
+            .await;
+        }
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunWaiting,
+                Author::User(account.id),
+                json!({
+                    "run": run,
+                    "reason": neha::record::RunWaitReason::Takeover,
+                    "text": waiting.text,
+                    "answer": neha::record::TakeoverAnswer::TakeControl,
+                    "request": request,
+                }),
+            )
+            .acting(account.id),
+        );
+        let mut result_waiting = json!({
+            "reason": "takeover",
+            "text": waiting.text,
+            "answer": "take_control",
+            "request": request,
+        });
+        // A User who already holds this screen (including inside the
+        // reconnect grace) takes the screen by accepting: the accepted
+        // request becomes the wait for control now, in the same append, so a
+        // release that follows resumes the run instead of leaving the Card
+        // waiting for a claim the panel will not send.
+        if context.screens.holds(computer, view.bot, account.id) {
+            drafts.push(
+                EventDraft::new(
+                    EventKind::RunWaiting,
+                    Author::User(account.id),
+                    json!({
+                        "run": run,
+                        "reason": neha::record::RunWaitReason::Control,
+                        "answer": neha::record::TakeoverAnswer::TakeControl,
+                        "request": request,
+                    }),
+                )
+                .acting(account.id),
+            );
+            result_waiting = json!({
+                "reason": "control",
+                "answer": "take_control",
+                "request": request,
+            });
+        }
+        result["waiting"] = result_waiting;
+        result["run_status"] = serde_json::to_value(view.status).map_err(json_error)?;
+    } else {
+        // Not now is the User's words in the Chat; the run reads the sentence
+        // the prompt carries and continues without them. An accepted request
+        // is withdrawn the same way: the User is done without the screen.
+        let message = Id::new();
+        let text = "Not now. Continue without me, and try another way if you can.";
+        drafts.push(EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(account.id),
+            json!({"message": message, "chat": view.chat, "text": text, "run": run}),
+        ));
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunWaiting,
+                Author::User(account.id),
+                json!({
+                    "run": run,
+                    "reason": neha::record::RunWaitReason::Takeover,
+                    "text": waiting.text,
+                    "answer": neha::record::TakeoverAnswer::NotNow,
+                    "request": request,
+                }),
+            )
+            .acting(account.id),
+        );
+        drafts.push(run_resumed_draft(
+            &view,
+            neha::record::RunResumeReason::TakeoverDeclined,
+            crate::state::TAKEOVER_DECLINED_NOTE,
+        ));
+        result["status"] = json!("declined");
+        result["message"] = json!(message);
+        result["text"] = json!(text);
+        result["run_status"] = json!(crate::state::RunStatus::Running);
+        result["waiting"] = Value::Null;
+    }
+    let queued = (!take_control).then_some(view.bot);
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        drafts,
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    drop(ordering);
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued,
+        events: appended.events,
+    })
+}
+
+/// Answers a takeover request the record did not take.
+///
+/// The answer changed nothing: the request was already answered, a later one
+/// replaced it, or a release resolved it. The Space records the answer and
+/// replies with the run's current state, so a client that retried after a
+/// race reads where the run went rather than a failure it cannot act on. A
+/// client must follow the state it reads and never apply the answer it sent.
+async fn current_takeover(
+    context: &CommandContext<'_>,
+    command_id: Id,
+    fingerprint: String,
+    account: &Account,
+    view: &crate::state::RunView,
+    status: &str,
+) -> Result<Outcome, ApiError> {
+    let mut result = json!({
+        "run": view.id,
+        "user": account.id,
+        "status": status,
+        "run_status": view.status,
+    });
+    result["waiting"] = serde_json::to_value(&view.waiting).map_err(json_error)?;
+    // An idempotent answer still owes a retry the same reply.
+    context
+        .store
+        .record_command_result(command_id, &fingerprint, result.clone())
+        .await
+        .map_err(store_error)?;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: None,
+        events: Vec::new(),
+    })
+}
+
+/// The record event that ends one run's wait and lets it continue.
+pub(crate) fn run_resumed_draft(
+    run: &crate::state::RunView,
+    reason: neha::record::RunResumeReason,
+    instruction: &str,
+) -> EventDraft {
+    EventDraft::new(
+        EventKind::RunResumed,
+        Author::Bot(run.bot),
+        json!({"run": run.id, "reason": reason, "instruction": instruction}),
+    )
+    .acting(run.acting)
+}
+
+/// The resume event for a run whose wait for control just ended, or `None`
+/// when its wait is not one a release ends.
+///
+/// A wait a takeover acceptance turned into a wait for control ends as the
+/// accepted takeover, which names the sentence it reads; any other wait for
+/// control ends as the screen's User finishing with it.
+pub(crate) fn control_resume_draft(run: &crate::state::RunView) -> Option<EventDraft> {
+    let wait = run.waiting.as_ref()?;
+    if wait.reason != neha::record::RunWaitReason::Control {
+        return None;
+    }
+    let reason = if wait.answer == Some(neha::record::TakeoverAnswer::TakeControl) {
+        neha::record::RunResumeReason::TakeoverAccepted
+    } else {
+        neha::record::RunResumeReason::Control
+    };
+    Some(run_resumed_draft(
+        run,
+        reason,
+        crate::state::AFTER_CONTROL_NOTE,
+    ))
+}
+
+/// The drafts that resume the runs waiting on one released screen.
+///
+/// Only the runs whose wait is for control resume; a run waiting for an answer
+/// keeps its request.
+pub(crate) fn control_resume_drafts(
+    state: &Mutex<State>,
+    computer: Id,
+    bot: Id,
+) -> Vec<EventDraft> {
+    let Ok(state) = state.lock() else {
+        return Vec::new();
+    };
+    state
+        .runs_waiting_for_control(computer, bot)
+        .iter()
+        .filter_map(control_resume_draft)
+        .collect()
+}
+
+/// The drafts that turn the takeover requests one User accepted on a screen
+/// into waits for that screen, when their claim took it.
+pub(crate) fn claim_takeover_drafts(
+    state: &Mutex<State>,
+    computer: Id,
+    bot: Id,
+    user: Id,
+) -> Vec<EventDraft> {
+    let Ok(state) = state.lock() else {
+        return Vec::new();
+    };
+    state
+        .accepted_takeovers(computer, bot, user)
+        .iter()
+        .map(|run| {
+            let request = run.waiting.as_ref().and_then(|wait| wait.request);
+            EventDraft::new(
+                EventKind::RunWaiting,
+                Author::User(user),
+                json!({
+                    "run": run.id,
+                    "reason": neha::record::RunWaitReason::Control,
+                    "answer": neha::record::TakeoverAnswer::TakeControl,
+                    "request": request,
+                }),
+            )
+            .acting(user)
+        })
+        .collect()
+}
+
+/// Gives back the screen of one Bot the caller controls.
+///
+/// A terminal client has no screen connection: it names the Bot whose screen
+/// it holds, and the Space releases the control its account has, inside the
+/// reconnect grace as well. The Computer is told the control ended, the change
+/// and the resume of the runs it held are recorded together, and the Bot's
+/// queue wakes.
+///
+/// A User who accepted a takeover and never claimed the screen holds no
+/// control to release. Their release answers that request instead: the run
+/// continues without them, which is the state the command reports.
+async fn control_release(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    bot: Id,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let (computer, screened) = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .owned_bot(bot, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+        let computer = view.computer;
+        let computer_view = state
+            .computers
+            .get(&computer)
+            .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
+        // Only a Hosted Computer run by a worker has a screen.
+        let screened = computer_view.kind == "hosted" && context.workers;
+        (computer, screened)
+    };
+    if !screened {
+        return Err(ApiError::invalid_argument(
+            "the Bot's Computer has no screen",
+        ));
+    }
+    // The release and the Computer notice happen under the screen's control
+    // guard: the state the Space applies and the truth the Computer hears are
+    // ordered with every claim and with a reconnect's restatement.
+    let ordering = context.screens.lock_control(computer, bot).await;
+    let Some(change) = context
+        .screens
+        .release_held_intent(computer, bot, account.id)
+    else {
+        // The screen's guard stays held: answering the accepted takeover is a
+        // wait transition of the same screen, ordered with every claim and
+        // with a claim's conversion of the same request.
+        return release_unclaimed_takeover(
+            context,
+            account,
+            command_id,
+            fingerprint,
+            bot,
+            computer,
+            ordering,
+        )
+        .await;
+    };
+    let resumed = control_resume_drafts(context.state, change.computer(), change.bot());
+    // The release reads the waits its screen held, then records them: the
+    // screen's guard stays held across both, so another resume path cannot
+    // record a second resume for the same wait in between.
+    #[cfg(any(test, feature = "test-support"))]
+    pause_release_before_resume(change.computer()).await;
+    let mut drafts = vec![control_change_draft(&change)];
+    drafts.extend(resumed.iter().cloned());
+    let result = json!({
+        "user": account.id,
+        "bot": bot,
+        "computer": computer,
+        "session": change.session(),
+        "action": change.action(),
+        "resumed": !resumed.is_empty(),
+    });
+    // The record takes the change and the resumes it settles before the live
+    // lease moves or the Computer hears the release: a store failure leaves
+    // the control held, so a retry records one release and wakes the run.
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        drafts,
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        drop(ordering);
+        return recorded_outcome(context.store, command_id).await;
+    }
+    let released = context.screens.release_held(computer, bot, account.id);
+    debug_assert!(
+        released.is_some(),
+        "the screen's guard holds the control the release planned on"
+    );
+    notify_control_change(context.links, context.state, &change);
+    drop(ordering);
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: (!resumed.is_empty()).then_some(bot),
+        events: appended.events,
+    })
+}
+
+/// Answers the accepted takeover a release finds where no control is held.
+///
+/// The User accepted the Bot's request but the screen was never claimed, so
+/// there is nothing to give back. Their I'm done still ends the request: the
+/// run continues without them, and the command reports that instead of a
+/// conflict. A request nobody answered, and a screen nobody controls, are
+/// reported as the state they are.
+async fn release_unclaimed_takeover(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    bot: Id,
+    computer: Id,
+    _ordering: tokio::sync::OwnedMutexGuard<()>,
+) -> Result<Outcome, ApiError> {
+    let (accepted, unanswered) = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        (
+            state.accepted_takeover_of(computer, bot, account.id),
+            state
+                .runs
+                .values()
+                .find(|run| {
+                    run.bot == bot
+                        && run.acting == account.id
+                        && run.computer == Some(computer)
+                        && run.waiting.as_ref().is_some_and(|wait| {
+                            wait.reason == neha::record::RunWaitReason::Takeover
+                                && wait.answer.is_none()
+                                && wait.request.is_some()
+                        })
+                })
+                .cloned(),
+        )
+    };
+    let Some(run) = accepted else {
+        if unanswered.is_some() {
+            return Err(ApiError::conflict(
+                "the Bot is waiting for your answer to its takeover request",
+            ));
+        }
+        return Err(ApiError::conflict("you are not controlling this screen"));
+    };
+    let request = run
+        .waiting
+        .as_ref()
+        .and_then(|wait| wait.request)
+        .ok_or_else(|| ApiError::internal("an accepted takeover names its request"))?;
+    // The screen's guard stays held by the caller, so a claim that wants to
+    // convert this same accepted request is ordered after this withdrawal.
+    #[cfg(any(test, feature = "test-support"))]
+    pause_withdraw_before_answer(computer).await;
+    let message = Id::new();
+    let text = "Not now. Continue without me, and try another way if you can.";
+    let result = json!({
+        "user": account.id,
+        "bot": bot,
+        "computer": computer,
+        "session": Value::Null,
+        "action": "withdrawn",
+        "run": run.id,
+        "request": request,
+        "message": message,
+        "text": text,
+    });
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(account.id),
+            json!({"message": message, "chat": run.chat, "text": text, "run": run.id}),
+        ),
+        EventDraft::new(
+            EventKind::RunWaiting,
+            Author::User(account.id),
+            json!({
+                "run": run.id,
+                "reason": neha::record::RunWaitReason::Takeover,
+                "text": run.waiting.as_ref().and_then(|wait| wait.text.clone()),
+                "answer": neha::record::TakeoverAnswer::NotNow,
+                "request": request,
+            }),
+        )
+        .acting(account.id),
+        run_resumed_draft(
+            &run,
+            neha::record::RunResumeReason::TakeoverDeclined,
+            crate::state::TAKEOVER_DECLINED_NOTE,
+        ),
+    ];
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        drafts,
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Some(bot),
+        events: appended.events,
+    })
+}
+
 /// Adds a lasting rule about a Bot the caller owns.
 #[allow(clippy::too_many_arguments)]
 async fn rule_add(
@@ -1259,6 +1926,15 @@ async fn rule_add(
     {
         return Err(ApiError::invalid_argument(
             "a lasting rule names a Computer action, not a record tool",
+        ));
+    }
+    // A screen tool asks for the User's consent by itself on its first use, and
+    // that answer writes the rules that cover the screen family. A rule command
+    // cannot stand in for that consent, so it names no screen tool.
+    if server.is_none() && skill.is_none() && script.is_none() && neha_loop::tools::is_screen(&tool)
+    {
+        return Err(ApiError::invalid_argument(
+            "a screen rule comes from the answer to the first screen use, not from a rule command",
         ));
     }
     let command_prefix = match command_prefix {
@@ -1359,6 +2035,7 @@ async fn rule_add(
                         bot,
                         account.id,
                         false,
+                        false,
                     )
                     .await,
                 )
@@ -1428,6 +2105,7 @@ async fn rule_add(
             context.secrets,
             bot,
             account.id,
+            false,
             false,
         )
         .await;
@@ -6455,7 +7133,7 @@ struct PromptParts {
 impl PromptParts {
     /// Rebuilds the prompt from the record as it stands now.
     fn system(&self, state: &Mutex<State>) -> String {
-        prompt_for(
+        let mut prompt = prompt_for(
             state,
             &self.bot_name,
             self.bot,
@@ -6463,7 +7141,21 @@ impl PromptParts {
             self.run,
             self.acting,
             &self.skills,
-        )
+        );
+        // The resume sentence goes last, where the per-request section lives,
+        // and only the first request after the resume reads it. A run that
+        // waits for an approval in between keeps it for the request that
+        // follows the approval.
+        let note = state
+            .lock()
+            .ok()
+            .and_then(|mut state| state.take_resume_note(self.run));
+        if let Some(note) = note {
+            prompt.push_str("\n\n");
+            prompt.push_str(&note);
+        }
+
+        prompt
     }
 }
 
@@ -10342,13 +11034,69 @@ async fn bot_move(
         return recorded_outcome(context.store, command_id).await;
     }
 
+    // A watch on the old Computer ends with the move: the Bot's screen is on
+    // its new Computer now, whatever a client's list of Computers says. The
+    // screen's guards stay held from the end through the record of what the
+    // end does: a claim, a release, or another wait transition of the screen
+    // the Bot left is ordered before or after the whole move.
+    #[cfg(any(test, feature = "test-support"))]
+    context.screens.pause_move(bot).await;
+    let guards = context.screens.lock_controls_for_bot(bot).await;
+    let ended = context.screens.close_for_bot_locked(bot);
+    for screen in &ended.sessions {
+        if let Some(link) = context.links.link(screen.computer) {
+            link.notify(neha_computer::HostFrame::ScreenClose {
+                session: screen.session.clone(),
+            });
+        }
+    }
+    // A run of the Bot that stood aside for the screen it left resumes too:
+    // the screen it waited for belongs to the old Computer now. The end of the
+    // control and that resume are recorded together, so a restart reads the
+    // same state, and the record names the move as what ended it.
+    let resumed = match &ended.control {
+        Some(control) => control_resume_drafts(context.state, control.computer, bot),
+        None => Vec::new(),
+    };
+    let mut drafts = Vec::new();
+    if let Some(control) = &ended.control {
+        drafts.push(crate::server::control_moved_draft(control, bot));
+    }
+    drafts.extend(resumed);
+    // The move and the control changes it caused are returned together, in
+    // record order: the command surface broadcasts the list, so a subscriber
+    // never meets the later control events before the move and advances its
+    // cursor past it.
+    let mut events = appended.events;
+    if !drafts.is_empty() {
+        let recorded = append(
+            context.store,
+            context.state,
+            Id::new(),
+            format!("screen.control:move:{bot}"),
+            drafts,
+            None,
+            None,
+        )
+        .await?;
+        events.extend(recorded.events);
+        events.sort_by_key(|event| event.seq);
+    }
+    // The record holds the end this move caused, so the Computer hears the
+    // generation that end left on its screen.
+    if let Some(control) = &ended.control {
+        crate::server::notify_control_moved(context.links, context.state, control, bot);
+    }
+    let committed = events.last().map(|event| event.seq);
+    drop(guards);
+
     Ok(Outcome {
-        committed: appended.events.last().map(|event| event.seq),
+        committed,
         result,
         // Wakes the Bot's pump: runs that were waiting for the old Computer
-        // can start now. A run already working keeps its start-time snapshot.
+        // can start now, and one that stood aside for its old screen resumes.
         queued: Some(bot),
-        events: appended.events,
+        events,
     })
 }
 
@@ -12119,6 +12867,7 @@ pub async fn finish_run(
     events: &tokio::sync::broadcast::Sender<Event>,
     tool_timeout: Duration,
     links: &ComputerLinks,
+    screens: &crate::screens::Screens,
     approvals: &tokio::sync::Mutex<()>,
     pending: PendingRun,
     runs: &RunQueue,
@@ -12134,6 +12883,12 @@ pub async fn finish_run(
         pending.bot.id,
         pending.acting,
         instructions_only,
+        screens_offered(
+            state,
+            &pending.model,
+            pending.computer,
+            links.hosted_workers(),
+        ),
     )
     .await;
     let attempted = std::sync::Arc::new(AtomicBool::new(false));
@@ -12142,6 +12897,7 @@ pub async fn finish_run(
         state,
         events,
         runs,
+        blobs,
         approvals,
         bot: pending.bot.id,
         acting: pending.acting,
@@ -12172,6 +12928,7 @@ pub async fn finish_run(
         events,
         tool_timeout,
         links,
+        screens,
         approvals,
         pending,
         history,
@@ -12363,6 +13120,7 @@ pub async fn resume_run(
     events: &tokio::sync::broadcast::Sender<Event>,
     tool_timeout: Duration,
     links: &ComputerLinks,
+    screens: &crate::screens::Screens,
     approvals: &tokio::sync::Mutex<()>,
     run: &crate::state::RunView,
     runs: &RunQueue,
@@ -12372,27 +13130,8 @@ pub async fn resume_run(
         (state.is_resumable(run), state.is_recovering(run))
     };
     if resumable {
-        let offered =
-            offered_tools(state, home, secrets, run.bot, run.acting, instructions_only).await;
-        let (history, resume, base_usage) = match prepare_resume(state, run, &offered.mcp) {
-            Ok(plan) => plan,
-            Err(error) => {
-                tracing::warn!(
-                    target: "neha::runs",
-                    event = "run.resume.failed",
-                    run_id = %run.id,
-                    error_message = scrub_error(&error.to_string()).as_str(),
-                    "cannot resume run"
-                );
-                let events = fail_resume(store, state, events, run, runs).await?;
-                return Ok(Finished::Completed(events));
-            }
-        };
-        let mut resume = Some(resume);
-        load_resume_continuation(store, run.id, &mut resume).await?;
-        let Some(resume) = resume else {
-            return Err(ApiError::internal("the resumed step is missing"));
-        };
+        // The run's Model is resolved once, before its tools are chosen: the
+        // offer and the adapter must name the same Model.
         let pending = match resume_pending(state, secrets, run).await {
             Ok(pending) => pending,
             Err(error) => {
@@ -12409,6 +13148,40 @@ pub async fn resume_run(
                 return Ok(Finished::Completed(events));
             }
         };
+        let screens_for_run = screens_offered(
+            state,
+            &pending.model,
+            pending.computer,
+            links.hosted_workers(),
+        );
+        let offered = offered_tools(
+            state,
+            home,
+            secrets,
+            run.bot,
+            run.acting,
+            instructions_only,
+            screens_for_run,
+        )
+        .await;
+        // The run's Model is resolved once, before its tools are chosen: the
+        // same Model the adapter names decides whether a replayed picture may
+        // reach it.
+        let pictures = replay_pictures(blobs, run, pending.model.reads_images).await;
+        let (history, resume, base_usage) =
+            match prepare_resume(state, run, &offered.mcp, &pictures) {
+                Ok(plan) => plan,
+                Err(error) => {
+                    eprintln!("neha: cannot resume run {}: {error}", run.id);
+                    let events = fail_resume(store, state, events, run, runs).await?;
+                    return Ok(Finished::Completed(events));
+                }
+            };
+        let mut resume = Some(resume);
+        load_resume_continuation(store, run.id, &mut resume).await?;
+        let Some(resume) = resume else {
+            return Err(ApiError::internal("the resumed step is missing"));
+        };
         return finish_run_with(
             store,
             state,
@@ -12420,6 +13193,7 @@ pub async fn resume_run(
             events,
             tool_timeout,
             links,
+            screens,
             approvals,
             pending,
             history,
@@ -12444,9 +13218,32 @@ pub async fn resume_run(
         let events = fail_resume(store, state, events, run, runs).await?;
         return Ok(Finished::Completed(events));
     }
-    let recovered_offered =
-        offered_tools(state, home, secrets, run.bot, run.acting, instructions_only).await;
-    let recovery = match prepare_recovery(state, run, &recovered_offered.mcp) {
+    // A run whose final answer the record already holds finishes without a
+    // Model, so a missing Model is only an error for a run that continues.
+    let pending = resume_pending(state, secrets, run).await;
+    let screens_for_run = pending.as_ref().is_ok_and(|pending| {
+        screens_offered(
+            state,
+            &pending.model,
+            pending.computer,
+            links.hosted_workers(),
+        )
+    });
+    let recovered_offered = offered_tools(
+        state,
+        home,
+        secrets,
+        run.bot,
+        run.acting,
+        instructions_only,
+        screens_for_run,
+    )
+    .await;
+    let reads_images = pending
+        .as_ref()
+        .is_ok_and(|pending| pending.model.reads_images);
+    let pictures = replay_pictures(blobs, run, reads_images).await;
+    let recovery = match prepare_recovery(state, run, &recovered_offered.mcp, &pictures) {
         Ok(plan) => plan,
         Err(error) => {
             tracing::warn!(
@@ -12516,7 +13313,7 @@ pub async fn resume_run(
             {
                 continuation = Some(state);
             }
-            let pending = match resume_pending(state, secrets, run).await {
+            let pending = match pending {
                 Ok(pending) => pending,
                 Err(error) => {
                     let events = fail_run(
@@ -12543,6 +13340,7 @@ pub async fn resume_run(
                 events,
                 tool_timeout,
                 links,
+                screens,
                 approvals,
                 pending,
                 history,
@@ -12904,6 +13702,7 @@ async fn finish_run_with(
     events: &tokio::sync::broadcast::Sender<Event>,
     tool_timeout: Duration,
     links: &ComputerLinks,
+    screens: &crate::screens::Screens,
     approvals: &tokio::sync::Mutex<()>,
     pending: PendingRun,
     history: Vec<neha_loop::Message>,
@@ -13022,6 +13821,12 @@ async fn finish_run_with(
                 pending.bot.id,
                 pending.acting,
                 instructions_only,
+                screens_offered(
+                    state,
+                    &pending.model,
+                    pending.computer,
+                    links.hosted_workers(),
+                ),
             )
             .await
         }
@@ -13031,6 +13836,7 @@ async fn finish_run_with(
         state,
         events,
         runs,
+        blobs,
         approvals,
         bot: pending.bot.id,
         acting: pending.acting,
@@ -13064,6 +13870,8 @@ async fn finish_run_with(
         secrets: Some(secrets),
         log: Some(log.clone()),
         mcp: offered.mcp.clone(),
+        screens,
+        standing_aside: Mutex::new(None),
     };
     if let Some((next_step, unknown)) = recovery {
         start_step = Some(next_step);
@@ -13111,7 +13919,9 @@ async fn finish_run_with(
                         .get(&pending.run)
                         .cloned()
                         .ok_or_else(|| ApiError::internal("the run is gone"))?;
-                    match prepare_recovery(state, &current, &offered.mcp) {
+                    let pictures =
+                        replay_pictures(blobs, &current, pending.model.reads_images).await;
+                    match prepare_recovery(state, &current, &offered.mcp, &pictures) {
                         Ok(RecoveryPlan::Continue(plan)) if plan.unknown.is_none() => {
                             let ContinuePlan {
                                 next_step,
@@ -13232,9 +14042,17 @@ async fn finish_run_with(
         calls: HashMap::new(),
         mcp: offered.mcp.clone(),
         identities: HashMap::new(),
+        pending_takeover: None,
+        recorded_takeover_wait: false,
         compactor: Compactor::new(model, &pending)?,
     };
     let (tools, skills) = (offered.tools, offered.skills);
+    // A run that resumes after a User held its screen observes the screen
+    // before it acts: the coordinates of the reply it stood in changed while
+    // the User held the keyboard and mouse.
+    let observe_before_input = state
+        .lock()
+        .is_ok_and(|state| state.is_handoff_resume(pending.run));
     // The prompt is rebuilt for every request: the entries that apply now are
     // the ones this request reads.
     let mut request = RunRequest::new(
@@ -13245,6 +14063,7 @@ async fn finish_run_with(
     .with_context_window(pending.model.context_limit)
     .with_tools(tools)
     .with_thinking(pending.thinking)
+    .with_observe_before_input(observe_before_input)
     .with_continuation(continuation);
     if let Some(resume) = resume {
         // A resumed step's calls come from the record; the loop continues at
@@ -13263,6 +14082,18 @@ async fn finish_run_with(
         // The stop command already recorded the end; the loop wrote nothing
         // after it.
         Ok(RunOutcome::Cancelled) => return Ok(Finished::Cancelled),
+        Ok(RunOutcome::StandingAside { reason, skipped }) => {
+            // The run's step is recorded as far as it got: the action it
+            // stood before has no record, so the resume meets it as new work.
+            // A takeover request's wait was committed with the served result;
+            // a wait for control names no request and is recorded here, with
+            // the calls the step already skipped, so the resume reads them at
+            // their call positions.
+            if !recorder.recorded_takeover_wait {
+                record_standing_aside(store, state, events, &pending, &reason, &skipped).await?;
+            }
+            return Ok(Finished::Waiting);
+        }
         Ok(RunOutcome::Reply {
             text,
             usage,
@@ -13457,10 +14288,70 @@ async fn load_resume_continuation(
     Ok(())
 }
 
+/// The pictures a record's actions name, loaded and verified for a replay.
+///
+/// An action's picture is a Blob named by its digest, so a replay loads the
+/// bytes the record points at and checks what it found: bytes that no longer
+/// hash to the recorded SHA-256, or that are not a JPEG this build reads, are
+/// skipped. The action's result still replays as its text, as the live path
+/// drops a picture it cannot use rather than lose the action.
+async fn recorded_pictures(blobs: &Blobs, run: &crate::state::RunView) -> HashMap<String, Picture> {
+    let mut pictures = HashMap::new();
+    for digest in run
+        .actions
+        .iter()
+        .filter_map(|action| action.image.as_deref())
+    {
+        if pictures.contains_key(digest) {
+            continue;
+        }
+        if let Ok(bytes) = blobs.get(digest).await
+            && let Some(picture) = recorded_picture(digest, bytes)
+        {
+            pictures.insert(digest.to_owned(), picture);
+        }
+    }
+
+    pictures
+}
+
+/// Returns the picture one record entry names, when the stored bytes are the
+/// ones it names and are a JPEG this build reads.
+///
+/// A record entry is a digest, never the bytes: a Blob store that answered with
+/// different bytes, or with bytes that no longer decode, must not reach the
+/// Model as a picture. The action's result is still replayed without it.
+fn recorded_picture(digest: &str, bytes: Vec<u8>) -> Option<Picture> {
+    if crate::blobs::digest(&bytes) != digest {
+        return None;
+    }
+
+    Picture::from_jpeg(bytes)
+}
+
+/// Loads the pictures a replay may forward to a run's Model.
+///
+/// A Model that cannot read images is sent no pixels: the Blob stays in the
+/// record and the action's text is what the Model reads. The run's Model is
+/// the same one its adapter names, so the history cannot carry an image the
+/// Model would refuse.
+async fn replay_pictures(
+    blobs: &Blobs,
+    run: &crate::state::RunView,
+    reads_images: bool,
+) -> HashMap<String, Picture> {
+    if !reads_images {
+        return HashMap::new();
+    }
+
+    recorded_pictures(blobs, run).await
+}
+
 fn prepare_resume(
     state: &Mutex<State>,
     run: &crate::state::RunView,
     mcp: &McpCatalog,
+    pictures: &HashMap<String, Picture>,
 ) -> Result<(Vec<neha_loop::Message>, Resume, neha::usage::Usage), ApiError> {
     let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
     if run
@@ -13476,7 +14367,7 @@ fn prepare_resume(
     // not from an approval: the request names the step and the call the saved
     // entry answers.
     if let Some(request) = state.saved_vault_request(run.id) {
-        return prepare_vault_resume(&state, run, request, mcp);
+        return prepare_vault_resume(&state, run, request, mcp, pictures);
     }
     let approval = state
         .approvals
@@ -13521,7 +14412,9 @@ fn prepare_resume(
             recorded.step,
             recorded,
             &actions,
+            &completed.skipped,
             mcp,
+            pictures,
         )
         .map_err(ApiError::internal)?;
         base_usage += recorded.usage.unwrap_or_default();
@@ -13531,6 +14424,9 @@ fn prepare_resume(
         .iter()
         .filter(|action| action.step == approval.step)
         .collect();
+    // The calls the card's step skipped before it waited are a prefix of the
+    // replayed results, recorded with the card.
+    let skipped = state.wait_skips.get(&run.id).cloned().unwrap_or_default();
     // Exactly the Computer actions before the approved one have results, each
     // at its own position and with the same tool and arguments. A memory call
     // before the approved one leaves no action; the resumed step runs it
@@ -13542,7 +14438,9 @@ fn prepare_resume(
         approval.step,
         &reply.calls[..from],
         &step_actions,
+        &skipped,
         mcp,
+        pictures,
     )
     .map_err(ApiError::internal)?;
     let approved = &reply.calls[from];
@@ -13573,6 +14471,9 @@ fn prepare_resume(
         approved_action: Some(approval.action),
         usage: reply.usage.unwrap_or_default(),
         recovered: false,
+        handoff: approval.handoff,
+        skipped,
+        observation_recorded: state.observed_after_handoff(run.id),
         continuation: None,
     };
 
@@ -13590,6 +14491,7 @@ fn prepare_vault_resume(
     run: &crate::state::RunView,
     request: &VaultRequestView,
     mcp: &McpCatalog,
+    pictures: &HashMap<String, Picture>,
 ) -> Result<(Vec<neha_loop::Message>, Resume, neha::usage::Usage), ApiError> {
     let replies = state.run_replies(run.id);
     let reply = replies
@@ -13638,7 +14540,9 @@ fn prepare_vault_resume(
             recorded.step,
             recorded,
             &actions,
+            &[],
             mcp,
+            pictures,
         )
         .map_err(ApiError::internal)?;
         base_usage += recorded.usage.unwrap_or_default();
@@ -13659,7 +14563,9 @@ fn prepare_vault_resume(
         request.step,
         &reply.calls[..from],
         &step_actions,
+        &[],
         mcp,
+        pictures,
     )
     .map_err(ApiError::internal)?;
     let resume = Resume {
@@ -13681,6 +14587,9 @@ fn prepare_vault_resume(
         approved_action: None,
         usage: reply.usage.unwrap_or_default(),
         recovered: false,
+        handoff: false,
+        skipped: Vec::new(),
+        observation_recorded: false,
         continuation: None,
     };
 
@@ -13698,6 +14607,7 @@ pub(crate) fn prepare_recovery(
     state: &Mutex<State>,
     run: &crate::state::RunView,
     mcp: &McpCatalog,
+    pictures: &HashMap<String, Picture>,
 ) -> Result<RecoveryPlan, String> {
     let state = state.lock().map_err(|_| "the state is locked".to_owned())?;
     // A step is recorded only when it completed, one at a time from one.
@@ -13714,6 +14624,9 @@ pub(crate) fn prepare_recovery(
     {
         return Err("its actions name a step the record does not hold".to_owned());
     }
+    // The calls the step in flight skipped before its wait resume at their
+    // positions, recorded with the wait.
+    let skipped = state.wait_skips.get(&run.id).cloned().unwrap_or_default();
 
     let mut history = history_messages(&state, run.chat, run.bot, run.started.unwrap_or(run.seq));
     let replies = state.run_replies(run.id);
@@ -13741,7 +14654,9 @@ pub(crate) fn prepare_recovery(
             step.index,
             reply,
             &actions,
+            &step.skipped,
             mcp,
+            pictures,
         )?;
         base_usage += reply.usage.unwrap_or_default();
     }
@@ -13840,6 +14755,18 @@ pub(crate) fn prepare_recovery(
     let mut action_iter = actions.iter();
     let mut from = 0;
     for (index, call) in reply.calls.iter().enumerate() {
+        let position = u32::try_from(index).unwrap_or(u32::MAX);
+        // A call the step recorded as skipped never ran and has no action: it
+        // is a replayed result. The position is the reply's own ordinal, so
+        // two Model-supplied calls that share an identifier stay
+        // distinguishable.
+        if skipped
+            .iter()
+            .any(|skip| skip.answers(position, &call.call))
+        {
+            from = index + 1;
+            continue;
+        }
         if is_memory_call(call) {
             if state.memory_answer(run.id, next_step, &call.call).is_none() {
                 from = index;
@@ -13973,7 +14900,9 @@ pub(crate) fn prepare_recovery(
         next_step,
         &reply.calls[..from],
         &actions,
+        &skipped,
         mcp,
+        pictures,
     )?;
     let calls: Vec<LoopCall> = reply
         .calls
@@ -13987,6 +14916,11 @@ pub(crate) fn prepare_recovery(
             refused: call.refused.clone(),
         })
         .collect();
+    // A run that resumes after a User held its screen does not run the calls
+    // the reply made before the handoff: the screen changed under them. A
+    // reply recorded after the handoff is the Model's post-handoff decision,
+    // and the observation guard decides what it may run.
+    let handoff = state.is_pre_handoff_reply(run.id, next_step);
     let resume = Resume {
         step: next_step,
         content: reply.content.clone(),
@@ -13995,6 +14929,9 @@ pub(crate) fn prepare_recovery(
         approved_action: None,
         usage: reply.usage.unwrap_or_default(),
         recovered: from == reply.calls.len(),
+        handoff,
+        skipped,
+        observation_recorded: state.observed_after_handoff(run.id),
         continuation: None,
     };
     Ok(RecoveryPlan::Continue(Box::new(ContinuePlan {
@@ -14108,6 +15045,7 @@ fn replayed_vault_answer(
 }
 
 /// Appends one completed step's assistant Message and tool results to a replay.
+#[allow(clippy::too_many_arguments)]
 fn append_replay(
     state: &State,
     run: Id,
@@ -14115,7 +15053,9 @@ fn append_replay(
     step: u32,
     reply: &neha::record::RunReply,
     actions: &[&crate::state::ActionView],
+    skipped: &[neha::record::SkippedCall],
     mcp: &McpCatalog,
+    pictures: &HashMap<String, Picture>,
 ) -> Result<(), String> {
     history.push(neha_loop::Message::assistant_with_calls(
         reply.content.clone(),
@@ -14129,7 +15069,17 @@ fn append_replay(
             })
             .collect(),
     ));
-    append_results(state, run, history, step, &reply.calls, actions, mcp)
+    append_results(
+        state,
+        run,
+        history,
+        step,
+        &reply.calls,
+        actions,
+        skipped,
+        mcp,
+        pictures,
+    )
 }
 
 /// Appends the results of a step's calls the resumed step replays.
@@ -14137,6 +15087,7 @@ fn append_replay(
 /// The calls are the prefix the resumed step does not run again: a Computer
 /// action's result is the one the record gives back, and a memory, plan, or
 /// Vault call's answer is the one it recorded.
+#[allow(clippy::too_many_arguments)]
 fn append_results(
     state: &State,
     run: Id,
@@ -14144,10 +15095,29 @@ fn append_results(
     step: u32,
     calls: &[neha::record::RecordedCall],
     actions: &[&crate::state::ActionView],
+    skipped: &[neha::record::SkippedCall],
     mcp: &McpCatalog,
+    pictures: &HashMap<String, Picture>,
 ) -> Result<(), String> {
     let mut actions = actions.iter();
+    let mut skipped: Vec<&neha::record::SkippedCall> = skipped.iter().collect();
     for (index, call) in calls.iter().enumerate() {
+        let position = u32::try_from(index).unwrap_or(u32::MAX);
+        // A call the resumed step recorded as skipped never ran: the Model
+        // read the skip text, and the step's action list does not name it.
+        // The skip answers the call at its position, so duplicate call
+        // identifiers cannot pair one skip with another call.
+        if let Some(at) = skipped
+            .iter()
+            .position(|skip| skip.answers(position, &call.call))
+        {
+            let skip = skipped.remove(at);
+            history.push(neha_loop::Message::tool_result(
+                call_id(&call.call, step, index),
+                skip.text.clone(),
+            ));
+            continue;
+        }
         if is_memory_call(call) {
             history.push(neha_loop::Message::tool_result(
                 call_id(&call.call, step, index),
@@ -14214,13 +15184,29 @@ fn append_results(
         if !call_matches_action(action, call, mcp) {
             return Err(format!("step {step}'s calls do not match its results"));
         }
-        history.push(neha_loop::Message::tool_result(
+        // A picture the action made travels with its result, as it did when
+        // the Model first read the live result. The map holds only pictures
+        // verified against the digest the record names, and it is empty when
+        // the run's Model cannot read images, so the text travels alone then.
+        let picture = action
+            .image
+            .as_deref()
+            .and_then(|digest| pictures.get(digest))
+            .cloned();
+        history.push(neha_loop::Message::tool_result_with_picture(
             call_id(&call.call, step, index),
             action_result_text(action),
+            picture,
         ));
     }
     if actions.next().is_some() {
         return Err(format!("step {step} has more results than calls"));
+    }
+    if let Some(skip) = skipped.first() {
+        return Err(format!(
+            "step {step} skipped a call it did not request: {}",
+            skip.call
+        ));
     }
     Ok(())
 }
@@ -14353,6 +15339,67 @@ async fn fail_run(
     Ok(appended.events)
 }
 
+/// Writes the wait one standing-aside run records.
+///
+/// The event is the record's bookmark for the resume: it names the run and
+/// why it waited, and a takeover request carries the sentence a User reads.
+/// No action is recorded for the one the run stood before.
+async fn record_standing_aside(
+    store: &Store,
+    state: &Mutex<State>,
+    events: &tokio::sync::broadcast::Sender<Event>,
+    pending: &PendingRun,
+    reason: &Yield,
+    skipped: &[neha::record::SkippedCall],
+) -> Result<(), ApiError> {
+    let (wait_reason, text) = match reason {
+        Yield::Control => (neha::record::RunWaitReason::Control, Value::Null),
+        Yield::Takeover { reason } => {
+            (neha::record::RunWaitReason::Takeover, json!(reason.clone()))
+        }
+    };
+    // A test pauses here: the move of a Bot whose screen a User holds must
+    // not strand the wait it records after that move read the screen.
+    #[cfg(any(test, feature = "test-support"))]
+    pause_wait_before_record(pending.bot.id).await;
+    let mut data = json!({
+        "run": pending.run,
+        "reason": wait_reason,
+        "text": text,
+    });
+    // The wait parks the reply the run stood aside in: the resume rechecks the
+    // screen against the observation the Model decided from.
+    data["decision"] = json!(
+        state
+            .lock()
+            .ok()
+            .and_then(|state| state.run_decision(pending.run))
+    );
+    // The calls the step skipped before it stood aside resume at their
+    // positions, so they are recorded with the wait.
+    if !skipped.is_empty() {
+        data["skipped"] = json!(skipped);
+    }
+    let draft = EventDraft::new(EventKind::RunWaiting, Author::Bot(pending.bot.id), data)
+        .acting(pending.acting);
+    let appended = store
+        .append(AppendRequest::new(
+            Id::new(),
+            format!("run.wait:{}", pending.run),
+            vec![draft],
+        ))
+        .await
+        .map_err(store_error)?;
+    if !appended.existing {
+        apply(state, &appended.events)?;
+    }
+    for event in &appended.events {
+        let _ = events.send(event.clone());
+    }
+
+    Ok(())
+}
+
 /// Writes the final events of a run that answered or failed.
 async fn finish_completion(
     store: &Store,
@@ -14368,6 +15415,7 @@ async fn finish_completion(
             succeeded,
         } => (text, usage, succeeded),
         RunOutcome::Waiting { .. } => return Ok(Finished::Waiting),
+        RunOutcome::StandingAside { .. } => return Ok(Finished::Waiting),
         RunOutcome::Cancelled => return Ok(Finished::Cancelled),
     };
     // The end is recorded under the Bot's gate: a stop that recorded its end
@@ -14391,6 +15439,48 @@ async fn finish_completion(
     Ok(Finished::Completed(completion.events))
 }
 
+#[cfg(any(test, feature = "test-support"))]
+type ScreenCheckPause = (
+    std::sync::Arc<tokio::sync::Notify>,
+    std::sync::Arc<tokio::sync::Notify>,
+);
+
+#[cfg(any(test, feature = "test-support"))]
+static SCREEN_CHECK_PAUSES: std::sync::Mutex<
+    Option<std::collections::HashMap<Id, ScreenCheckPause>>,
+> = std::sync::Mutex::new(None);
+
+/// Installs a pause after a run's next screen-input generation check; returns
+/// (reached, release).
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn pause_after_screen_check_for_test(bot: Id) -> ScreenCheckPause {
+    let pause = (
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    );
+    SCREEN_CHECK_PAUSES
+        .lock()
+        .expect("screen check pause lock")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(bot, pause.clone());
+    pause
+}
+
+/// Waits after a run's screen-input generation check, when a test installed a
+/// pause.
+#[cfg(any(test, feature = "test-support"))]
+async fn pause_after_screen_check(bot: Id) {
+    let pause = SCREEN_CHECK_PAUSES
+        .lock()
+        .expect("screen check pause lock")
+        .as_mut()
+        .and_then(|pauses| pauses.remove(&bot));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
 /// Wraps a run's runtime so the run token never reaches the Model or the
 /// record, even when a shell command prints its environment.
 ///
@@ -14404,7 +15494,8 @@ struct RedactingRuntime<'a> {
     /// resolved for each action, so an entry removed while the run works drops
     /// out at the next one.
     system_env: Vec<(String, String)>,
-    /// The Computer the run's actions run on.
+    /// The Computer the run works on: its actions run there, and a User may
+    /// hold its screen.
     computer: Id,
     state: &'a Mutex<State>,
     /// The Space's home, where a package's directory and data live.
@@ -14422,6 +15513,11 @@ struct RedactingRuntime<'a> {
     log: Option<RunLog<'a>>,
     /// The MCP tools this run offers, by the name the Model sees.
     mcp: McpCatalog,
+    /// The screens the Space relays, so a run stands aside while a User holds
+    /// its screen.
+    screens: &'a crate::screens::Screens,
+    /// Why a served call wants the run to wait, once.
+    standing_aside: Mutex<Option<Yield>>,
 }
 
 /// The Vault entries one run's action receives, resolved when it runs.
@@ -15494,6 +16590,52 @@ impl RedactingRuntime<'_> {
     }
 }
 
+impl RedactingRuntime<'_> {
+    /// Returns the screen generation one action's reply was decided from, when
+    /// the action changes a Bot's screen.
+    fn screen_input_generation(&self, action: &neha_computer::Action) -> Option<u64> {
+        let neha_computer::Action::Screen { command } = action else {
+            return None;
+        };
+        if !command.is_input() {
+            return None;
+        }
+        self.state
+            .lock()
+            .ok()
+            .and_then(|state| state.run_decision(self.run))
+    }
+
+    /// Returns whether one screen input must not run, reading the screen's
+    /// control guard.
+    ///
+    /// The final read happens under the guard, which every claim, release,
+    /// expiry, move, and restatement takes: a control change is ordered before
+    /// this check or after the whole dispatch. A run that already owes a fresh
+    /// screenshot refuses every input whatever the generation comparison says,
+    /// and a decision the screen moved past is refused too. The action then
+    /// carries the generation it was checked at, so the Computer refuses it if
+    /// a change lands in the moment before it executes.
+    async fn screen_input_is_refused(&self, expected: Option<u64>) -> bool {
+        let _ordering = self.screens.lock_control(self.computer, self.bot).await;
+        let Ok(state) = self.state.lock() else {
+            return true;
+        };
+        if state.observation_required(self.run) {
+            return true;
+        }
+        expected
+            .is_some_and(|expected| state.screen_generation(self.computer, self.bot) != expected)
+    }
+
+    /// Records that one run owes a fresh screenshot after a refused input.
+    fn require_observation(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.require_observation(self.run);
+        }
+    }
+}
+
 impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
     #[allow(clippy::manual_async_fn)]
     fn execute(
@@ -15501,6 +16643,23 @@ impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
         action: neha_computer::Action,
     ) -> impl std::future::Future<Output = neha_computer::ActionResult> + Send {
         async move {
+            // The last word on a screen input belongs to the screen's guard: a
+            // handoff that landed after the loop's generation check means the
+            // action must not run, so it fails here instead of reaching the
+            // Computer with an old decision. The refusal leaves the run owing a
+            // fresh screenshot: asking the Model again is not a look at the
+            // screen. An action that never runs records no Vault use.
+            let screen_generation = self.screen_input_generation(&action);
+            let screen_input = matches!(
+                &action,
+                neha_computer::Action::Screen { command } if command.is_input()
+            );
+            if screen_input && self.screen_input_is_refused(screen_generation).await {
+                self.require_observation();
+                return neha_computer::ActionResult::failed(
+                    neha_computer::SCREEN_CHANGED_WHILE_READY,
+                );
+            }
             // One selection decides the environment, the audit, and the
             // scrubber of this action: the Vault may have changed since the
             // one before it.
@@ -15516,7 +16675,7 @@ impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
                     "the Vault's use could not be recorded: {error}"
                 ));
             }
-            let result = self.inner.execute(action).await;
+            let result = self.inner.execute_screen(action, screen_generation).await;
 
             self.finalize_result(result, &selection)
         }
@@ -15557,6 +16716,17 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                 }),
                 SpaceCall::Mcp { name, arguments } => {
                     Ok(self.mcp_call(action, &name, &arguments).await)
+                }
+                // Asking the User to take control records nothing here: the
+                // run ends standing aside and the wait is recorded once, with
+                // the step's other results, by the loop's end.
+                SpaceCall::Takeover { reason } => {
+                    if let Ok(mut aside) = self.standing_aside.lock() {
+                        *aside = Some(Yield::Takeover { reason });
+                    }
+                    Ok(ActionResult::succeeded(ToolOutput::full(
+                        "I asked the User to take control of the screen.",
+                    )))
                 }
                 SpaceCall::Script {
                     skill,
@@ -15616,6 +16786,56 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                 }
             }
         }
+    }
+
+    fn take_picture(&self) -> Option<neha_computer::Picture> {
+        self.inner.take_picture()
+    }
+
+    // The loop asks before a Model request: the reply it produces is bound to
+    // the picture the run holds now, so a screenshot inside that reply cannot
+    // count as the look the Model decided from.
+    fn begin_decision(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.begin_decision(self.run, self.computer, self.bot);
+        }
+    }
+
+    // The loop asks before an action would start: while a User holds the
+    // Bot's screen, nothing the Bot does may land on it, so the run stands
+    // aside and the action waits for the resume. A screen whose handoff
+    // generation moved since the run last looked is the same case for an input
+    // action: its coordinates came from a picture the User changed.
+    #[allow(clippy::manual_async_fn)]
+    fn yield_point(
+        &self,
+        screen_input: bool,
+    ) -> impl std::future::Future<Output = Option<Yield>> + Send {
+        let controlled = self.screens.controlled(self.computer, self.bot);
+        let stale = !controlled
+            && screen_input
+            && self
+                .state
+                .lock()
+                .is_ok_and(|state| state.screen_input_is_stale(self.run, self.computer, self.bot));
+        #[cfg(any(test, feature = "test-support"))]
+        let bot = self.bot;
+        async move {
+            // A test pauses here with the generation check already made, so a
+            // claim and a release can complete before the action's dispatch.
+            #[cfg(any(test, feature = "test-support"))]
+            if screen_input {
+                pause_after_screen_check(bot).await;
+            }
+            (controlled || stale).then_some(Yield::Control)
+        }
+    }
+
+    fn standing_aside(&self) -> Option<Yield> {
+        self.standing_aside
+            .lock()
+            .ok()
+            .and_then(|mut aside| aside.take())
     }
 }
 
@@ -16058,6 +17278,32 @@ fn declaration_carries(tool: &crate::mcp::McpTool, credential: &str) -> bool {
         || holds(&tool.input_schema, credential)
 }
 
+/// Whether one run offers the screen tools.
+///
+/// A screen is a working desktop, and a desktop runs in a worker container:
+/// a process-local Hosted Computer has none, and a Local Computer has no
+/// screen. A screenshot is a picture, so the Model must read images.
+///
+/// `model` is the Model the run calls, never the Bot's current choice: a
+/// change between building the offer and selecting the adapter cannot hand
+/// screens to a Model that cannot read one.
+fn screens_offered_in(model: &ModelView, computer: &ComputerView, workers: bool) -> bool {
+    computer.kind == "hosted" && workers && model.reads_images
+}
+
+/// Whether one run offers the screen tools, reading the Computer behind the lock.
+fn screens_offered(state: &Mutex<State>, model: &ModelView, computer: Id, workers: bool) -> bool {
+    state
+        .lock()
+        .map(|state| {
+            state
+                .computers
+                .get(&computer)
+                .is_some_and(|view| screens_offered_in(model, view, workers))
+        })
+        .unwrap_or(false)
+}
+
 /// The tools a run offers: the built-in ones, a skill's, and a server's.
 struct OfferedTools {
     tools: Vec<neha_loop::ToolSpec>,
@@ -16085,8 +17331,9 @@ async fn offered_tools(
     bot: Id,
     acting: Id,
     instructions_only: bool,
+    screens: bool,
 ) -> OfferedTools {
-    let (mut tools, skills) = run_tools_and_skills(state, bot, instructions_only);
+    let (mut tools, skills) = run_tools_and_skills(state, bot, instructions_only, screens);
     let servers: Vec<crate::state::McpServerView> = match state.lock() {
         Ok(state) => state.mcps_of(bot, acting).into_iter().cloned().collect(),
         Err(_) => Vec::new(),
@@ -16202,6 +17449,7 @@ fn run_tools_and_skills(
     state: &Mutex<State>,
     bot: Id,
     instructions_only: bool,
+    screens: bool,
 ) -> (Vec<neha_loop::ToolSpec>, String) {
     let skills = state
         .lock()
@@ -16220,6 +17468,12 @@ fn run_tools_and_skills(
         })
         .unwrap_or_default();
     let mut tools = neha_loop::tools::specs();
+    if screens {
+        tools.extend(neha_loop::tools::screen_specs());
+        // A screen a User may take is also a screen the Bot may ask them to
+        // take: the request is offered wherever the screen tools are.
+        tools.push(neha_loop::tools::takeover_spec());
+    }
     let has_scripts = skills.iter().any(|(_, _, scripts)| *scripts);
     tools.retain(|tool| match tool.name.as_str() {
         neha_loop::tools::SKILL => !skills.is_empty(),
@@ -16263,15 +17517,34 @@ impl RunRuntime {
     }
 }
 
-impl ComputerRuntime for RunRuntime {
-    // The trait promises a `Send` future; `async fn` would not state that.
+impl RunRuntime {
+    /// Takes the picture the action just run made, when it made one.
+    ///
+    /// Only a real Computer's channel carries a picture; a Computer the Space
+    /// runs in its own process has no screen.
+    fn take_picture(&self) -> Option<neha_computer::Picture> {
+        match self {
+            Self::Managed(_) => None,
+            Self::Remote(runtime) => runtime.take_picture(),
+        }
+    }
+
+    /// Runs one action, naming the screen generation a screen-input action was
+    /// decided from.
+    ///
+    /// The generation reaches a real Computer's channel; a Computer the Space
+    /// runs in its own process has no screen to judge it against.
     #[allow(clippy::manual_async_fn)]
-    fn execute(&self, action: Action) -> impl std::future::Future<Output = ActionResult> + Send {
+    fn execute_screen(
+        &self,
+        action: Action,
+        screen_generation: Option<u64>,
+    ) -> impl std::future::Future<Output = ActionResult> + Send {
         async move {
             let started = std::time::Instant::now();
             let result = match self {
                 Self::Managed(runtime) => runtime.execute(action).await,
-                Self::Remote(runtime) => runtime.execute(action).await,
+                Self::Remote(runtime) => runtime.execute_at(action, screen_generation).await,
             };
             crate::metrics::install().action(
                 &format!("{:?}", result.status).to_lowercase(),
@@ -16279,6 +17552,14 @@ impl ComputerRuntime for RunRuntime {
             );
             result
         }
+    }
+}
+
+impl ComputerRuntime for RunRuntime {
+    // The trait promises a `Send` future; `async fn` would not state that.
+    #[allow(clippy::manual_async_fn)]
+    fn execute(&self, action: Action) -> impl std::future::Future<Output = ActionResult> + Send {
+        self.execute_screen(action, None)
     }
 
     #[allow(clippy::manual_async_fn)]
@@ -16412,6 +17693,8 @@ struct RunLog<'a> {
     /// The queue whose per-Bot gate serializes this run's appends with a stop,
     /// a start, and the run's own end.
     runs: &'a RunQueue,
+    /// Where a picture an action made is stored for the record to name.
+    blobs: &'a Blobs,
     /// Serializes a memory write's plan with its append: two calls that plan
     /// against the same projection must not both write, or the record holds
     /// an event the projection refuses on replay.
@@ -16451,6 +17734,29 @@ impl RunLog<'_> {
                 RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
             )
         }))
+    }
+
+    /// The observation the run's current Model decision was bound to.
+    ///
+    /// It travels in the reply and in the events that park or start its calls,
+    /// so a restart resumes the same screen binding. `None` is a decision the
+    /// run had no picture for.
+    fn decision(&self) -> Option<u64> {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|state| state.run_decision(self.run))
+    }
+
+    /// Whether the run owes a fresh screenshot after the action being
+    /// recorded.
+    ///
+    /// Dispatch sets the requirement when it refuses a stale screen input, and
+    /// the record carries it so a restart refuses every later input the same.
+    fn observation_required(&self) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|state| state.observation_required(self.run))
     }
 
     /// Appends one run command and streams its events to subscribers.
@@ -16614,6 +17920,10 @@ struct RunRecorder<'a> {
     mcp: McpCatalog,
     /// What each started action records, by its identifier.
     identities: HashMap<Id, (String, Option<Id>)>,
+    /// The sentence a started takeover request will record.
+    pending_takeover: Option<String>,
+    /// Whether the run's takeover wait was recorded with its request.
+    recorded_takeover_wait: bool,
     /// The Model calls a compaction makes, on the run's own Provider.
     compactor: Compactor<'a>,
 }
@@ -16634,6 +17944,21 @@ fn mcp_call_identity_matches(call: &LoopCall, tool: &ExposedMcpTool) -> bool {
             .is_none_or(|name| name == tool.tool)
 }
 
+/// Adds the calls a step skipped before its card, and the handoff tag, to the
+/// card's data when they say something a resume must read.
+fn add_approval_skips(
+    data: &mut serde_json::Value,
+    skipped: &[neha::record::SkippedCall],
+    handoff: bool,
+) {
+    if !skipped.is_empty() {
+        data["skipped"] = json!(skipped);
+    }
+    if handoff {
+        data["handoff"] = json!(true);
+    }
+}
+
 /// Decides one call of a tool an MCP server gives the Bot.
 ///
 /// The first call for the Bot and the acting User always asks; a lasting
@@ -16645,6 +17970,8 @@ async fn approve_mcp(
     call: &LoopCall,
     _action: Id,
     tool: &ExposedMcpTool,
+    skipped: &[neha::record::SkippedCall],
+    handoff: bool,
 ) -> Result<neha_loop::Authorization, LoopError> {
     let identity = neha_loop::McpIdentity {
         server: tool.server,
@@ -16723,40 +18050,42 @@ async fn approve_mcp(
     };
     let index = recorder.call_index(step, call)?;
     let approval = Id::new();
+    let mut data = json!({
+        "approval": approval,
+        "run": recorder.log.run,
+        "bot": bot,
+        "computer": tool.server,
+        "chat": chat,
+        "acting": recorder.log.acting,
+        "action": _action,
+        "index": index,
+        "step": step,
+        "call": call.call,
+        "tool": tool.tool,
+        "arguments": call.arguments,
+        "summary": format!("{server_name}: {}", tool.tool),
+        "reason": reason,
+        "ambiguous": false,
+        "server": tool.server,
+        "skill": null,
+        "script": null,
+        "script_sha256": null,
+        "rule": rule,
+        "lasting_scope": { "server": { "server": server_name } },
+        "grant_folder": null,
+        "cwd": null,
+        // A server names its own tools, so a tool called `shell` is the
+        // server's tool, not the built-in one: the Space cannot judge what it
+        // changes, and the card names no caution.
+        "cautions": Vec::<Caution>::new(),
+        "decision": recorder.log.decision(),
+    });
+    add_approval_skips(&mut data, skipped, handoff);
     recorder
         .log
-        .append(vec![recorder.log.bot_draft(
-            EventKind::ApprovalRequested,
-            json!({
-                "approval": approval,
-                "run": recorder.log.run,
-                "bot": bot,
-                "computer": tool.server,
-                "chat": chat,
-                "acting": recorder.log.acting,
-                "action": _action,
-                "index": index,
-                "step": step,
-                "call": call.call,
-                "tool": tool.tool,
-                "arguments": call.arguments,
-                "summary": format!("{server_name}: {}", tool.tool),
-                "reason": reason,
-                "ambiguous": false,
-                "server": tool.server,
-                "skill": null,
-                "script": null,
-                "script_sha256": null,
-                "rule": rule,
-                "lasting_scope": { "server": { "server": server_name } },
-                "grant_folder": null,
-                "cwd": null,
-                // A server names its own tools, so a tool called `shell` is
-                // the server's tool, not the built-in one: the Space cannot
-                // judge what it changes, and the card names no caution.
-                "cautions": Vec::<Caution>::new(),
-            }),
-        )])
+        .append(vec![
+            recorder.log.bot_draft(EventKind::ApprovalRequested, data),
+        ])
         .await?;
 
     Ok(neha_loop::Authorization::Wait(neha_loop::Dispatched {
@@ -16790,6 +18119,7 @@ impl Recorder for RunRecorder<'_> {
         step: u32,
         usage: neha::usage::Usage,
         tool_calls: u32,
+        skipped: Vec<neha::record::SkippedCall>,
     ) -> Result<(), LoopError> {
         self.log
             .append(vec![self.log.bot_draft(
@@ -16799,6 +18129,7 @@ impl Recorder for RunRecorder<'_> {
                     "step": step,
                     "usage": usage,
                     "tool_calls": tool_calls,
+                    "skipped": skipped,
                 }),
             )])
             .await
@@ -16844,6 +18175,7 @@ impl Recorder for RunRecorder<'_> {
                         "content": content,
                         "calls": calls,
                         "usage": usage,
+                        "decision": self.log.decision(),
                     }),
                 )],
                 step,
@@ -16857,10 +18189,19 @@ impl Recorder for RunRecorder<'_> {
         step: u32,
         call: &LoopCall,
         action: Id,
+        skipped: &[neha::record::SkippedCall],
+        handoff: bool,
     ) -> Result<neha_loop::Authorization, LoopError> {
         // Loading a skill reads what the Space holds; it touches no Computer
         // and asks nobody.
         if call.tool == neha_loop::tools::SKILL {
+            return Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            ));
+        }
+        // Asking the User to take control asks nobody's permission: it is
+        // already a request to the User, and no lasting rule covers it.
+        if call.server.is_none() && neha_loop::tools::is_takeover(&call.tool) {
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),
             ));
@@ -16876,7 +18217,7 @@ impl Recorder for RunRecorder<'_> {
                     call.tool_name.as_deref().unwrap_or(&call.tool)
                 )));
             }
-            return approve_mcp(self, step, call, action, &tool).await;
+            return approve_mcp(self, step, call, action, &tool, skipped, handoff).await;
         }
         let plan = {
             let state = self
@@ -16926,6 +18267,23 @@ impl Recorder for RunRecorder<'_> {
                 })
                 .cloned()
                 .collect();
+            // A screen action is a Hosted Computer's own desktop: the tools
+            // are offered there only, and only to a Model that reads images.
+            // It asks until this run's consent or a lasting screen rule
+            // covers it, and it is the one Hosted action that asks.
+            let screen = state
+                .computers
+                .get(&computer)
+                .is_some_and(|view| view.kind == "hosted")
+                && neha_loop::tools::is_screen(&call.tool);
+            // A screen action runs only on the consent this run recorded, or
+            // on a lasting rule the answer to that consent wrote. A rule that
+            // merely shares a screen tool's name is no consent.
+            let screen_allowed = screen
+                && (state.screen_run_allowed(self.log.run)
+                    || matching
+                        .iter()
+                        .any(|rule| rule.screen && rule.effect == RuleEffect::Allow));
             (
                 local,
                 first_use,
@@ -16936,15 +18294,38 @@ impl Recorder for RunRecorder<'_> {
                 run,
                 bot,
                 script,
+                screen,
+                screen_allowed,
             )
         };
-        let (local, first_use, script_first, computer, matching, tool_rules, run, bot, script) =
-            plan;
+        let (
+            local,
+            first_use,
+            script_first,
+            computer,
+            matching,
+            tool_rules,
+            run,
+            bot,
+            script,
+            screen,
+            screen_allowed,
+        ) = plan;
         let identity = script.as_ref().map(ScriptCall::identity);
-        if !local && call.tool != neha_loop::tools::RUN_SKILL_SCRIPT {
+        if screen_allowed {
+            // An answer to this run's first screen use covers the rest of the
+            // run, and a lasting answer's rule covers later runs: one card per
+            // run, not one per action, until the rule is removed.
+            return Ok(neha_loop::Authorization::Allow(neha_loop::Dispatched {
+                script: identity,
+                mcp: None,
+            }));
+        }
+        if !local && call.tool != neha_loop::tools::RUN_SKILL_SCRIPT && !screen {
             // A Hosted Computer has no fence yet (M2-B), so the actions it runs
-            // never ask. A call the Space answers itself has its own approvals
-            // whatever Computer the Bot works on.
+            // never ask. Its first screen use is the one exception, and a call
+            // the Space answers itself has its own approvals whatever Computer
+            // the Bot works on.
             return Ok(neha_loop::Authorization::Allow(neha_loop::Dispatched {
                 script: identity,
                 mcp: None,
@@ -16956,7 +18337,12 @@ impl Recorder for RunRecorder<'_> {
         let ask_rule_names_it = matching
             .iter()
             .any(|rule| rule.effect == RuleEffect::Ask && rule.skill.is_some());
-        let (reason, rule, ambiguous) = if grant.is_some() {
+        let (reason, rule, ambiguous) = if screen {
+            // A screen action with no consent to run on asks again: the same
+            // consent question every run, never a fall-through to a rule or
+            // the Hosted Computer's early allow.
+            (ApprovalReason::FirstScreenUse, None, false)
+        } else if grant.is_some() {
             (ApprovalReason::Grant, None, false)
         } else if first_use {
             // The first use of a Local Computer always asks, whatever rules
@@ -17006,6 +18392,7 @@ impl Recorder for RunRecorder<'_> {
                 }
             }
             ApprovalReason::FirstUseLocal => None,
+            ApprovalReason::FirstScreenUse => Some(ApprovalScope::Screen {}),
             ApprovalReason::FirstScriptRun => lasting_scope_at(call, self.log.cwd.as_deref()),
             ApprovalReason::FirstMcpCall => None,
         };
@@ -17018,35 +18405,35 @@ impl Recorder for RunRecorder<'_> {
                 )
             });
         let approval = Id::new();
+        let mut data = json!({
+            "approval": approval,
+            "run": self.log.run,
+            "bot": bot.id,
+            "computer": computer,
+            "chat": run.chat,
+            "acting": self.log.acting,
+            "action": action,
+            "index": index,
+            "step": step,
+            "call": call.call,
+            "tool": call.tool,
+            "arguments": call.arguments,
+            "summary": approval_summary(call, self.log.cwd.as_deref()),
+            "reason": reason,
+            "ambiguous": ambiguous,
+            "skill": skill_id,
+            "script": script_name,
+            "script_sha256": script_sha256,
+            "rule": rule,
+            "lasting_scope": lasting_scope,
+            "grant_folder": grant.as_ref().map(|(folder, _)| folder.clone()),
+            "cwd": self.log.cwd.clone(),
+            "cautions": cautions(&call.tool),
+            "decision": self.log.decision(),
+        });
+        add_approval_skips(&mut data, skipped, handoff);
         self.log
-            .append(vec![self.log.bot_draft(
-                EventKind::ApprovalRequested,
-                json!({
-                    "approval": approval,
-                    "run": self.log.run,
-                    "bot": bot.id,
-                    "computer": computer,
-                    "chat": run.chat,
-                    "acting": self.log.acting,
-                    "action": action,
-                    "index": index,
-                    "step": step,
-                    "call": call.call,
-                    "tool": call.tool,
-                    "arguments": call.arguments,
-                    "summary": approval_summary(call, self.log.cwd.as_deref()),
-                    "reason": reason,
-                    "ambiguous": ambiguous,
-                    "skill": skill_id,
-                    "script": script_name,
-                    "script_sha256": script_sha256,
-                    "rule": rule,
-                    "lasting_scope": lasting_scope,
-                    "grant_folder": grant.as_ref().map(|(folder, _)| folder.clone()),
-                    "cwd": self.log.cwd.clone(),
-                    "cautions": cautions(&call.tool),
-                }),
-            )])
+            .append(vec![self.log.bot_draft(EventKind::ApprovalRequested, data)])
             .await?;
 
         Ok(neha_loop::Authorization::Wait(neha_loop::Dispatched {
@@ -17140,6 +18527,7 @@ impl Recorder for RunRecorder<'_> {
         tool: String,
         arguments: Value,
         dispatched: &neha_loop::Dispatched,
+        skipped: &[neha::record::SkippedCall],
     ) -> Result<(), LoopError> {
         let script = dispatched.script.as_ref();
         // A server's tool is recorded by the server's identifier and the
@@ -17148,6 +18536,17 @@ impl Recorder for RunRecorder<'_> {
             Some(mcp) => (mcp.tool.clone(), Some(mcp.server)),
             None => (tool, None),
         };
+        // A takeover request is served without a Computer action, and the
+        // wait it makes is recorded with the served result. The sentence is
+        // kept here so the two events commit together.
+        if server.is_none()
+            && neha_loop::tools::is_takeover(&tool)
+            && let Ok(neha_loop::tools::Call::Space(neha_loop::tools::SpaceCall::Takeover {
+                reason,
+            })) = neha_loop::tools::parse(&tool, &arguments.to_string())
+        {
+            self.pending_takeover = Some(reason);
+        }
         self.identities.insert(action, (tool.clone(), server));
         self.log
             .append(vec![self.log.bot_draft(
@@ -17162,11 +18561,14 @@ impl Recorder for RunRecorder<'_> {
                     "skill": script.map(|script| script.skill),
                     "script": script.map(|script| script.name.as_str()),
                     "script_sha256": script.map(|script| script.sha256.as_str()),
+                    "skipped": skipped,
+                    "decision": self.log.decision(),
                 }),
             )])
             .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn action_finished(
         &mut self,
         step: u32,
@@ -17175,6 +18577,8 @@ impl Recorder for RunRecorder<'_> {
         status: ActionStatus,
         output: ToolOutput,
         error: Option<String>,
+        picture: Option<Picture>,
+        skipped: &[neha::record::SkippedCall],
     ) -> Result<(), LoopError> {
         let status = match status {
             ActionStatus::Succeeded => RecordedActionStatus::Succeeded,
@@ -17190,6 +18594,18 @@ impl Recorder for RunRecorder<'_> {
                 Some(found) => (found.tool.clone(), Some(found.server)),
                 None => (tool, None),
             },
+        };
+        // A picture is stored under its own digest before the result that
+        // names it is appended: a record never names bytes the store lacks.
+        let image = match picture {
+            Some(picture) => Some(
+                self.log
+                    .blobs
+                    .put(&picture.bytes)
+                    .await
+                    .map_err(|error| LoopError::Record(error.to_string()))?,
+            ),
+            None => None,
         };
         // A Card the action's tool made is recorded with the action's result:
         // one append holds the result, the Card's File, and its Message, so a
@@ -17208,8 +18624,33 @@ impl Recorder for RunRecorder<'_> {
                 "truncated": output.truncated,
                 "omitted_bytes": output.omitted_bytes,
                 "error": error,
+                "image": image,
+                "observation_required": self.log.observation_required(),
             }),
         ));
+        // A served takeover request records its wait in the same append as
+        // its result: a restart between them would lose the Card, and the
+        // run's wait must name the request an answer binds to.
+        if let Some(text) = self.pending_takeover.take() {
+            let request = Id::new();
+            let mut data = json!({
+                "run": self.log.run,
+                "reason": neha::record::RunWaitReason::Takeover,
+                "text": text,
+                "request": request,
+                "decision": self.log.decision(),
+            });
+            // The calls the step skipped before the request resume at their
+            // positions; the wait records them with the served result.
+            if !skipped.is_empty() {
+                data["skipped"] = json!(skipped);
+            }
+            drafts.push(
+                EventDraft::new(EventKind::RunWaiting, Author::Bot(self.log.bot), data)
+                    .acting(self.log.acting),
+            );
+            self.recorded_takeover_wait = true;
+        }
         self.log.append(drafts).await
     }
 
@@ -18573,6 +20014,7 @@ fn bounded_run(run: &crate::state::RunView) -> Result<Value, ApiError> {
                 "tool": action["tool"],
                 "status": action["status"],
                 "error": action["error"],
+                "image": action["image"],
                 "truncated": true,
                 "output": action["output"].as_str().map(|text| {
                     text.chars().take(512).collect::<String>()
@@ -19680,7 +21122,7 @@ mod tests {
         memory_prompt, normalized_grants, path_covers, path_matches, path_matches_at, path_parent,
         persistable_grant, pinned_access, plan_memory, plugin_list, plugin_remove,
         plugin_set_enabled, prepare_recovery, prepare_resume, resolve_action_path, resumed_access,
-        rule_covers, rule_matches, run_access, system_prompt, under_root,
+        rule_covers, rule_matches, run_access, screens_offered_in, system_prompt, under_root,
     };
     use crate::blobs::Blobs;
     use crate::catalog::CatalogStore;
@@ -19691,7 +21133,9 @@ mod tests {
     use crate::runs::RunQueue;
     use crate::secrets::Secrets;
     use crate::server::{PairingAttempts, PendingSignIn, SignInStatus};
-    use crate::state::{AccessView, BotView, ModelView, ProviderView, RuleView, VaultView};
+    use crate::state::{
+        AccessView, BotView, ComputerView, ModelView, ProviderView, RuleView, VaultView,
+    };
     use crate::store::{AppendRequest, Store};
     use neha::error::ErrorCode;
     use neha::id::Id;
@@ -19716,6 +21160,7 @@ mod tests {
         secrets: Secrets,
         identity: Identity,
         links: ComputerLinks,
+        screens: crate::screens::Screens,
         pairings: tokio::sync::Mutex<PairingAttempts>,
         approvals: tokio::sync::Mutex<()>,
         computer_assignments: tokio::sync::Mutex<()>,
@@ -19756,6 +21201,7 @@ mod tests {
                 secrets,
                 identity,
                 links: ComputerLinks::new(),
+                screens: crate::screens::Screens::default(),
                 pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
                 approvals: tokio::sync::Mutex::new(()),
                 computer_assignments: tokio::sync::Mutex::new(()),
@@ -19785,6 +21231,7 @@ mod tests {
                 secrets: &self.secrets,
                 identity: &self.identity,
                 links: &self.links,
+                screens: &self.screens,
                 pairings: &self.pairings,
                 approvals: &self.approvals,
                 computer_assignments: &self.computer_assignments,
@@ -20202,6 +21649,7 @@ mod tests {
             server: None,
             skill: None,
             script: None,
+            screen: false,
             seq: Seq::from_i64(1).unwrap(),
         }
     }
@@ -20244,6 +21692,7 @@ mod tests {
             server: None,
             skill: Some(skill),
             script: Some(script.to_owned()),
+            screen: false,
             seq: Seq::from_i64(1).unwrap(),
         }
     }
@@ -20315,6 +21764,7 @@ mod tests {
             steps: Vec::new(),
             actions: Vec::new(),
             plan: Vec::new(),
+            waiting: None,
         }
     }
 
@@ -20999,6 +22449,18 @@ mod tests {
         arguments: serde_json::Value,
         completed: &[(Id, &str, serde_json::Value)],
     ) -> (State, crate::state::RunView, Id) {
+        waiting_state_with(calls, index, tool, arguments, completed, None)
+    }
+
+    /// Applies the same run, with the last completed action naming a picture.
+    fn waiting_state_with(
+        calls: serde_json::Value,
+        index: u32,
+        tool: &str,
+        arguments: serde_json::Value,
+        completed: &[(Id, &str, serde_json::Value)],
+        image: Option<&str>,
+    ) -> (State, crate::state::RunView, Id) {
         let user = Id::new();
         let bot = Id::new();
         let run = Id::new();
@@ -21082,7 +22544,7 @@ mod tests {
             ),
         ];
         let mut seq = 7;
-        for (action, tool, arguments) in completed {
+        for (position, (action, tool, arguments)) in completed.iter().enumerate() {
             events.push(event(
                 EventKind::ActionStarted,
                 bot_author,
@@ -21097,6 +22559,9 @@ mod tests {
                 seq,
             ));
             seq += 1;
+            // Only the last completed action names a picture, so a test can
+            // tell the one that replayed from the one that never did.
+            let image = (position + 1 == completed.len()).then_some(image).flatten();
             events.push(event(
                 EventKind::ActionFinished,
                 bot_author,
@@ -21108,6 +22573,7 @@ mod tests {
                     "tool": tool,
                     "status": "succeeded",
                     "output": "ok",
+                    "image": image,
                 }),
                 seq,
             ));
@@ -21351,9 +22817,13 @@ mod tests {
             json!({"command": "b"}),
             &[(Id::new(), "shell", json!({"command": "a"}))],
         );
-        let (messages, resume, _usage) =
-            prepare_resume(&std::sync::Mutex::new(state), &run, &McpCatalog::default())
-                .expect("the record resumes");
+        let (messages, resume, _usage) = prepare_resume(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("the record resumes");
 
         assert_eq!(resume.step, 1);
         assert_eq!(resume.from, 1);
@@ -21385,9 +22855,13 @@ mod tests {
         );
         let recorded = "{\"memory\":\"recorded\"}";
         answer(&mut state, &run, 1, "call-1", recorded, 100);
-        let (messages, resume, _usage) =
-            prepare_resume(&std::sync::Mutex::new(state), &run, &McpCatalog::default())
-                .expect("the record resumes");
+        let (messages, resume, _usage) = prepare_resume(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("the record resumes");
 
         assert_eq!(resume.from, 1);
         assert_eq!(resume.calls.len(), 2);
@@ -21428,9 +22902,13 @@ mod tests {
             ]),
             100,
         );
-        let (messages, resume, _usage) =
-            prepare_resume(&std::sync::Mutex::new(state), &run, &McpCatalog::default())
-                .expect("the record resumes");
+        let (messages, resume, _usage) = prepare_resume(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("the record resumes");
 
         assert_eq!(resume.from, 1);
         assert_eq!(resume.approved_action, Some(approved_action));
@@ -21439,6 +22917,942 @@ mod tests {
             messages[0].content.as_deref(),
             Some("Plan updated: 1 of 2 done."),
             "the replay reads the answer the list gives"
+        );
+    }
+
+    #[test]
+    fn a_restart_reads_the_skips_a_wait_recorded() {
+        // A reply after a handoff asked for a click and then a takeover
+        // request: the click is skipped and the request waits. A restart
+        // rebuilds the skip list from the wait, and the resume reads the skip
+        // at the click's position instead of failing on a missing result.
+        let user = Id::new();
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let takeover_action = Id::new();
+        let request = Id::new();
+        let bot_author = Author::Bot(bot);
+        let arguments = json!({"reason": "Sign in to the bank, then tell me."});
+        let skip_text = "The screen was handed to the User, so this input action did not run. Take a screenshot first, then decide again.";
+        let events = vec![
+            event(
+                EventKind::ComputerCreated,
+                Author::User(user),
+                None,
+                json!({"computer": computer, "owner": user, "kind": "hosted", "workspace": "/tmp/workspace"}),
+                1,
+            ),
+            event(
+                EventKind::BotCreated,
+                Author::User(user),
+                None,
+                json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer, "chat": chat}),
+                2,
+            ),
+            event(
+                EventKind::ChatCreated,
+                Author::User(user),
+                None,
+                json!({"chat": chat, "owner": user, "bot": bot}),
+                3,
+            ),
+            event(
+                EventKind::RunQueued,
+                bot_author,
+                Some(user),
+                json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": Id::new()}),
+                4,
+            ),
+            event(
+                EventKind::RunStarted,
+                bot_author,
+                Some(user),
+                json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": Id::new()}),
+                5,
+            ),
+            event(
+                EventKind::RunReply,
+                bot_author,
+                Some(user),
+                json!({
+                    "run": run,
+                    "step": 1,
+                    "content": null,
+                    "calls": [
+                        {"call": "call-1", "tool": "left_click", "arguments": {"x": 1, "y": 2}, "refused": null},
+                        {"call": "call-2", "tool": "request_takeover", "arguments": arguments, "refused": null},
+                    ],
+                    "usage": null,
+                }),
+                6,
+            ),
+            event(
+                EventKind::ActionStarted,
+                bot_author,
+                Some(user),
+                json!({
+                    "run": run,
+                    "step": 1,
+                    "action": takeover_action,
+                    "tool": "request_takeover",
+                    "arguments": arguments,
+                }),
+                7,
+            ),
+            event(
+                EventKind::ActionFinished,
+                bot_author,
+                Some(user),
+                json!({
+                    "run": run,
+                    "step": 1,
+                    "action": takeover_action,
+                    "tool": "request_takeover",
+                    "status": "succeeded",
+                    "output": "I asked the User to take control of the screen.",
+                    "image": null,
+                }),
+                8,
+            ),
+            event(
+                EventKind::RunWaiting,
+                bot_author,
+                Some(user),
+                json!({
+                    "run": run,
+                    "reason": "takeover",
+                    "text": "Sign in to the bank, then tell me.",
+                    "request": request,
+                    "skipped": [{"call": "call-1", "text": skip_text}],
+                }),
+                9,
+            ),
+            event(
+                EventKind::RunWaiting,
+                Author::User(user),
+                Some(user),
+                json!({
+                    "run": run,
+                    "reason": "takeover",
+                    "text": "Sign in to the bank, then tell me.",
+                    "answer": "not_now",
+                    "request": request,
+                }),
+                10,
+            ),
+            event(
+                EventKind::RunResumed,
+                bot_author,
+                Some(user),
+                json!({
+                    "run": run,
+                    "reason": "takeover_declined",
+                    "instruction": "The User could not take over; continue another way.",
+                }),
+                11,
+            ),
+        ];
+        let mut state = State::default();
+        for event in &events {
+            state.apply(event).expect("the fabricated record applies");
+        }
+        assert_eq!(
+            state.wait_skips.get(&run).map(Vec::len),
+            Some(1),
+            "the wait's skip list survives the projection"
+        );
+        let view = state.runs.get(&run).expect("the run").clone();
+        let RecoveryPlan::Continue(plan) = prepare_recovery(
+            &std::sync::Mutex::new(state),
+            &view,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("the record recovers") else {
+            panic!("expected a continuation");
+        };
+        let resume = plan.resume.expect("the step resumes");
+        assert_eq!(resume.from, 2, "the click and the request are replayed");
+        assert_eq!(resume.skipped.len(), 1);
+        assert_eq!(resume.skipped[0].call, "call-1");
+        assert_eq!(plan.history.len(), 2, "one result per call");
+        assert_eq!(
+            plan.history[0].content.as_deref(),
+            Some(skip_text),
+            "the click's result is its refusal"
+        );
+    }
+
+    /// The events that bring one run to a controlled step: a handoff, then
+    /// the Model's reply and the actions the reply ran before a restart.
+    fn resumed_after_handoff_events(
+        calls: serde_json::Value,
+        reply_seq: i64,
+        actions: &[(Id, &str, bool)],
+    ) -> (State, crate::state::RunView) {
+        let user = Id::new();
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let bot_author = Author::Bot(bot);
+        let mut events = vec![
+            event(
+                EventKind::ComputerCreated,
+                Author::User(user),
+                None,
+                json!({"computer": computer, "owner": user, "kind": "hosted", "workspace": "/tmp/workspace"}),
+                1,
+            ),
+            event(
+                EventKind::BotCreated,
+                Author::User(user),
+                None,
+                json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer, "chat": chat}),
+                2,
+            ),
+            event(
+                EventKind::ChatCreated,
+                Author::User(user),
+                None,
+                json!({"chat": chat, "owner": user, "bot": bot}),
+                3,
+            ),
+            event(
+                EventKind::RunQueued,
+                bot_author,
+                Some(user),
+                json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": Id::new()}),
+                4,
+            ),
+            event(
+                EventKind::RunStarted,
+                bot_author,
+                Some(user),
+                json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": Id::new()}),
+                5,
+            ),
+            event(
+                EventKind::RunWaiting,
+                bot_author,
+                Some(user),
+                json!({"run": run, "reason": "control"}),
+                6,
+            ),
+            event(
+                EventKind::RunResumed,
+                bot_author,
+                Some(user),
+                json!({
+                    "run": run,
+                    "reason": "control",
+                    "instruction": "The User is done with the screen; take a fresh screenshot.",
+                }),
+                7,
+            ),
+            event(
+                EventKind::RunReply,
+                bot_author,
+                Some(user),
+                json!({
+                    "run": run,
+                    "step": 1,
+                    "content": null,
+                    "calls": calls,
+                    "usage": null,
+                }),
+                reply_seq,
+            ),
+        ];
+        let mut seq = reply_seq + 1;
+        for (action, tool, finished) in actions {
+            events.push(event(
+                EventKind::ActionStarted,
+                bot_author,
+                Some(user),
+                json!({
+                    "run": run,
+                    "step": 1,
+                    "action": action,
+                    "tool": tool,
+                    "arguments": {},
+                }),
+                seq,
+            ));
+            seq += 1;
+            if !finished {
+                continue;
+            }
+            let mut data = json!({
+                "run": run,
+                "step": 1,
+                "action": action,
+                "tool": tool,
+                "status": "succeeded",
+                "output": "ok",
+            });
+            if *tool == "screenshot" {
+                data["image"] = json!("digest");
+            }
+            events.push(event(
+                EventKind::ActionFinished,
+                bot_author,
+                Some(user),
+                data,
+                seq,
+            ));
+            seq += 1;
+        }
+        let mut state = State::default();
+        for event in &events {
+            state.apply(event).expect("the fabricated record applies");
+        }
+        let view = state.runs.get(&run).expect("the run").clone();
+
+        (state, view)
+    }
+
+    #[test]
+    fn a_restart_after_a_screenshot_keeps_the_handoff_guard_on() {
+        // The run resumed after a handoff and the Model answered with a
+        // screenshot and a click made without its picture. The screenshot
+        // finished before the restart; the step did not. The recovery must
+        // keep refusing the click, and the Model decides again after it.
+        let screenshot = Id::new();
+        let (state, view) = resumed_after_handoff_events(
+            json!([
+                {"call": "same", "tool": "screenshot", "arguments": {}, "refused": null},
+                {"call": "same", "tool": "left_click", "arguments": {"x": 1, "y": 2}, "refused": null},
+            ]),
+            8,
+            &[(screenshot, "screenshot", true)],
+        );
+        assert!(state.is_handoff_resume(view.id));
+        assert!(
+            !state.is_pre_handoff_reply(view.id, 1),
+            "the reply was made after the handoff"
+        );
+        let state = std::sync::Mutex::new(state);
+        let RecoveryPlan::Continue(plan) = prepare_recovery(
+            &state,
+            &view,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("the record recovers") else {
+            panic!("expected a continuation");
+        };
+        let resume = plan.resume.expect("the step resumes");
+        assert_eq!(resume.from, 1, "only the screenshot has its result");
+        assert!(
+            !resume.handoff,
+            "the reply is the Model's post-handoff decision: the observation guard decides"
+        );
+        assert!(
+            resume.observation_recorded,
+            "the picture finished after the handoff resume, so it is the look the guard needs"
+        );
+        assert_eq!(plan.history.len(), 1, "the screenshot's result");
+        assert_eq!(
+            plan.history[0].tool_call_id.as_deref(),
+            Some("same"),
+            "the click is not replayed as if it ran"
+        );
+    }
+
+    #[test]
+    fn a_restart_after_a_handoff_does_not_count_an_older_screenshot() {
+        // The reply took its picture and then asked the User to take over.
+        // The User changed the screen and gave it back, so the picture the
+        // replay carries is from before the handoff: the recovery keeps the
+        // observation guard on and the Model must look again.
+        let user = Id::new();
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let screenshot = Id::new();
+        let takeover = Id::new();
+        let request = Id::new();
+        let bot_author = Author::Bot(bot);
+        let takeover_text = "Sign in to the bank, then tell me.";
+        let events = vec![
+            event(
+                EventKind::ComputerCreated,
+                Author::User(user),
+                None,
+                json!({"computer": computer, "owner": user, "kind": "hosted", "workspace": "/tmp/workspace"}),
+                1,
+            ),
+            event(
+                EventKind::BotCreated,
+                Author::User(user),
+                None,
+                json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer, "chat": chat}),
+                2,
+            ),
+            event(
+                EventKind::ChatCreated,
+                Author::User(user),
+                None,
+                json!({"chat": chat, "owner": user, "bot": bot}),
+                3,
+            ),
+            event(
+                EventKind::RunQueued,
+                bot_author,
+                Some(user),
+                json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": Id::new()}),
+                4,
+            ),
+            event(
+                EventKind::RunStarted,
+                bot_author,
+                Some(user),
+                json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": Id::new()}),
+                5,
+            ),
+            event(
+                EventKind::RunReply,
+                bot_author,
+                Some(user),
+                json!({
+                    "run": run,
+                    "step": 1,
+                    "content": null,
+                    "calls": [
+                        {"call": "call-1", "tool": "screenshot", "arguments": {}, "refused": null},
+                        {"call": "call-2", "tool": "request_takeover",
+                         "arguments": {"reason": takeover_text}, "refused": null},
+                    ],
+                    "usage": null,
+                }),
+                6,
+            ),
+            event(
+                EventKind::ActionStarted,
+                bot_author,
+                Some(user),
+                json!({"run": run, "step": 1, "action": screenshot, "tool": "screenshot", "arguments": {}}),
+                7,
+            ),
+            event(
+                EventKind::ActionFinished,
+                bot_author,
+                Some(user),
+                json!({
+                    "run": run,
+                    "step": 1,
+                    "action": screenshot,
+                    "tool": "screenshot",
+                    "status": "succeeded",
+                    "output": "the picture taken before the takeover",
+                    "image": "digest",
+                }),
+                8,
+            ),
+            event(
+                EventKind::ActionStarted,
+                bot_author,
+                Some(user),
+                json!({"run": run, "step": 1, "action": takeover, "tool": "request_takeover",
+                       "arguments": {"reason": takeover_text}}),
+                9,
+            ),
+            event(
+                EventKind::ActionFinished,
+                bot_author,
+                Some(user),
+                json!({
+                    "run": run,
+                    "step": 1,
+                    "action": takeover,
+                    "tool": "request_takeover",
+                    "status": "succeeded",
+                    "output": "I asked the User to take control of the screen.",
+                }),
+                10,
+            ),
+            event(
+                EventKind::RunWaiting,
+                bot_author,
+                Some(user),
+                json!({"run": run, "reason": "takeover", "text": takeover_text, "request": request}),
+                11,
+            ),
+            event(
+                EventKind::RunWaiting,
+                Author::User(user),
+                Some(user),
+                json!({"run": run, "reason": "control", "answer": "take_control", "request": request}),
+                12,
+            ),
+            event(
+                EventKind::RunResumed,
+                bot_author,
+                Some(user),
+                json!({
+                    "run": run,
+                    "reason": "takeover_accepted",
+                    "instruction": "The User is done with the screen; take a fresh screenshot.",
+                }),
+                13,
+            ),
+        ];
+        let mut state = State::default();
+        for event in &events {
+            state.apply(event).expect("the fabricated record applies");
+        }
+        assert!(state.is_handoff_resume(run));
+        assert!(state.is_pre_handoff_reply(run, 1));
+        assert!(
+            !state.observed_after_handoff(run),
+            "the picture finished before the handoff resume"
+        );
+        let view = state.runs.get(&run).expect("the run").clone();
+        let state = std::sync::Mutex::new(state);
+        let RecoveryPlan::Continue(plan) = prepare_recovery(
+            &state,
+            &view,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("the record recovers") else {
+            panic!("expected a continuation");
+        };
+        let resume = plan.resume.expect("the step resumes");
+        assert_eq!(resume.from, 2, "both calls are replayed");
+        assert!(resume.recovered, "every call has a result");
+        assert!(
+            resume.handoff,
+            "the reply was made before the handoff: its Computer calls no longer run"
+        );
+        assert!(
+            !resume.observation_recorded,
+            "the replayed picture predates the handoff resume"
+        );
+        assert_eq!(plan.history.len(), 2, "one result per replayed call");
+        assert_eq!(
+            plan.history[0].content.as_deref(),
+            Some("the picture taken before the takeover"),
+            "the old picture is the result the Model reads"
+        );
+    }
+
+    #[test]
+    fn a_restart_after_the_skipped_step_does_not_resume_the_approval() {
+        // The User allowed the shell card while holding the screen, so the
+        // run yielded and the wait recorded the approved call as skipped.
+        // The release resumed it, the step completed with the skip in its own
+        // record, and then the Space stopped. A restart reads the completed
+        // step, so the stale answer never selects the approval path and the
+        // old shell command is not dispatched: the run continues at step 2.
+        let user = Id::new();
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let approval = Id::new();
+        let approved = Id::new();
+        let skip_text = "The screen was handed to the User before this action ran, so it did not run. Take a fresh screenshot before you decide again.";
+        let bot_author = Author::Bot(bot);
+        let events = vec![
+            event(
+                EventKind::ComputerCreated,
+                Author::User(user),
+                None,
+                json!({"computer": computer, "owner": user, "kind": "hosted", "workspace": "/tmp/workspace"}),
+                1,
+            ),
+            event(
+                EventKind::BotCreated,
+                Author::User(user),
+                None,
+                json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer, "chat": chat}),
+                2,
+            ),
+            event(
+                EventKind::ChatCreated,
+                Author::User(user),
+                None,
+                json!({"chat": chat, "owner": user, "bot": bot}),
+                3,
+            ),
+            event(
+                EventKind::RunQueued,
+                bot_author,
+                Some(user),
+                json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": Id::new()}),
+                4,
+            ),
+            event(
+                EventKind::RunStarted,
+                bot_author,
+                Some(user),
+                json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": Id::new()}),
+                5,
+            ),
+            event(
+                EventKind::RunReply,
+                bot_author,
+                Some(user),
+                json!({
+                    "run": run,
+                    "step": 1,
+                    "content": null,
+                    "calls": [{"call": "call-1", "tool": "shell", "arguments": {"command": "a"}, "refused": null}],
+                    "usage": null,
+                }),
+                6,
+            ),
+            event(
+                EventKind::ApprovalRequested,
+                bot_author,
+                Some(user),
+                json!({
+                    "approval": approval,
+                    "run": run,
+                    "bot": bot,
+                    "computer": computer,
+                    "chat": chat,
+                    "acting": user,
+                    "action": approved,
+                    "index": 0,
+                    "step": 1,
+                    "call": "call-1",
+                    "tool": "shell",
+                    "arguments": {"command": "a"},
+                    "summary": "shell: a",
+                    "reason": "rule",
+                    "rule": null,
+                    "lasting_scope": null,
+                    "undoable": "no",
+                }),
+                7,
+            ),
+            event(
+                EventKind::ApprovalDecided,
+                Author::User(user),
+                Some(user),
+                json!({"approval": approval, "run": run, "allow": true, "lasting": false, "user": user}),
+                8,
+            ),
+            event(
+                EventKind::RunWaiting,
+                bot_author,
+                Some(user),
+                json!({
+                    "run": run,
+                    "reason": "control",
+                    "skipped": [{"call": "call-1", "text": skip_text, "index": 0}],
+                }),
+                9,
+            ),
+            event(
+                EventKind::RunResumed,
+                bot_author,
+                Some(user),
+                json!({
+                    "run": run,
+                    "reason": "control",
+                    "instruction": "The User is done with the screen; take a fresh screenshot.",
+                }),
+                10,
+            ),
+            event(
+                EventKind::RunStep,
+                bot_author,
+                Some(user),
+                json!({
+                    "run": run,
+                    "step": 1,
+                    "usage": null,
+                    "tool_calls": 1,
+                    "skipped": [{"call": "call-1", "text": skip_text, "index": 0}],
+                }),
+                11,
+            ),
+        ];
+        let mut state = State::default();
+        for event in &events {
+            state.apply(event).expect("the fabricated record applies");
+        }
+        let view = state.runs.get(&run).expect("the run").clone();
+        assert!(view.actions.is_empty(), "the approved action never started");
+        assert!(
+            state.wait_skips.is_empty(),
+            "the completed step's own record replaced the interim skip list"
+        );
+        assert!(
+            !state.is_resumable(&view),
+            "the step's record keeps the answer consumed past the restart"
+        );
+        let state = std::sync::Mutex::new(state);
+        let RecoveryPlan::Continue(plan) = prepare_recovery(
+            &state,
+            &view,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("the record recovers") else {
+            panic!("expected a continuation");
+        };
+        assert_eq!(plan.next_step, 2, "the completed step does not run again");
+        assert!(
+            plan.resume.is_none(),
+            "no approved action waits: the stale answer selects no resume"
+        );
+        assert_eq!(plan.history.len(), 2, "the reply and its skipped result");
+        assert_eq!(
+            plan.history[1].content.as_deref(),
+            Some(skip_text),
+            "the Model reads the approved call as not run"
+        );
+    }
+
+    #[test]
+    fn a_restart_after_a_later_action_reads_the_skip_the_action_started_with() {
+        // The reply asked for a click and then a screenshot the run's consent
+        // covers. The click neither ran nor waited: its refusal is checkpointed
+        // with the screenshot's start, so the restart reads both results at
+        // their positions even though the Model gave the calls one identifier.
+        let (mut state, view) = resumed_after_handoff_events(
+            json!([
+                {"call": "same", "tool": "left_click", "arguments": {"x": 1, "y": 2}, "refused": null},
+                {"call": "same", "tool": "screenshot", "arguments": {}, "refused": null},
+            ]),
+            8,
+            &[],
+        );
+        let screenshot = Id::new();
+        state
+            .apply(&event(
+                EventKind::ActionStarted,
+                Author::Bot(view.bot),
+                Some(view.acting),
+                json!({
+                    "run": view.id,
+                    "step": 1,
+                    "action": screenshot,
+                    "tool": "screenshot",
+                    "arguments": {},
+                    "skipped": [{
+                        "call": "same",
+                        "text": "the click did not run",
+                        "index": 0,
+                    }],
+                }),
+                9,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::ActionFinished,
+                Author::Bot(view.bot),
+                Some(view.acting),
+                json!({
+                    "run": view.id,
+                    "step": 1,
+                    "action": screenshot,
+                    "tool": "screenshot",
+                    "status": "succeeded",
+                    "output": "ok",
+                    "image": "digest",
+                }),
+                10,
+            ))
+            .unwrap();
+        let view = state.runs.get(&view.id).expect("the run").clone();
+        let state = std::sync::Mutex::new(state);
+        let RecoveryPlan::Continue(plan) = prepare_recovery(
+            &state,
+            &view,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("the record recovers") else {
+            panic!("expected a continuation");
+        };
+        let resume = plan.resume.expect("the step resumes");
+        assert_eq!(resume.from, 2, "the click and the screenshot are replayed");
+        assert!(resume.recovered, "every call has a result");
+        assert_eq!(resume.skipped.len(), 1);
+        assert_eq!(resume.skipped[0].index, Some(0));
+        assert_eq!(plan.history.len(), 2, "one result per call");
+        assert_eq!(
+            plan.history[0].content.as_deref(),
+            Some("the click did not run"),
+            "the click's result is its skip at call zero"
+        );
+        assert_eq!(
+            plan.history[1].tool_call_id.as_deref(),
+            Some("same"),
+            "the screenshot's result answers the duplicate identifier"
+        );
+    }
+
+    #[test]
+    fn a_restart_reads_a_consumed_approval_through_the_handoff() {
+        // The User allowed the shell card, then claimed the screen: the run
+        // yielded before the approved call started, and the wait recorded it
+        // as skipped. The release resumes through the handoff, so the stale
+        // call never runs and the answer no longer selects the approval path.
+        let user = Id::new();
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let approval = Id::new();
+        let approved = Id::new();
+        let skip_text = "The screen was handed to the User before this action ran, so it did not run. Take a fresh screenshot before you decide again.";
+        let bot_author = Author::Bot(bot);
+        let events = vec![
+            event(
+                EventKind::ComputerCreated,
+                Author::User(user),
+                None,
+                json!({"computer": computer, "owner": user, "kind": "hosted", "workspace": "/tmp/workspace"}),
+                1,
+            ),
+            event(
+                EventKind::BotCreated,
+                Author::User(user),
+                None,
+                json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer, "chat": chat}),
+                2,
+            ),
+            event(
+                EventKind::ChatCreated,
+                Author::User(user),
+                None,
+                json!({"chat": chat, "owner": user, "bot": bot}),
+                3,
+            ),
+            event(
+                EventKind::RunQueued,
+                bot_author,
+                Some(user),
+                json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": Id::new()}),
+                4,
+            ),
+            event(
+                EventKind::RunStarted,
+                bot_author,
+                Some(user),
+                json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": Id::new()}),
+                5,
+            ),
+            event(
+                EventKind::RunReply,
+                bot_author,
+                Some(user),
+                json!({
+                    "run": run,
+                    "step": 1,
+                    "content": null,
+                    "calls": [
+                        {"call": "call-1", "tool": "shell", "arguments": {"command": "a"}, "refused": null},
+                        {"call": "call-2", "tool": "shell", "arguments": {"command": "b"}, "refused": null},
+                    ],
+                    "usage": null,
+                }),
+                6,
+            ),
+            event(
+                EventKind::ApprovalRequested,
+                bot_author,
+                Some(user),
+                json!({
+                    "approval": approval,
+                    "run": run,
+                    "bot": bot,
+                    "computer": computer,
+                    "chat": chat,
+                    "acting": user,
+                    "action": approved,
+                    "index": 0,
+                    "step": 1,
+                    "call": "call-1",
+                    "tool": "shell",
+                    "arguments": {"command": "a"},
+                    "summary": "shell: a",
+                    "reason": "rule",
+                    "rule": null,
+                    "lasting_scope": null,
+                    "undoable": "no",
+                }),
+                7,
+            ),
+            event(
+                EventKind::ApprovalDecided,
+                Author::User(user),
+                Some(user),
+                json!({
+                    "approval": approval,
+                    "run": run,
+                    "allow": true,
+                    "lasting": false,
+                    "user": user,
+                }),
+                8,
+            ),
+            event(
+                EventKind::RunWaiting,
+                bot_author,
+                Some(user),
+                json!({
+                    "run": run,
+                    "reason": "control",
+                    "skipped": [{"call": "call-1", "text": skip_text, "index": 0}],
+                }),
+                9,
+            ),
+            event(
+                EventKind::RunResumed,
+                bot_author,
+                Some(user),
+                json!({
+                    "run": run,
+                    "reason": "control",
+                    "instruction": "The User is done with the screen; take a fresh screenshot.",
+                }),
+                10,
+            ),
+        ];
+        let mut state = State::default();
+        for event in &events {
+            state.apply(event).expect("the fabricated record applies");
+        }
+        let view = state.runs.get(&run).expect("the run").clone();
+        assert!(
+            !state.is_resumable(&view),
+            "the wait consumed the answer the run stood aside under"
+        );
+        assert!(state.is_recovering(&view));
+        let state = std::sync::Mutex::new(state);
+        let RecoveryPlan::Continue(plan) = prepare_recovery(
+            &state,
+            &view,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("the record recovers") else {
+            panic!("expected a continuation");
+        };
+        let resume = plan.resume.expect("the step resumes");
+        assert!(
+            resume.handoff,
+            "the reply was made before the handoff, so its Computer calls no longer run"
+        );
+        assert_eq!(resume.from, 1);
+        assert!(resume.approved_action.is_none());
+        assert_eq!(plan.history.len(), 1, "the skipped call's result");
+        assert_eq!(
+            plan.history[0].content.as_deref(),
+            Some(skip_text),
+            "the approved call is recorded as not run"
         );
     }
 
@@ -21459,15 +23873,24 @@ mod tests {
         );
         // A refused plan call wrote no plan; the reply keeps the refusal.
         let state = std::sync::Mutex::new(state);
-        let (messages, resume, _usage) =
-            prepare_resume(&state, &run, &McpCatalog::default()).expect("the record resumes");
+        let (messages, resume, _usage) = prepare_resume(
+            &state,
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("the record resumes");
         assert_eq!(resume.from, 1);
         assert_eq!(messages[0].content.as_deref(), Some(refusal));
 
         // A recovery of the same step treats the refusal as finished.
-        let RecoveryPlan::Continue(plan) =
-            prepare_recovery(&state, &run, &McpCatalog::default()).expect("the record recovers")
-        else {
+        let RecoveryPlan::Continue(plan) = prepare_recovery(
+            &state,
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("the record recovers") else {
             panic!("expected a continuation");
         };
         assert_eq!(plan.next_step, 1);
@@ -21494,9 +23917,13 @@ mod tests {
             json!({"command": "b"}),
             &[],
         );
-        let (messages, resume, _usage) =
-            prepare_resume(&std::sync::Mutex::new(state), &run, &McpCatalog::default())
-                .expect("the record resumes");
+        let (messages, resume, _usage) = prepare_resume(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("the record resumes");
 
         assert_eq!(resume.from, 1);
         assert_eq!(messages.len(), 1);
@@ -21523,13 +23950,190 @@ mod tests {
             &[(Id::new(), "shell", json!({"command": "first"}))],
         );
         let expected = approved_action;
-        let (_, resume, _usage) =
-            prepare_resume(&std::sync::Mutex::new(state), &run, &McpCatalog::default())
-                .expect("the record resumes");
+        let (_, resume, _usage) = prepare_resume(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("the record resumes");
 
         assert_eq!(resume.from, 1);
         assert_eq!(resume.calls[1].arguments, json!({"command": "second"}));
         assert_eq!(resume.approved_action, Some(expected));
+    }
+
+    #[test]
+    fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
+        let model = |reads_images| ModelView {
+            id: Id::new(),
+            provider: Id::new(),
+            name: "test-model".to_owned(),
+            context_limit: 128_000,
+            max_output: 8_192,
+            reads_images,
+            thinks: false,
+            tools: true,
+            thinking: None,
+            thinking_levels: Vec::new(),
+            is_default: false,
+        };
+        let computer = |kind: &str| ComputerView {
+            id: Id::new(),
+            owner: Id::new(),
+            kind: kind.to_owned(),
+            online: true,
+            workspace: "/tmp/workspace".to_owned(),
+            name: "Computer".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+            space: true,
+            supports_grants: false,
+            supports_full_access: false,
+            sandboxed: None,
+        };
+
+        assert!(
+            screens_offered_in(&model(true), &computer("hosted"), true),
+            "a worker-backed Hosted Computer with a reading Model has a screen"
+        );
+        assert!(
+            !screens_offered_in(&model(true), &computer("hosted"), false),
+            "a process-local Hosted Computer has no desktop to work"
+        );
+        assert!(
+            !screens_offered_in(&model(false), &computer("hosted"), true),
+            "a screenshot needs a Model that reads images"
+        );
+        assert!(
+            !screens_offered_in(&model(true), &computer("local"), true),
+            "a Local Computer has no screen"
+        );
+    }
+
+    /// One real JPEG, as a Computer sends it.
+    fn test_jpeg() -> Vec<u8> {
+        neha_computer::encode_picture(&[0u8; 12], 2, 2)
+            .expect("a JPEG")
+            .bytes
+    }
+
+    /// The run one replay test resumes: a screenshot, then a shell that waits.
+    fn screenshot_waiting_state(image: Option<&str>) -> (State, crate::state::RunView, Id) {
+        waiting_state_with(
+            json!([
+                {"call": "call-1", "tool": "screenshot", "arguments": {}, "refused": null},
+                {"call": "call-2", "tool": "shell", "arguments": {"command": "b"}, "refused": null},
+            ]),
+            1,
+            "shell",
+            json!({"command": "b"}),
+            &[(Id::new(), "screenshot", json!({}))],
+            image,
+        )
+    }
+
+    #[tokio::test]
+    async fn a_replayed_screenshot_carries_the_picture_its_record_names() {
+        let space = TestSpace::open().await;
+        let bytes = test_jpeg();
+        let digest = space.blobs.put(&bytes).await.unwrap();
+        let (state, run, approved_action) = screenshot_waiting_state(Some(&digest));
+
+        let pictures = super::recorded_pictures(&space.blobs, &run).await;
+        let (messages, resume, _usage) = prepare_resume(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &pictures,
+        )
+        .expect("the record resumes");
+
+        assert_eq!(
+            resume.from, 1,
+            "the recorded screenshot replays instead of running again"
+        );
+        assert_eq!(resume.approved_action, Some(approved_action));
+        assert_eq!(
+            messages.len(),
+            1,
+            "the screenshot's result ends the history"
+        );
+        let picture = messages[0]
+            .picture
+            .as_ref()
+            .expect("the replayed result carries the picture the record names");
+        assert_eq!(picture.bytes, bytes);
+        assert_eq!(
+            messages[0].content.as_deref(),
+            Some("ok"),
+            "the picture travels beside the result's text"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_replayed_picture_that_does_not_decode_is_not_forwarded() {
+        let space = TestSpace::open().await;
+        // The bytes are stored under their own digest, so the recorded digest
+        // matches: only the decode can tell they are no picture.
+        let bytes = b"not a JPEG".to_vec();
+        let digest = space.blobs.put(&bytes).await.unwrap();
+        let (state, run, _approved_action) = screenshot_waiting_state(Some(&digest));
+
+        let pictures = super::recorded_pictures(&space.blobs, &run).await;
+        assert!(
+            pictures.is_empty(),
+            "bytes that do not decode are no picture"
+        );
+        let (messages, _resume, _usage) = prepare_resume(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &pictures,
+        )
+        .expect("the record resumes");
+        assert!(messages[0].picture.is_none(), "no image reaches the Model");
+        assert_eq!(
+            messages[0].content.as_deref(),
+            Some("ok"),
+            "the action's text still replays"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_replayed_picture_that_does_not_match_its_digest_is_not_forwarded() {
+        let space = TestSpace::open().await;
+        // The record names a real JPEG's digest, but the store answers with
+        // other bytes: a corrupted store must not put them in front of the
+        // Model as the recorded picture.
+        let recorded = test_jpeg();
+        let digest = crate::blobs::digest(&recorded);
+        space
+            .blobs
+            .put_unchecked(&digest, &test_jpeg_other())
+            .await
+            .unwrap();
+        let (state, run, _approved_action) = screenshot_waiting_state(Some(&digest));
+
+        let pictures = super::recorded_pictures(&space.blobs, &run).await;
+        assert!(
+            pictures.is_empty(),
+            "bytes that do not hash to the recorded digest are no picture"
+        );
+        let (messages, _resume, _usage) = prepare_resume(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &pictures,
+        )
+        .expect("the record resumes");
+        assert!(messages[0].picture.is_none(), "no image reaches the Model");
+    }
+
+    /// Another real JPEG, different from [`test_jpeg`].
+    fn test_jpeg_other() -> Vec<u8> {
+        neha_computer::encode_picture(&[0xff; 12], 2, 2)
+            .expect("a JPEG")
+            .bytes
     }
 
     #[test]
@@ -21540,10 +24144,13 @@ mod tests {
             &[(action, "write_file", json!({"path": "a", "content": "a"}))],
             None,
         );
-        let RecoveryPlan::Continue(plan) =
-            prepare_recovery(&std::sync::Mutex::new(state), &run, &McpCatalog::default())
-                .expect("the record recovers")
-        else {
+        let RecoveryPlan::Continue(plan) = prepare_recovery(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("the record recovers") else {
             panic!("expected a continuation");
         };
         assert_eq!(plan.next_step, 2);
@@ -21579,10 +24186,13 @@ mod tests {
         );
         let recorded = "{\"memory\":\"recorded\"}";
         answer(&mut state, &run, 1, "call-1", recorded, 100);
-        let RecoveryPlan::Continue(plan) =
-            prepare_recovery(&std::sync::Mutex::new(state), &run, &McpCatalog::default())
-                .expect("the record recovers")
-        else {
+        let RecoveryPlan::Continue(plan) = prepare_recovery(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("the record recovers") else {
             panic!("expected a continuation");
         };
         assert_eq!(plan.next_step, 2);
@@ -21631,10 +24241,13 @@ mod tests {
         );
         let recorded = "{\"memory\":\"recorded\"}";
         answer(&mut state, &run, 2, "call-2", recorded, 200);
-        let RecoveryPlan::Continue(plan) =
-            prepare_recovery(&std::sync::Mutex::new(state), &run, &McpCatalog::default())
-                .expect("the record recovers")
-        else {
+        let RecoveryPlan::Continue(plan) = prepare_recovery(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("the record recovers") else {
             panic!("expected a continuation");
         };
         let resume = plan.resume.expect("the step resumes");
@@ -21674,10 +24287,13 @@ mod tests {
                 Vec::new(),
             )),
         );
-        let RecoveryPlan::Continue(plan) =
-            prepare_recovery(&std::sync::Mutex::new(state), &run, &McpCatalog::default())
-                .expect("the record recovers")
-        else {
+        let RecoveryPlan::Continue(plan) = prepare_recovery(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("the record recovers") else {
             panic!("expected a continuation");
         };
         let resume = plan.resume.expect("the step resumes");
@@ -21723,10 +24339,13 @@ mod tests {
         );
         let recorded = "{\"memory\":\"recorded\"}";
         answer(&mut state, &run, 2, "call-2", recorded, 200);
-        let RecoveryPlan::Continue(plan) =
-            prepare_recovery(&std::sync::Mutex::new(state), &run, &McpCatalog::default())
-                .expect("the record recovers")
-        else {
+        let RecoveryPlan::Continue(plan) = prepare_recovery(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("the record recovers") else {
             panic!("expected a continuation");
         };
         let resume = plan.resume.expect("the step resumes");
@@ -21758,10 +24377,13 @@ mod tests {
                 )],
             )),
         );
-        let RecoveryPlan::Continue(plan) =
-            prepare_recovery(&std::sync::Mutex::new(state), &run, &McpCatalog::default())
-                .expect("the record recovers")
-        else {
+        let RecoveryPlan::Continue(plan) = prepare_recovery(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("the record recovers") else {
             panic!("expected a continuation");
         };
         assert_eq!(plan.next_step, 2);
@@ -21795,6 +24417,7 @@ mod tests {
             truncated: false,
             omitted_bytes: 0,
             error: None,
+            image: None,
         };
         assert!(super::a_write_can_be_verified(&action("write_file", None)));
         assert!(!super::a_write_can_be_verified(&action(
@@ -21821,6 +24444,7 @@ mod tests {
                 refused: None,
             }],
             usage: None,
+            decision: None,
         };
         let action = crate::state::ActionView {
             id: Id::new(),
@@ -21837,6 +24461,7 @@ mod tests {
             truncated: false,
             omitted_bytes: 0,
             error: None,
+            image: None,
         };
         let mut history = Vec::new();
         super::append_replay(
@@ -21846,7 +24471,9 @@ mod tests {
             1,
             &reply,
             &[&action],
+            &[],
             &super::McpCatalog::default(),
+            &std::collections::HashMap::new(),
         )
         .expect("a step whose server changed still replays");
         assert_eq!(history.len(), 2);
@@ -21893,6 +24520,7 @@ mod tests {
                 refused: None,
             }],
             usage: None,
+            decision: None,
         };
         let action = crate::state::ActionView {
             id: Id::new(),
@@ -21909,6 +24537,7 @@ mod tests {
             truncated: false,
             omitted_bytes: 0,
             error: None,
+            image: None,
         };
         let mut history = Vec::new();
         super::append_replay(
@@ -21918,7 +24547,9 @@ mod tests {
             1,
             &reply,
             &[&action],
+            &[],
             &super::McpCatalog::default(),
+            &std::collections::HashMap::new(),
         )
         .expect("a server's plan tool replays as its action");
         assert_eq!(history.len(), 2);
@@ -21927,6 +24558,96 @@ mod tests {
             history[1].content.as_deref(),
             Some("planned"),
             "the action's result answers the call"
+        );
+    }
+
+    #[test]
+    fn a_completed_step_replays_the_calls_it_did_not_run() {
+        // A step resumed after a handoff records a result for the calls it no
+        // longer ran, with the text the Model read. The replay puts each
+        // result at its call's position and invents no action for them.
+        let run = Id::new();
+        let recorded_call =
+            |call: &str, tool: &str, arguments: serde_json::Value| neha::record::RecordedCall {
+                call: call.to_owned(),
+                tool: tool.to_owned(),
+                server: None,
+                model_name: None,
+                arguments,
+                refused: None,
+            };
+        let reply = neha::record::RunReply {
+            run,
+            step: 1,
+            content: Some("I will look, then click and type".to_owned()),
+            calls: vec![
+                recorded_call("call-1", "screenshot", json!({})),
+                recorded_call("call-2", "left_click", json!({"x": 1, "y": 2})),
+                recorded_call("call-3", "type", json!({"text": "hi"})),
+            ],
+            usage: None,
+            decision: None,
+        };
+        let screenshot = crate::state::ActionView {
+            id: Id::new(),
+            step: 1,
+            tool: "screenshot".to_owned(),
+            arguments: json!({}),
+            server: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            finished: true,
+            status: neha::record::ActionStatus::Succeeded,
+            output: "a picture".to_owned(),
+            truncated: false,
+            omitted_bytes: 0,
+            error: None,
+            image: None,
+        };
+        let skipped = vec![
+            neha::record::SkippedCall {
+                call: "call-2".to_owned(),
+                text: "the click did not run".to_owned(),
+                index: Some(1),
+            },
+            neha::record::SkippedCall {
+                call: "call-3".to_owned(),
+                text: "the typing did not run".to_owned(),
+                index: Some(2),
+            },
+        ];
+        let mut history = Vec::new();
+        super::append_replay(
+            &State::default(),
+            run,
+            &mut history,
+            1,
+            &reply,
+            &[&screenshot],
+            &skipped,
+            &super::McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("a step with skipped calls replays");
+
+        assert_eq!(history.len(), 4);
+        assert_eq!(history[0].tool_calls.len(), 3);
+        assert_eq!(
+            history[1..]
+                .iter()
+                .map(|message| message.content.clone().unwrap_or_default())
+                .collect::<Vec<_>>(),
+            vec![
+                "a picture".to_owned(),
+                "the click did not run".to_owned(),
+                "the typing did not run".to_owned(),
+            ]
+        );
+        assert_eq!(
+            history[2].tool_call_id.as_deref(),
+            Some("call-2"),
+            "each result answers its own call"
         );
     }
 
@@ -21949,6 +24670,7 @@ mod tests {
                 refused: Some("the tool \"plan\" is not offered".to_owned()),
             }],
             usage: None,
+            decision: None,
         };
         let action = crate::state::ActionView {
             id: Id::new(),
@@ -21965,6 +24687,7 @@ mod tests {
             truncated: false,
             omitted_bytes: 0,
             error: Some("the tool \"plan\" is not offered".to_owned()),
+            image: None,
         };
         let mut history = Vec::new();
         super::append_replay(
@@ -21974,7 +24697,9 @@ mod tests {
             1,
             &reply,
             &[&action],
+            &[],
             &super::McpCatalog::default(),
+            &std::collections::HashMap::new(),
         )
         .expect("a plan call from before the tool replays as its failure");
         assert_eq!(history.len(), 2);
@@ -22098,6 +24823,7 @@ mod tests {
             &std::sync::Mutex::new(state),
             &view,
             &super::McpCatalog::default(),
+            &std::collections::HashMap::new(),
         )
         .expect("the historical plan call recovers");
         let RecoveryPlan::Continue(plan) = plan else {
@@ -22128,8 +24854,13 @@ mod tests {
             usage,
             record_step,
             ..
-        } = prepare_recovery(&std::sync::Mutex::new(state), &run, &McpCatalog::default())
-            .expect("a final step finishes from the record")
+        } = prepare_recovery(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("a final step finishes from the record")
         else {
             panic!("expected a final answer");
         };
@@ -22152,8 +24883,13 @@ mod tests {
             record_step,
             succeeded,
             ..
-        } = prepare_recovery(&std::sync::Mutex::new(state), &run, &McpCatalog::default())
-            .expect("a final reply finishes from the record")
+        } = prepare_recovery(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("a final reply finishes from the record")
         else {
             panic!("expected a final answer");
         };
@@ -22178,10 +24914,13 @@ mod tests {
                 )],
             )),
         );
-        let RecoveryPlan::Continue(plan) =
-            prepare_recovery(&std::sync::Mutex::new(state), &run, &McpCatalog::default())
-                .expect("a write can be verified")
-        else {
+        let RecoveryPlan::Continue(plan) = prepare_recovery(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("a write can be verified") else {
             panic!("expected an action to verify");
         };
         let action = plan.unknown.expect("the write waits to be verified");
@@ -22214,11 +24953,15 @@ mod tests {
             .unwrap();
         action.finished = true;
         action.status = neha::record::ActionStatus::Unknown;
-        let error =
-            match prepare_recovery(&std::sync::Mutex::new(state), &run, &McpCatalog::default()) {
-                Err(error) => error,
-                Ok(_) => panic!("a recorded unknown result must not be recovered"),
-            };
+        let error = match prepare_recovery(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        ) {
+            Err(error) => error,
+            Ok(_) => panic!("a recorded unknown result must not be recovered"),
+        };
         assert!(error.contains("returned an unknown result"), "{error}");
     }
 
@@ -22233,11 +24976,15 @@ mod tests {
                 vec![(unknown, "shell", json!({"command": "true"}), false)],
             )),
         );
-        let error =
-            match prepare_recovery(&std::sync::Mutex::new(state), &run, &McpCatalog::default()) {
-                Err(error) => error,
-                Ok(_) => panic!("a shell has no verifiable effect"),
-            };
+        let error = match prepare_recovery(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        ) {
+            Err(error) => error,
+            Ok(_) => panic!("a shell has no verifiable effect"),
+        };
         assert!(error.contains("cannot be verified"), "{error}");
     }
 
@@ -22255,7 +25002,13 @@ mod tests {
             &[],
         );
         assert!(
-            prepare_resume(&std::sync::Mutex::new(state), &run, &McpCatalog::default()).is_err()
+            prepare_resume(
+                &std::sync::Mutex::new(state),
+                &run,
+                &McpCatalog::default(),
+                &std::collections::HashMap::new(),
+            )
+            .is_err()
         );
 
         // A completed action the approval's index does not expect.
@@ -22270,7 +25023,13 @@ mod tests {
             &[(Id::new(), "shell", json!({"command": "b"}))],
         );
         assert!(
-            prepare_resume(&std::sync::Mutex::new(state), &run, &McpCatalog::default()).is_err()
+            prepare_resume(
+                &std::sync::Mutex::new(state),
+                &run,
+                &McpCatalog::default(),
+                &std::collections::HashMap::new(),
+            )
+            .is_err()
         );
     }
 
@@ -24592,9 +27351,16 @@ mod tests {
             )
             .await;
 
-        let offered =
-            super::offered_tools(&space.state, &space.home, &space.secrets, bot, owner, false)
-                .await;
+        let offered = super::offered_tools(
+            &space.state,
+            &space.home,
+            &space.secrets,
+            bot,
+            owner,
+            false,
+            false,
+        )
+        .await;
         assert!(
             offered.mcp.specs().is_empty(),
             "a server whose command cannot be resolved offers no tool"
@@ -26420,9 +29186,16 @@ mod tests {
             )
             .await;
 
-        let offered =
-            super::offered_tools(&space.state, &space.home, &space.secrets, bot, owner, false)
-                .await;
+        let offered = super::offered_tools(
+            &space.state,
+            &space.home,
+            &space.secrets,
+            bot,
+            owner,
+            false,
+            false,
+        )
+        .await;
 
         // The tools are offered so a call can answer that the server is not
         // connected; the configured header is visible package data, so it is
@@ -26464,6 +29237,8 @@ mod tests {
             secrets: Some(&space.secrets),
             log: None,
             mcp: super::McpCatalog::default(),
+            screens: &space.screens,
+            standing_aside: Mutex::new(None),
         };
         let answer = runtime
             .mcp_call(action, "mcp__docs__search", &json!({"query": "hi"}))
@@ -26603,9 +29378,16 @@ mod tests {
             .secrets
             .store_mcp_credential(server, Some(owner), "mcp-token")
             .unwrap();
-        let offered =
-            super::offered_tools(&space.state, &space.home, &space.secrets, bot, owner, false)
-                .await;
+        let offered = super::offered_tools(
+            &space.state,
+            &space.home,
+            &space.secrets,
+            bot,
+            owner,
+            false,
+            false,
+        )
+        .await;
         assert!(!offered.mcp.specs().is_empty());
         let runtime = super::RedactingRuntime {
             inner: super::RunRuntime::Managed(
@@ -26624,6 +29406,8 @@ mod tests {
             secrets: Some(&space.secrets),
             log: None,
             mcp: offered.mcp,
+            screens: &space.screens,
+            standing_aside: Mutex::new(None),
         };
         let answer = runtime
             .mcp_call(action, "mcp__docs__search", &json!({"query": "hi"}))
@@ -26695,9 +29479,16 @@ mod tests {
             )
             .await;
 
-        let offered =
-            super::offered_tools(&space.state, &space.home, &space.secrets, bot, owner, false)
-                .await;
+        let offered = super::offered_tools(
+            &space.state,
+            &space.home,
+            &space.secrets,
+            bot,
+            owner,
+            false,
+            false,
+        )
+        .await;
 
         assert!(
             !offered.mcp.specs().is_empty(),
@@ -33101,9 +35892,13 @@ mod tests {
     #[test]
     fn a_resume_after_a_saved_credential_request_starts_at_the_vault_call() {
         let (state, run, _request) = vault_resume_state("call-2", 1, true);
-        let (messages, resume, usage) =
-            prepare_resume(&std::sync::Mutex::new(state), &run, &McpCatalog::default())
-                .expect("the saved request resumes");
+        let (messages, resume, usage) = prepare_resume(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("the saved request resumes");
 
         assert_eq!(resume.step, 1);
         assert_eq!(resume.from, 1);
@@ -33127,8 +35922,13 @@ mod tests {
         // name the request tool: either mismatch refuses the resume.
         for (call, index) in [("call-2", 0), ("call-1", 1)] {
             let (state, run, _request) = vault_resume_state(call, index, true);
-            let error = prepare_resume(&std::sync::Mutex::new(state), &run, &McpCatalog::default())
-                .expect_err("a request that does not name its call cannot resume");
+            let error = prepare_resume(
+                &std::sync::Mutex::new(state),
+                &run,
+                &McpCatalog::default(),
+                &std::collections::HashMap::new(),
+            )
+            .expect_err("a request that does not name its call cannot resume");
             assert_eq!(error.code(), ErrorCode::Internal, "{call} {index}");
         }
     }
@@ -33149,10 +35949,13 @@ mod tests {
             &first_actions,
             Some((calls.clone(), Vec::new())),
         );
-        let RecoveryPlan::Continue(plan) =
-            prepare_recovery(&std::sync::Mutex::new(state), &run, &McpCatalog::default())
-                .expect("the record recovers")
-        else {
+        let RecoveryPlan::Continue(plan) = prepare_recovery(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("the record recovers") else {
             panic!("expected a continuation");
         };
         assert_eq!(plan.resume.expect("the step resumes").from, 0);
@@ -33175,10 +35978,13 @@ mod tests {
                 100,
             ))
             .expect("the fabricated answer applies");
-        let RecoveryPlan::Continue(plan) =
-            prepare_recovery(&std::sync::Mutex::new(state), &run, &McpCatalog::default())
-                .expect("the record recovers")
-        else {
+        let RecoveryPlan::Continue(plan) = prepare_recovery(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("the record recovers") else {
             panic!("expected a continuation");
         };
         assert_eq!(plan.resume.expect("the step resumes").from, 1);
@@ -33215,10 +36021,13 @@ mod tests {
             )),
         );
 
-        let RecoveryPlan::Continue(plan) =
-            prepare_recovery(&std::sync::Mutex::new(state), &run, &McpCatalog::default())
-                .expect("the refused call replays its failed action")
-        else {
+        let RecoveryPlan::Continue(plan) = prepare_recovery(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect("the refused call replays its failed action") else {
             panic!("expected a continuation");
         };
         let resume = plan.resume.expect("the step resumes");
@@ -33447,6 +36256,7 @@ mod tests {
             state: &space.state,
             events: &space.events,
             runs: &space.runs,
+            blobs: &space.blobs,
             approvals: &space.approvals,
             bot,
             acting: owner,
@@ -33480,6 +36290,8 @@ mod tests {
             secrets: Some(&space.secrets),
             log: Some(log),
             mcp: super::McpCatalog::default(),
+            screens: &space.screens,
+            standing_aside: Mutex::new(None),
         }
     }
 
@@ -34144,6 +36956,7 @@ mod tests {
             truncated: false,
             omitted_bytes: 0,
             error: None,
+            image: None,
         };
         space
             .record(
@@ -34279,6 +37092,7 @@ mod tests {
             truncated: false,
             omitted_bytes: 0,
             error: None,
+            image: None,
         };
         let start_command = Id::new();
         space
@@ -34711,6 +37525,7 @@ mod tests {
             state: &space.state,
             events: &space.events,
             runs: &space.runs,
+            blobs: &space.blobs,
             approvals: &space.approvals,
             bot,
             acting: owner,
@@ -34737,6 +37552,8 @@ mod tests {
             calls: calls_by_step,
             mcp: McpCatalog::default(),
             identities: HashMap::new(),
+            pending_takeover: None,
+            recorded_takeover_wait: false,
             compactor: super::Compactor::new(model, &request).unwrap(),
         }
     }
@@ -34938,6 +37755,170 @@ mod tests {
         drop(state);
         assert_eq!(vault_value(&space, usable), None);
     }
+    #[tokio::test]
+    async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
+        use neha_loop::Recorder as _;
+
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let user = Author::User(owner);
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        {
+            let mut state = space.state.lock().unwrap();
+            let recorded = [
+                (
+                    EventKind::ComputerCreated,
+                    user,
+                    None,
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                (
+                    EventKind::BotCreated,
+                    user,
+                    None,
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                (
+                    EventKind::ChatCreated,
+                    user,
+                    None,
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                (
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    Some(owner),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                    }),
+                ),
+                (
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    Some(owner),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                    }),
+                ),
+            ];
+            for (index, (kind, author, acting, data)) in recorded.into_iter().enumerate() {
+                let seq = i64::try_from(index).unwrap() + 1;
+                state
+                    .apply(&event(kind, author, acting, data, seq))
+                    .unwrap();
+            }
+        }
+        let log = super::RunLog {
+            store: &space.store,
+            state: &space.state,
+            events: &space.events,
+            runs: &space.runs,
+            blobs: &space.blobs,
+            approvals: &space.approvals,
+            bot,
+            acting: owner,
+            run,
+            chat,
+            cwd: None,
+            access: AccessView {
+                full_access: false,
+                grants: Vec::new(),
+                cwd_writable: false,
+            },
+            cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+            attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            parts: super::PromptParts {
+                bot_name: "Scout".to_owned(),
+                bot,
+                chat,
+                run,
+                acting: owner,
+                skills: String::new(),
+            },
+        };
+        let model = super::ModelClient::new().unwrap();
+        let mut recorder = super::RunRecorder {
+            log,
+            secrets: &space.secrets,
+            calls: HashMap::new(),
+            mcp: McpCatalog::default(),
+            identities: HashMap::new(),
+            pending_takeover: None,
+            recorded_takeover_wait: false,
+            compactor: super::Compactor {
+                client: &model,
+                base_url: "http://127.0.0.1:1/v1".to_owned(),
+                api_key: String::new(),
+                model: "test-model".to_owned(),
+                provider: "test-provider".to_owned(),
+                protocol: neha::surface::ProviderProtocol::ChatCompletions,
+                thinking: None,
+                model_max_output: 100,
+            },
+        };
+        let action = Id::new();
+        recorder
+            .action_started(
+                1,
+                action,
+                "shell".to_owned(),
+                json!({"command": "true"}),
+                &neha_loop::Dispatched::default(),
+                &[],
+            )
+            .await
+            .unwrap();
+        let picture = neha_computer::Picture {
+            media_type: "image/jpeg",
+            bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+            width: 1280,
+            height: 800,
+            display_width: 2560,
+            display_height: 1600,
+        };
+        recorder
+            .action_finished(
+                1,
+                action,
+                "shell".to_owned(),
+                neha_computer::ActionStatus::Succeeded,
+                neha_computer::ToolOutput::full("screenshot 1280x800 (4 bytes)"),
+                None,
+                Some(picture.clone()),
+                &[],
+            )
+            .await
+            .unwrap();
+
+        // The bytes are in the Blob store under the digest the record names.
+        let digest = crate::blobs::digest(&picture.bytes);
+        assert_eq!(space.blobs.get(&digest).await.unwrap(), picture.bytes);
+        let state = space.state.lock().unwrap();
+        let view = state.runs.get(&run).unwrap();
+        assert_eq!(view.actions[0].image.as_deref(), Some(digest.as_str()));
+    }
 }
 
 /// A test seam: a test pauses one Bot's next redirect after it takes the
@@ -34979,6 +37960,128 @@ mod redirect_pause {
             reached.notify_one();
             release.notified().await;
         }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+type ReleasePause = (
+    std::sync::Arc<tokio::sync::Notify>,
+    std::sync::Arc<tokio::sync::Notify>,
+);
+
+#[cfg(any(test, feature = "test-support"))]
+static RELEASE_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, ReleasePause>>> =
+    std::sync::Mutex::new(None);
+
+/// Installs a pause after a release read the waits its screen held and before
+/// it records them; returns (reached, release).
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn pause_release_before_resume_for_test(computer: Id) -> ReleasePause {
+    let pause = (
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    );
+    RELEASE_PAUSES
+        .lock()
+        .expect("release pause lock")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(computer, pause.clone());
+    pause
+}
+
+/// Waits before a release records the waits it read, when a test installed a
+/// pause.
+#[cfg(any(test, feature = "test-support"))]
+async fn pause_release_before_resume(computer: Id) {
+    let pause = RELEASE_PAUSES
+        .lock()
+        .expect("release pause lock")
+        .as_mut()
+        .and_then(|pauses| pauses.remove(&computer));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+type WithdrawPause = (
+    std::sync::Arc<tokio::sync::Notify>,
+    std::sync::Arc<tokio::sync::Notify>,
+);
+
+#[cfg(any(test, feature = "test-support"))]
+static WITHDRAW_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, WithdrawPause>>> =
+    std::sync::Mutex::new(None);
+
+/// Installs a pause after a withdrawal read the accepted takeover it answers
+/// and before it records the answer; returns (reached, release).
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn pause_withdraw_before_answer_for_test(computer: Id) -> WithdrawPause {
+    let pause = (
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    );
+    WITHDRAW_PAUSES
+        .lock()
+        .expect("withdraw pause lock")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(computer, pause.clone());
+    pause
+}
+
+/// Waits before a withdrawal records its answer, when a test installed a
+/// pause.
+#[cfg(any(test, feature = "test-support"))]
+async fn pause_withdraw_before_answer(computer: Id) {
+    let pause = WITHDRAW_PAUSES
+        .lock()
+        .expect("withdraw pause lock")
+        .as_mut()
+        .and_then(|pauses| pauses.remove(&computer));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+type WaitPause = (
+    std::sync::Arc<tokio::sync::Notify>,
+    std::sync::Arc<tokio::sync::Notify>,
+);
+
+#[cfg(any(test, feature = "test-support"))]
+static WAIT_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, WaitPause>>> =
+    std::sync::Mutex::new(None);
+
+/// Installs a pause after a run stood aside and before its wait is recorded;
+/// returns (reached, release).
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn pause_wait_before_record_for_test(bot: Id) -> WaitPause {
+    let pause = (
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    );
+    WAIT_PAUSES
+        .lock()
+        .expect("wait pause lock")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(bot, pause.clone());
+    pause
+}
+
+/// Waits before a run records its wait, when a test installed a pause.
+#[cfg(any(test, feature = "test-support"))]
+async fn pause_wait_before_record(bot: Id) {
+    let pause = WAIT_PAUSES
+        .lock()
+        .expect("wait pause lock")
+        .as_mut()
+        .and_then(|pauses| pauses.remove(&bot));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
     }
 }
 
@@ -35082,6 +38185,7 @@ mod search_tests {
             status: ChatStatus::Idle,
             active_run: None,
             plan: None,
+            waiting: None,
         }
     }
 

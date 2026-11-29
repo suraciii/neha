@@ -17,7 +17,7 @@ pub use model::{
 pub use run::{
     Authorization, Compaction, Decision, Dispatched, LoopError, McpIdentity, RecordedCall,
     Recorder, Resume, RunOutcome, RunRequest, Runtime, ScriptIdentity, VaultAnswer, Waiting,
-    WaitingApproval, WaitingCredential, call_id, chars_of, context_threshold, estimate_tokens,
-    message_chars, run,
+    WaitingApproval, WaitingCredential, Yield, call_id, chars_of, context_threshold,
+    estimate_tokens, message_chars, run,
 };
 pub use tools::SpaceCall;

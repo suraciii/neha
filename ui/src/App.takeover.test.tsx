@@ -1,0 +1,264 @@
+// The takeover Card: a Run that asks the User to take over its screen says why
+// and offers the two answers. Taking control opens the screen and claims it;
+// Not now lets the Run continue. The screen client is stood in.
+import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { describe, expect, it, vi } from "vitest";
+import type { ScreenCallbacks } from "./lib/screen";
+import { space } from "./test/fakeSpace";
+import { drain, element, openChat, record, useView, type View } from "./test/view";
+
+vi.mock("./lib/ws", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./lib/ws")>()),
+  Commands: (await import("./test/fakeSpace")).FakeCommands,
+}));
+
+const screens = vi.hoisted(() => ({
+  opened: [] as string[],
+  claims: [] as string[],
+  callbacks: [] as ScreenCallbacks[],
+}));
+
+vi.mock("./lib/screen", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./lib/screen")>()),
+  openScreen: (_target: HTMLElement, bot: string, callbacks: ScreenCallbacks) => {
+    screens.opened.push(bot);
+    screens.callbacks.push(callbacks);
+    // A picture the fake Space serves at once, so a claim has a screen to
+    // take and the panel reaches its live state.
+    queueMicrotask(() => callbacks.onState("live", null));
+    return {
+      claim: () => screens.claims.push(bot),
+      release: () => {},
+      send: () => {},
+      close: () => {},
+    };
+  },
+}));
+
+useView();
+
+// A Chat whose newest request waits for the User's screen.
+function waitingRun(reason: "takeover" | "control", text: string | null = null) {
+  // A Hosted Computer has a screen; a Local one would offer no panel.
+  space.bot.computer = "p5";
+  space.messages.push({
+    id: "m1",
+    chat: "h1",
+    author: { kind: "user", id: "u1" },
+    acting: null,
+    text: "sign in",
+    at: "2026-01-01T00:00:00.000Z",
+    seq: "1",
+    run: "r1",
+    file: null,
+  });
+  space.statuses.h1 = "waiting";
+  space.activeRuns.h1 = "r1";
+  space.runs.r1 = { status: "waiting" };
+  space.waiting.r1 = { reason, text, answer: null, request: "q1" };
+}
+
+function card(view: View): HTMLElement | null {
+  return view.container.querySelector<HTMLElement>(".takeover");
+}
+
+function cardButtons(view: View): HTMLButtonElement[] {
+  return [...(card(view)?.querySelectorAll<HTMLButtonElement>(".approval__actions button") ?? [])];
+}
+
+function press(view: View, label: string) {
+  const button = cardButtons(view).find((candidate) => candidate.textContent === label);
+  if (!button) throw new Error(`no ${label} button in the Card`);
+  fireEvent.click(button);
+}
+
+describe("the takeover Card", () => {
+  // The screen client is stood in for the whole file; a test that opens the
+  // panel reads only the opens it caused.
+  const onlyThisTest = () => {
+    screens.opened.length = 0;
+    screens.claims.length = 0;
+    screens.callbacks.length = 0;
+  };
+
+  it("shows why the Bot asks and answers Not now", async () => {
+    onlyThisTest();
+    waitingRun("takeover", "Sign in to the bank, then tell me.");
+    const view = await openChat();
+    await waitFor(() => expect(card(view)).toBeTruthy());
+
+    expect(card(view)?.textContent).toContain("Scout");
+    expect(card(view)?.textContent).toContain("asks you to take over");
+    expect(card(view)?.textContent).toContain("Sign in to the bank, then tell me.");
+    expect(cardButtons(view).map((button) => button.textContent)).toEqual([
+      "Take control",
+      "Not now",
+    ]);
+    // The header names the wait where it names an Approval's.
+    expect(element(view, ".chat__attention").textContent).toContain("Waiting for you to take over");
+
+    press(view, "Not now");
+    await waitFor(() =>
+      expect(space.takeovers).toEqual([{ run: "r1", request: "q1", take_control: false }]),
+    );
+    // The Run continues without the User, so the Card goes with the wait.
+    await waitFor(() => expect(card(view)).toBeNull());
+  });
+
+  it("takes control, opens the screen, and claims it", async () => {
+    onlyThisTest();
+    waitingRun("takeover", "Sign in to the bank, then tell me.");
+    const view = await openChat();
+    await waitFor(() => expect(card(view)).toBeTruthy());
+
+    press(view, "Take control");
+    await waitFor(() =>
+      expect(space.takeovers).toEqual([{ run: "r1", request: "q1", take_control: true }]),
+    );
+    // The panel opens for the Bot's screen and claims its picture.
+    await waitFor(() => expect(screens.opened).toEqual(["b1"]));
+    await waitFor(() => expect(screens.claims).toEqual(["b1"]));
+    expect(view.container.querySelector(".screen")).toBeTruthy();
+  });
+
+  it("names a screen another client holds instead of offering to take it", async () => {
+    waitingRun("control");
+    const view = await openChat();
+    await waitFor(() => expect(element(view, ".chat__attention")).toBeTruthy());
+
+    expect(card(view)).toBeNull();
+    expect(element(view, ".chat__attention").textContent).toContain("You have the screen");
+    // The composer stays live, and says the Bot is paused while the User has
+    // the screen.
+    expect(element(view, ".composer__redirect").textContent).toContain(
+      "paused while you use its screen",
+    );
+  });
+
+  it("settles a wait the record has already resumed", async () => {
+    // The screen was given back between the Bot's yield check and its wait:
+    // the Space resumed the Run without another wait event, and the next word
+    // about the Run is what settles the page's projection.
+    space.bot.computer = "p5";
+    space.messages.push({
+      id: "m1",
+      chat: "h1",
+      author: { kind: "user", id: "u1" },
+      acting: null,
+      text: "sign in",
+      at: "2026-01-01T00:00:00.000Z",
+      seq: "1",
+      run: "r1",
+      file: null,
+    });
+    space.runs.r1 = { status: "running" };
+    const view = await openChat();
+
+    record("neha.run.waiting", { run: "r1", reason: "control" });
+    await waitFor(() =>
+      expect(element(view, ".chat__attention").textContent).toContain("You have the screen"),
+    );
+
+    record("neha.action.started", { run: "r1", step: 1, action: "act1", tool: "shell" });
+    await waitFor(() => expect(view.container.querySelector(".chat__attention")).toBeNull());
+  });
+
+  it("follows the state a stale answer returns instead of the pressed button", async () => {
+    onlyThisTest();
+    // The User pressed Take control on a request that a delayed answer no
+    // longer answers: the Space returns the request that waits now, and the
+    // page shows that one rather than opening the screen.
+    waitingRun("takeover", "Sign in to the bank, then tell me.");
+    space.takeoverReply = {
+      status: "stale_request",
+      run_status: "waiting",
+      waiting: {
+        reason: "takeover",
+        text: "The bank still asks for the code.",
+        answer: null,
+        request: "q2",
+      },
+    };
+    const view = await openChat();
+    await waitFor(() => expect(card(view)).toBeTruthy());
+
+    press(view, "Take control");
+    await waitFor(() => expect(space.takeovers.length).toBe(1));
+    await drain();
+    // The button pressed is not applied: the screen stays closed and the Card
+    // shows the request the Space says waits now.
+    expect(screens.opened).toEqual([]);
+    expect(card(view)?.textContent).toContain("The bank still asks for the code.");
+    // The next answer names the request that waits now.
+    space.takeoverReply = null;
+    press(view, "Not now");
+    await waitFor(() => expect(space.takeovers.length).toBe(2));
+    expect(space.takeovers[1]).toEqual({ run: "r1", request: "q2", take_control: false });
+    await waitFor(() => expect(card(view)).toBeNull());
+  });
+
+  it("keeps an accepted request on the Card until the screen is claimed", async () => {
+    // Accepting records the answer and keeps the request apparent: the User
+    // can still claim the screen, or withdraw the acceptance.
+    waitingRun("takeover", "Sign in to the bank, then tell me.");
+    space.waiting.r1 = {
+      reason: "takeover",
+      text: "Sign in to the bank, then tell me.",
+      answer: "take_control",
+      request: "q1",
+    };
+    const view = await openChat();
+    await waitFor(() => expect(card(view)).toBeTruthy());
+
+    expect(card(view)?.textContent).toContain("You accepted");
+    press(view, "Not now");
+    await waitFor(() =>
+      expect(space.takeovers).toEqual([{ run: "r1", request: "q1", take_control: false }]),
+    );
+    await waitFor(() => expect(card(view)).toBeNull());
+  });
+
+  it("clears the Card when the record says the wait resumed", async () => {
+    waitingRun("takeover", "Sign in to the bank, then tell me.");
+    const view = await openChat();
+    await waitFor(() => expect(card(view)).toBeTruthy());
+
+    record("neha.run.resumed", {
+      run: "r1",
+      reason: "takeover_declined",
+      instruction: "The User cannot take over now; continue without them.",
+    });
+    await waitFor(() => expect(card(view)).toBeNull());
+    expect(view.container.querySelector(".chat__attention")).toBeNull();
+  });
+
+  it("follows a Run that stands aside and resumes it when the screen is given back", async () => {
+    // The Run works at first: the wait arrives from the record.
+    space.bot.computer = "p5";
+    space.messages.push({
+      id: "m1",
+      chat: "h1",
+      author: { kind: "user", id: "u1" },
+      acting: null,
+      text: "sign in",
+      at: "2026-01-01T00:00:00.000Z",
+      seq: "1",
+      run: "r1",
+      file: null,
+    });
+    space.runs.r1 = { status: "running" };
+    const view = await openChat();
+
+    record("neha.run.waiting", { run: "r1", reason: "control" });
+    await waitFor(() =>
+      expect(element(view, ".chat__attention").textContent).toContain("You have the screen"),
+    );
+
+    record(
+      "neha.computer.control",
+      { session: "s1", bot: "b1", controller: "u1", action: "released" },
+      { kind: "user", id: "u1" },
+    );
+    await waitFor(() => expect(view.container.querySelector(".chat__attention")).toBeNull());
+  });
+});

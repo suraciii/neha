@@ -18,12 +18,12 @@ A Hosted Computer depends on [Space](../space/product.md) for the Workspace it k
 6. A Computer's control and its data share one outbound connection, and its screen never shares it.
 7. The end of the control stream to the Space ends every process the Computer started during it, except a process a Bot started in background mode.
 8. A Bot's command runs on pipes with its output and error kept apart, and ending it ends its whole process tree.
-9. A workspace holds no record, memory, or credential.
+9. A workspace holds no record, memory, or credential of the Space. A Bot's browser profile is the Bot's own working state, and it stays with the Bot's directory.
 10. The Space holds every File, and a lost Workspace loses no File.
 
 ## The channel
 
-A Local Computer runs Neha as a persistent process. The process holds one outgoing connection to the Space for control and data, and one more per screen; it listens on no network port.
+A Local Computer runs Neha as a persistent process. The process holds one outgoing connection to the Space for control and data, and one more for each client watching one of its screens; it listens on no network port.
 
 A machine joins a Space by pairing; [Identity](../identity/design.md#codes) covers the local ticket, pairing code, and the token the machine keeps. A Local Computer reports the Space origin it reaches in its greeting, and the Space gives that origin to the Bot's shell commands.
 
@@ -157,11 +157,49 @@ A tool of an MCP server never runs on the Computer. A `streamable-http` server r
 
 ## The screen
 
-The Space relays a Computer's screen to its clients. Watching a screen and taking control of it are separate grants.
+A Hosted Computer keeps one screen for each Bot that has one, with a browser on it. The browser's profile is in that Bot's directory inside the Workspace, so a sign-in survives a run and a restart. A Local Computer has one screen, the machine's.
 
-Taking control gives the keyboard and mouse to the User and pauses every Bot on that screen. Each Bot's other work continues.
+A screen's picture and its input take separate paths. The Computer serves the picture as a frame stream that accepts no input, so a client cannot move the pointer through it. A viewer's keyboard and mouse arrive separately, and the Computer injects them only while that viewer's User holds control.
+
+The Space relays a screen to its clients: one connection for each client watching it, and no interpretation of the frame stream in between.
+
+Watching a screen and taking control of it are separate grants.
+
+Taking control gives the keyboard and mouse to the User and pauses every Bot on that screen. Each Bot's other work continues. One User holds a screen at a time, and only that account's input is injected.
+
+While the User holds a Bot's screen, that Bot's next Computer action does not run: the run ends standing aside and records no start for the action. The resume starts the same step from the record, so the Bot observes the screen again before it acts.
+
+Control belongs to the User, not to the client that asked for it. A client that reconnects resumes control, and the screen returns to its Bots once no client has watched it for a while.
+
+A held screen keeps its desktop up. While control is held, including the reconnect grace, the Space counts the screen as worker demand.
+
+The Computer's idle reaper keeps the desktop the User will come back to. The release or the end of the grace ends the hold, and normal idle reaping resumes.
+
+A grace whose end the record refuses is retried with a capped wait until the record takes it, so a store that recovers still frees the screen. The record holds one end and resumes each waiting run once.
+
+Control is live state: the Space holds it while it runs, carries it across a client reconnect, and returns every screen to its Bots when it restarts.
+
+Every change of a screen's control, and every wait or resume the change records, is one step under that screen's guard: one wait records one resume, and the Computer hears only the hold the record holds. A client that reconnects takes its account's waiting control back under the same guard, and a grace that already ended grants nothing.
+
+The record takes a control change before the Space applies it: a change the record refused changes nothing, and a retry records one transition.
+
+A screenshot records the change in force when it started: a result that lands after a later change is no fresher than the picture it took.
+
+A screen's handoff generation counts its control transitions: each claim, release, expiry, and move. The Space states it with every control notice, and a reconnection restates it for every screen a User holds.
+
+A screen-input action names the generation its reply was decided from. The Space checks it under the screen's guard before dispatch, and the Computer refuses one the screen moved past.
+
+A resume moves no generation: the control transition that freed the screen already counted it, so the Space and its Computer judge an action by the same number.
+
+A session's held keys and buttons belong to it: ending or replacing its control puts up only what it held, and another viewer's departure changes nothing. A key or button the channel cannot deliver ends that input session.
+
+A Bot asks for control with a takeover request. The User takes control or declines, and the Bot continues either way.
+
+The record keeps each change of control as `neha.computer.control` (a move of the Bot away from its screen ends the control with the action `moved`), each wait of a run as `neha.run.waiting`, and the end of a wait as `neha.run.resumed`.
 
 On a Local Computer, input from its own keyboard or mouse that Neha did not inject gives control to the User. A Bot does not replay an action that this interrupted, and observes the screen again before it acts after the User is done.
+
+A screen's actions and its picture share the Computer's control connection only as commands; the picture never travels on it.
 
 ## Permissions
 
@@ -177,7 +215,6 @@ A Computer whose screen actions require no operating-system permission reports a
 Before the first report the Space knows no permission, and its view carries none.
 
 A permission state is the Computer's own report; the Space judges no permission. A Computer names no permission kind its platform does not have.
-
 ## Credentials
 
 Neha removes a credential from the Vault out of everything a Bot sends back.

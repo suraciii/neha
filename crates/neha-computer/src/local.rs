@@ -1956,6 +1956,11 @@ impl ComputerRuntime for LocalRuntime {
                 Action::ReadFile { path } => self.read_file(&path),
                 Action::WriteFile { path, content } => self.write_file(&path, &content),
                 Action::ListFiles { path } => self.list_files(&path),
+                // A desktop is the Computer daemon's, not a runtime's: a
+                // runtime that reaches here has no screen to act on.
+                Action::Screen { .. } => {
+                    ActionResult::failed("this Computer has no screen for a run to act on")
+                }
                 Action::RunScript {
                     name,
                     content,

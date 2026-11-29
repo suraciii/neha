@@ -12,6 +12,8 @@ const MAX_DELAY: Duration = Duration::from_secs(10);
 /// The Anthropic API version this adapter speaks.
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
 use neha::error::ErrorCode;
@@ -47,6 +49,15 @@ pub struct ChatToolCall {
     pub arguments: String,
 }
 
+/// An image a tool result carries for the Model to read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatImage {
+    /// The media type, such as `image/jpeg`.
+    pub media_type: String,
+    /// The picture's bytes.
+    pub bytes: Vec<u8>,
+}
+
 /// One Message in a Model request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatMessage {
@@ -58,6 +69,8 @@ pub struct ChatMessage {
     pub tool_calls: Vec<ChatToolCall>,
     /// The call a tool Message answers.
     pub tool_call_id: Option<String>,
+    /// The image a tool Message carries beside its text.
+    pub image: Option<ChatImage>,
 }
 
 impl ChatMessage {
@@ -69,6 +82,7 @@ impl ChatMessage {
             content: Some(content.into()),
             tool_calls: Vec::new(),
             tool_call_id: None,
+            image: None,
         }
     }
 
@@ -80,6 +94,7 @@ impl ChatMessage {
             content,
             tool_calls,
             tool_call_id: None,
+            image: None,
         }
     }
 
@@ -91,8 +106,31 @@ impl ChatMessage {
             content: Some(content.into()),
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
+            image: None,
         }
     }
+
+    /// Builds a tool result Message that carries one image.
+    #[must_use]
+    pub fn tool_result_with_image(
+        tool_call_id: impl Into<String>,
+        content: impl Into<String>,
+        image: ChatImage,
+    ) -> Self {
+        Self {
+            image: Some(image),
+            ..Self::tool_result(tool_call_id, content)
+        }
+    }
+}
+
+/// The data URL a Provider reads one image from.
+fn image_data_url(image: &ChatImage) -> String {
+    format!(
+        "data:{};base64,{}",
+        image.media_type,
+        STANDARD.encode(&image.bytes)
+    )
 }
 
 /// A tool offered to a Model.
@@ -338,22 +376,51 @@ impl ModelClient {
             "{}/chat/completions",
             request.base_url.trim_end_matches('/')
         );
+        // A tool Message is text on this protocol: a picture a tool returned
+        // follows the tool results it belongs to as a User Message, which is
+        // where Chat Completions reads images from.
+        let mut messages: Vec<WireMessage> = Vec::with_capacity(request.messages.len());
+        let mut pictures: Vec<(Option<&str>, &ChatImage)> = Vec::new();
+        for message in &request.messages {
+            if message.role != ChatRole::Tool {
+                push_tool_pictures(&mut messages, &mut pictures);
+            }
+            let content =
+                message
+                    .content
+                    .as_deref()
+                    .map(|text| match (&message.image, message.role) {
+                        // A tool Message carries text alone; its picture follows
+                        // the tool results in the User Message built below.
+                        (Some(_), ChatRole::Tool) | (None, _) => WireContent::Text(text),
+                        (Some(image), _) => WireContent::Parts(vec![
+                            serde_json::json!({"type": "text", "text": text}),
+                            serde_json::json!({
+                                "type": "image_url",
+                                "image_url": {"url": image_data_url(image)},
+                            }),
+                        ]),
+                    });
+            messages.push(WireMessage {
+                role: message.role,
+                content,
+                tool_calls: if message.tool_calls.is_empty() {
+                    None
+                } else {
+                    Some(message.tool_calls.iter().map(WireToolCall::from).collect())
+                },
+                tool_call_id: message.tool_call_id.as_deref(),
+            });
+            if let Some(image) = &message.image
+                && message.role == ChatRole::Tool
+            {
+                pictures.push((message.tool_call_id.as_deref(), image));
+            }
+        }
+        push_tool_pictures(&mut messages, &mut pictures);
         let body = RequestBody {
             model: request.model,
-            messages: request
-                .messages
-                .iter()
-                .map(|message| WireMessage {
-                    role: message.role,
-                    content: message.content.as_deref(),
-                    tool_calls: if message.tool_calls.is_empty() {
-                        None
-                    } else {
-                        Some(message.tool_calls.iter().map(WireToolCall::from).collect())
-                    },
-                    tool_call_id: message.tool_call_id.as_deref(),
-                })
-                .collect(),
+            messages,
             tools: request
                 .tools
                 .iter()
@@ -765,11 +832,24 @@ fn responses_body<'a>(request: &'a ChatRequest<'_>, reasoning: &Reasoning) -> Re
                 }
                 items
             }
-            ChatRole::Tool => vec![serde_json::json!({
-                "type": "function_call_output",
-                "call_id": message.tool_call_id.as_deref().unwrap_or_default(),
-                "output": message.content.as_deref().unwrap_or_default(),
-            })],
+            ChatRole::Tool => vec![match &message.image {
+                Some(image) => serde_json::json!({
+                    "type": "function_call_output",
+                    "call_id": message.tool_call_id.as_deref().unwrap_or_default(),
+                    "output": [
+                        {
+                            "type": "input_text",
+                            "text": message.content.as_deref().unwrap_or_default(),
+                        },
+                        {"type": "input_image", "image_url": image_data_url(image)},
+                    ],
+                }),
+                None => serde_json::json!({
+                    "type": "function_call_output",
+                    "call_id": message.tool_call_id.as_deref().unwrap_or_default(),
+                    "output": message.content.as_deref().unwrap_or_default(),
+                }),
+            }],
         };
         normalized.push(items);
     }
@@ -1293,10 +1373,29 @@ fn anthropic_body<'a>(
                 }
             }
             ChatRole::Tool => {
+                let content = match &message.image {
+                    Some(image) => serde_json::json!([
+                        {
+                            "type": "text",
+                            "text": message.content.as_deref().unwrap_or_default(),
+                        },
+                        {
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": image.media_type,
+                                "data": STANDARD.encode(&image.bytes),
+                            },
+                        },
+                    ]),
+                    None => serde_json::Value::String(
+                        message.content.as_deref().unwrap_or_default().to_owned(),
+                    ),
+                };
                 tool_results.push(serde_json::json!({
                     "type": "tool_result",
                     "tool_use_id": message.tool_call_id.as_deref().unwrap_or_default(),
-                    "content": message.content.as_deref().unwrap_or_default(),
+                    "content": content,
                 }));
             }
         }
@@ -1645,6 +1744,10 @@ impl neha_loop::Model for SpaceModel<'_> {
                         content: message.content,
                         tool_calls: calls,
                         tool_call_id: message.tool_call_id,
+                        image: message.picture.map(|picture| ChatImage {
+                            media_type: picture.media_type.to_owned(),
+                            bytes: picture.bytes,
+                        }),
                     }
                 })
                 .collect();
@@ -1791,11 +1894,58 @@ struct RequestBody<'a> {
 struct WireMessage<'a> {
     role: ChatRole,
     #[serde(skip_serializing_if = "Option::is_none")]
-    content: Option<&'a str>,
+    content: Option<WireContent<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_calls: Option<Vec<WireToolCall<'a>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_call_id: Option<&'a str>,
+}
+
+/// What one Chat Completions Message says: its text, or its text and images.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum WireContent<'a> {
+    /// Text alone.
+    Text(&'a str),
+    /// Text and images, each as its own part.
+    Parts(Vec<Value>),
+}
+
+/// The text that introduces a picture in the User Message it travels in.
+///
+/// Chat Completions gives a tool Message text only, so a picture a tool
+/// returned follows the tool results as a User Message that says what it is.
+/// The call is named because one step can return several pictures: without it
+/// the Model cannot tell which call produced which picture.
+fn tool_picture_text(call: Option<&str>) -> String {
+    match call {
+        Some(call) => format!("The screenshot the tool returned (call {call})."),
+        None => "The screenshot the tool returned.".to_owned(),
+    }
+}
+
+/// Adds the pictures waiting behind the tool results as User Messages.
+///
+/// Each picture keeps the call id of the tool result it came from, so the
+/// caption names the call it answers.
+fn push_tool_pictures<'a>(
+    messages: &mut Vec<WireMessage<'a>>,
+    pictures: &mut Vec<(Option<&'a str>, &'a ChatImage)>,
+) {
+    for (call, image) in pictures.drain(..) {
+        messages.push(WireMessage {
+            role: ChatRole::User,
+            content: Some(WireContent::Parts(vec![
+                serde_json::json!({"type": "text", "text": tool_picture_text(call)}),
+                serde_json::json!({
+                    "type": "image_url",
+                    "image_url": {"url": image_data_url(image)},
+                }),
+            ])),
+            tool_calls: None,
+            tool_call_id: None,
+        });
+    }
 }
 
 #[derive(Serialize)]
@@ -2155,9 +2305,9 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::{
-        ChatMessage, ChatRequest, ChatRole, ChatTool, ChatToolCall, ModelClient, ModelError,
-        ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel, Usage, map_status,
-        says_input_too_long,
+        ChatImage, ChatMessage, ChatRequest, ChatRole, ChatTool, ChatToolCall, ModelClient,
+        ModelError, ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel, Usage, image_data_url,
+        map_status, says_input_too_long, tool_picture_text,
     };
     use neha::surface::ThinkingOption;
 
@@ -4561,6 +4711,295 @@ mod tests {
             "a reply limit with no room for thought sends no thinking control: {:?}",
             bodies[0]
         );
+        task.abort();
+    }
+
+    /// The picture one tool result carries in the golden request tests.
+    fn tool_image() -> ChatImage {
+        ChatImage {
+            media_type: "image/jpeg".to_owned(),
+            bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+        }
+    }
+
+    /// The tool result every golden request sends: its text and one picture.
+    fn screenshot_result(image: ChatImage) -> ChatMessage {
+        ChatMessage::tool_result_with_image("call_1", "screenshot 1280x800 (4 bytes)", image)
+    }
+
+    /// The assistant turn the golden requests answer with their tool call.
+    fn screenshot_call() -> ChatMessage {
+        ChatMessage::assistant_calls(
+            None,
+            vec![ChatToolCall {
+                id: "call_1".to_owned(),
+                name: "screenshot".to_owned(),
+                arguments: "{}".to_owned(),
+            }],
+        )
+    }
+
+    /// The assistant turn that requested the two calls the Chat Completions
+    /// golden's results answer.
+    ///
+    /// A real provider rejects a tool result whose call its assistant turn did
+    /// not declare, so the fixture declares every call the results answer.
+    fn screenshot_and_read_call() -> ChatMessage {
+        ChatMessage::assistant_calls(
+            None,
+            vec![
+                ChatToolCall {
+                    id: "call_1".to_owned(),
+                    name: "screenshot".to_owned(),
+                    arguments: "{}".to_owned(),
+                },
+                ChatToolCall {
+                    id: "call_2".to_owned(),
+                    name: "read_file".to_owned(),
+                    arguments: "{\"path\":\"notes.txt\"}".to_owned(),
+                },
+            ],
+        )
+    }
+
+    /// Asserts every tool result on the wire answers a call its assistant turn
+    /// declared, and every declared call has a result.
+    fn assert_calls_are_paired(body: &serde_json::Value) {
+        let messages = body["messages"]
+            .as_array()
+            .expect("the body carries the request's messages");
+        let mut declared = Vec::new();
+        let mut answered = Vec::new();
+        for message in messages {
+            if let Some(calls) = message["tool_calls"].as_array() {
+                declared.extend(
+                    calls
+                        .iter()
+                        .map(|call| call["id"].as_str().expect("a call id").to_owned()),
+                );
+            }
+            if message["role"] == "tool" {
+                answered.push(
+                    message["tool_call_id"]
+                        .as_str()
+                        .expect("a tool result names its call")
+                        .to_owned(),
+                );
+            }
+        }
+        declared.sort();
+        answered.sort();
+        assert_eq!(
+            declared, answered,
+            "every tool result answers a declared call and every call has a result"
+        );
+    }
+
+    #[tokio::test]
+    async fn chat_completions_sends_a_tool_results_picture_as_a_user_message() {
+        use axum::body::Bytes;
+
+        let recorded = recorder();
+        let seen = Arc::clone(&recorded);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |body: Bytes| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    record(&seen, &body);
+                    event_stream("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+                }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+        let image = tool_image();
+        let mut carrying = request(&base, "sk-test");
+        carrying.messages = vec![
+            ChatMessage::new(ChatRole::System, "be brief"),
+            ChatMessage::new(ChatRole::User, "look at the screen"),
+            screenshot_and_read_call(),
+            screenshot_result(image.clone()),
+            ChatMessage::tool_result("call_2", "file contents"),
+        ];
+
+        let reply = client.chat(carrying).await.unwrap();
+
+        assert_eq!(reply.text, "ok");
+        let body = bodies(&recorded).pop().unwrap();
+        assert_calls_are_paired(&body);
+        // The tool Messages stay strings: this protocol reads no image there.
+        let tool = &body["messages"][3];
+        assert_eq!(tool["role"], "tool");
+        assert_eq!(tool["tool_call_id"], "call_1");
+        assert_eq!(tool["content"], "screenshot 1280x800 (4 bytes)");
+        // The picture follows the outstanding tool results in a User Message.
+        assert_eq!(body["messages"][4]["role"], "tool");
+        assert_eq!(body["messages"][4]["tool_call_id"], "call_2");
+        assert_eq!(body["messages"][4]["content"], "file contents");
+        let picture = &body["messages"][5];
+        assert_eq!(picture["role"], "user");
+        let parts = picture["content"]
+            .as_array()
+            .expect("the picture travels as content parts");
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["type"], "text");
+        assert_eq!(
+            parts[0]["text"],
+            tool_picture_text(Some("call_1")),
+            "the caption names the call whose picture travels with it"
+        );
+        assert_eq!(parts[1]["type"], "image_url");
+        assert_eq!(parts[1]["image_url"]["url"], image_data_url(&image));
+
+        // A tool result with no picture keeps the plain string content and
+        // adds no User Message.
+        let mut plain = request(&base, "sk-test");
+        plain.messages = vec![
+            ChatMessage::new(ChatRole::System, "be brief"),
+            ChatMessage::new(ChatRole::User, "read a file"),
+            screenshot_call(),
+            ChatMessage::tool_result("call_1", "file contents"),
+        ];
+        client.chat(plain).await.unwrap();
+        let body = bodies(&recorded).pop().unwrap();
+        assert_calls_are_paired(&body);
+        assert_eq!(body["messages"][3]["content"], "file contents");
+        assert!(
+            body["messages"].as_array().unwrap().len() == 4,
+            "no picture sends no extra Message: {body}"
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn responses_sends_a_tool_results_picture_as_input_image() {
+        use axum::body::Bytes;
+
+        let recorded = recorder();
+        let seen = Arc::clone(&recorded);
+        let reply = sse(&[
+            json!({"type": "response.output_text.delta", "delta": "ok"}),
+            json!({
+                "type": "response.completed",
+                "response": {"status": "completed", "usage": {"input_tokens": 5, "output_tokens": 1}},
+            }),
+        ]);
+        let app = Router::new().route(
+            "/v1/responses",
+            post(move |body: Bytes| {
+                let seen = Arc::clone(&seen);
+                let reply = reply.clone();
+                async move {
+                    record(&seen, &body);
+                    event_stream(reply)
+                }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+        let image = tool_image();
+        let mut request = responses_request(&base);
+        request.messages = vec![
+            ChatMessage::new(ChatRole::System, "be brief"),
+            ChatMessage::new(ChatRole::User, "look at the screen"),
+            screenshot_call(),
+            screenshot_result(image.clone()),
+        ];
+
+        client.chat(request).await.unwrap();
+
+        let body = bodies(&recorded).pop().unwrap();
+        let output = &body["input"][2];
+        assert_eq!(output["type"], "function_call_output");
+        assert_eq!(output["call_id"], "call_1");
+        let parts = output["output"]
+            .as_array()
+            .expect("a tool result with a picture sends its output as parts");
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["type"], "input_text");
+        assert_eq!(parts[0]["text"], "screenshot 1280x800 (4 bytes)");
+        assert_eq!(parts[1]["type"], "input_image");
+        assert_eq!(parts[1]["image_url"], image_data_url(&image));
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn anthropic_sends_a_tool_results_picture_as_an_image_block() {
+        use axum::body::Bytes;
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD;
+
+        let recorded = recorder();
+        let seen = Arc::clone(&recorded);
+        let stream = named_sse(&[
+            (
+                "message_start",
+                json!({"type": "message_start", "message": {
+                    "id": "msg_1", "type": "message", "role": "assistant",
+                    "content": [], "usage": {"input_tokens": 1},
+                }}),
+            ),
+            (
+                "content_block_start",
+                json!({"type": "content_block_start", "index": 0,
+                    "content_block": {"type": "text", "text": ""}}),
+            ),
+            (
+                "content_block_delta",
+                json!({"type": "content_block_delta", "index": 0,
+                    "delta": {"type": "text_delta", "text": "done"}}),
+            ),
+            (
+                "content_block_stop",
+                json!({"type": "content_block_stop", "index": 0}),
+            ),
+            (
+                "message_delta",
+                json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+                    "usage": {"output_tokens": 1}}),
+            ),
+            ("message_stop", json!({"type": "message_stop"})),
+        ]);
+        let app = Router::new().route(
+            "/v1/messages",
+            post(move |body: Bytes| {
+                let seen = Arc::clone(&seen);
+                let stream = stream.clone();
+                async move {
+                    record(&seen, &body);
+                    event_stream(stream)
+                }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+        let image = tool_image();
+        let mut request = anthropic_request(&base);
+        request.messages = vec![
+            ChatMessage::new(ChatRole::System, "be brief"),
+            ChatMessage::new(ChatRole::User, "look at the screen"),
+            screenshot_call(),
+            screenshot_result(image.clone()),
+        ];
+        request.continuation = None;
+
+        client.chat(request).await.unwrap();
+
+        let body = bodies(&recorded).pop().unwrap();
+        let tool_result = &body["messages"][2]["content"][0];
+        assert_eq!(tool_result["type"], "tool_result");
+        assert_eq!(tool_result["tool_use_id"], "call_1");
+        let blocks = tool_result["content"]
+            .as_array()
+            .expect("a tool result with a picture sends its content as blocks");
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["type"], "text");
+        assert_eq!(blocks[0]["text"], "screenshot 1280x800 (4 bytes)");
+        assert_eq!(blocks[1]["type"], "image");
+        assert_eq!(blocks[1]["source"]["type"], "base64");
+        assert_eq!(blocks[1]["source"]["media_type"], "image/jpeg");
+        assert_eq!(blocks[1]["source"]["data"], STANDARD.encode(&image.bytes));
         task.abort();
     }
 }

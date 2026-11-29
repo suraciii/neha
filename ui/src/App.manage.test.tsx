@@ -206,6 +206,7 @@ function askRule(): Rule {
     tool: "shell",
     command_prefix: "git",
     path_prefix: null,
+    screen: false,
   };
 }
 

@@ -117,6 +117,11 @@ describe("the Chat's Computer panel", () => {
     expect(fact(hosted, "Name")).toBe("Space Computer");
     expect(fact(hosted, "Kind")).toBe("Hosted Computer");
     expect(fact(hosted, "Workspace")).toBe("/hosted");
+    // A Hosted Computer has a screen of its own: the frame says where it opens.
+    expect(element(hosted, ".computer__screen").textContent).toContain(
+      "The live screen opens from the Chat's Screen control.",
+    );
+    expect(element(hosted, ".computer__note").textContent).toContain("Take control pauses the Bot");
 
     // A Local Computer's record names no Workspace, so the panel says nothing.
     space.bot.computer = "p1";

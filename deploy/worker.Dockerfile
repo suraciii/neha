@@ -7,8 +7,21 @@ COPY apps ./apps
 RUN cargo build --locked --release -p neha-app --bin neha
 
 FROM debian:bookworm-slim
+# A Hosted Computer's Bot has a screen: a headless X server, a window manager,
+# and one browser. The VNC server is view-only, so a viewer sees the desktop
+# without being able to move it.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates coreutils \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        coreutils \
+        tigervnc-standalone-server \
+        openbox \
+        chromium \
+        xfonts-base \
+        fonts-noto-cjk \
+        dbus-x11 \
+        xdg-desktop-portal \
+        xdg-desktop-portal-gtk \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 neha \
     && useradd --uid 10001 --gid neha --no-create-home --shell /usr/sbin/nologin neha \

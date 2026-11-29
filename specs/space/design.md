@@ -77,6 +77,8 @@ A caller that names no Presentation kinds reads every kind its protocol version 
 
 A caller that does not name a later kind receives no frame for it, and its cursor advances past it, so the new kind does not break a same-major client. The memory, compaction, and plan kinds change no right to read, write, act, or approve.
 
+A skipped kind never advances a cursor past an event before it: a later event that arrives first is read through the record in order. A command publishes the events it wrote in record order.
+
 A caller names the capability that admits a later kind; the command surface defines the capability names and the fixed set of kinds each one admits, as [CLI](../cli/design.md#versions) states. A capability admits no kind added after it was published; a later kind needs a new capability name.
 
 A capable caller still receives only the events its account can see.

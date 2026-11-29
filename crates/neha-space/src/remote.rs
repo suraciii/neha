@@ -10,9 +10,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use neha::id::Id;
-use neha_computer::{Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, ToolOutput};
+use neha_computer::screen_driver::ScreenCommand;
+use neha_computer::{
+    Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, Picture, ToolOutput,
+};
 
-use crate::computer_link::{Answer, ComputerLink};
+use crate::computer_link::{Answer, ComputerLink, PictureBytes};
 
 /// How long past the tool timeout a real Computer may take to answer.
 ///
@@ -41,6 +44,11 @@ pub struct RemoteRuntime {
     /// The run replaces them before each action, so a Vault entry the User
     /// removes while the Bot works stops arriving at the next action.
     env: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    /// The picture the last action returned, until the loop takes it.
+    ///
+    /// One slot: the loop takes the picture right after the action that made
+    /// it, before it runs another action.
+    picture: std::sync::Mutex<Option<Picture>>,
 }
 
 impl RemoteRuntime {
@@ -56,6 +64,7 @@ impl RemoteRuntime {
             access: neha_computer::channel::AccessFrame::default(),
             once_grant: std::sync::Mutex::new(None),
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
+            picture: std::sync::Mutex::new(None),
         }
     }
 
@@ -100,13 +109,58 @@ impl RemoteRuntime {
     fn next_id(&self) -> u64 {
         self.ids.fetch_add(1, Ordering::Relaxed)
     }
+
+    /// Takes the picture the last action returned, when it made one.
+    pub fn take_picture(&self) -> Option<Picture> {
+        self.picture
+            .lock()
+            .ok()
+            .and_then(|mut picture| picture.take())
+    }
+
+    /// Records the picture one result carried, when the action was a
+    /// screenshot and it is a JPEG the loop can read.
+    ///
+    /// Only the built-in screenshot makes a picture: a paired Computer that
+    /// answers another action with a JPEG must not make a text-only Model read
+    /// pixels it never asked for. The slot holds at most the last action's
+    /// picture: an action that made none, failed, or timed out leaves none
+    /// behind. A picture this build cannot use is ignored, because the action
+    /// itself still succeeded and its result must not be lost over a broken
+    /// image.
+    fn keep_picture(&self, screenshot: bool, status: ActionStatus, picture: Option<PictureBytes>) {
+        let picture = picture
+            .filter(|_| screenshot && status == ActionStatus::Succeeded)
+            .and_then(PictureBytes::into_picture);
+        if let Ok(mut slot) = self.picture.lock() {
+            *slot = picture;
+        }
+    }
 }
 
-impl ComputerRuntime for RemoteRuntime {
-    // The trait promises a `Send` future; `async fn` would not state that.
+impl RemoteRuntime {
+    /// Runs one action, naming the screen generation a screen-input action was
+    /// decided from.
+    ///
+    /// The Space reads the run's decision and refuses a stale input itself;
+    /// the generation travels with the action so the Computer can refuse one
+    /// whose screen changed between that read and the action's execution.
     #[allow(clippy::manual_async_fn)]
-    fn execute(&self, action: Action) -> impl std::future::Future<Output = ActionResult> + Send {
+    pub fn execute_at(
+        &self,
+        action: Action,
+        screen_generation: Option<u64>,
+    ) -> impl std::future::Future<Output = ActionResult> + Send {
         async move {
+            // The picture a result may carry belongs to this action alone, and
+            // only the built-in screenshot makes one. The kind is read before
+            // the action leaves, so nothing the answer says can change it.
+            let screenshot = matches!(
+                &action,
+                Action::Screen {
+                    command: ScreenCommand::Screenshot,
+                }
+            );
             let id = self.next_id();
             let mut access = self.access.clone();
             if let Ok(mut once) = self.once_grant.lock()
@@ -118,37 +172,58 @@ impl ComputerRuntime for RemoteRuntime {
             let env = self.env.lock().map(|env| env.clone()).unwrap_or_default();
             let answer = tokio::time::timeout(
                 self.timeout,
-                self.link.act(
+                self.link.act_screen(
                     id,
                     self.bot,
                     action,
                     self.working_dir.as_deref(),
                     &access,
                     &env,
+                    screen_generation,
                 ),
             )
             .await;
-            match answer {
-                Ok(Answer::ActionResult(result)) => result,
-                Ok(Answer::Bytes(_)) => {
-                    ActionResult::failed("the Computer answered an action with bytes")
-                }
-                Ok(Answer::Failed(message)) => ActionResult::failed(message),
-                Ok(Answer::Gone(message)) => ActionResult {
-                    status: ActionStatus::Unknown,
-                    output: ToolOutput::full(message.clone()),
-                    error: Some(message),
-                },
+            // The picture belongs to the answer it arrived with, so no later
+            // request can be credited with it. A cancelled or timed-out answer
+            // carries none: its slot is cleared for the action that failed.
+            let (result, picture) = match answer {
+                Ok(Answer::ActionResult { result, picture }) => (result, picture),
+                Ok(Answer::Bytes(_)) => (
+                    ActionResult::failed("the Computer answered an action with bytes"),
+                    None,
+                ),
+                Ok(Answer::Failed(message)) => (ActionResult::failed(message), None),
+                Ok(Answer::Gone(message)) => (
+                    ActionResult {
+                        status: ActionStatus::Unknown,
+                        output: ToolOutput::full(message.clone()),
+                        error: Some(message),
+                    },
+                    None,
+                ),
                 Err(_) => {
                     self.link.cancel(id);
-                    ActionResult {
-                        status: ActionStatus::TimedOut,
-                        output: ToolOutput::full("timed out"),
-                        error: Some("timed out".to_owned()),
-                    }
+                    (
+                        ActionResult {
+                            status: ActionStatus::TimedOut,
+                            output: ToolOutput::full("timed out"),
+                            error: Some("timed out".to_owned()),
+                        },
+                        None,
+                    )
                 }
-            }
+            };
+            self.keep_picture(screenshot, result.status, picture);
+            result
         }
+    }
+}
+
+impl ComputerRuntime for RemoteRuntime {
+    // The trait promises a `Send` future; `async fn` would not state that.
+    #[allow(clippy::manual_async_fn)]
+    fn execute(&self, action: Action) -> impl std::future::Future<Output = ActionResult> + Send {
+        self.execute_at(action, None)
     }
 
     #[allow(clippy::manual_async_fn)]
@@ -172,7 +247,7 @@ impl ComputerRuntime for RemoteRuntime {
             .await;
             match answer {
                 Ok(Answer::Bytes(bytes)) => Ok(bytes),
-                Ok(Answer::ActionResult(_)) => Err(ByteError::Failed(
+                Ok(Answer::ActionResult { .. }) => Err(ByteError::Failed(
                     "the Computer answered a File take with an action result".to_owned(),
                 )),
                 Ok(Answer::Failed(message)) => Err(ByteError::Failed(message)),
@@ -205,10 +280,12 @@ impl ComputerRuntime for RemoteRuntime {
                 // A File delivery is acknowledged with no bytes back, or with
                 // a successful action result.
                 Ok(Answer::Bytes(_)) => Ok(()),
-                Ok(Answer::ActionResult(result)) if result.status == ActionStatus::Succeeded => {
+                Ok(Answer::ActionResult { result, .. })
+                    if result.status == ActionStatus::Succeeded =>
+                {
                     Ok(())
                 }
-                Ok(Answer::ActionResult(result)) => {
+                Ok(Answer::ActionResult { result, .. }) => {
                     Err(ByteError::Failed(result.error.unwrap_or_else(|| {
                         "the Computer refused the File".to_owned()
                     })))
@@ -239,7 +316,9 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::{RemoteRuntime, TIMEOUT_GRACE};
-    use crate::computer_link::{Answer, ComputerLink, ComputerLinks, OFFLINE, answer};
+    use crate::computer_link::{
+        Answer, ComputerLink, ComputerLinks, OFFLINE, PictureBytes, answer,
+    };
 
     /// A runtime over a fresh channel, with a 50ms answer limit.
     fn remote() -> (
@@ -287,9 +366,10 @@ mod tests {
         assert_eq!(env, vec![("OLD".to_owned(), "1".to_owned())]);
         link.deliver(
             id,
-            Answer::ActionResult(neha_computer::ActionResult::succeeded(ToolOutput::full(
-                "first",
-            ))),
+            Answer::ActionResult {
+                result: neha_computer::ActionResult::succeeded(ToolOutput::full("first")),
+                picture: None,
+            },
         );
         assert_eq!(first.await.unwrap().status, ActionStatus::Succeeded);
 
@@ -312,9 +392,10 @@ mod tests {
         assert_eq!(env, vec![("NEW".to_owned(), "2".to_owned())]);
         link.deliver(
             id,
-            Answer::ActionResult(neha_computer::ActionResult::succeeded(ToolOutput::full(
-                "second",
-            ))),
+            Answer::ActionResult {
+                result: neha_computer::ActionResult::succeeded(ToolOutput::full("second")),
+                picture: None,
+            },
         );
         assert_eq!(second.await.unwrap().status, ActionStatus::Succeeded);
     }
@@ -367,9 +448,10 @@ mod tests {
         );
         link.deliver(
             id,
-            Answer::ActionResult(neha_computer::ActionResult::succeeded(ToolOutput::full(
-                "/data/work",
-            ))),
+            Answer::ActionResult {
+                result: neha_computer::ActionResult::succeeded(ToolOutput::full("/data/work")),
+                picture: None,
+            },
         );
         assert_eq!(first.await.unwrap().status, ActionStatus::Succeeded);
 
@@ -397,9 +479,10 @@ mod tests {
         );
         link.deliver(
             id,
-            Answer::ActionResult(neha_computer::ActionResult::succeeded(ToolOutput::full(
-                "/data/work",
-            ))),
+            Answer::ActionResult {
+                result: neha_computer::ActionResult::succeeded(ToolOutput::full("/data/work")),
+                picture: None,
+            },
         );
         assert_eq!(second.await.unwrap().status, ActionStatus::Succeeded);
     }
@@ -420,13 +503,152 @@ mod tests {
         assert_eq!(named, bot.to_string());
         link.deliver(
             id,
-            Answer::ActionResult(neha_computer::ActionResult::succeeded(ToolOutput::full(
-                "/bot-folder",
-            ))),
+            Answer::ActionResult {
+                result: neha_computer::ActionResult::succeeded(ToolOutput::full("/bot-folder")),
+                picture: None,
+            },
         );
         let result = waiting.await.unwrap();
         assert_eq!(result.status, ActionStatus::Succeeded);
         assert_eq!(result.output.text, "/bot-folder");
+    }
+
+    /// One small real JPEG as a Computer would send it.
+    ///
+    /// The bytes of the picture must decode: the Space checks a picture with a
+    /// bounded decode before the Model reads it, so a JPEG prefix alone is no
+    /// picture.
+    fn jpeg() -> PictureBytes {
+        let picture = neha_computer::encode_picture(&[0u8; 12], 2, 2).expect("a JPEG");
+        PictureBytes {
+            media_type: picture.media_type.to_owned(),
+            bytes: picture.bytes,
+            width: picture.width,
+            height: picture.height,
+            display_width: picture.display_width,
+            display_height: picture.display_height,
+        }
+    }
+
+    /// Runs one screenshot and returns its request id.
+    async fn screenshot(
+        runtime: Arc<RemoteRuntime>,
+        outgoing: &mut mpsc::Receiver<HostFrame>,
+    ) -> (tokio::task::JoinHandle<neha_computer::ActionResult>, u64) {
+        let waiting = tokio::spawn(async move {
+            runtime
+                .execute(Action::Screen {
+                    command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+                })
+                .await
+        });
+        loop {
+            if let HostFrame::Action { id, action, .. } = outgoing.recv().await.unwrap()
+                && matches!(
+                    action,
+                    neha_computer::channel::WireAction::Screen {
+                        command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+                    }
+                )
+            {
+                return (waiting, id);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_picture_a_succeeded_result_carried_is_taken_once() {
+        let (runtime, link, _bot, mut outgoing) = remote();
+        let runtime = Arc::new(runtime);
+        let (waiting, id) = screenshot(Arc::clone(&runtime), &mut outgoing).await;
+        // A picture travels with the result of the action that made it.
+        let expected = jpeg();
+        link.deliver(
+            id,
+            Answer::ActionResult {
+                result: neha_computer::ActionResult::succeeded(ToolOutput::full(
+                    "screenshot 2x2 (a JPEG)",
+                )),
+                picture: Some(expected.clone()),
+            },
+        );
+        assert_eq!(waiting.await.unwrap().status, ActionStatus::Succeeded);
+
+        let picture = runtime.take_picture().expect("the action made a picture");
+        assert_eq!(picture.media_type, "image/jpeg");
+        assert_eq!(picture.bytes, expected.bytes);
+        assert!(
+            runtime.take_picture().is_none(),
+            "the loop takes the picture once"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_result_or_a_broken_picture_leaves_no_picture() {
+        let (runtime, link, _bot, mut outgoing) = remote();
+        let runtime = Arc::new(runtime);
+
+        // A failed action's picture is not the loop's to read.
+        let (waiting, id) = screenshot(Arc::clone(&runtime), &mut outgoing).await;
+        link.deliver(
+            id,
+            Answer::ActionResult {
+                result: neha_computer::ActionResult::failed("the screen did not open"),
+                picture: Some(jpeg()),
+            },
+        );
+        assert_eq!(waiting.await.unwrap().status, ActionStatus::Failed);
+        assert!(runtime.take_picture().is_none());
+
+        // A succeeded action whose picture is not a JPEG still succeeded; the
+        // picture is dropped instead of failing the action.
+        let (waiting, id) = screenshot(Arc::clone(&runtime), &mut outgoing).await;
+        let mut broken = jpeg();
+        broken.bytes = b"not a JPEG".to_vec();
+        link.deliver(
+            id,
+            Answer::ActionResult {
+                result: neha_computer::ActionResult::succeeded(ToolOutput::full(
+                    "screenshot 2x2 (9 bytes)",
+                )),
+                picture: Some(broken),
+            },
+        );
+        assert_eq!(waiting.await.unwrap().status, ActionStatus::Succeeded);
+        assert!(runtime.take_picture().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_non_screenshot_action_cannot_carry_a_picture() {
+        let (runtime, link, _bot, mut outgoing) = remote();
+        let runtime = Arc::new(runtime);
+
+        // A paired-but-faulty Computer answers a file read with a valid JPEG.
+        let waiting = tokio::spawn({
+            let runtime = Arc::clone(&runtime);
+            async move {
+                runtime
+                    .execute(Action::ReadFile {
+                        path: "notes.txt".to_owned(),
+                    })
+                    .await
+            }
+        });
+        let HostFrame::Action { id, .. } = outgoing.recv().await.unwrap() else {
+            panic!("expected an action frame");
+        };
+        link.deliver(
+            id,
+            Answer::ActionResult {
+                result: neha_computer::ActionResult::succeeded(ToolOutput::full("hello")),
+                picture: Some(jpeg()),
+            },
+        );
+        assert_eq!(waiting.await.unwrap().status, ActionStatus::Succeeded);
+        assert!(
+            runtime.take_picture().is_none(),
+            "only the built-in screenshot makes a picture the loop reads"
+        );
     }
 
     #[tokio::test]
@@ -473,9 +695,10 @@ mod tests {
         // The caller stopped waiting, so the late answer resolves nothing.
         link.deliver(
             id,
-            Answer::ActionResult(neha_computer::ActionResult::succeeded(ToolOutput::full(
-                "late",
-            ))),
+            Answer::ActionResult {
+                result: neha_computer::ActionResult::succeeded(ToolOutput::full("late")),
+                picture: None,
+            },
         );
     }
 

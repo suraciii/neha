@@ -257,6 +257,49 @@ describe("App run activity", () => {
     await waitFor(() => expect(stepRows(view)).toEqual(["Step 1shellSucceeded"]));
   });
 
+  it("shows the picture a recorded action made", async () => {
+    workingChat();
+    const digest = "ab".repeat(32);
+    space.runs["r1"] = {
+      status: "running",
+      steps: [{ index: 1, tool_calls: 1 }],
+      actions: [{ id: "act1", step: 1, tool: "shell", status: "succeeded", image: digest }],
+    };
+    space.statuses["h1"] = "working";
+    space.activeRuns["h1"] = "r1";
+    const view = await openChat();
+    await waitFor(() => expect(space.runShows).toContain("r1"));
+
+    openCard(view);
+    await waitFor(() => expect(view.container.querySelector(".activity__image")).toBeTruthy());
+    const image = element<HTMLImageElement>(view, ".activity__image");
+    expect(image.getAttribute("src")).toBe("/api/runs/r1/actions/act1/image");
+    expect(image.getAttribute("alt")).toBe("Screenshot");
+  });
+
+  it("shows the picture an action's result reports", async () => {
+    workingChat();
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+    record("neha.action.started", { run: "r1", step: 1, action: "act1", tool: "shell" });
+    record("neha.action.finished", {
+      run: "r1",
+      step: 1,
+      action: "act1",
+      tool: "shell",
+      status: "succeeded",
+      output: "screenshot 1280x800",
+      error: null,
+      image: "ab".repeat(32),
+    });
+
+    openCard(view);
+    await waitFor(() => expect(view.container.querySelector(".activity__image")).toBeTruthy());
+    const image = element<HTMLImageElement>(view, ".activity__image");
+    expect(image.getAttribute("src")).toBe("/api/runs/r1/actions/act1/image");
+  });
+
   it("shows the reason when a Run failed before its first step", async () => {
     workingChat();
     // The Provider could not be reached, so the Run failed with no step and no

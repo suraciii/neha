@@ -538,8 +538,22 @@ enum ComputerCommand {
         /// The Local Computer identifier.
         computer: Id,
     },
+    /// Give a screen back from a terminal.
+    Control {
+        #[command(subcommand)]
+        command: ControlCommand,
+    },
     /// List the Computers you own.
     List,
+}
+
+#[derive(Subcommand)]
+enum ControlCommand {
+    /// Release the screen of a Bot you control.
+    Release {
+        /// The Bot whose screen you control.
+        bot: Id,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2756,6 +2770,21 @@ async fn computer_command(command: ComputerCommand) -> Result<()> {
                 "Revoked Computer {id}. Its daemon stops and the record stays offline; pair it again to use it."
             );
         }
+        ComputerCommand::Control {
+            command: ControlCommand::Release { bot },
+        } => {
+            let credential = Credential::load()?;
+            let result = client::command(&credential, CommandCall::ControlRelease { bot }).await?;
+            let bot = id_of(&result, "bot")?;
+            // The Space says which of the two happened: a release gives the
+            // screen back, and an accepted takeover nobody claimed is
+            // withdrawn because the release names no screen to give back.
+            if result["action"] == "withdrawn" {
+                println!("Withdrew the takeover request for Bot {bot}.");
+            } else {
+                println!("Released the screen of Bot {bot}.");
+            }
+        }
         ComputerCommand::List => {
             let credential = Credential::load()?;
             let result = client::command(&credential, CommandCall::ComputerList).await?;
@@ -3242,6 +3271,9 @@ fn write_run(out: &mut impl Write, result: &Value) -> Result<()> {
                 for line in output.lines().take(8) {
                     writeln!(out, "    {line}")?;
                 }
+            }
+            if let Some(image) = action["image"].as_str() {
+                writeln!(out, "    image {image}")?;
             }
         }
     }
@@ -5859,6 +5891,7 @@ impl ApprovalCard {
             && self.reason != "grant"
             && self.reason != "first_script_run"
             && self.reason != "first_mcp_call"
+            && self.reason != "first_screen_use"
         {
             return None;
         }
@@ -5906,6 +5939,8 @@ impl ApprovalCard {
             "the first run of a skill's script".to_owned()
         } else if self.reason == "first_mcp_call" {
             "the first call of an MCP server's tool".to_owned()
+        } else if self.reason == "first_screen_use" {
+            "the Bot asks to use the screen".to_owned()
         } else {
             self.reason.clone()
         }
@@ -6022,11 +6057,78 @@ fn waiting_advice(run: Id, approval: Id) -> String {
     )
 }
 
+/// The line that tells a script a run waits for a takeover answer.
+fn takeover_advice(run: Id) -> String {
+    format!("run {run} is waiting for takeover; answer it in the web app")
+}
+
+/// The line that says how a terminal gives a held screen back.
+///
+/// The command names the Bot the run belongs to, which the wait's view carries.
+/// A view from a record written before the wait named it falls back to the
+/// placeholder the User replaces.
+fn control_release_advice(view: &Value) -> String {
+    match view["bot"].as_str() {
+        Some(bot) => format!(
+            "Give the screen back from a terminal with `neha computer control release {bot}`."
+        ),
+        None => "Give the screen back from a terminal with `neha computer control release <bot>`."
+            .to_owned(),
+    }
+}
+
+/// The prompt a waiting takeover request offers a terminal.
+const TAKEOVER_OPTIONS: &str = "Take control in the web app, or type `n` for Not now:";
+
+/// One line of a terminal's answer to a takeover request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TakeoverChoice {
+    /// The User takes the screen in the web app; the command keeps following.
+    TakeControl,
+    /// Let the Bot continue without the User.
+    NotNow,
+}
+
+/// Maps one line of input to an answer to a takeover request.
+fn takeover_choice_from_input(line: &str) -> Option<TakeoverChoice> {
+    // The answer is two words at most; the spacing between them is not part
+    // of the choice.
+    let words = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    match words.to_lowercase().as_str() {
+        "now" => Some(TakeoverChoice::TakeControl),
+        "n" | "not now" => Some(TakeoverChoice::NotNow),
+        _ => None,
+    }
+}
+
+/// Asks until the User gives an answer the prompt offers.
+///
+/// `None` means the terminal closed without an answer, which leaves the run
+/// waiting for another client.
+fn read_takeover_choice(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> Result<Option<TakeoverChoice>> {
+    loop {
+        write!(output, "{TAKEOVER_OPTIONS} ")?;
+        output.flush()?;
+        let mut line = String::new();
+        if input.read_line(&mut line)? == 0 {
+            return Ok(None);
+        }
+        if let Some(choice) = takeover_choice_from_input(&line) {
+            return Ok(Some(choice));
+        }
+        writeln!(output, "answer now, not now, or n.")?;
+    }
+}
+
 /// What following a run stopped at.
 enum Follow {
     /// The run ended; this is its last view.
     Finished(Value),
-    /// The run still waits for an approval or a credential request.
+    /// The run still waits for the User, who answers an approval, a
+    /// credential request, or a takeover request from another client.
     Waiting,
 }
 
@@ -6038,28 +6140,131 @@ enum CredentialFollow {
     Waiting,
 }
 
-/// Follows one run, answering approvals and credential requests on a terminal
-/// and reporting them to a script.
+/// Follows one run, answering approvals, credential requests, and takeover
+/// requests on a terminal and reporting them to a script.
+///
+/// A wait for control belongs to the web panel: this command keeps following
+/// and prints the reason once. A takeover request offers two answers, and a
+/// User who takes control in the browser keeps the command following.
 async fn follow_run(
     credential: &Credential,
     chat: Id,
     run: Id,
     progress: &mut Progress,
 ) -> Result<Follow> {
+    // The takeover request this terminal already answered or left, so a run
+    // that keeps waiting for the screen is not asked about twice.
+    let mut handled_takeover: Option<String> = None;
+    // Whether the line that says the User holds the screen was printed.
+    let mut control_reported = false;
     loop {
-        let view = client::wait_for_run(credential, run, |view| progress.observed(view)).await?;
+        let view = client::wait_for_run_until(
+            credential,
+            run,
+            |view| progress.observed(view),
+            |view| {
+                let reason = view["waiting"]["reason"].as_str();
+                if reason == Some("control") {
+                    if !control_reported {
+                        control_reported = true;
+                        println!(
+                            "The User is using the Bot's screen; the Bot continues after they \
+                             finish. {}",
+                            control_release_advice(view)
+                        );
+                    }
+                    // Nothing this terminal can do: the screen is given back
+                    // in the web app or by `neha computer control release`.
+                    return false;
+                }
+                if reason == Some("takeover") {
+                    // An accepted request waits for the screen, which only
+                    // the web app can take; another request is asked about.
+                    if view["waiting"]["answer"].as_str() == Some("take_control") {
+                        if !control_reported {
+                            control_reported = true;
+                            println!(
+                                "The User accepted the Bot's request and is using its screen; \
+                                 the Bot continues after they finish. {}",
+                                control_release_advice(view)
+                            );
+                        }
+                        return false;
+                    }
+                    if handled_takeover.as_deref() == view["waiting"]["request"].as_str() {
+                        return false;
+                    }
+                }
+                true
+            },
+        )
+        .await?;
         if view["status"].as_str() != Some("waiting") {
             return Ok(Follow::Finished(view));
         }
         // A waiting run waits on exactly one card: a credential request it
-        // asked for, or an approval. The request is read from the Vault list so
-        // this command shows the same card every client shows.
+        // asked for, a takeover request, or an approval. The request is read
+        // from the Vault list so this command shows the same card every client
+        // shows.
         if let Some(request) = view["vault_request"].as_str() {
             let request = request
                 .parse()
                 .context("the run names no credential request")?;
             if let CredentialFollow::Waiting = answer_credential(credential, run, request).await? {
                 return Ok(Follow::Waiting);
+            }
+            continue;
+        }
+        let wait = view.get("waiting").filter(|wait| !wait.is_null());
+        if let Some(wait) = wait {
+            // Only a takeover reaches a terminal; the closure polls a wait
+            // for control on its own.
+            let sentence = wait["text"].as_str().unwrap_or_default().to_owned();
+            // The answer binds to the request it answers: a later request of
+            // the same run is a different Card.
+            let Ok(request) = id_of(wait, "request") else {
+                // A record written before a request had an identity cannot be
+                // answered from a terminal.
+                println!("{}", takeover_advice(run));
+                return Ok(Follow::Waiting);
+            };
+            handled_takeover = Some(request.to_string());
+            println!(
+                "The Bot asks you to take control: {}",
+                escape_text(&sentence)
+            );
+            if !std::io::stdin().is_terminal() {
+                println!("{}", takeover_advice(run));
+                return Ok(Follow::Waiting);
+            }
+            let choice = {
+                let stdin = std::io::stdin();
+                let mut input = stdin.lock();
+                let stdout = std::io::stdout();
+                let mut output = stdout.lock();
+                read_takeover_choice(&mut input, &mut output)?
+            };
+            match choice {
+                None => {
+                    println!("{}", takeover_advice(run));
+                    return Ok(Follow::Waiting);
+                }
+                Some(TakeoverChoice::NotNow) => {
+                    client::command(
+                        credential,
+                        CommandCall::TakeoverDecide {
+                            run,
+                            request,
+                            take_control: false,
+                        },
+                    )
+                    .await?;
+                    // The answer is resolved; a later request asks again.
+                    handled_takeover = None;
+                }
+                Some(TakeoverChoice::TakeControl) => {
+                    println!("Take control in the web app; this command keeps following the run.");
+                }
             }
             continue;
         }
@@ -6251,6 +6456,9 @@ impl Progress {
                     action["tool"].as_str().unwrap_or("?"),
                     action["step"]
                 );
+                if let Some(image) = action["image"].as_str() {
+                    eprintln!("    image {image}");
+                }
                 self.actions.insert(id, status.to_owned());
             }
         }
@@ -6383,15 +6591,16 @@ mod tests {
     use clap::Parser as _;
 
     use super::{
-        Cli, ComputerCommand, RunCommand, Top, computer_kind_label, pairing_hint,
+        Cli, ComputerCommand, ControlCommand, RunCommand, Top, computer_kind_label, pairing_hint,
         parse_bot_computer, parse_protocol, parse_thinking,
     };
 
     use super::{
         ApprovalCard, ApprovalCommand, Decision, LastingScope, RuleCommand, RuleEffectChoice,
-        approval_row, decision_from_input, decision_line, escape_text, mcp_row, mcp_rows,
-        read_decision, rule_add_line, rule_add_report, rule_rows, validate_rule_arguments,
-        waiting_advice, write_approval_details,
+        TakeoverChoice, approval_row, control_release_advice, decision_from_input, decision_line,
+        escape_text, mcp_row, mcp_rows, read_decision, read_takeover_choice, rule_add_line,
+        rule_add_report, rule_rows, takeover_advice, takeover_choice_from_input,
+        validate_rule_arguments, waiting_advice, write_approval_details,
     };
 
     use super::{
@@ -6777,6 +6986,26 @@ mod tests {
             } => assert_eq!(computer.to_string(), id),
             _ => panic!("the reset command did not parse"),
         }
+    }
+
+    #[test]
+    fn computer_control_release_takes_one_bot() {
+        let bot = Id::new();
+        let cli = Cli::try_parse_from(["neha", "computer", "control", "release", &bot.to_string()])
+            .unwrap();
+        match cli.command {
+            Top::Computer {
+                command:
+                    ComputerCommand::Control {
+                        command: ControlCommand::Release { bot: shown },
+                    },
+            } => assert_eq!(shown, bot),
+            _ => panic!("the control release command did not parse"),
+        }
+        assert!(
+            Cli::try_parse_from(["neha", "computer", "control", "release"]).is_err(),
+            "release names the Bot whose screen it gives back"
+        );
     }
 
     #[test]
@@ -8706,6 +8935,55 @@ mod tests {
     }
 
     #[test]
+    fn a_takeover_answer_reads_now_and_not_now() {
+        assert_eq!(
+            takeover_choice_from_input("now"),
+            Some(TakeoverChoice::TakeControl)
+        );
+        assert_eq!(
+            takeover_choice_from_input(" NOW \n"),
+            Some(TakeoverChoice::TakeControl)
+        );
+        for line in ["n", "N\n", "not now", " Not  Now "] {
+            assert_eq!(
+                takeover_choice_from_input(line),
+                Some(TakeoverChoice::NotNow),
+                "{line:?}"
+            );
+        }
+        for line in ["", "yes", "never", "no"] {
+            assert_eq!(takeover_choice_from_input(line), None, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_takeover_prompt_reprompts_until_an_offered_answer() {
+        let mut input = std::io::Cursor::new(b"maybe\nn\n");
+        let mut output = Vec::new();
+        let choice = read_takeover_choice(&mut input, &mut output).unwrap();
+        assert_eq!(choice, Some(TakeoverChoice::NotNow));
+        let output = String::from_utf8(output).unwrap();
+        assert!(
+            output.contains("Take control in the web app, or type `n` for Not now:"),
+            "{output}"
+        );
+        assert!(output.contains("answer now, not now, or n."), "{output}");
+
+        // A terminal that closed leaves the request for another client.
+        let mut input = std::io::Cursor::new(b"");
+        let mut output = Vec::new();
+        assert_eq!(read_takeover_choice(&mut input, &mut output).unwrap(), None);
+
+        // Taking control in the browser is an answer too.
+        let mut input = std::io::Cursor::new(b"now\n");
+        let mut output = Vec::new();
+        assert_eq!(
+            read_takeover_choice(&mut input, &mut output).unwrap(),
+            Some(TakeoverChoice::TakeControl)
+        );
+    }
+
+    #[test]
     fn a_waiting_run_names_the_command_to_answer_it() {
         let run = Id::new();
         let approval = Id::new();
@@ -8714,6 +8992,22 @@ mod tests {
             format!(
                 "run {run} is waiting for approval {approval}; answer with `neha approval allow {approval}`"
             )
+        );
+        assert_eq!(
+            takeover_advice(run),
+            format!("run {run} is waiting for takeover; answer it in the web app")
+        );
+        // A screen wait says how to give the screen back, naming the Bot when
+        // the view carries it.
+        let bot = Id::new();
+        assert_eq!(
+            control_release_advice(&json!({ "bot": bot })),
+            format!(
+                "Give the screen back from a terminal with `neha computer control release {bot}`."
+            )
+        );
+        assert!(
+            control_release_advice(&json!({})).contains("`neha computer control release <bot>`")
         );
     }
 

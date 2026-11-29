@@ -198,6 +198,8 @@ Each entry prints its state in brackets before its title, and a line break or a 
 
 `neha chat read <chat>` prints the Chat's Messages oldest first. Where a compacted span ends, it marks that earlier Messages were compacted and prints no summary.
 
+`neha chat send` follows its Run and prints the Bot's reply. A Run that waits for the User's screen keeps the command following until the User acts, even when no terminal can answer it.
+
 A `neha chat send` while the Bot works or waits redirects the work: the Run in progress ends stopped, and the new Message becomes the Bot's Run. The redirecting command prints its own Run and the Bot's reply.
 
 The command that was waiting on the redirected Run prints `The run was stopped before it finished.` and its stopped status, and exits normally. A send that finds earlier requests queued joins the queue behind them and prints its place.
@@ -213,7 +215,6 @@ A `neha chat send` that meets a waiting Credential request asks for the value wi
 `--since <time>` and `--until <time>` narrow the search to a time range, as RFC 3339 instants. `--older` widens the search to older matches.
 
 The command searches the same record the browser client does. Another User's Chats, the Vault, and a Bot's memory are never searched.
-
 ## Memory
 
 The Bot's owner and a User allowed to use the Bot read its memory from the CLI. [Bot](../bot/product.md#memory) owns what a memory entry is, its kinds and scopes, and who reads and clears one.
@@ -244,7 +245,7 @@ A row ends with `last used <timestamp> by <bot>` when a Bot used the entry, and 
 
 ## Approvals
 
-`neha approval list` shows the approvals that wait for the User: their ids, runs, Bots, tools, reasons, and summaries. A reason is the first use of a Local Computer, the first call of a server's tool, the first run of a skill's script, a lasting rule, or a folder the owner has not granted.
+`neha approval list` shows the approvals that wait for the User: their ids, runs, Bots, tools, reasons, and summaries. A reason is the first use of a Local Computer or of a screen, the first call of a server's tool, the first run of a skill's script, a lasting rule, or a folder the owner has not granted.
 
 `neha approval show <id>` prints the action's step, call index, action, Chat, whether the form was ambiguous, the asking rule when the approval names one, and full arguments.
 

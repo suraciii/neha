@@ -1,0 +1,59 @@
+import { Show } from "solid-js";
+
+import { t } from "../i18n";
+import Avatar from "./Avatar";
+
+interface TakeoverCardProps {
+  // The Bot that asks.
+  botName: string;
+  // What the User should do, in the Bot's words.
+  text: string | null;
+  // The User already accepted the request and has not taken the screen yet.
+  // The Card stays answerable: Take control claims the screen, Not now
+  // withdraws the acceptance.
+  accepted: boolean;
+  // The answer is on its way to the Space.
+  pending: boolean;
+  onDecide: (takeControl: boolean) => void;
+}
+
+// The Card a Run waits in when its Bot asks the User to take over the screen.
+//
+// The two answers are the whole choice: Take control gives the User the
+// keyboard and mouse until I'm done, and Not now lets the Bot continue
+// without them. The Card stays until the Space answers.
+export default function TakeoverCard(props: TakeoverCardProps) {
+  return (
+    <article class="msg msg--bot approval takeover" aria-live="polite">
+      <Avatar name={props.botName} small />
+      <div class="msg__body">
+        <div class="approval__head">
+          <b>{props.botName}</b>
+          <span>{t("chat.takeover.heading")}</span>
+        </div>
+        <p class="takeover__text">{props.text || t("chat.takeover.text")}</p>
+        <Show when={props.accepted}>
+          <p class="takeover__note">{t("chat.takeover.accepted")}</p>
+        </Show>
+        <div class="approval__actions">
+          <button
+            class="btn btn--primary"
+            type="button"
+            disabled={props.pending}
+            onClick={() => props.onDecide(true)}
+          >
+            {t("chat.takeover.take")}
+          </button>
+          <button
+            class="btn btn--quiet"
+            type="button"
+            disabled={props.pending}
+            onClick={() => props.onDecide(false)}
+          >
+            {t("chat.takeover.notNow")}
+          </button>
+        </div>
+      </div>
+    </article>
+  );
+}

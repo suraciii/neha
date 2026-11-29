@@ -196,6 +196,15 @@ pub enum EventKind {
     /// The acting User changed a Vault entry's metadata.
     #[serde(rename = "neha.vault.updated")]
     VaultUpdated,
+    /// A User took control of a screen, gave it back, or lost it.
+    #[serde(rename = "neha.computer.control")]
+    ScreenControl,
+    /// A run stood aside for a User's screen control or takeover request.
+    #[serde(rename = "neha.run.waiting")]
+    RunWaiting,
+    /// A run that stood aside resumed its work.
+    #[serde(rename = "neha.run.resumed")]
+    RunResumed,
 }
 
 impl EventKind {
@@ -257,6 +266,9 @@ impl EventKind {
             Self::VaultRemoved => "neha.vault.removed",
             Self::VaultUsed => "neha.vault.used",
             Self::VaultUpdated => "neha.vault.updated",
+            Self::ScreenControl => "neha.computer.control",
+            Self::RunWaiting => "neha.run.waiting",
+            Self::RunResumed => "neha.run.resumed",
         }
     }
 
@@ -295,6 +307,18 @@ impl EventKind {
             | Self::VaultRemoved
             | Self::VaultUsed
             | Self::VaultUpdated => EventClass::Presentation,
+            // Who holds a screen's keyboard and mouse is the Space's live
+            // state, not authority the record replays: a reader that does not
+            // know a control change reads on.
+            Self::ScreenControl => EventClass::Presentation,
+            // Why a run stood aside decides nothing about access or work: the
+            // Space keeps the wait in its live state, and a reader that does
+            // not know the kind reads on.
+            Self::RunWaiting => EventClass::Presentation,
+            // The end of a wait is live state too: the run's status follows
+            // the work it does, and a reader that does not know the kind keeps
+            // the wait it read and reads on.
+            Self::RunResumed => EventClass::Presentation,
             // Steps and actions decide which work may run again and what a
             // budget counted: a reader that does not know them must stop.
             Self::RunContext
@@ -394,6 +418,9 @@ impl FromStr for EventKind {
             "neha.vault.removed" => Ok(Self::VaultRemoved),
             "neha.vault.used" => Ok(Self::VaultUsed),
             "neha.vault.updated" => Ok(Self::VaultUpdated),
+            "neha.computer.control" => Ok(Self::ScreenControl),
+            "neha.run.waiting" => Ok(Self::RunWaiting),
+            "neha.run.resumed" => Ok(Self::RunResumed),
             _ => Err(UnknownEventKind(text.to_owned())),
         }
     }
@@ -468,16 +495,18 @@ pub struct Event {
 #[cfg(test)]
 mod tests {
     use super::{
-        APP_CARD_KIND, Author, BotMoved, BotRenamed, BotUpdated, CardData, Compacted, ComputerKind,
-        ComputerSharing, ComputerUpdated, EventData, EventDataError, EventDraft, EventKind,
-        FileAdded, FileError, MAX_CARD_CSP_BYTES, MAX_CARD_VALUE_BYTES, MAX_MCP_ARG_BYTES,
-        MAX_MCP_ARGS, MAX_MCP_ARGS_BYTES, MAX_MCP_COMMAND_BYTES, MAX_MCP_ENV,
-        MAX_MCP_ENV_VALUE_BYTES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES,
-        MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES, McpScope, McpServerAdded,
+        APP_CARD_KIND, ActionFinished, ActionStatus, Author, BotMoved, BotRenamed, BotUpdated,
+        CardData, Compacted, ComputerKind, ComputerSharing, ComputerUpdated, EventData,
+        EventDataError, EventDraft, EventKind, FileAdded, FileError, MAX_CARD_CSP_BYTES,
+        MAX_CARD_VALUE_BYTES, MAX_MCP_ARG_BYTES, MAX_MCP_ARGS, MAX_MCP_ARGS_BYTES,
+        MAX_MCP_COMMAND_BYTES, MAX_MCP_ENV, MAX_MCP_ENV_VALUE_BYTES, MAX_PLAN_ENTRIES,
+        MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES,
+        MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES, McpScope, McpServerAdded,
         McpTransport, MemoryAdded, MemoryAnswered, MemoryRemoved, PlanEntry, PlanState,
-        PluginReported, RunAccess, RunPlanned, RunQueued, SkillAdded, SkillLibrary, SkillScript,
-        VaultAnswered, VaultDeclined, VaultKind, VaultRemoved, VaultRequested, VaultSaved,
-        VaultUpdated, VaultUsed,
+        PluginReported, RunAccess, RunPlanned, RunQueued, RunResumeReason, RunResumed, RunStep,
+        RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, SkillAdded, SkillLibrary,
+        SkillScript, SkippedCall, TakeoverAnswer, VaultAnswered, VaultDeclined, VaultKind,
+        VaultRemoved, VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
     };
     use crate::event::EventClass;
     use crate::file::MAX_FILE_BYTES;
@@ -941,6 +970,9 @@ mod tests {
             EventKind::VaultRemoved,
             EventKind::VaultUsed,
             EventKind::VaultUpdated,
+            EventKind::ScreenControl,
+            EventKind::RunWaiting,
+            EventKind::RunResumed,
         ];
 
         for kind in kinds {
@@ -957,6 +989,8 @@ mod tests {
         assert_eq!(EventKind::RunStarted.class(), EventClass::Presentation);
         assert_eq!(EventKind::RunFinished.class(), EventClass::Presentation);
         assert_eq!(EventKind::BotRenamed.class(), EventClass::Presentation);
+        assert_eq!(EventKind::RunWaiting.class(), EventClass::Presentation);
+        assert_eq!(EventKind::RunResumed.class(), EventClass::Presentation);
         assert_eq!(EventKind::RunAccess.class(), EventClass::Authority);
         assert_eq!(EventKind::RunStep.class(), EventClass::Authority);
         assert_eq!(EventKind::ActionStarted.class(), EventClass::Authority);
@@ -1183,6 +1217,83 @@ mod tests {
             EventKind::RunAccess.decode(&unknown).is_err(),
             "an access event carries exactly the pinned permission"
         );
+    }
+
+    #[test]
+    fn a_finished_action_round_trips_its_picture() {
+        let image = "ab".repeat(32);
+        let run = Id::new();
+        let step = 2;
+        let action = Id::new();
+        let value = serde_json::json!({
+            "run": run,
+            "step": step,
+            "action": action,
+            "tool": "screenshot",
+            "status": "succeeded",
+            "output": "screenshot 1280x800 (4096 bytes)",
+            "truncated": false,
+            "omitted_bytes": 0,
+            "error": null,
+            "image": image.clone(),
+        });
+
+        assert_eq!(
+            EventKind::ActionFinished.decode(&value).unwrap(),
+            EventData::ActionFinished(ActionFinished {
+                run,
+                step,
+                action,
+                tool: "screenshot".to_owned(),
+                server: None,
+                status: ActionStatus::Succeeded,
+                output: "screenshot 1280x800 (4096 bytes)".to_owned(),
+                truncated: false,
+                omitted_bytes: 0,
+                error: None,
+                image: Some(image.clone()),
+                observation_required: false,
+            })
+        );
+
+        // A record written before an action could make a picture has no field.
+        let mut older = value;
+        older["image"] = serde_json::Value::Null;
+        assert_eq!(
+            EventKind::ActionFinished.decode(&older).unwrap(),
+            EventData::ActionFinished(ActionFinished {
+                run,
+                step,
+                action,
+                tool: "screenshot".to_owned(),
+                server: None,
+                status: ActionStatus::Succeeded,
+                output: "screenshot 1280x800 (4096 bytes)".to_owned(),
+                truncated: false,
+                omitted_bytes: 0,
+                error: None,
+                image: None,
+                observation_required: false,
+            })
+        );
+        let mut absent = older;
+        absent.as_object_mut().unwrap().remove("image");
+        let EventData::ActionFinished(data) = EventKind::ActionFinished.decode(&absent).unwrap()
+        else {
+            panic!("a finished action decodes to its data");
+        };
+        assert_eq!(data.image, None);
+        assert!(!data.observation_required, "an old record owes nothing");
+
+        // A refusal records the requirement it leaves; the field is the only
+        // source a restart reads.
+        let mut refused = absent;
+        refused["observation_required"] = serde_json::json!(true);
+        let EventData::ActionFinished(data) = EventKind::ActionFinished.decode(&refused).unwrap()
+        else {
+            panic!("a refused action decodes to its data");
+        };
+        assert!(data.observation_required);
     }
 
     #[test]
@@ -2349,6 +2460,424 @@ mod tests {
     }
 
     #[test]
+    fn a_run_wait_round_trips_and_names_why_it_stood_aside() {
+        let run = Id::new();
+        let request_id = Id::new();
+        let request = serde_json::json!({
+            "run": run,
+            "reason": "takeover",
+            "text": "Sign in to the bank, then tell me.",
+            "request": request_id,
+        });
+        let data = RunWaiting {
+            run,
+            reason: RunWaitReason::Takeover,
+            text: Some("Sign in to the bank, then tell me.".to_owned()),
+            answer: None,
+            request: Some(request_id),
+            skipped: Vec::new(),
+            decision: None,
+        };
+
+        assert_eq!(
+            EventKind::RunWaiting.decode(&request).unwrap(),
+            EventData::RunWaiting(data.clone())
+        );
+        assert_eq!(
+            serde_json::from_value::<RunWaiting>(request.clone()).unwrap(),
+            data
+        );
+        assert_eq!(EventKind::RunWaiting.as_str(), "neha.run.waiting");
+        assert_eq!(
+            EventKind::RunWaiting.class(),
+            EventClass::Presentation,
+            "the Space keeps the wait; a reader that does not know the kind reads on"
+        );
+        assert_eq!(
+            EventKind::RunWaiting.as_str().parse::<EventKind>().unwrap(),
+            EventKind::RunWaiting
+        );
+
+        // A wait for control carries no request text, and a takeover request
+        // is answered Not now or accepted, which keeps it answerable until
+        // the User's claim takes the screen.
+        let control = serde_json::json!({"run": run, "reason": "control"});
+        assert_eq!(
+            EventKind::RunWaiting.decode(&control).unwrap(),
+            EventData::RunWaiting(RunWaiting {
+                run,
+                reason: RunWaitReason::Control,
+                text: None,
+                answer: None,
+                request: None,
+                skipped: Vec::new(),
+                decision: None,
+            })
+        );
+        let answered = serde_json::json!({
+            "run": run,
+            "reason": "takeover",
+            "text": "Sign in, then tell me.",
+            "answer": "not_now",
+            "request": request_id,
+        });
+        assert_eq!(
+            EventKind::RunWaiting.decode(&answered).unwrap(),
+            EventData::RunWaiting(RunWaiting {
+                run,
+                reason: RunWaitReason::Takeover,
+                text: Some("Sign in, then tell me.".to_owned()),
+                answer: Some(TakeoverAnswer::NotNow),
+                request: Some(request_id),
+                skipped: Vec::new(),
+                decision: None,
+            })
+        );
+        let accepted = serde_json::json!({
+            "run": run,
+            "reason": "takeover",
+            "text": "Sign in, then tell me.",
+            "answer": "take_control",
+            "request": request_id,
+        });
+        assert_eq!(
+            EventKind::RunWaiting.decode(&accepted).unwrap(),
+            EventData::RunWaiting(RunWaiting {
+                run,
+                reason: RunWaitReason::Takeover,
+                text: Some("Sign in, then tell me.".to_owned()),
+                answer: Some(TakeoverAnswer::TakeControl),
+                request: Some(request_id),
+                skipped: Vec::new(),
+                decision: None,
+            })
+        );
+        // A record written before requests had an identity still reads: the
+        // request field is absent, not required.
+        assert!(
+            EventKind::RunWaiting
+                .decode(&serde_json::json!({
+                    "run": run,
+                    "reason": "takeover",
+                    "text": "Sign in, then tell me.",
+                }))
+                .is_ok()
+        );
+        // A takeover request must say what the User should do, and its text is
+        // bounded like every other string the record keeps.
+        assert!(
+            EventKind::RunWaiting
+                .decode(&serde_json::json!({"run": run, "reason": "takeover"}))
+                .is_err()
+        );
+        assert!(
+            EventKind::RunWaiting
+                .decode(&serde_json::json!({
+                    "run": run,
+                    "reason": "takeover",
+                    "text": "x".repeat(MAX_TAKEOVER_TEXT_BYTES + 1),
+                }))
+                .is_err()
+        );
+        assert!(
+            EventKind::RunWaiting
+                .decode(&serde_json::json!({
+                    "run": run,
+                    "reason": "control",
+                    "text": "take it",
+                }))
+                .is_err()
+        );
+        assert!(
+            EventKind::RunWaiting
+                .decode(&serde_json::json!({
+                    "run": run,
+                    "reason": "control",
+                    "answer": "not_now",
+                }))
+                .is_err()
+        );
+        // A wait's data names no field the schema does not know.
+        assert!(
+            EventKind::RunWaiting
+                .decode(&serde_json::json!({
+                    "run": run,
+                    "reason": "control",
+                    "since": 1,
+                }))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_resumed_run_round_trips_with_its_reason_and_sentence() {
+        let run = Id::new();
+        let value = serde_json::json!({
+            "run": run,
+            "reason": "takeover_declined",
+            "instruction": "The User cannot take over now; continue without them.",
+        });
+        let data = RunResumed {
+            run,
+            reason: RunResumeReason::TakeoverDeclined,
+            instruction: "The User cannot take over now; continue without them.".to_owned(),
+        };
+
+        assert_eq!(
+            EventKind::RunResumed.decode(&value).unwrap(),
+            EventData::RunResumed(data.clone())
+        );
+        assert_eq!(serde_json::from_value::<RunResumed>(value).unwrap(), data);
+        assert_eq!(EventKind::RunResumed.as_str(), "neha.run.resumed");
+        assert_eq!(
+            EventKind::RunResumed.class(),
+            EventClass::Presentation,
+            "the wait is live state; a reader that does not know the kind reads on"
+        );
+        assert_eq!(
+            EventKind::RunResumed.as_str().parse::<EventKind>().unwrap(),
+            EventKind::RunResumed
+        );
+        // The reason is one of the three a resume has, the sentence is
+        // required, and it is bounded like every other string the record keeps.
+        for reason in ["control", "takeover_declined", "takeover_accepted"] {
+            assert!(
+                EventKind::RunResumed
+                    .decode(&serde_json::json!({
+                        "run": run,
+                        "reason": reason,
+                        "instruction": "look again",
+                    }))
+                    .is_ok()
+            );
+        }
+        assert!(
+            EventKind::RunResumed
+                .decode(&serde_json::json!({
+                    "run": run,
+                    "reason": "timeout",
+                    "instruction": "look again",
+                }))
+                .is_err()
+        );
+        assert!(
+            EventKind::RunResumed
+                .decode(&serde_json::json!({"run": run, "reason": "control"}))
+                .is_err()
+        );
+        assert!(
+            EventKind::RunResumed
+                .decode(&serde_json::json!({
+                    "run": run,
+                    "reason": "control",
+                    "instruction": "x".repeat(MAX_RESUME_INSTRUCTION_BYTES + 1),
+                }))
+                .is_err()
+        );
+        // The resume is the run's own event: the Bot writes it acting for the
+        // User, and a User's own event is not one.
+        assert!(
+            EventKind::RunResumed
+                .validate_author(Author::Bot(Id::new()), Some(run))
+                .is_ok()
+        );
+        assert!(
+            EventKind::RunResumed
+                .validate_author(Author::User(run), None)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_step_keeps_the_calls_it_did_not_run() {
+        let run = Id::new();
+        let skipped = SkippedCall {
+            call: "call-1".to_owned(),
+            text: "the screen was handed to the User, so it did not run".to_owned(),
+            index: Some(0),
+        };
+        let value = serde_json::json!({
+            "run": run,
+            "step": 1,
+            "tool_calls": 1,
+            "skipped": [{"call": "call-1", "text": skipped.text, "index": 0}],
+        });
+        assert_eq!(
+            EventKind::RunStep.decode(&value).unwrap(),
+            EventData::RunStep(RunStep {
+                run,
+                step: 1,
+                usage: None,
+                tool_calls: 1,
+                skipped: vec![skipped],
+            })
+        );
+        // A step written before a call could be skipped reads with none, and
+        // a skip without a call or a text is refused.
+        assert_eq!(
+            EventKind::RunStep
+                .decode(&serde_json::json!({"run": run, "step": 1, "tool_calls": 0}))
+                .unwrap(),
+            EventData::RunStep(RunStep {
+                run,
+                step: 1,
+                usage: None,
+                tool_calls: 0,
+                skipped: Vec::new(),
+            })
+        );
+        assert!(
+            EventKind::RunStep
+                .decode(&serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "tool_calls": 1,
+                    "skipped": [{"call": "", "text": "x"}],
+                }))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn an_action_start_keeps_the_calls_already_skipped() {
+        let run = Id::new();
+        let action = Id::new();
+        let skipped = SkippedCall {
+            call: "call-1".to_owned(),
+            text: "the screen was handed to the User, so it did not run".to_owned(),
+            index: Some(0),
+        };
+        let value = serde_json::json!({
+            "run": run,
+            "step": 1,
+            "action": action,
+            "tool": "screenshot",
+            "arguments": {},
+            "skipped": [{"call": "call-1", "text": skipped.text, "index": 0}],
+        });
+        let EventData::ActionStarted(data) = EventKind::ActionStarted.decode(&value).unwrap()
+        else {
+            panic!("an action start decodes as one");
+        };
+        assert_eq!(data.skipped, vec![skipped]);
+        // A start written before skips were checkpointed reads with none, and
+        // a skip without a text is refused.
+        let EventData::ActionStarted(older) = EventKind::ActionStarted
+            .decode(&serde_json::json!({
+                "run": run,
+                "step": 1,
+                "action": action,
+                "tool": "screenshot",
+                "arguments": {},
+            }))
+            .unwrap()
+        else {
+            panic!("an action start decodes as one");
+        };
+        assert!(older.skipped.is_empty());
+        assert!(
+            EventKind::ActionStarted
+                .decode(&serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "action": action,
+                    "tool": "screenshot",
+                    "arguments": {},
+                    "skipped": [{"call": "call-1", "text": ""}],
+                }))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_screen_control_event_names_who_held_the_screen() {
+        let bot = Id::new();
+        let controller = Id::new();
+        let value = serde_json::json!({
+            "session": "session-1",
+            "bot": bot,
+            "controller": controller,
+            "action": "claimed",
+        });
+        let data = ScreenControl {
+            session: "session-1".to_owned(),
+            bot,
+            controller,
+            action: ScreenControlAction::Claimed,
+        };
+
+        assert_eq!(
+            EventKind::ScreenControl.decode(&value).unwrap(),
+            EventData::ScreenControl(data.clone())
+        );
+        assert_eq!(
+            serde_json::from_value::<ScreenControl>(value.clone()).unwrap(),
+            data
+        );
+        assert_eq!(EventKind::ScreenControl.as_str(), "neha.computer.control");
+        assert_eq!(
+            EventKind::ScreenControl.class(),
+            EventClass::Presentation,
+            "the live screens hold the control; a reader that does not know the kind skips it"
+        );
+        assert_eq!(
+            EventKind::ScreenControl
+                .as_str()
+                .parse::<EventKind>()
+                .unwrap(),
+            EventKind::ScreenControl
+        );
+
+        // A move ends the control of the screen the Bot leaves, and an old
+        // record still reads as the change it recorded.
+        assert_eq!(
+            EventKind::ScreenControl
+                .decode(&serde_json::json!({
+                    "session": "session-1",
+                    "bot": bot,
+                    "controller": controller,
+                    "action": "moved",
+                }))
+                .unwrap(),
+            EventData::ScreenControl(ScreenControl {
+                action: ScreenControlAction::Moved,
+                ..data.clone()
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<ScreenControl>(value.clone()).unwrap(),
+            data,
+            "a record written before the move action still reads"
+        );
+        // The action is one of the four a control change has.
+        assert!(
+            EventKind::ScreenControl
+                .decode(&serde_json::json!({
+                    "session": "session-1",
+                    "bot": bot,
+                    "controller": controller,
+                    "action": "assumed",
+                }))
+                .is_err()
+        );
+        // The event carries no field the schema does not name.
+        let mut unknown = value;
+        unknown["keysym"] = serde_json::json!(97);
+        assert!(EventKind::ScreenControl.decode(&unknown).is_err());
+        // A Bot controls nothing: a control change is a User's event.
+        assert!(
+            EventKind::ScreenControl
+                .validate_author(Author::Bot(bot), Some(controller))
+                .is_err()
+        );
+        assert!(
+            EventKind::ScreenControl
+                .validate_author(Author::User(controller), None)
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn a_plan_write_rejects_what_its_schema_forbids() {
         let value = |entries: serde_json::Value| {
             serde_json::json!({
@@ -2990,7 +3519,8 @@ pub enum RunStatus {
     Queued,
     /// The run is still working.
     Running,
-    /// The run waits for the acting User to allow or deny an action.
+    /// The run waits for the acting User: to allow or deny an action, to hold
+    /// the screen, or to answer a takeover request.
     Waiting,
     /// The run produced a reply.
     Succeeded,
@@ -3107,6 +3637,12 @@ pub enum EventData {
     VaultUsed(VaultUsed),
     /// The acting User changed a Vault entry's metadata.
     VaultUpdated(VaultUpdated),
+    /// A User's control of a screen changed.
+    ScreenControl(ScreenControl),
+    /// A run stood aside for a User's screen control or takeover request.
+    RunWaiting(RunWaiting),
+    /// A run that stood aside resumed its work.
+    RunResumed(RunResumed),
 }
 
 /// The first version of every event kind.
@@ -3173,8 +3709,18 @@ impl EventKind {
 
                 EventData::RunFinished(data)
             }
-            Self::RunStep => EventData::RunStep(decode(data)?),
-            Self::ActionStarted => EventData::ActionStarted(decode(data)?),
+            Self::RunStep => {
+                let data: RunStep = decode(data)?;
+                data.validate()?;
+
+                EventData::RunStep(data)
+            }
+            Self::ActionStarted => {
+                let data: ActionStarted = decode(data)?;
+                data.validate()?;
+
+                EventData::ActionStarted(data)
+            }
             Self::ActionFinished => EventData::ActionFinished(decode(data)?),
             Self::RunReply => EventData::RunReply(decode(data)?),
             Self::ApprovalRequested => {
@@ -3260,6 +3806,19 @@ impl EventKind {
 
                 EventData::VaultUpdated(data)
             }
+            Self::ScreenControl => EventData::ScreenControl(decode(data)?),
+            Self::RunWaiting => {
+                let data: RunWaiting = decode(data)?;
+                data.validate()?;
+
+                EventData::RunWaiting(data)
+            }
+            Self::RunResumed => {
+                let data: RunResumed = decode(data)?;
+                data.validate()?;
+
+                EventData::RunResumed(data)
+            }
         };
 
         Ok(decoded)
@@ -3294,7 +3853,8 @@ impl EventKind {
             | Self::PluginRemoved
             | Self::PluginEnabled
             | Self::PluginDisabled
-            | Self::PluginReported => {
+            | Self::PluginReported
+            | Self::ScreenControl => {
                 if !matches!(author, Author::User(_)) || acting.is_some() {
                     return Err(EventDataError::Author);
                 }
@@ -3313,6 +3873,19 @@ impl EventKind {
             | Self::ActionFinished
             | Self::RunReply
             | Self::ApprovalRequested => {
+                if !matches!(author, Author::Bot(_)) || acting.is_none() {
+                    return Err(EventDataError::Author);
+                }
+            }
+            // The Bot writes the wait it stood aside with; the User who
+            // answered writes the answer.
+            Self::RunWaiting => match (author, acting) {
+                (Author::Bot(_), Some(_)) | (Author::User(_), Some(_)) => {}
+                _ => return Err(EventDataError::Author),
+            },
+            // The resume is the run's own transition: the Bot writes it for
+            // the User it acts for, whoever ended the wait.
+            Self::RunResumed => {
                 if !matches!(author, Author::Bot(_)) || acting.is_none() {
                     return Err(EventDataError::Author);
                 }
@@ -4046,6 +4619,47 @@ pub enum ActionStatus {
     Unknown,
 }
 
+/// One tool call a step did not run, and the text the Model read in place of
+/// its result.
+///
+/// A run that resumes after a User held its screen does not run the Computer
+/// calls the reply made before the handoff: the screen changed under them, so
+/// the Bot observes it again before it acts. The step still completes, and
+/// this record keeps what the Model was told, so a replay reads the same
+/// conversation without inventing an action that never ran.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct SkippedCall {
+    /// The identifier the call's tool result answers under.
+    pub call: String,
+    /// What the Model reads in place of the result.
+    pub text: String,
+    /// The call's position among the step's calls, from zero.
+    ///
+    /// A replay reads a skip at its position, so two Model-supplied calls that
+    /// share an identifier stay distinguishable. A record written before skips
+    /// named positions has none, and a replay falls back to the identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<u32>,
+}
+
+impl SkippedCall {
+    /// Returns whether this skip answers the call at one position.
+    ///
+    /// The position is the record's own ordinal, never a call identifier the
+    /// Model chose: duplicate identifiers must not let one skip stand in for
+    /// another call. A record written before skips named positions matches by
+    /// identifier.
+    #[must_use]
+    pub fn answers(&self, index: u32, call: &str) -> bool {
+        match self.index {
+            Some(position) => position == index,
+            None => self.call == call,
+        }
+    }
+}
+
 /// The data of `neha.run.step`.
 #[derive(Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -4060,6 +4674,36 @@ pub struct RunStep {
     pub usage: Option<Usage>,
     /// How many tool calls the step requested.
     pub tool_calls: u32,
+    /// The calls the step did not run; see [`SkippedCall`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedCall>,
+}
+
+impl RunStep {
+    /// Checks the parts of a step that its fields alone decide.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        validate_skips(&self.skipped)?;
+
+        Ok(())
+    }
+}
+
+/// Checks the calls one step recorded as skipped before this point.
+fn validate_skips(skipped: &[SkippedCall]) -> Result<(), EventDataError> {
+    for skipped in skipped {
+        if skipped.call.trim().is_empty() {
+            return Err(EventDataError::Data(
+                "a skipped call names its call".to_owned(),
+            ));
+        }
+        if skipped.text.trim().is_empty() {
+            return Err(EventDataError::Data(
+                "a skipped call says what the Model reads".to_owned(),
+            ));
+        }
+    }
+
+    Ok(())
 }
 
 /// The data of `neha.action.started`.
@@ -4096,6 +4740,31 @@ pub struct ActionStarted {
     /// The digest of the script's bytes the action ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script_sha256: Option<String>,
+    /// The calls of the step already recorded as skipped before this action
+    /// started.
+    ///
+    /// A step that skips a call before it runs a later call records the skips
+    /// here, so a restart between the later call and the step's completion
+    /// still reads every call's result at its position. The list is everything
+    /// skipped so far; the step's own record replaces it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedCall>,
+    /// The observation the reply that asked this action was decided from: the
+    /// handoff generation of the run's last picture when its Model request
+    /// began.
+    ///
+    /// It is carried here so a restart replays the same staleness refusal. A
+    /// screenshot the reply itself took does not move it, and a record written
+    /// before the field existed has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<u64>,
+}
+
+impl ActionStarted {
+    /// Checks the parts of a start that its fields alone decide.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        validate_skips(&self.skipped)
+    }
 }
 
 /// The data of `neha.action.finished`.
@@ -4127,6 +4796,21 @@ pub struct ActionFinished {
     /// The failure, when it failed.
     #[serde(default)]
     pub error: Option<String>,
+    /// The SHA-256 of the picture the action made, when it made one.
+    ///
+    /// The picture's bytes live in the Space's Blob store under this digest.
+    /// A record written before an action could make a picture has none.
+    #[serde(default)]
+    pub image: Option<String>,
+    /// Whether the run still owes a fresh screenshot after this action.
+    ///
+    /// The Space sets this when dispatch refuses a screen input whose screen
+    /// changed hands: asking the Model again is not a look at the screen, so
+    /// every later screen input of the run waits until a successful built-in
+    /// screenshot and a new decision bind it. A record written before the
+    /// field existed never owes one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub observation_required: bool,
 }
 
 /// The data of `neha.run.context`.
@@ -4238,6 +4922,15 @@ pub struct RunReply {
     /// The usage the Model reported for the reply.
     #[serde(default)]
     pub usage: Option<Usage>,
+    /// The observation the Model decided from: the handoff generation of the
+    /// run's last picture when this reply's request began.
+    ///
+    /// Every screen-input action of the reply is judged against it, so a
+    /// screenshot the same reply takes does not count as the look the decision
+    /// was made from. Absent when the run had no picture, and in a record
+    /// written before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<u64>,
 }
 
 /// The largest number of entries one plan holds.
@@ -4328,6 +5021,200 @@ impl RunPlanned {
     }
 }
 
+/// How a screen's control changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenControlAction {
+    /// A User took the keyboard and mouse.
+    Claimed,
+    /// A User gave them back.
+    Released,
+    /// The User did not come back inside the grace, so the screen returned to
+    /// its Bots.
+    Expired,
+    /// The Bot moved to another Computer, which ended the control of the
+    /// screen it left.
+    Moved,
+}
+
+/// The data of `neha.computer.control`.
+///
+/// The record keeps who held a screen and why they stopped: the Space is the
+/// authority while the screen is watched, and this event is what a reader
+/// replays to know who was there. It records no key or click.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ScreenControl {
+    /// The screen session the viewer held, as the Space named it.
+    pub session: String,
+    /// The Bot whose screen it was.
+    pub bot: Id,
+    /// The User whose keyboard and mouse it was.
+    pub controller: Id,
+    /// How the control changed.
+    pub action: ScreenControlAction,
+}
+
+/// Why a run stood aside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum RunWaitReason {
+    /// A User holds the screen's keyboard and mouse.
+    Control,
+    /// The Bot asked the User to take control.
+    Takeover,
+}
+
+/// What the acting User answered a takeover request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum TakeoverAnswer {
+    /// The User takes the screen; the run waits for it to be given back.
+    TakeControl,
+    /// The User cannot take over; the run continues without them.
+    NotNow,
+}
+
+/// The largest takeover request text, in UTF-8 bytes.
+pub const MAX_TAKEOVER_TEXT_BYTES: usize = 1000;
+
+/// The data of `neha.run.waiting`.
+///
+/// A run stands aside between two actions: its screen is held by a User, or
+/// it asked the User to take control. The event names the run's current wait,
+/// and an answer records what the User said about it. No action is recorded by
+/// this event, so a resumed run continues from the record's last action.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct RunWaiting {
+    /// The run that stands aside.
+    pub run: Id,
+    /// Why it stands aside.
+    pub reason: RunWaitReason,
+    /// For a takeover request: what the User should do, in one sentence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// What the acting User answered, when they answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<TakeoverAnswer>,
+    /// For a takeover request: its identity, which an answer names.
+    ///
+    /// A request keeps one identity until it is answered. A record written
+    /// before requests had one has none, and its wait is answered by the run
+    /// alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<Id>,
+    /// The calls of the step already recorded as skipped before this wait.
+    ///
+    /// A step that waits after skipping a call records the skips here, so the
+    /// resume reads every call's result at its position.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedCall>,
+    /// The observation the waiting reply was decided from: the handoff
+    /// generation of the run's last picture when its Model request began.
+    ///
+    /// The wait is where a run parks that reply, so its resume rechecks the
+    /// screen against the same binding. A wait a User's answer records, and a
+    /// record written before the field existed, carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<u64>,
+}
+
+impl RunWaiting {
+    /// Checks the parts of a wait that its fields alone decide.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        match self.reason {
+            RunWaitReason::Control => {
+                if self.text.is_some() {
+                    return Err(EventDataError::Data(
+                        "a wait for control carries no request text".to_owned(),
+                    ));
+                }
+                if self.answer == Some(TakeoverAnswer::NotNow) {
+                    return Err(EventDataError::Data(
+                        "only a takeover request is answered Not now".to_owned(),
+                    ));
+                }
+            }
+            RunWaitReason::Takeover => {
+                let Some(text) = &self.text else {
+                    return Err(EventDataError::Data(
+                        "a takeover request says what the User should do".to_owned(),
+                    ));
+                };
+                if text.trim().is_empty() {
+                    return Err(EventDataError::Data(
+                        "a takeover request needs what the User should do".to_owned(),
+                    ));
+                }
+                if text.len() > MAX_TAKEOVER_TEXT_BYTES {
+                    return Err(EventDataError::Data(format!(
+                        "a takeover request is larger than {MAX_TAKEOVER_TEXT_BYTES} bytes"
+                    )));
+                }
+            }
+        }
+        validate_skips(&self.skipped)
+    }
+}
+
+/// Why a run that stood aside resumed its work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum RunResumeReason {
+    /// A User gave a screen back, or the Space restarted with no one holding it.
+    Control,
+    /// The acting User answered the takeover request Not now.
+    TakeoverDeclined,
+    /// The User who accepted a takeover request gave that screen back.
+    TakeoverAccepted,
+}
+
+/// The largest sentence a resumed run reads on its first request.
+pub const MAX_RESUME_INSTRUCTION_BYTES: usize = 2000;
+
+/// The data of `neha.run.resumed`.
+///
+/// A run that stood aside is marked ready to continue, and the event keeps the
+/// sentence its first request reads: the User is done with the screen and it
+/// looks again, or the User could not take over. A record without the event
+/// keeps the wait, so a restart knows which runs still wait for a User.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct RunResumed {
+    /// The run.
+    pub run: Id,
+    /// Why the wait ended.
+    pub reason: RunResumeReason,
+    /// The sentence the run's first request reads.
+    pub instruction: String,
+}
+
+impl RunResumed {
+    /// Checks the parts of a resume that its fields alone decide.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        if self.instruction.trim().is_empty() {
+            return Err(EventDataError::Data(
+                "a resumed run reads one sentence".to_owned(),
+            ));
+        }
+        if self.instruction.len() > MAX_RESUME_INSTRUCTION_BYTES {
+            return Err(EventDataError::Data(format!(
+                "a resume sentence is larger than {MAX_RESUME_INSTRUCTION_BYTES} bytes"
+            )));
+        }
+
+        Ok(())
+    }
+}
+
 /// Why a run asks its acting User for an approval.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -4335,6 +5222,8 @@ impl RunPlanned {
 pub enum ApprovalReason {
     /// The first use of a Local Computer by this Bot for this User.
     FirstUseLocal,
+    /// The first use of a screen by this Bot for this User.
+    FirstScreenUse,
     /// A lasting rule asks first.
     Rule,
     /// The action writes outside the folders the owner granted.
@@ -4406,6 +5295,8 @@ pub enum ApprovalScope {
         /// The server's name.
         server: String,
     },
+    /// Every action on one Bot's screen.
+    Screen {},
     /// The folder a grant answer writes in.
     Grant {
         /// The folder, as the Space recorded it.
@@ -4456,6 +5347,9 @@ fn nonempty_scope(scope: ApprovalScope) -> Option<ApprovalScope> {
 fn old_scope(said: &str) -> ApprovalScope {
     if said == "files in the Workspace root" {
         return ApprovalScope::Root {};
+    }
+    if said == "every action on this Bot's screen" {
+        return ApprovalScope::Screen {};
     }
     if let Some(inner) = said
         .strip_prefix("shell commands starting with \"")
@@ -4570,6 +5464,26 @@ pub struct ApprovalRequested {
     /// `undoable` value meant, or none; `ApprovalRequestedWire` reads both
     /// vocabularies and names the two keys apart.
     pub cautions: Vec<Caution>,
+    /// The calls of the step already recorded as skipped before this wait.
+    ///
+    /// A step that waits after skipping a call records the skips with the
+    /// card, so the resumed step reads every call's result at its position.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedCall>,
+    /// Whether the waiting reply was made before a User held the screen.
+    ///
+    /// The resumed step does not run the Computer calls such a reply asked
+    /// for, and it records them as calls the run skipped.
+    #[serde(default)]
+    pub handoff: bool,
+    /// The observation the waiting reply was decided from: the handoff
+    /// generation of the run's last picture when its Model request began.
+    ///
+    /// The card parks the reply, so its resume rechecks the screen against the
+    /// same binding. Absent when the run had no picture, and in a record
+    /// written before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<u64>,
 }
 
 /// The wire shape of `neha.approval.requested`.
@@ -4637,6 +5551,20 @@ pub(crate) struct ApprovalRequestedWire {
     /// The folder a grant answer covers, when the reason is a grant.
     #[serde(default)]
     pub grant_folder: Option<String>,
+    /// The calls of the step already recorded as skipped before this wait.
+    #[serde(default)]
+    pub skipped: Vec<SkippedCall>,
+    /// Whether the waiting reply was made before a User held the screen.
+    #[serde(default)]
+    pub handoff: bool,
+    /// The observation the waiting reply was decided from: the handoff
+    /// generation of the run's last picture when its Model request began.
+    ///
+    /// The card parks the reply, so its resume rechecks the screen against the
+    /// same binding. Absent when the run had no picture, and in a record
+    /// written before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<u64>,
     /// The cautions this record wrote, in the version-12 vocabulary.
     #[serde(default)]
     pub cautions: Option<Vec<Caution>>,
@@ -4694,6 +5622,9 @@ impl TryFrom<ApprovalRequestedWire> for ApprovalRequested {
             script: wire.script,
             script_sha256: wire.script_sha256,
             grant_folder: wire.grant_folder,
+            skipped: wire.skipped,
+            handoff: wire.handoff,
+            decision: wire.decision,
             cautions,
         })
     }
@@ -4714,7 +5645,10 @@ pub struct ApprovalDecided {
     pub lasting: bool,
     /// The User who answered.
     pub user: Id,
-    /// The rule the answer added, if any.
+    /// The rule the answer added, when it added one rule.
+    ///
+    /// A lasting answer to the first screen use adds one Allow rule for every
+    /// screen tool and names none of them here.
     #[serde(default)]
     pub rule: Option<Id>,
 }
@@ -4749,6 +5683,12 @@ pub struct RuleAdded {
     /// The script a matching `run_skill_script` action runs, within that skill.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<String>,
+    /// Whether the answer to a first screen use wrote this rule.
+    ///
+    /// Only such a rule covers a screen action. A rule that merely shares a
+    /// screen tool's name, such as an MCP server's tool, is not one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub screen: bool,
 }
 
 /// The data of `neha.rule.removed`.

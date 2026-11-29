@@ -4,7 +4,7 @@ This guide shows a Bot using the built-in tools to work in its own directory ins
 
 ## What the Bot has
 
-A Bot has four tools, all starting in its own directory:
+A Bot has four tools for files and processes, all starting in its own directory:
 
 | Tool | What it does |
 | --- | --- |
@@ -12,6 +12,8 @@ A Bot has four tools, all starting in its own directory:
 | `read_file` | Reads a file the Computer's rules allow. On a Hosted Computer that is any file in the Computer's Workspace; on a Local Computer it is the Bot's directory, a granted folder, or the run's directory. |
 | `write_file` | Writes a file the Computer's rules allow, under the same range. |
 | `list_files` | Lists a directory the Computer's rules allow, under the same range. |
+
+A Bot on a Hosted Computer whose Model reads images also has screen tools; [Watch a Bot's screen](screen.md) covers them.
 
 Files move through the Bot's shell with `neha file get` and `neha chat send --file`; [Send and receive Files](files.md) covers them. On a Local Computer, every tool action goes through the approval gate; [Approvals](approvals.md) covers when it asks.
 
@@ -83,5 +85,5 @@ The runtime enforces these limits, and an action that breaks one returns an erro
 
 - A process-local Hosted Computer's sandbox is not an independent machine image: it has no screen or browser and shares the Space machine's network.
 - A worker container has a minimal operating system. It has the shell and the tools the worker image installs, not the Space host's system directories; a package the Bot needs must be in the worker image or installed in its Workspace.
-- An unattended approval does not expire yet, and a Hosted Computer does not ask before an action. [Approvals](approvals.md) covers the gate that works on a Local Computer.
+- An unattended approval does not expire yet, and a Hosted Computer asks only before the first use of its screen. [Approvals](approvals.md) covers the gate.
 - A Local Computer runs the same tools in the Bot's own directory inside its Workspace on that machine. The file tools check write paths. In granted mode the shell runs in a sandbox that allows persistent writes only in the Bot's own directory, the folders its owner granted, and the run's `--cwd` directory; with full access the shell runs directly as the machine's user, with no sandbox. [Computers](computer.md#the-local-computers-workspace-and-the-write-fence) covers the range and [offline behavior](computer.md#while-the-machine-is-offline).

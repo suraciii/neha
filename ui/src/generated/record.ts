@@ -46,7 +46,24 @@ omitted_bytes: number,
 /**
  * The failure, when it failed.
  */
-error: string | null, };
+error: string | null, 
+/**
+ * The SHA-256 of the picture the action made, when it made one.
+ *
+ * The picture's bytes live in the Space's Blob store under this digest.
+ * A record written before an action could make a picture has none.
+ */
+image: string | null, 
+/**
+ * Whether the run still owes a fresh screenshot after this action.
+ *
+ * The Space sets this when dispatch refuses a screen input whose screen
+ * changed hands: asking the Model again is not a look at the screen, so
+ * every later screen input of the run waits until a successful built-in
+ * screenshot and a new decision bind it. A record written before the
+ * field existed never owes one.
+ */
+observation_required?: boolean, };
 
 /**
  * The data of `neha.action.started`.
@@ -92,7 +109,27 @@ script?: string | null,
 /**
  * The digest of the script's bytes the action ran.
  */
-script_sha256?: string | null, };
+script_sha256?: string | null, 
+/**
+ * The calls of the step already recorded as skipped before this action
+ * started.
+ *
+ * A step that skips a call before it runs a later call records the skips
+ * here, so a restart between the later call and the step's completion
+ * still reads every call's result at its position. The list is everything
+ * skipped so far; the step's own record replaces it.
+ */
+skipped?: Array<SkippedCall>, 
+/**
+ * The observation the reply that asked this action was decided from: the
+ * handoff generation of the run's last picture when its Model request
+ * began.
+ *
+ * It is carried here so a restart replays the same staleness refusal. A
+ * screenshot the reply itself took does not move it, and a record written
+ * before the field existed has none.
+ */
+decision?: number | null, };
 
 /**
  * How a Bot's action ended.
@@ -124,14 +161,17 @@ lasting: boolean,
  */
 user: string, 
 /**
- * The rule the answer added, if any.
+ * The rule the answer added, when it added one rule.
+ *
+ * A lasting answer to the first screen use adds one Allow rule for every
+ * screen tool and names none of them here.
  */
 rule: string | null, };
 
 /**
  * Why a run asks its acting User for an approval.
  */
-export type ApprovalReason = "first_use_local" | "rule" | "grant" | "first_script_run" | "first_mcp_call";
+export type ApprovalReason = "first_use_local" | "first_screen_use" | "rule" | "grant" | "first_script_run" | "first_mcp_call";
 
 /**
  * The data of `neha.approval.requested`.
@@ -237,7 +277,30 @@ grant_folder?: string | null,
  * `undoable` value meant, or none; `ApprovalRequestedWire` reads both
  * vocabularies and names the two keys apart.
  */
-cautions: Array<Caution>, };
+cautions: Array<Caution>, 
+/**
+ * The calls of the step already recorded as skipped before this wait.
+ *
+ * A step that waits after skipping a call records the skips with the
+ * card, so the resumed step reads every call's result at its position.
+ */
+skipped?: Array<SkippedCall>, 
+/**
+ * Whether the waiting reply was made before a User held the screen.
+ *
+ * The resumed step does not run the Computer calls such a reply asked
+ * for, and it records them as calls the run skipped.
+ */
+handoff: boolean, 
+/**
+ * The observation the waiting reply was decided from: the handoff
+ * generation of the run's last picture when its Model request began.
+ *
+ * The card parks the reply, so its resume rechecks the screen against the
+ * same binding. Absent when the run had no picture, and in a record
+ * written before the field existed.
+ */
+decision?: number | null, };
 
 /**
  * What an "Always allow" would cover.
@@ -269,7 +332,7 @@ script: string, } } | { "server": {
 /**
  * The server's name.
  */
-server: string, } } | { "grant": { 
+server: string, } } | { "screen": Record<symbol, never> } | { "grant": { 
 /**
  * The folder, as the Space recorded it.
  */
@@ -561,7 +624,7 @@ data: Record<string, unknown>, };
 /**
  * The kinds of event the record carries.
  */
-export type EventKind = "neha.user.joined" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.provider.added" | "neha.provider.models_updated" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.computer.created" | "neha.computer.updated" | "neha.chat.created" | "neha.message.added" | "neha.file.added" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.approval.requested" | "neha.approval.decided" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated";
+export type EventKind = "neha.user.joined" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.provider.added" | "neha.provider.models_updated" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.computer.created" | "neha.computer.updated" | "neha.chat.created" | "neha.message.added" | "neha.file.added" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.approval.requested" | "neha.approval.decided" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed";
 
 /**
  * The data of `neha.file.added`.
@@ -932,7 +995,14 @@ skill?: string | null,
 /**
  * The script a matching `run_skill_script` action runs, within that skill.
  */
-script?: string | null, };
+script?: string | null, 
+/**
+ * Whether the answer to a first screen use wrote this rule.
+ *
+ * Only such a rule covers a screen action. A rule that merely shares a
+ * screen tool's name, such as an MCP server's tool, is not one.
+ */
+screen?: boolean, };
 
 /**
  * What a lasting rule does.
@@ -1106,7 +1176,17 @@ calls: Array<RecordedCall>,
 /**
  * The usage the Model reported for the reply.
  */
-usage: Usage | null, };
+usage: Usage | null, 
+/**
+ * The observation the Model decided from: the handoff generation of the
+ * run's last picture when this reply's request began.
+ *
+ * Every screen-input action of the reply is judged against it, so a
+ * screenshot the same reply takes does not count as the look the decision
+ * was made from. Absent when the run had no picture, and in a record
+ * written before the field existed.
+ */
+decision?: number | null, };
 
 /**
  * The data of `neha.run.started`.
@@ -1157,12 +1237,134 @@ usage: Usage | null,
 /**
  * How many tool calls the step requested.
  */
-tool_calls: number, };
+tool_calls: number, 
+/**
+ * The calls the step did not run; see [`SkippedCall`].
+ */
+skipped?: Array<SkippedCall>, };
+
+/**
+ * Why a run stood aside.
+ */
+export type RunWaitReason = "control" | "takeover";
+
+/**
+ * The data of `neha.run.waiting`.
+ *
+ * A run stands aside between two actions: its screen is held by a User, or
+ * it asked the User to take control. The event names the run's current wait,
+ * and an answer records what the User said about it. No action is recorded by
+ * this event, so a resumed run continues from the record's last action.
+ */
+export type RunWaiting = { 
+/**
+ * The run that stands aside.
+ */
+run: string, 
+/**
+ * Why it stands aside.
+ */
+reason: RunWaitReason, 
+/**
+ * For a takeover request: what the User should do, in one sentence.
+ */
+text?: string | null, 
+/**
+ * What the acting User answered, when they answered.
+ */
+answer?: TakeoverAnswer | null, 
+/**
+ * For a takeover request: its identity, which an answer names.
+ *
+ * A request keeps one identity until it is answered. A record written
+ * before requests had one has none, and its wait is answered by the run
+ * alone.
+ */
+request?: string | null, 
+/**
+ * The calls of the step already recorded as skipped before this wait.
+ *
+ * A step that waits after skipping a call records the skips here, so the
+ * resume reads every call's result at its position.
+ */
+skipped?: Array<SkippedCall>, 
+/**
+ * The observation the waiting reply was decided from: the handoff
+ * generation of the run's last picture when its Model request began.
+ *
+ * The wait is where a run parks that reply, so its resume rechecks the
+ * screen against the same binding. A wait a User's answer records, and a
+ * record written before the field existed, carries none.
+ */
+decision?: number | null, };
+
+/**
+ * The data of `neha.computer.control`.
+ *
+ * The record keeps who held a screen and why they stopped: the Space is the
+ * authority while the screen is watched, and this event is what a reader
+ * replays to know who was there. It records no key or click.
+ */
+export type ScreenControl = { 
+/**
+ * The screen session the viewer held, as the Space named it.
+ */
+session: string, 
+/**
+ * The Bot whose screen it was.
+ */
+bot: string, 
+/**
+ * The User whose keyboard and mouse it was.
+ */
+controller: string, 
+/**
+ * How the control changed.
+ */
+action: ScreenControlAction, };
+
+/**
+ * How a screen's control changed.
+ */
+export type ScreenControlAction = "claimed" | "released" | "expired" | "moved";
 
 /**
  * The libraries that hold skills.
  */
 export type SkillLibrary = "space" | "bot";
+
+/**
+ * One tool call a step did not run, and the text the Model read in place of
+ * its result.
+ *
+ * A run that resumes after a User held its screen does not run the Computer
+ * calls the reply made before the handoff: the screen changed under them, so
+ * the Bot observes it again before it acts. The step still completes, and
+ * this record keeps what the Model was told, so a replay reads the same
+ * conversation without inventing an action that never ran.
+ */
+export type SkippedCall = { 
+/**
+ * The identifier the call's tool result answers under.
+ */
+call: string, 
+/**
+ * What the Model reads in place of the result.
+ */
+text: string, 
+/**
+ * The call's position among the step's calls, from zero.
+ *
+ * A replay reads a skip at its position, so two Model-supplied calls that
+ * share an identifier stay distinguishable. A record written before skips
+ * named positions has none, and a replay falls back to the identifier.
+ */
+index?: number | null, };
+
+/**
+ * What the acting User answered a takeover request.
+ */
+export type TakeoverAnswer = "take_control" | "not_now";
 
 /**
  * The data of `neha.user.joined`.

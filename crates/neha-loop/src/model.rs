@@ -3,6 +3,7 @@
 use neha::error::ErrorCode;
 use neha::surface::ThinkingLevel;
 use neha::usage::Usage;
+use neha_computer::Picture;
 use serde::{Deserialize, Serialize};
 
 /// The role of a Message sent to a Model.
@@ -46,6 +47,13 @@ pub struct Message {
     /// The call a tool Message answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    /// The picture a tool result carries for the Model to read.
+    ///
+    /// A picture reaches the Model in the request only; it never returns in a
+    /// reply, and a record that replays a result does not read the picture
+    /// again.
+    #[serde(skip)]
+    pub picture: Option<Picture>,
 }
 
 impl Message {
@@ -57,6 +65,7 @@ impl Message {
             content: Some(content.into()),
             tool_calls: Vec::new(),
             tool_call_id: None,
+            picture: None,
         }
     }
 
@@ -86,17 +95,29 @@ impl Message {
             content,
             tool_calls,
             tool_call_id: None,
+            picture: None,
         }
     }
 
     /// Builds a tool result Message.
     #[must_use]
     pub fn tool_result(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
+        Self::tool_result_with_picture(tool_call_id, content, None)
+    }
+
+    /// Builds a tool result Message that may carry one picture.
+    #[must_use]
+    pub fn tool_result_with_picture(
+        tool_call_id: impl Into<String>,
+        content: impl Into<String>,
+        picture: Option<Picture>,
+    ) -> Self {
         Self {
             role: Role::Tool,
             content: Some(content.into()),
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
+            picture,
         }
     }
 }

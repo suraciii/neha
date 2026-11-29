@@ -23,16 +23,27 @@
 //! nothing and probes no sandbox: the Bot has the machine user's own rights.
 //!
 //! [`channel`] holds the JSON frames a real Computer and its Space exchange.
+//! [`screen`] owns the desktop a Hosted Computer keeps for each Bot.
 
 pub mod action;
 pub mod channel;
 pub mod local;
 pub mod output;
+pub mod picture;
+pub mod screen;
+pub mod screen_driver;
 
 pub use action::{Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, ToolOutput};
-pub use channel::{CHANNEL_VERSION, DeviceFrame, HostFrame, MAX_CHANNEL_FRAME_BYTES, WireAction};
+pub use channel::{
+    CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame, MAX_CHANNEL_FRAME_BYTES,
+    MAX_SCREEN_FRAME_BYTES, SCREEN_CHANGED_WHILE_READY, WireAction, WirePicture,
+    screen_input_is_stale,
+};
 pub use local::{LocalRuntime, MachineAccess, RuntimeError};
 pub use output::{HEAD_BYTES, TAIL_BYTES, truncate};
+pub use picture::{MAX_EDGE, MAX_PICTURE_BYTES, Picture, PictureError, encode_picture, fit};
+pub use screen::{DesktopSettings, Desktops, ScreenAddress, ScreenError};
+pub use screen_driver::{DriverError, HeldInput, Pointer, ScreenDriver};
 
 #[cfg(feature = "test-support")]
 #[doc(hidden)]

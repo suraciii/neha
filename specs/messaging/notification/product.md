@@ -24,7 +24,7 @@ A Bot's progress never starts a Notification, and a stopped Run starts none: it 
 
 ## Needs attention
 
-A waiting Approval or Credential request waits for the User's answer. The client shows no Needs attention view.
+A waiting Approval, Credential request, or takeover request waits for the User's answer. The client shows no Needs attention view.
 
 The state shows on the Bot's roster row and in the Chat's header. The row names the reason the Bot waits, and the header keeps its waiting pill while its Chat waits.
 
@@ -32,7 +32,7 @@ The pill opens the Approval or Credential request Card that asked.
 
 The client lists only what the User can read.
 
-The wait ends when the User answers it, or when the User stops or redirects the Run.
+The wait ends when the User answers it, when the User takes control of the screen or declines the takeover request, or when the User stops or redirects the Run.
 
 The state is a projection of the record, not a second stream of Messages.
 

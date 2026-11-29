@@ -8,6 +8,7 @@ use std::time::Duration;
 use futures_util::{SinkExt as _, StreamExt as _};
 use neha::id::Id;
 use neha_computer::channel::AccessFrame;
+use neha_computer::screen_driver::{Pointer, ScreenCommand};
 use neha_computer::{
     Action, ActionStatus, CHANNEL_VERSION, ComputerRuntime as _, DeviceFrame, HostFrame,
     LocalRuntime, ToolOutput, WireAction,
@@ -18,15 +19,16 @@ use neha_app::client::test_support::{load_credential_from, write_private};
 use neha_app::client::{Credential, SignedIn};
 use neha_app::computer::test_support::{
     TestConfig, TestRuntimes, TestSocket, answer_is_yes, check_saved_origin, check_ticket_space,
-    choose_ticket, config, config_directory_from, confirmation_needed, credential_path_from,
-    decode_bytes, default_workspace_from, denied_paths_from, display_pairing_code, empty_runtimes,
-    encode_bytes, execute_frame, folder_for, found_tickets, hidden_roots_for,
-    is_loopback_space_url, legacy_relative_credential_path, load_config, local_session_origin,
-    machine_name, migrate_legacy_credential_for, normalized_any_space_url, normalized_space_url,
-    parse_ticket, refuse_older_pairing_from, refuse_workspace, refused_by_proxy,
-    refused_credential, runtimes_all_full_access, runtimes_is_empty, runtimes_len, runtimes_with,
-    same_origin, saved_session_origin, serve_channel, socket_url, standard_config_directory,
-    write_receipt,
+    choose_ticket, config, config_directory_from, confirmation_needed, control, control_generation,
+    control_held, control_is_held, control_released, controls, credential_path_from, decode_bytes,
+    default_workspace_from, denied_paths_from, display_pairing_code, empty_runtimes, encode_bytes,
+    execute_frame, execute_worker_frame, execute_worker_frame_controlled, folder_for,
+    found_tickets, hidden_roots_for, is_loopback_space_url, legacy_relative_credential_path,
+    load_config, local_session_origin, machine_name, migrate_legacy_credential_for,
+    normalized_any_space_url, normalized_space_url, parse_ticket, refuse_older_pairing_from,
+    refuse_workspace, refused_by_proxy, refused_credential, runtimes_all_full_access,
+    runtimes_is_empty, runtimes_len, runtimes_with, same_origin, saved_session_origin,
+    serve_channel, socket_url, standard_config_directory, write_receipt,
 };
 
 /// One saved pairing that names a fixed Computer.
@@ -1028,6 +1030,7 @@ fn a_write_is_acknowledged_with_a_succeeded_result() {
             id: 7,
             status: ActionStatus::Succeeded,
             output: ToolOutput::full("wrote 5 bytes to out/report.bin"),
+            picture: None,
         }
     );
 }
@@ -1068,6 +1071,7 @@ async fn an_action_for_a_bot_that_is_not_an_identifier_is_refused() {
             access: Default::default(),
             env: Vec::new(),
             traceparent: None,
+            screen_generation: None,
         },
     )
     .await;
@@ -1080,6 +1084,216 @@ async fn an_action_for_a_bot_that_is_not_an_identifier_is_refused() {
         other => panic!("a Bot that is not an identifier must be refused: {other:?}"),
     }
     assert!(runtimes_is_empty(&runtimes));
+}
+
+#[tokio::test]
+async fn a_worker_shell_gets_no_desktop_environment() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = config_at(directory.path().join("workspace"));
+    let runtimes = empty_runtimes();
+    let current = Mutex::new(None);
+    let bot = Id::new();
+
+    let answer = execute_worker_frame(
+        &config,
+        &runtimes,
+        &current,
+        HostFrame::Action {
+            id: 5,
+            bot: bot.to_string(),
+            action: WireAction::Shell {
+                command: "printf %s \"${DISPLAY:-no-display}\"".to_owned(),
+            },
+            working_dir: None,
+            access: Default::default(),
+            env: Vec::new(),
+            traceparent: None,
+            screen_generation: None,
+        },
+    )
+    .await;
+
+    match answer {
+        DeviceFrame::Result {
+            id, status, output, ..
+        } => {
+            assert_eq!(id, 5);
+            assert_eq!(status, ActionStatus::Succeeded);
+            assert!(
+                output.text.contains("no-display"),
+                "a Bot's shell gets no desktop handle: {output:?}"
+            );
+        }
+        other => panic!("expected the shell's result, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_bot_screen_action_is_refused_while_a_user_holds_the_screen() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = config_at(directory.path().join("workspace"));
+    let runtimes = empty_runtimes();
+    let current = Mutex::new(None);
+    let bot = Id::new();
+    let controls = controls();
+    control(&controls, "session-1", &bot.to_string());
+
+    let answer = execute_worker_frame_controlled(
+        &config,
+        &runtimes,
+        &current,
+        &controls,
+        HostFrame::Action {
+            id: 41,
+            bot: bot.to_string(),
+            action: WireAction::Screen {
+                command: ScreenCommand::Pointer {
+                    pointer: Pointer::Move { x: 12, y: 34 },
+                },
+            },
+            working_dir: None,
+            access: AccessFrame::default(),
+            env: Vec::new(),
+            traceparent: None,
+            screen_generation: None,
+        },
+    )
+    .await;
+
+    match answer {
+        DeviceFrame::Result {
+            id,
+            status,
+            output,
+            picture,
+        } => {
+            assert_eq!(id, 41);
+            assert_eq!(status, ActionStatus::Failed);
+            assert!(
+                output
+                    .text
+                    .contains("the User is using the screen right now"),
+                "a held screen refuses the Bot's action: {output:?}"
+            );
+            assert!(picture.is_none());
+        }
+        other => panic!("expected the refused action, got {other:?}"),
+    }
+    assert!(
+        runtimes_is_empty(&runtimes),
+        "a refused action opens no runtime"
+    );
+}
+
+#[tokio::test]
+async fn a_grace_holds_the_screen_paused_until_the_release() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = config_at(directory.path().join("workspace"));
+    let runtimes = empty_runtimes();
+    let current = Mutex::new(None);
+    let bot = Id::new();
+    let controls = controls();
+    // The viewer left inside the reconnect grace: no session routes input,
+    // but the screen still belongs to its User.
+    control_held(&controls, "session-1", &bot.to_string());
+    assert!(control_is_held(&controls, &bot.to_string()));
+
+    let answer = execute_worker_frame_controlled(
+        &config,
+        &runtimes,
+        &current,
+        &controls,
+        HostFrame::Action {
+            id: 42,
+            bot: bot.to_string(),
+            action: WireAction::Screen {
+                command: ScreenCommand::Pointer {
+                    pointer: Pointer::Move { x: 12, y: 34 },
+                },
+            },
+            working_dir: None,
+            access: AccessFrame::default(),
+            env: Vec::new(),
+            traceparent: None,
+            screen_generation: None,
+        },
+    )
+    .await;
+    match answer {
+        DeviceFrame::Result {
+            id, status, output, ..
+        } => {
+            assert_eq!(id, 42);
+            assert_eq!(status, ActionStatus::Failed);
+            assert!(
+                output
+                    .text
+                    .contains("the User is using the screen right now"),
+                "a screen held inside the grace pauses the Bot: {output:?}"
+            );
+        }
+        other => panic!("expected the refused action, got {other:?}"),
+    }
+
+    // The release (or the end of the grace) gives the screen back.
+    control_released(&controls, "session-1", &bot.to_string());
+    assert!(!control_is_held(&controls, &bot.to_string()));
+}
+
+#[tokio::test]
+async fn a_screen_input_whose_screen_changed_hands_is_refused_before_the_desktop() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = config_at(directory.path().join("workspace"));
+    let runtimes = empty_runtimes();
+    let current = Mutex::new(None);
+    let bot = Id::new();
+    let controls = controls();
+    // The Space stated the screen's generation with its last control notice;
+    // the action below was decided two handoffs earlier.
+    control_generation(&controls, &bot.to_string(), 2);
+    assert!(!control_is_held(&controls, &bot.to_string()));
+
+    let answer = execute_worker_frame_controlled(
+        &config,
+        &runtimes,
+        &current,
+        &controls,
+        HostFrame::Action {
+            id: 43,
+            bot: bot.to_string(),
+            action: WireAction::Screen {
+                command: ScreenCommand::Type {
+                    text: "hello".to_owned(),
+                },
+            },
+            working_dir: None,
+            access: AccessFrame::default(),
+            env: Vec::new(),
+            traceparent: None,
+            screen_generation: Some(0),
+        },
+    )
+    .await;
+
+    match answer {
+        DeviceFrame::Result {
+            id, status, output, ..
+        } => {
+            assert_eq!(id, 43);
+            assert_eq!(status, ActionStatus::Failed);
+            assert!(
+                output
+                    .text
+                    .contains("the screen changed while this action was ready"),
+                "a stale screen input is refused with its reason: {output:?}"
+            );
+        }
+        other => panic!("expected the refused action, got {other:?}"),
+    }
+    assert!(
+        runtimes_is_empty(&runtimes),
+        "a refused action opens no runtime"
+    );
 }
 
 /// Serves a fake Space on the other end of the daemon's channel.
@@ -1107,6 +1321,7 @@ async fn fake_space(listener: tokio::net::TcpListener, folder: PathBuf, bot: Id)
         access: Default::default(),
         env: Vec::new(),
         traceparent: None,
+        screen_generation: None,
     };
     let second = HostFrame::Action {
         id: 2,
@@ -1118,6 +1333,7 @@ async fn fake_space(listener: tokio::net::TcpListener, folder: PathBuf, bot: Id)
         access: Default::default(),
         env: Vec::new(),
         traceparent: None,
+        screen_generation: None,
     };
     for frame in [first, second] {
         socket
@@ -1231,6 +1447,7 @@ async fn a_lost_channel_ends_a_full_access_actions_process_tree() {
                     },
                     env: Vec::new(),
                     traceparent: None,
+                    screen_generation: None,
                 },
             )
             .await;
@@ -1353,6 +1570,7 @@ async fn a_space_that_sends_faster_than_the_worker_is_disconnected() {
                     access: Default::default(),
                     env: Vec::new(),
                     traceparent: None,
+                    screen_generation: None,
                 },
             )
             .await;
@@ -1367,6 +1585,7 @@ async fn a_space_that_sends_faster_than_the_worker_is_disconnected() {
                     access: Default::default(),
                     env: Vec::new(),
                     traceparent: None,
+                    screen_generation: None,
                 };
                 if socket
                     .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
@@ -1424,6 +1643,7 @@ async fn a_space_that_sends_huge_frames_is_disconnected() {
                     access: Default::default(),
                     env: Vec::new(),
                     traceparent: None,
+                    screen_generation: None,
                 },
             )
             .await;
@@ -1441,6 +1661,7 @@ async fn a_space_that_sends_huge_frames_is_disconnected() {
                     access: Default::default(),
                     env: Vec::new(),
                     traceparent: None,
+                    screen_generation: None,
                 };
                 send_space_frame(&mut socket, frame).await;
             }
@@ -1533,6 +1754,7 @@ async fn a_run_directory_is_a_write_root_through_the_channel() {
             },
             env: Vec::new(),
             traceparent: None,
+            screen_generation: None,
         },
     )
     .await;
@@ -1580,6 +1802,7 @@ async fn a_full_access_action_opens_without_the_fence() {
             },
             env: Vec::new(),
             traceparent: None,
+            screen_generation: None,
         },
     )
     .await;
@@ -1626,6 +1849,7 @@ async fn a_granted_run_does_not_reuse_a_full_access_base() {
             },
             env: Vec::new(),
             traceparent: None,
+            screen_generation: None,
         },
     )
     .await;
@@ -1656,6 +1880,7 @@ async fn a_granted_run_does_not_reuse_a_full_access_base() {
             access: AccessFrame::default(),
             env: Vec::new(),
             traceparent: None,
+            screen_generation: None,
         },
     )
     .await;
@@ -1813,6 +2038,7 @@ async fn a_run_directory_keeps_the_trailing_space_of_its_name() {
             access: AccessFrame::default(),
             env: Vec::new(),
             traceparent: None,
+            screen_generation: None,
         },
     )
     .await;
@@ -1931,6 +2157,7 @@ async fn a_skill_script_runs_through_the_channel() {
             access: AccessFrame::default(),
             env: Vec::new(),
             traceparent: None,
+            screen_generation: None,
         },
     )
     .await;

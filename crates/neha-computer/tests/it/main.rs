@@ -6,5 +6,9 @@
 #[cfg(unix)]
 mod local;
 
+// A desktop needs an X server on the machine that runs the tests.
+#[cfg(target_os = "linux")]
+mod screen;
+
 #[cfg(windows)]
 mod windows_shell;
