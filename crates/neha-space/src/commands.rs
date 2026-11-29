@@ -32441,11 +32441,12 @@ mod search_tests {
         assert!(snippet.starts_with('…') && snippet.ends_with('…'));
         assert!(snippet.chars().count() <= 162);
         // A match longer than the window widens it, so the whole match shows
-        // rather than being cut in half.
+        // rather than being cut in half. The match starts past the lead so a
+        // window that does not widen cuts its end: the test fails then.
         let long_query = format!("budget-ish{}", "é".repeat(130));
         let long_match = format!(
             "{}budget-ish{}{}",
-            "é".repeat(20),
+            "é".repeat(60),
             "é".repeat(130),
             "é".repeat(20)
         );

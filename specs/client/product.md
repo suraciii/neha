@@ -142,7 +142,9 @@ The client's shortcuts are one set, and each shortcut runs the capability it nam
 | Alt+↑ and Alt+↓ | Opens the previous or next Chat in roster order |
 | Escape | Closes the surface that covers the others and returns the focus |
 
-The browser delivers every shortcut in the table to the page. Browsers reserve Cmd/Ctrl+N for a new window and Cmd/Ctrl+Shift+N for a private one, so New Bot takes Cmd/Ctrl+Alt+N; the roster's New Bot entry is the same action.
+The shortcuts in the table reach the page in the browsers the client supports; delivery is verified in Chrome, and the Firefox and Safari reservations are documented.
+
+Browsers reserve Cmd/Ctrl+N for a new window and Cmd/Ctrl+Shift+N for a private one, so New Bot takes Cmd/Ctrl+Alt+N; the roster's New Bot entry is the same action. On a Windows layout that puts AltGr on Ctrl+Alt, AltGr+N sends the same chord.
 
 A shortcut other than Cmd/Ctrl+K and Escape does not run while the focus is in a text field. Escape closes the top surface: Search, the Settings dialog, the Bot details panel, the account menu, or the notification panel.
 
