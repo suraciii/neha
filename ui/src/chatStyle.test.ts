@@ -102,7 +102,7 @@ describe("the Chat conversation surface", () => {
     const narrow = media(view, "(max-width: 900px)", ".chat");
     expect(declaration(narrow, "--chat-gutter")).toBe("14px");
     expect(declaration(media(view, "(max-width: 900px)", ".chat__stream"), "padding")).toBe(
-      "16px var(--chat-gutter) 6px",
+      "14px var(--chat-gutter) 6px",
     );
     // No second copy of the width math survives in the file.
     expect(view).not.toContain("100% - 40px");
@@ -150,8 +150,9 @@ describe("the Chat conversation surface", () => {
     expect(declaration(media(view, "(max-width: 900px)", ".btn.composer__send"), "width")).toBe(
       "40px",
     );
+    // The phone floats the `+` as its own circle beside the pill input.
     expect(declaration(media(view, "(max-width: 900px)", ".composer__attach"), "width")).toBe(
-      "40px",
+      "44px",
     );
   });
 

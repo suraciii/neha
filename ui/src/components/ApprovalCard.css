@@ -255,3 +255,15 @@
   outline: 2px solid var(--attention);
   outline-offset: 2px;
 }
+
+@media (max-width: 900px) {
+  /* The phone's inline cards take the reference's 16px corner. */
+  .approval {
+    border-radius: 16px;
+  }
+
+  /* A card's answers meet the touch floor on a phone. */
+  .approval__actions .btn {
+    min-height: 40px;
+  }
+}

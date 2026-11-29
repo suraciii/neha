@@ -88,6 +88,10 @@ The conversation keeps one reading column of at most 720 CSS pixels, centred wit
 
 The product owns the narrow breakpoint and the Computer panel's breakpoint; the visual breakpoints and shell sizes live in the client ([styles.css](../../ui/src/styles.css), [ComputerPanel.css](../../ui/src/components/ComputerPanel.css), [ComputerPanel.tsx](../../ui/src/components/ComputerPanel.tsx)). The setup steps fill the main area on a narrow viewport; the roster and Chat share that viewport after setup.
 
+On a viewport 900 CSS pixels or narrower, the composition is the reference's iOS app: floating controls over the white ground instead of a bar. The Chat header floats a Back circle and the Bot's name pill, the composer floats the `+` circle beside the pill field, and the roster is the white home surface.
+
+Sheets rise with rounded top corners, and every surface keeps its content out of the device's safe areas. The phone composition keeps the same DOM and behavior as the wide one, so each control stays reachable at every width.
+
 ### Components
 
 | Component | Anatomy | States | Source |
@@ -134,8 +138,8 @@ The reference's conversation values the client applies:
 | Turn gap | 10px between Messages |
 | Reading column | 720px at most, centred with growing side gutters; the stream, its bubbles, and the composer share its edges at every width |
 | Time group | Centred, quaternary grey, 13px; a five-minute lull or the day's first span opens one, and the day's label carries that span's time |
-| Header | 52px minimum tall (53px measured with its hairline, 55px with a Chinese sub line); one line with a 14px medium name beside a 26px picture; the narrow header wraps to two lines and reaches up to 105px with its controls |
-| Composer | Full-round pill, 50px tall (52px on a phone), 1px `--control-line`; 36px ink send circle, 40px on a phone |
+| Header | 52px minimum tall (53px measured with its hairline, 55px with a Chinese sub line); one line with a 14px medium name beside a 26px picture; on a phone, a floating 44px name pill and Back circle |
+| Composer | Full-round pill, 50px tall, 1px `--control-line`; 36px ink send circle; on a phone, the `+` floats as a 44px circle beside a field that is 44px minimum and 48px empty with a 40px send circle, and its placeholder asks the Bot (`Ask {name}`) |
 | In-chat card | Raised surface, 1px `--line`, 14px corner; 14px semibold titles on the Approval and Credential cards, 14px medium on the activity title |
 | File card | 10px corner; a compact row inside the Message bubble, with no card shell or answers |
 
@@ -172,6 +176,21 @@ The reference's roster values the client applies:
 | Roster top | One line with the brand mark and the `+` New Bot action (44px at 900px and narrower); New Bot keeps the name for a reader |
 | Roster foot | The Plugins row and the account row as quiet label rows; the language and notification controls sit beside Plugins as quiet glyph buttons; no rule above them |
 
+The reference's phone composition values the client applies at 900px and narrower:
+
+| Part | Value |
+| --- | --- |
+| Phone Chat header | No bar: transparent ground and no rule; a 44px white Back circle that keeps its width beside a long name, and a 44px white name pill whose button covers the whole pill as one target, with a 32px picture and the name on the 16px medium step; a long name truncates inside the pill |
+| Phone header controls | The waiting pill, the working mark, Stop, and a Hosted Bot's screen toggle as 40px white pills with a hairline edge; a 560px viewport and narrower keeps their glyph alone, with the control's accessible name carrying the words |
+| Phone composer | A 44px white `+` circle beside a pill field that is 44px tall minimum and 48px empty (the shipped, measured height), with a 1px `--control-line` edge; a 40px ink send circle inside the field; 16px text; the placeholder asks the Bot (`Ask {name}`) |
+| Phone bubble | 24px corner; 12px 16px padding; up to 64% of the reading column, and 86% at a 560px viewport and narrower; 8px between turns |
+| Phone inline card | 16px corner on the raised white shell the wide card carries; the takeover Card keeps the Approval Card's shell and its two 40px actions |
+| Phone screen | The Bot's screen as an inline card on the stream's 14px gutter with a 16px corner and a 44px head; its view is capped at 42vh or 360px, its type keeps the 13px floor, and Close and Retry keep 40px targets |
+| Phone roster | White ground without the sidebar fill or a column rule; 44px search pill; 56px rows with 8px 12px padding, a 12px corner, and 12px between picture and text |
+| Phone sign-in | Centred mark and one-line tagline on the white ground, with the Bot pictures as hidden decoration on two anchored bands above the mark and below the form, clear of the ink action; one ink pill action at 50px; 48px pill fields |
+| Phone sheet | Rounded 20px top corners over the scrim, a floating 44px title pill, and a 44px close circle; the Bot details pane takes the same sheet and floating header |
+| Safe areas | Every phone surface carries the top and bottom insets; the roster clears the notch and the home indicator, and the composer sits above them |
+
 ### Patterns
 
 These patterns state composition; behavior is in [product.md](product.md).
@@ -180,12 +199,13 @@ These patterns state composition; behavior is in [product.md](product.md).
 - Empty: the roster and no-selection empty states are text-only; a Chat with no Messages uses the Bot's picture and prompt chips.
 - Waiting: the roster row names the wait, the followed Run uses one header attention pill, and the stream shows one waiting Approval Card at a time; each takeover request has one raised Card in the stream. The pill names what waits: an Approval, a takeover request, or the User's screen.
 - Failure: one inline recovery line; no modal.
-- Narrow Chat: one surface at a time, with Back at the top and the composer at the foot.
+- Narrow Chat: one surface at a time, floating Back and name circles over the ground, and the composer at the foot.
 - Search: one field over the grouped matches, with the narrowings under it; the field and the narrowings stay in place while the matches scroll.
 - Management: the Bot's details panel is surface of the main area with one tab at a time; the Settings dialog is modal and holds the keyboard until it closes.
-- Mobile: 40px primary controls, including the screen's Take control and I'm done and the takeover Card's actions, a 44px attachment row, and safe-area padding.
+- Mobile: 40px primary controls, including the screen's Take control and I'm done and the takeover Card's actions, 44px circles for navigation and attachment, a 44px attachment row, and safe-area padding.
 - Mobile fields: form fields use at least 16px text so the browser does not zoom on focus.
 - Installed: the client fills the dynamic viewport and keeps the composer above the keyboard.
+- Phone sign-in: the decoration is hidden from readers, and reduced motion leaves it still.
 - Localization: Latin product terms keep the display voice.
 
 ### Accessibility
@@ -193,7 +213,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 - The theme is the User's choice for the browser; Light and Dark do not depend on the device's preference.
 - Focus shows a visible indicator with at least 3:1 contrast.
 - A control answers a press with a pressed state.
-- Primary touch controls meet the 40px target; the compact language switch uses its 36px target.
+- Primary touch controls meet the 40px target; navigation and attachment circles use 44px, and the compact language switch uses its 36px target.
 - A controlled screen takes the keyboard focus, so keys reach the desktop without first clicking it.
 - Reduced motion is honored.
 
@@ -219,11 +239,11 @@ These patterns state composition; behavior is in [product.md](product.md).
 | Theme | System follows the device; Light and Dark pin the client; both themes stand behind one token list, and no component carries a theme-specific rule. | `data-theme` in [styles.css](../../ui/src/styles.css), the pre-paint script in [theme-boot.js](../../ui/public/theme-boot.js) |
 | Type | 13px functional floor; 14px body; role-named scale. | `--font-*`, `--text-*` in [styles.css](../../ui/src/styles.css) |
 | Space | 4px scale; the shared steps are tokens. | `--sp-*` in [styles.css](../../ui/src/styles.css) |
-| Radius | Chat bubbles 18px; the composer is a full-round pill; raised cards and panels 12–14px; fields and File cards 10px; controls 8–10px; pills for small controls. | `--r-*` in [styles.css](../../ui/src/styles.css) |
+| Radius | Chat bubbles 18px, and 24px on a phone; the composer is a full-round pill; raised cards and panels 12–14px, and 16px for phone inline cards; fields and File cards 10px; controls 8–10px; pills for small controls. | `--r-*` in [styles.css](../../ui/src/styles.css) |
 | Elevation | Border or shadow, not both; no default card shadow. | `--line`, `--line-strong`, `--control-line` in [styles.css](../../ui/src/styles.css) |
 | Picture | Eleven colors, each 3:1 on the ground (not on a selected fill); the shape and the color come from the name and every picture carries the same eyes. The eyes take `--raised` — the light theme's white or the dark theme's raised near-black — so they stay at least 3.2:1 on every picture color in light and 3.5:1 in dark. | `--bav-c-*` in [styles.css](../../ui/src/styles.css) |
 | Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [styles.css](../../ui/src/styles.css) |
-| Touch | 40px primary controls; 36px compact language switch. | [styles.css](../../ui/src/styles.css) |
+| Touch | 40px primary controls; 44px navigation and attachment circles on a phone; 36px compact language switch. | [styles.css](../../ui/src/styles.css) |
 | Breakpoints | 900px product boundary; 1280px Computer panel boundary; 1080, 560, and 360px visual breakpoints. | [product.md](product.md), [ComputerPanel.tsx](../../ui/src/components/ComputerPanel.tsx), [styles.css](../../ui/src/styles.css) |
 
 These rules are the contract. The exact values live in [styles.css](../../ui/src/styles.css). A change to a value that keeps these rules does not change this page.

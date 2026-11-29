@@ -24,6 +24,10 @@ When the Space already has an account, the client asks for the display name and 
 
 A client without a valid session shows the sign-in page. A client with a valid session opens the Chats view. An invitation page is the one exception: it opens whether or not the client is signed in, because it joins a new User rather than the signed-in one.
 
+On a viewport 900 CSS pixels or narrower, the sign-in page is the reference's centred composition: the mark and one tagline over the white ground, then the form's one ink action.
+
+Bot pictures float above the mark and below the form as decoration hidden from assistive technology, and reduced motion stops them. A viewport too short to hold them drops the pictures, so the form keeps its room. The join and missing-invitation pages keep their words and states.
+
 ## The desktop entry
 
 The desktop shell uses the same browser client and the same Space sign-in. It
@@ -76,6 +80,8 @@ Selecting a Bot opens its Chat, and the main area shows the selected Chat. A Bot
 The Chat header names the Bot and shows its picture. Selecting the name or the picture opens that Bot's [details panel](#bots) in the main area, and Back returns to the Chat.
 
 On a viewport 900 CSS pixels or narrower, the client shows the roster until a User opens a Chat or a surface, then shows that surface alone with a Back action. The Settings dialog is a full-screen sheet there.
+
+On that viewport the Chat floats its controls over the white ground: a Back circle, the Bot's name pill, and its state controls. The composer floats the `+` circle beside the pill field and the ink send circle at its end. The roster is the phone's home surface: a white ground, one search pill, and taller rows.
 
 When the User has no Bots, the roster shows its empty state. When the roster lists a Bot and none of its Chats is open, the main area asks the User to select one.
 
@@ -170,7 +176,7 @@ The Chat still shows every Message. The marker and its summary come from the rec
 
 A Message that carries a File shows a file card with the File's name and size. Choosing the card downloads the File, and the browser opens no File itself. [Message](../messaging/message/product.md#files) owns what a File is and where its bytes live.
 
-The Chat header names the Bot with its picture, the Computer kind (Local Computer or Hosted Computer), and whether the Computer is online, in one compact line where the width allows.
+The Chat header names the Bot with its picture, the Computer kind (Local Computer or Hosted Computer), and whether the Computer is online, in one compact line where the width allows. On a phone the picture and name ride in one floating pill, and the Computer kind and online state stay in the Bot's details panel.
 
 The header shows the Chat's [state](../space/design.md#chat-state): working, waiting for an Approval or a Credential request, or failed. The Approval Card and the Credential request Card remain in the stream while the Run waits.
 
@@ -182,6 +188,8 @@ An Approval for a server's tool names the server and the tool.
 
 The Approval Card, the Credential request Card, and the activity row share one shell: a raised surface with a hairline border. The two question cards answer with an ink primary control, a quiet secondary where one applies, and a danger-outlined denial. A File card stays a compact row inside the Message bubble.
 
+On a phone every inline card takes the reference's 16px corner.
+
 A Message MAY carry an interactive Card from a tool; [Plugin](../plugin/product.md#cards) states what the Card can do.
 
 A Credential request Card names the entry's label, the Bot's purpose, and the entry's name. It warns that the value goes to the Vault and is available to the Bot's shell.
@@ -192,7 +200,9 @@ A Chat with no Messages shows the Bot's name and starting prompts.
 
 The composer sends one Message. Enter sends; Shift and Enter insert a new line. The composer does not accept an empty Message.
 
-The composer is one pill: an attach control, the field, and the send control. The field grows with the lines the User writes, up to a compact height.
+The composer is one pill: an attach control, the field, and the send control. The field grows with the lines the User writes, up to a compact height. On a phone the attach control floats as its own circle beside the pill field, and the send circle sits at the field's end.
+
+At a phone width the field's placeholder asks the Bot, `Ask {name}`. A wider viewport offers to write a Message instead.
 
 The composer keeps one draft for each Chat. Returning to a Chat restores the draft it held. Sending a Message clears that Chat's draft.
 
@@ -332,7 +342,7 @@ On a wide viewport it shows the section the User chose last while the page lives
 
 The dialog is modal. It states its role as `dialog`, marks itself `aria-modal`, and holds the keyboard while it is open: Tab and Shift and Tab stay on its own controls, and Escape closes it. It opens on its Close control, and the account menu that opened it takes the focus back when it closes.
 
-On a viewport 900 CSS pixels or narrower, the dialog is a full-screen sheet with one pane at a time: the list of sections, then the chosen section with Back returning to the list.
+On a viewport 900 CSS pixels or narrower, the dialog is a full-screen sheet with rounded top corners and one pane at a time: the list of sections, then the chosen section with Back returning to the list.
 
 The Providers section lists the Space's Providers, each with its protocol and address. An Admin connects a Provider there and refreshes its Models, and the connect action stays usable while it says what the form still needs.
 

@@ -361,6 +361,23 @@ code,
   background: var(--bg);
 }
 
+/* The sign-in page's floating Bot pictures. They are decoration: the phone
+   composition shows them, no reader hears them, and they hold no control. The
+   float is the one motion they take, and reduced motion stops it. */
+.auth__decor {
+  display: none;
+}
+
+@keyframes auth-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-7px);
+  }
+}
+
 .auth__intro {
   display: flex;
   flex-direction: column;
@@ -1479,6 +1496,13 @@ code,
   padding: 8px 20px;
   border-bottom: 1px solid var(--line);
   background: var(--bg);
+}
+
+/* The details pane's identity wrapper exists for the phone's floating pill;
+   above the narrow breakpoint it generates no box, and the head keeps the
+   compact line it always drew. */
+.page__identity {
+  display: contents;
 }
 
 .page__back {
@@ -3173,12 +3197,18 @@ textarea.library__script__content {
     padding-left: env(safe-area-inset-left);
     padding-right: env(safe-area-inset-right);
   }
-  /* An installed window owns the status bar and the notch. */
+  /* An installed window owns the status bar and the notch. The roster is the
+     phone's home surface: a white ground, one floating search pill, and the
+     reference's taller rows without a divider anywhere. */
   .roster__head {
-    padding-top: calc(20px + env(safe-area-inset-top, 0px));
+    padding: calc(14px + env(safe-area-inset-top, 0px)) 16px 10px;
+  }
+  .roster__head .brand__mark {
+    width: 34px;
+    height: 34px;
   }
   .roster__foot {
-    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding: 2px 12px calc(10px + env(safe-area-inset-bottom, 0px));
   }
   /* A management page's head carries the Back action, and a viewport that shows
      one surface at a time has nothing else to reach it by. */
@@ -3287,32 +3317,53 @@ textarea.library__script__content {
     width: calc(100% - 28px);
     padding-top: 28px;
   }
-  /* The Settings dialog is a full-screen sheet on a phone, showing one pane at
-     a time: the list of sections, or the chosen section with Back to the list. */
+  /* The Settings and Search dialogs are the phone's sheets: they rise over a
+     scrim with rounded top corners, and their header floats as a title pill
+     beside the close circle. */
   .dialog-layer {
-    padding: 0;
-    background: var(--raised);
+    padding: calc(env(safe-area-inset-top, 0px) + 8px) 0 0;
+    background: var(--scrim);
   }
   .dialog {
     width: 100%;
     height: 100%;
     border: 0;
-    border-radius: 0;
+    border-radius: 20px 20px 0 0;
     box-shadow: none;
   }
   .dialog__head {
-    padding-top: calc(var(--sp-4) + env(safe-area-inset-top, 0px));
-    padding-inline: var(--sp-4);
+    gap: 10px;
+    padding: 8px var(--sp-4) 4px;
+    border-bottom: 0;
+    background: transparent;
   }
   .dialog__title {
+    display: inline-flex;
+    align-items: center;
+    height: 44px;
+    min-width: 0;
+    padding: 0 16px;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--raised);
     font-size: var(--text-title);
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .dialog__close {
-    width: 40px;
-    height: 40px;
+    width: 44px;
+    height: 44px;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--raised);
+    color: var(--ink);
   }
   .search__field {
+    height: 44px;
     margin: var(--sp-3) var(--sp-4) 0;
+    padding: 0 16px;
+    border-radius: 999px;
   }
   .search__filters {
     padding: var(--sp-3) var(--sp-4) 0;
@@ -3325,6 +3376,11 @@ textarea.library__script__content {
   }
   .search__row {
     min-height: 44px;
+  }
+  /* The File a Message carries takes the phone card's 16px corner, as the
+     Approval, Credential, and activity cards do. */
+  .file-card {
+    border-radius: 16px;
   }
   .settings__body {
     display: block;
@@ -3356,6 +3412,50 @@ textarea.library__script__content {
   }
   .settings__back {
     display: inline-flex;
+    min-height: 44px;
+  }
+
+  .roster {
+    border-right: 0;
+    background: var(--raised);
+  }
+  .roster__search {
+    height: 44px;
+    margin: 0 16px 12px;
+    padding: 0 14px;
+    border-radius: 999px;
+    font-size: var(--text-md);
+  }
+  .roster__list {
+    gap: 2px;
+    padding: 0 12px var(--sp-2);
+  }
+  .roster__row {
+    gap: 12px;
+    min-height: 56px;
+    padding: 8px 12px;
+    border-radius: var(--r-lg);
+  }
+  /* The row's picture stands on the white ground now, not the sidebar grey. */
+  .roster__row .bav {
+    --bav-ground: var(--raised);
+  }
+  .roster__row.is-active .bav {
+    --bav-ground: var(--accent-soft);
+  }
+  .roster__plugins {
+    padding: 9px 12px;
+    border-radius: var(--r-lg);
+  }
+  .roster__account {
+    padding: 8px 12px;
+    border-radius: var(--r-lg);
+  }
+  /* The form replaces the list as a floating white sheet. */
+  .roster__form {
+    margin: 0 2px var(--sp-3);
+    padding: var(--sp-4);
+    border-radius: 20px;
   }
   .bot-panel__tabs-wrap {
     width: 100%;
@@ -3369,8 +3469,62 @@ textarea.library__script__content {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-2);
   }
+  /* The Bot's details pane is the phone's sheet: a white surface with rounded
+     top corners, a floating Back circle, and the Bot's identity as a pill. */
+  .bot-panel {
+    min-height: calc(100% - 6px);
+    margin-top: 6px;
+    border-radius: 20px 20px 0 0;
+    background: var(--raised);
+  }
+  .bot-panel .page__head {
+    gap: 8px;
+    padding: calc(8px + env(safe-area-inset-top, 0px)) 14px 4px;
+    border-bottom: 0;
+    background: transparent;
+  }
+  .bot-panel .page__back {
+    width: 44px;
+    height: 44px;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--raised);
+    color: var(--ink);
+  }
+  .bot-panel .page__identity {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+    height: 44px;
+    padding: 0 14px 0 6px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--raised);
+  }
+  .bot-panel .page__identity .bav {
+    --bav-size: 32px;
+  }
+  .bot-panel .page__titles h1 {
+    font-size: var(--text-lg);
+    font-weight: 500;
+  }
+  /* The pill carries the name; the kind and online state stay in the tabs. */
+  .bot-panel .page__sub {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+  }
   .bot-panel .page__body {
     padding-top: var(--sp-4);
+    padding-bottom: calc(var(--sp-8) + env(safe-area-inset-bottom, 0px));
   }
   .bot-section__foot .btn {
     width: 100%;
@@ -3384,6 +3538,186 @@ textarea.library__script__content {
   }
   .panel__foot .btn {
     width: 100%;
+  }
+
+  /* The sign-in page on a phone is the reference's centred composition: the
+     mark and its one-line tagline over the white ground, the Bot pictures
+     floating around them, and the form's one ink pill. The invitation and
+     missing-link states keep their own words and the same readable steps. */
+  .auth {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-6);
+    /* A taller form scrolls the page instead of being clipped; the horizontal
+       overflow stays hidden so the decoration never widens the page. */
+    overflow-x: hidden;
+    padding: calc(20px + env(safe-area-inset-top, 0px)) 16px
+      calc(20px + env(safe-area-inset-bottom, 0px));
+  }
+  /* Two zero-height anchors sit in the page's column, one before the mark and
+     one after the form. A picture in the top band hangs above its anchor, and
+     one in the bottom band drops below its anchor, so the pictures only ever
+     occupy the free space around the column: the form and its ink action keep
+     their own room at every height that shows the decoration. */
+  .auth__decor {
+    display: block;
+    position: relative;
+    z-index: -1;
+    flex: none;
+    width: 100%;
+    height: 0;
+    pointer-events: none;
+  }
+  .auth__decor .auth__shape {
+    position: absolute;
+    --bav-size: 48px;
+    animation: auth-float 8s var(--ease-soft) infinite;
+  }
+  .auth__decor--top .auth__shape--1 {
+    bottom: 2px;
+    left: 6%;
+    --bav-size: 62px;
+  }
+  .auth__decor--top .auth__shape--2 {
+    bottom: 34px;
+    right: 7%;
+    --bav-size: 42px;
+    animation-delay: -2s;
+  }
+  .auth__decor--top .auth__shape--3 {
+    bottom: 4px;
+    left: 43%;
+    --bav-size: 52px;
+    animation-delay: -4s;
+  }
+  .auth__decor--bottom .auth__shape--4 {
+    top: 30px;
+    left: 8%;
+    --bav-size: 44px;
+    animation-delay: -1s;
+  }
+  .auth__decor--bottom .auth__shape--5 {
+    top: 18px;
+    left: 46%;
+    --bav-size: 52px;
+    animation-delay: -5s;
+  }
+  .auth__decor--bottom .auth__shape--6 {
+    top: 0px;
+    right: -14px;
+    --bav-size: 74px;
+    animation-delay: -3s;
+  }
+  .auth__intro {
+    min-height: 0;
+    align-items: center;
+    gap: 14px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    text-align: center;
+  }
+  .auth__intro .brand {
+    gap: 12px;
+  }
+  .auth__intro .brand__mark {
+    width: 44px;
+    height: 44px;
+    border-radius: var(--r-lg);
+  }
+  .auth__intro .brand__mark svg {
+    width: 30px;
+    height: 30px;
+  }
+  .auth__intro .brand__word {
+    font-size: 30px;
+    font-weight: 600;
+    letter-spacing: -0.03em;
+  }
+  .auth__copy {
+    max-width: 32ch;
+  }
+  .auth__copy h1 {
+    max-width: none;
+    color: var(--ink-3);
+    font-size: var(--text-lg);
+    line-height: 1.45;
+    font-weight: 400;
+    letter-spacing: 0;
+    text-wrap: balance;
+  }
+  .auth__lede,
+  .auth__points {
+    display: none;
+  }
+  .auth__card-wrap {
+    display: block;
+    width: 100%;
+    max-width: 380px;
+    padding: 0;
+    background: transparent;
+  }
+  .auth__card {
+    position: static;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+  .auth__locale {
+    top: calc(env(safe-area-inset-top, 0px) + 10px);
+    right: 14px;
+  }
+  .auth__card h2 {
+    text-align: center;
+    font-size: var(--text-title);
+    font-weight: 500;
+  }
+  .auth__hint {
+    margin-inline: auto;
+    max-width: 34ch;
+    text-align: center;
+  }
+  .auth__card .muted {
+    text-align: center;
+  }
+  .auth .field__label {
+    text-align: left;
+  }
+  .auth .input {
+    height: 48px;
+    padding: 0 18px;
+    border-radius: 999px;
+    font-size: 16px;
+  }
+  .auth .form {
+    gap: var(--sp-3);
+    margin-top: var(--sp-5);
+  }
+  .auth__card .btn--wide {
+    min-height: 50px;
+    border-radius: 999px;
+    font-size: var(--text-md);
+    font-weight: 500;
+  }
+  .auth__fine {
+    margin-top: var(--sp-5);
+    padding-top: 0;
+    border-top: 0;
+    text-align: center;
+  }
+}
+
+/* A short phone keeps the sign-in form's room: the floating pictures step
+   aside rather than crowd the centred words. */
+@media (max-width: 900px) and (max-height: 820px) {
+  .auth__decor {
+    display: none;
   }
 }
 
@@ -3569,19 +3903,6 @@ html[lang="zh-CN"] .library__name h3 {
 }
 
 @media (max-width: 560px) {
-  .auth__intro {
-    padding: var(--sp-6) var(--sp-5) 28px;
-    min-height: 0;
-  }
-  .auth__copy h1 {
-    font-size: 28px;
-  }
-  .auth__points {
-    display: none;
-  }
-  .auth__card {
-    padding: 22px;
-  }
   .field-row {
     grid-template-columns: 1fr;
   }

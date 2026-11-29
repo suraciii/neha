@@ -501,9 +501,12 @@ export default function BotPanel(props: BotPanelProps) {
         >
           <Icon name="chevron-left" size="sm" />
         </button>
+        {/* The Bot's identity is one floating pill on a phone, as the Chat's
+            header draws it; the wide head keeps the compact line it always
+            drew, so the wrapper generates no box above the breakpoint. */}
         <Show when={props.bot}>
           {(bot) => (
-            <>
+            <div class="page__identity">
               <BotAvatar name={bot().name} size="lg" />
               <div class="page__titles">
                 <h1>{bot().name}</h1>
@@ -523,7 +526,7 @@ export default function BotPanel(props: BotPanelProps) {
                   </Show>
                 </p>
               </div>
-            </>
+            </div>
           )}
         </Show>
       </header>

@@ -34,6 +34,13 @@
   background: var(--bg);
 }
 
+/* The identity wrapper exists for the phone's name pill; above the narrow
+   breakpoint it generates no box, and the header lays its picture, titles, and
+   controls out as the one compact line it always drew. */
+.chat__identity {
+  display: contents;
+}
+
 .chat__back {
   display: none;
   width: 32px;
@@ -95,6 +102,13 @@
   transition:
     color 140ms var(--ease-soft),
     transform 140ms var(--ease-soft);
+}
+
+/* The words sit in their own span so the phone can clamp them; above the
+   breakpoint the span generates no box, and the wide name draws the one text
+   run it always drew. */
+.chat__name-text {
+  display: contents;
 }
 
 .chat__name:hover {
@@ -500,6 +514,13 @@
   line-height: 1.4;
 }
 
+/* The field wrapper exists for the phone's `+` beside the pill; above the
+   narrow breakpoint it generates no box, and the wide composer keeps one pill
+   around the attach control and the field. */
+.composer__field {
+  display: contents;
+}
+
 .composer__pill {
   display: flex;
   align-items: center;
@@ -650,41 +671,275 @@
 
 /* ------------------------------------------------------------ narrowing --- */
 
+/* The phone composition is the iOS reference's: the header floats its controls
+   over the white ground instead of drawing a bar, the composer floats a `+`
+   circle beside the pill with the ink send circle at its end, and the stream
+   takes the reference's mobile bubble geometry. The wide composition above
+   stays exactly as it was; only this band changes. */
+
 @media (max-width: 900px) {
+  /* No bar: the controls themselves are the floating white surfaces. */
   .chat__head {
     gap: 8px;
-    padding-top: calc(7px + env(safe-area-inset-top, 0px));
-    padding-inline: var(--sp-3);
+    min-height: 0;
+    padding: calc(8px + env(safe-area-inset-top, 0px)) var(--chat-gutter) 6px;
+    border-bottom: 0;
+    background: transparent;
   }
 
   .chat__back {
     display: grid;
+    flex: none;
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
+    place-items: center;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--raised);
+    color: var(--ink);
+  }
+
+  /* The Bot's picture and name ride together as the reference's name pill.
+     The pill hugs its content, and the first control that follows it takes the
+     rest of the line, so the pill never stretches across a tablet. */
+  .chat__identity {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 1 auto;
+    max-width: 100%;
+    min-width: 0;
+    height: 44px;
+    padding: 0 14px 0 6px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--raised);
+  }
+
+  /* The name's button covers the whole visible pill, picture included: one
+     44px-tall target instead of a separate picture and name. Its words still
+     truncate inside the pill, and Back and the state controls keep their own
+     width. */
+  .chat__name::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+  }
+
+  .chat__identity + * {
+    margin-left: auto;
+  }
+
+  .chat__avatar .bav {
+    --bav-size: 32px;
+  }
+
+  .chat__titles {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  /* The words carry their own ellipsis and the button itself no longer clips,
+     so its overlay can cover the whole pill. */
+  .chat__name {
+    overflow: visible;
+    white-space: normal;
+  }
+
+  .chat__name-text {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chat__titles h1 {
+    font-size: var(--text-lg);
+    font-weight: 500;
+  }
+
+  /* The phone pill carries the name alone; the Computer kind and its online
+     state stay in the Bot details panel and remain available to a reader. */
+  .chat__sub {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  /* The waiting, working, failed, and Stop controls are the reference's
+     compact floating pills: white on the ground, hairline edge, quiet ink. */
+  .chat__attention,
+  .chat__state,
+  .chat__stop,
+  .chat__screen {
+    flex: none;
+    height: 40px;
+    padding: 0 12px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--raised);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+  }
+
+  /* The header wraps its floating controls: the screen toggle sits in the
+     control group rather than pushing the name pill apart. */
+  .chat__screen {
+    margin-left: 0;
+  }
+
+  .chat__screen .icon {
+    width: 15px;
+    height: 15px;
+  }
+
+  .chat__attention .icon,
+  .chat__stop .icon {
+    width: 15px;
+    height: 15px;
+  }
+
+  .chat__state--failed {
+    border-color: var(--danger-line);
+    background: var(--raised);
+    color: var(--danger);
+  }
+
+  .chat__stop:hover:not(:disabled) {
+    border-color: var(--line-strong);
+    background: var(--sunken);
+  }
+
+  /* The screen card reads as the stream's inline cards: the same gutter, a
+     rounder corner, and a view height that leaves the Messages and the
+     composer their room on a short phone. */
+  .screen {
+    margin: 0 var(--chat-gutter) var(--chat-gap);
+    border-radius: 16px;
+  }
+
+  .screen__head {
+    min-height: 44px;
+    padding: 6px 12px;
+  }
+
+  /* The card's own type keeps the phone's 13px floor, and its close and
+     retry controls keep the 40px touch target. */
+  .screen__state,
+  .screen__control,
+  .screen__action,
+  .screen__note {
+    font-size: var(--text-sm);
+  }
+
+  .screen__close {
+    display: grid;
     width: 40px;
     height: 40px;
+    padding: 0;
+    place-items: center;
+  }
+
+  .screen__retry {
+    min-width: 40px;
+    min-height: 40px;
+    font-size: var(--text-sm);
+  }
+
+  .screen__view {
+    height: min(42vh, 360px);
   }
 
   /* The narrow reading column keeps 14px gutters; the stream and the composer
      both read the one token, so they stay on the same column. */
   .chat {
     --chat-gutter: 14px;
+    --chat-gap: 8px;
+    /* The reference's mobile bubbles are rounder than the wide ones. */
+    --r-bubble: 24px;
   }
 
   .chat__stream {
-    padding: 16px var(--chat-gutter) 6px;
+    padding: 14px var(--chat-gutter) 6px;
+  }
+
+  .chat__bubble {
+    padding: 12px 16px;
+  }
+
+  .chat__day,
+  .chat__time {
+    margin: 8px 0 1px;
   }
 
   .chat__empty {
     padding: 24px var(--sp-1) 40px;
   }
 
+  .chat__empty-avatar .bav {
+    --bav-size: 48px;
+  }
+
+  /* The composer floats at the foot: the `+` circle beside the pill input and
+     the ink send circle inside it. */
   .composer {
     margin-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
   }
 
-  /* The controls meet the touch floor on a phone. */
+  .composer__pill {
+    align-items: flex-end;
+    gap: 8px;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .composer__field {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+    min-height: 44px;
+    padding: 2px 4px 2px 16px;
+    border: 1px solid var(--control-line);
+    border-radius: 999px;
+    background: var(--raised);
+  }
+
+  .composer:focus-within .composer__field {
+    border-color: var(--accent-2);
+  }
+
+  .composer__input {
+    padding: 9px 2px;
+    font-size: 16px;
+  }
+
   .composer__attach {
-    width: 40px;
-    height: 40px;
+    width: 44px;
+    height: 44px;
+    margin-bottom: 2px;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--raised);
+    color: var(--ink);
+  }
+
+  .composer__attach:hover:not(:disabled) {
+    background: var(--sunken);
   }
 
   .btn.composer__send {
@@ -701,45 +956,38 @@
     width: 40px;
     height: 40px;
   }
+
+  .composer__queue,
+  .composer__redirect {
+    margin: 0 8px 6px;
+  }
 }
 
 @media (max-width: 560px) {
-  .chat__attention-long {
+  /* A phone's header has room for the picture and the name, then glyph
+     controls: the words stay on the controls' accessible names. */
+  .chat__attention,
+  .chat__state,
+  .chat__stop,
+  .chat__screen {
+    width: 40px;
+    min-width: 40px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .chat__screen-long {
     display: none;
   }
 
-  .chat__stop {
-    height: 32px;
-    padding: 0 10px;
-  }
-
-  .chat__attention-short {
-    display: inline;
-  }
-
-  .chat__bubble {
-    max-width: 86%;
-  }
-}
-
-@media (max-width: 360px) {
-  .chat__attention {
-    width: 28px;
-    padding: 0;
-    justify-content: center;
-  }
-
-  .chat__stop {
-    width: 32px;
-    padding: 0;
-    justify-content: center;
-  }
-
+  .chat__attention-long,
+  .chat__attention-short,
+  .chat__state-long,
   .chat__stop-label {
     display: none;
   }
 
-  .chat__attention-short {
-    display: none;
+  .chat__bubble {
+    max-width: 86%;
   }
 }
