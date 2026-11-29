@@ -12,7 +12,7 @@ use crate::id::Id;
 use crate::record::{Author, ComputerSharing, Event, RuleEffect, SkillLibrary};
 use crate::seq::Seq;
 use crate::time::Timestamp;
-use crate::vault::VaultKind;
+use crate::vault::{VaultBots, VaultKind};
 
 /// The protocol version this build speaks.
 pub const PROTOCOL_VERSION: u16 = 4;
@@ -42,12 +42,19 @@ pub const THINKING_CAPABILITY: &str = "thinking";
 /// The capability a caller names to receive the Vault event kinds.
 pub const VAULT_CAPABILITY: &str = "vault";
 
+/// The capability a caller names to receive the Vault update event kind.
+///
+/// A capability admits only the kinds it was published with, so the update kind
+/// has its own: a client written before an entry could be edited keeps reading
+/// the six `vault` kinds and skips an update it does not know.
+pub const VAULT_UPDATE_CAPABILITY: &str = "vault_update";
+
 /// Returns the capability a caller must name to read one event kind the
 /// protocol version does not already carry.
 ///
 /// A kind this function does not name is one every caller of the current
-/// protocol version reads; the memory, compaction, plan, package-report, and
-/// vault kinds are the later Presentation kinds a capability admits.
+/// protocol version reads; the memory, compaction, plan, package-report, vault,
+/// and vault-update kinds are the later Presentation kinds a capability admits.
 #[must_use]
 pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static str> {
     match kind {
@@ -63,6 +70,7 @@ pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static
         | crate::record::EventKind::VaultDeclined
         | crate::record::EventKind::VaultRemoved
         | crate::record::EventKind::VaultUsed => Some(VAULT_CAPABILITY),
+        crate::record::EventKind::VaultUpdated => Some(VAULT_UPDATE_CAPABILITY),
         _ => None,
     }
 }
@@ -459,12 +467,23 @@ pub enum CommandCall {
         /// The request.
         request: Id,
         /// The value; the Space seals it and never records it.
-        value: String,
+        #[ts(type = "string")]
+        value: VaultSecret,
     },
     /// Declines a pending credential request.
     VaultDecline {
         /// The request.
         request: Id,
+    },
+    /// Changes one of the caller's Vault entries' label, hint, or Bots.
+    VaultUpdate(VaultUpdate),
+    /// Replaces one of the caller's Vault entries' value.
+    VaultReplace {
+        /// The entry.
+        entry: Id,
+        /// The value; the Space seals it and never records it.
+        #[ts(type = "string")]
+        value: VaultSecret,
     },
     /// Lists the Space's Users and their roles.
     UserList,
@@ -507,6 +526,46 @@ pub enum CommandCall {
     },
 }
 
+/// A Vault value a command carries.
+///
+/// The bytes are the User's secret, and a command is formatted for logs, panic
+/// messages, and error traces, so [`Debug`] never prints them. The wire shape
+/// stays the plain string: a Space reads the bytes through [`as_str`] and
+/// consumes them through [`into_inner`].
+///
+/// [`Debug`]: std::fmt::Debug
+/// [`as_str`]: VaultSecret::as_str
+/// [`into_inner`]: VaultSecret::into_inner
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct VaultSecret(String);
+
+impl VaultSecret {
+    /// Returns the value's bytes.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Returns the value, consuming the wrapper.
+    #[must_use]
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl From<String> for VaultSecret {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl std::fmt::Debug for VaultSecret {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("VaultSecret(..)")
+    }
+}
+
 /// The parameters of `vault_set`.
 ///
 /// The value is sealed in the Space's store and never recorded; the metadata is
@@ -524,7 +583,30 @@ pub struct VaultSet {
     /// When a Bot should use it.
     pub hint: String,
     /// The value, which the Space seals and never records.
-    pub value: String,
+    #[ts(type = "string")]
+    pub value: VaultSecret,
+}
+
+/// The parameters of `vault_update`.
+///
+/// Only the named fields change; an absent field keeps the recorded value. The
+/// Space refuses a request that names none of them, so the command either makes
+/// a change or fails. The entry's kind and name never change.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct VaultUpdate {
+    /// The entry to change.
+    pub entry: Id,
+    /// The new label; absent keeps the recorded one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// The new hint; absent keeps the recorded one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    /// The Bots that may use it; absent keeps the recorded list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bots: Option<VaultBots>,
 }
 
 /// The parameters of `mcp_add`.
@@ -1242,7 +1324,8 @@ mod tests {
         MEMORY_CAPABILITY, McpSignInStart, MessageSend, ModelSpec, PACKAGE_REPORT_CAPABILITY,
         PLAN_CAPABILITY, PROTOCOL_VERSION, ProviderAdd, ProviderConnect, ProviderProtocol,
         ServerFrame, Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption,
-        VAULT_CAPABILITY, VaultSet, event_capability,
+        VAULT_CAPABILITY, VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultUpdate,
+        event_capability,
     };
     use crate::error::ErrorCode;
     use crate::id::Id;
@@ -2098,7 +2181,7 @@ mod tests {
             name: "site-api-key".to_owned(),
             label: "Site API key".to_owned(),
             hint: "For the site's API".to_owned(),
-            value: "sk-live-4f2c".to_owned(),
+            value: "sk-live-4f2c".to_owned().into(),
         });
         let text = serde_json::to_string(&set).unwrap();
         assert!(text.contains("\"name\":\"vault_set\""), "{text}");
@@ -2115,7 +2198,7 @@ mod tests {
         let request = Id::new();
         let submit = CommandCall::VaultSubmit {
             request,
-            value: "sk-live-4f2c".to_owned(),
+            value: "sk-live-4f2c".to_owned().into(),
         };
         let text = serde_json::to_string(&submit).unwrap();
         assert!(text.contains("\"name\":\"vault_submit\""), "{text}");
@@ -2130,6 +2213,58 @@ mod tests {
         assert!(text.contains("\"name\":\"vault_decline\""), "{text}");
         assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), decline);
 
+        // An update names one field and keeps the rest recorded.
+        let update = CommandCall::VaultUpdate(VaultUpdate {
+            entry,
+            label: Some("Production key".to_owned()),
+            hint: None,
+            bots: None,
+        });
+        let text = serde_json::to_string(&update).unwrap();
+        assert!(text.contains("\"name\":\"vault_update\""), "{text}");
+        assert!(text.contains("\"label\":\"Production key\""), "{text}");
+        assert!(!text.contains("\"hint\""), "an absent field is omitted");
+        assert!(!text.contains("\"bots\""), "an absent field is omitted");
+        assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), update);
+
+        for bots in [
+            crate::vault::VaultBots::All,
+            crate::vault::VaultBots::Chosen(vec![Id::new()]),
+        ] {
+            let update = CommandCall::VaultUpdate(VaultUpdate {
+                entry,
+                label: None,
+                hint: Some("Use it for deploys".to_owned()),
+                bots: Some(bots),
+            });
+            let text = serde_json::to_string(&update).unwrap();
+            assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), update);
+        }
+        // An update that names no field still parses; the Space refuses it
+        // with an invalid-argument error instead of changing nothing silently.
+        let empty: CommandCall = serde_json::from_str(&format!(
+            "{{\"name\":\"vault_update\",\"args\":{{\"entry\":\"{entry}\"}}}}"
+        ))
+        .unwrap();
+        assert_eq!(
+            empty,
+            CommandCall::VaultUpdate(VaultUpdate {
+                entry,
+                label: None,
+                hint: None,
+                bots: None,
+            })
+        );
+
+        let replace = CommandCall::VaultReplace {
+            entry,
+            value: "sk-live-9b31".to_owned().into(),
+        };
+        let text = serde_json::to_string(&replace).unwrap();
+        assert!(text.contains("\"name\":\"vault_replace\""), "{text}");
+        assert!(text.contains(&format!("\"entry\":\"{entry}\"")), "{text}");
+        assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), replace);
+
         // The parameters are strict: a field the command does not name is
         // refused instead of silently ignored.
         let unknown = serde_json::from_str::<VaultSet>(
@@ -2137,6 +2272,75 @@ mod tests {
              \"value\":\"v\",\"bots\":\"all\"}",
         );
         assert!(unknown.is_err(), "a Vault set carries exactly its fields");
+        let unknown = serde_json::from_str::<VaultUpdate>(&format!(
+            "{{\"entry\":\"{entry}\",\"label\":\"Key\",\"value\":\"v\"}}"
+        ));
+        assert!(
+            unknown.is_err(),
+            "a Vault update carries exactly its fields"
+        );
+    }
+
+    #[test]
+    fn a_vault_value_never_prints_but_keeps_its_wire_shape() {
+        // The sentinel appears in no other field, so a formatted command that
+        // holds it is printing the value.
+        let sentinel = "sk-sentinel/4f2c+9b31=";
+        // A path that formats a command could also hold an encoded copy of the
+        // bytes; none of the standard spellings may appear either.
+        let encoded = [
+            "c2stc2VudGluZWwvNGYyYys5YjMxPQ==",
+            "c2stc2VudGluZWwvNGYyYys5YjMxPQ",
+            "sk-sentinel%2F4f2c%2B9b31%3D",
+        ];
+        let request = Id::new();
+        let entry = Id::new();
+        let set = CommandCall::VaultSet(VaultSet {
+            kind: crate::vault::VaultKind::Secret,
+            name: "site-api-key".to_owned(),
+            label: "Site API key".to_owned(),
+            hint: "For the site's API".to_owned(),
+            value: sentinel.to_owned().into(),
+        });
+        let submit = CommandCall::VaultSubmit {
+            request,
+            value: sentinel.to_owned().into(),
+        };
+        let replace = CommandCall::VaultReplace {
+            entry,
+            value: sentinel.to_owned().into(),
+        };
+
+        // The wire keeps the value: the Space seals it and a replay answers
+        // with the result the record holds.
+        for command in [&set, &submit, &replace] {
+            let wire = serde_json::to_string(command).unwrap();
+            assert!(wire.contains(sentinel), "{wire}");
+            assert_eq!(
+                &serde_json::from_str::<CommandCall>(&wire).unwrap(),
+                command
+            );
+        }
+
+        // Debug prints the wrapper's placeholder, never its bytes.
+        let value = VaultSecret::from(sentinel.to_owned());
+        assert_eq!(value.as_str(), sentinel);
+        assert_eq!(value.clone().into_inner(), sentinel);
+        for text in [
+            format!("{value:?}"),
+            format!("{set:?}"),
+            format!("{submit:?}"),
+            format!("{replace:?}"),
+        ] {
+            assert!(!text.contains(sentinel), "{text}");
+            for form in encoded {
+                assert!(!text.contains(form), "{text}");
+            }
+        }
+        assert!(
+            format!("{submit:?}").contains("VaultSecret(..)"),
+            "a formatted command says what it withholds"
+        );
     }
 
     #[test]
@@ -2151,6 +2355,12 @@ mod tests {
         ] {
             assert_eq!(event_capability(kind), Some(VAULT_CAPABILITY));
         }
+        // A capability admits only the kinds it was published with: the update
+        // kind needs its own, so a client that reads the six never misses it.
+        assert_eq!(
+            event_capability(crate::record::EventKind::VaultUpdated),
+            Some(VAULT_UPDATE_CAPABILITY)
+        );
     }
 
     #[test]

@@ -129,6 +129,85 @@ fn an_unusable_proxy_list_refuses_before_the_home_opens() {
     );
 }
 
+/// Runs `neha serve --port 0` on one home and returns its stderr once it
+/// refuses, for a home another Space already serves.
+fn refused_serve_on(home: &Path) -> String {
+    let mut command = Command::new(BIN);
+    command
+        .args(["serve", "--port", "0"])
+        .env("NEHA_HOME", home)
+        .env("XDG_CONFIG_HOME", home.join("xdg"))
+        .env_remove("NEHA_PUBLIC_URL")
+        .env_remove("NEHA_DOMAIN")
+        .env_remove("NEHA_TRUSTED_PROXIES")
+        .env_remove("NEHA_WORKER_SUPERVISOR_URL")
+        .env_remove("NEHA_WORKER_SUPERVISOR_TOKEN")
+        .env_remove("NEHA_WORKER_ALWAYS_ON")
+        .env_remove("NEHA_WORKER_IDLE_SECONDS")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match child.try_wait().unwrap() {
+            Some(status) => {
+                assert!(
+                    !status.success(),
+                    "a second Space on one home must exit non-zero"
+                );
+                break;
+            }
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                panic!("a second Space on one home did not refuse");
+            }
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+    let output = child.wait_with_output().unwrap();
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn a_second_space_on_one_home_is_refused_and_the_first_keeps_serving() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let (mut server, url, _invite) = serve(&home);
+    // Scratch belongs to the Space that serves the home; a refused start must
+    // not clear it while finding out the home is taken.
+    let sentinel = home.join("tmp").join("serving-scratch");
+    std::fs::write(&sentinel, b"keep").unwrap();
+
+    // The second start must stop before it opens the record: its stale replay
+    // would otherwise undo writes the first Space has already appended.
+    let stderr = refused_serve_on(&home);
+    assert!(
+        stderr.contains("another Space is already running in this home"),
+        "the refusal names the occupied home: {stderr}"
+    );
+    assert!(
+        stderr.contains("the Space cannot start"),
+        "the refusal explains the start failed: {stderr}"
+    );
+
+    // The running Space's scratch survived the refused start.
+    assert!(
+        sentinel.is_file(),
+        "the refused start cleared the serving Space's tmp"
+    );
+
+    // The first Space is still the one serving the home.
+    assert!(
+        serves_health(&mut server.child, &url),
+        "the first Space stopped answering after the refused start"
+    );
+
+    // The lock is released when the first Space exits, so the home opens again.
+    drop(server);
+    let (_restarted, _url, _invite) = serve(&home);
+}
+
 /// Records the Supervisor create request for one Hosted Computer.
 async fn record_worker_request(
     axum::extract::State(requests): axum::extract::State<Arc<Mutex<Vec<serde_json::Value>>>>,
@@ -7241,6 +7320,15 @@ fn the_cli_signs_out_and_out_everywhere() {
     drop(server);
 }
 
+/// Returns the `vault list` row of one entry.
+fn vault_row(listed: &str, entry: &str) -> String {
+    listed
+        .lines()
+        .find(|line| line.starts_with(&format!("{entry}  ")))
+        .unwrap_or_else(|| panic!("Vault entry {entry} is listed:\n{listed}"))
+        .to_owned()
+}
+
 #[test]
 fn the_cli_saves_lists_and_removes_a_vault_entry() {
     let directory = tempfile::tempdir().unwrap();
@@ -7859,7 +7947,318 @@ async fn a_user_searches_the_record_from_the_cli() {
     );
     assert!(!refused.status.success());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("RFC 3339"));
+    drop(server);
+    provider_task.abort();
+}
 
+#[test]
+fn the_cli_edits_a_vault_entry() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let member = directory.path().join("member").join("credential.json");
+    let (server, _url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+    let created = run(&home, &credential, &["bot", "create", "Scout"]);
+    let first_bot = first_word(&field(&created, "Created Bot "));
+    let created = run(&home, &credential, &["bot", "create", "Writer"]);
+    let second_bot = first_word(&field(&created, "Created Bot "));
+
+    let saved = run_with_vault_value(
+        &home,
+        &credential,
+        VAULT_VALUE,
+        &[
+            "vault",
+            "set",
+            "secret",
+            "site-api-key",
+            "--label",
+            "Deploy key",
+            "--hint",
+            "Use it for deploys",
+        ],
+    );
+    let entry = first_word(&field(&saved, "Saved Vault entry "));
+    assert_eq!(
+        vault_row(&run(&home, &credential, &["vault", "list"]), &entry),
+        format!("{entry}  Deploy key  secret  Use it for deploys  bots all")
+    );
+
+    // A label edit changes only the label.
+    let edited = run(
+        &home,
+        &credential,
+        &["vault", "edit", &entry, "--label", "Deploy key v2"],
+    );
+    assert_eq!(
+        edited.trim(),
+        format!("Updated Vault entry {entry}."),
+        "{edited}"
+    );
+    let row = vault_row(&run(&home, &credential, &["vault", "list"]), &entry);
+    for shown in ["Deploy key v2", "Use it for deploys", "bots all"] {
+        assert!(row.contains(shown), "the row names {shown}: {row}");
+    }
+
+    // A hint edit leaves the label alone.
+    run(
+        &home,
+        &credential,
+        &["vault", "edit", &entry, "--hint", "Use it for releases"],
+    );
+    let row = vault_row(&run(&home, &credential, &["vault", "list"]), &entry);
+    for shown in ["Deploy key v2", "Use it for releases", "bots all"] {
+        assert!(row.contains(shown), "the row names {shown}: {row}");
+    }
+
+    // --bot offers the entry to the named Bots alone, and repeating it names
+    // more than one.
+    run(
+        &home,
+        &credential,
+        &[
+            "vault",
+            "edit",
+            &entry,
+            "--bot",
+            &first_bot,
+            "--bot",
+            &second_bot,
+        ],
+    );
+    let row = vault_row(&run(&home, &credential, &["vault", "list"]), &entry);
+    assert!(
+        row.ends_with(&format!("bots {first_bot},{second_bot}")),
+        "the row names the chosen Bots: {row}"
+    );
+
+    // --all-bots offers it to every Bot again.
+    run(&home, &credential, &["vault", "edit", &entry, "--all-bots"]);
+    let row = vault_row(&run(&home, &credential, &["vault", "list"]), &entry);
+    assert!(row.ends_with("bots all"), "the row names every Bot: {row}");
+
+    // An edit that names no change is refused and changes nothing.
+    let refused = cli(&home, &credential, &["vault", "edit", &entry]);
+    assert!(!refused.status.success(), "an empty edit is refused");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("--label") && stderr.contains("--bot"),
+        "{stderr}"
+    );
+    let row = vault_row(&run(&home, &credential, &["vault", "list"]), &entry);
+    assert!(row.contains("Deploy key v2"), "{row}");
+    assert!(row.ends_with("bots all"), "{row}");
+
+    // --all-bots and --bot answer the same question two ways.
+    let refused = cli(
+        &home,
+        &credential,
+        &["vault", "edit", &entry, "--all-bots", "--bot", &first_bot],
+    );
+    assert!(
+        !refused.status.success(),
+        "--all-bots and --bot are refused together"
+    );
+
+    // An entry Ada does not hold is not found: an unknown id and another
+    // User's entry answer the same way.
+    let unknown = neha::id::Id::new().to_string();
+    let refused = cli(
+        &home,
+        &credential,
+        &["vault", "edit", &unknown, "--label", "x"],
+    );
+    assert!(!refused.status.success(), "an unknown entry is not found");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("no such Vault entry"), "{stderr}");
+
+    let created = run(&home, &credential, &["invitation", "create"]);
+    let link = created
+        .lines()
+        .find_map(|line| line.strip_prefix("Invitation: "))
+        .unwrap_or_else(|| panic!("no invitation link:\n{created}"))
+        .to_owned();
+    run(&home, &member, &["join", &link, "--name", "Eve"]);
+    let refused = cli(
+        &home,
+        &member,
+        &["vault", "edit", &entry, "--label", "not mine"],
+    );
+    assert!(
+        !refused.status.success(),
+        "another User's entry is not found"
+    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("no such Vault entry"), "{stderr}");
+    // A refused edit changed nothing.
+    let row = vault_row(&run(&home, &credential, &["vault", "list"]), &entry);
+    assert!(row.contains("Deploy key v2"), "{row}");
+    assert!(row.contains("Use it for releases"), "{row}");
+    assert!(row.ends_with("bots all"), "{row}");
+
+    drop(server);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cli_replaces_a_vault_value() {
+    const OLD_VALUE: &str = "deploy-key-old-123456";
+    const NEW_VALUE: &str = "rotated-key-9f2c";
+    let (base, script, provider_task) = scripted_provider().await;
+    // Each run prints the variable its action received. The second run also
+    // prints the value's length, so the test can tell which value arrived
+    // without either value being printed by the CLI.
+    script.call(
+        "shell",
+        serde_json::json!({"command": "printf %s \"$SITE_API_KEY\""}),
+    );
+    script.say("The old key worked.");
+    script.call(
+        "shell",
+        serde_json::json!({"command": "printf '%s %s' \"$SITE_API_KEY\" \"${#SITE_API_KEY}\""}),
+    );
+    script.say("The new key worked.");
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let (server, _url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            &base,
+            "--model",
+            "test-model",
+        ],
+    );
+    let created = run(&home, &credential, &["bot", "create", "Scout"]);
+    let chat = field(&created, "Chat:");
+
+    let saved = run_with_vault_value(
+        &home,
+        &credential,
+        OLD_VALUE,
+        &[
+            "vault",
+            "set",
+            "secret",
+            "site-api-key",
+            "--label",
+            "Deploy key",
+            "--hint",
+            "Use it for deploys",
+        ],
+    );
+    let entry = first_word(&field(&saved, "Saved Vault entry "));
+
+    // The saved value reaches the Bot's shell, and the recorded output carries
+    // its redaction instead.
+    let first = cli(
+        &home,
+        &credential,
+        &["chat", "send", "--chat", &chat, "use the key"],
+    );
+    assert!(
+        first.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let first_stdout = String::from_utf8_lossy(&first.stdout);
+    assert!(
+        first_stdout.contains("The old key worked."),
+        "{first_stdout}"
+    );
+    assert!(
+        !first_stdout.contains(OLD_VALUE),
+        "a reply never carries the value: {first_stdout}"
+    );
+    let first_run = first_word(&field(&first_stdout, "run "));
+    let shown = run(&home, &credential, &["run", "show", &first_run]);
+    assert!(
+        shown.contains("[redacted]"),
+        "the action's value is redacted: {shown}"
+    );
+    assert!(!shown.contains(OLD_VALUE), "{shown}");
+
+    // The replacement prints neither value and keeps the entry's metadata.
+    let replaced =
+        cli_with_vault_value(&home, &credential, NEW_VALUE, &["vault", "replace", &entry]);
+    assert!(
+        replaced.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&replaced.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&replaced.stdout);
+    let stderr = String::from_utf8_lossy(&replaced.stderr);
+    assert_eq!(
+        stdout.trim(),
+        format!("Replaced the value of Vault entry {entry}."),
+        "{stdout}"
+    );
+    for value in [NEW_VALUE, OLD_VALUE] {
+        assert!(
+            !stdout.contains(value) && !stderr.contains(value),
+            "no output prints the value {value:?}: {stdout}{stderr}"
+        );
+    }
+    let row = vault_row(&run(&home, &credential, &["vault", "list"]), &entry);
+    assert!(row.contains("Deploy key"), "{row}");
+    assert!(row.ends_with("bots all"), "{row}");
+
+    // The next action carries the new value: its recorded output is scrubbed,
+    // and what remains is the new value's length, not the old one's.
+    let second = cli(
+        &home,
+        &credential,
+        &["chat", "send", "--chat", &chat, "use the new key"],
+    );
+    assert!(
+        second.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    let second_stdout = String::from_utf8_lossy(&second.stdout);
+    let second_stderr = String::from_utf8_lossy(&second.stderr);
+    assert!(
+        second_stdout.contains("The new key worked."),
+        "{second_stdout}"
+    );
+    for value in [NEW_VALUE, OLD_VALUE] {
+        assert!(
+            !second_stdout.contains(value) && !second_stderr.contains(value),
+            "a reply never carries the value {value:?}: {second_stdout}{second_stderr}"
+        );
+    }
+    let second_run = first_word(&field(&second_stdout, "run "));
+    let shown = run(&home, &credential, &["run", "show", &second_run]);
+    assert!(
+        shown.contains(&format!("[redacted] {}", NEW_VALUE.len())),
+        "the new value arrived and was redacted: {shown}"
+    );
+    assert!(!shown.contains(NEW_VALUE), "{shown}");
+    assert!(!shown.contains(OLD_VALUE), "{shown}");
+
+    // A replacement for an entry the caller does not hold is not found.
+    let unknown = neha::id::Id::new().to_string();
+    let refused = cli_with_vault_value(
+        &home,
+        &credential,
+        NEW_VALUE,
+        &["vault", "replace", &unknown],
+    );
+    assert!(
+        !refused.status.success(),
+        "an unknown entry is not replaced"
+    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("not found"), "{stderr}");
     drop(server);
     provider_task.abort();
 }

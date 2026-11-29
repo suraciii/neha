@@ -78,6 +78,7 @@ fn main() {
         neha::record::VaultRemoved,
         neha::record::VaultRequested,
         neha::record::VaultSaved,
+        neha::record::VaultUpdated,
         neha::record::VaultUsed,
         // The identity vocabulary.
         neha::role::Role,
@@ -117,6 +118,7 @@ fn main() {
         neha::surface::ThinkingLevelInput,
         neha::surface::ThinkingOption,
         neha::surface::VaultSet,
+        neha::surface::VaultUpdate,
         // The rest of the shared vocabulary.
         neha::error::ErrorCode,
         neha::usage::Usage,

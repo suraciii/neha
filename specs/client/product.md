@@ -324,11 +324,18 @@ The Account section shows who the signed-in User is, the role they hold now, and
 The User signs one session out there, or signs out everywhere after a second press names what it ends. A client whose session is removed stops at once and shows the sign-in screen, including a session removed from another client.
 
 The User changes their password there with the current password and a new one they type twice. The Space ends the account's other sessions, and the panel says so while the current client stays signed in.
+
 ### Vault
 
 The Vault section lists the signed-in User's Vault entries: each row shows the entry's label, kind, hint, and the Bots that MAY use it. A value is never shown.
 
-The User removes an entry there after a confirmation. With no entry, the section says that a Bot asks for a credential in a Chat and the entry appears here. [Bot](../bot/product.md#credentials) covers the request.
+| Action | What it does |
+| --- | --- |
+| Edit | Opens a form with the entry's label, hint, and Bots; the Bots choice is every Bot or a list, and saving shows the new values in the row |
+| Replace value | Opens a form with one field that hides the value; saving it stores the value, which the section never shows again |
+| Remove | Asks first, and a second press removes the entry |
+
+An entry's name never changes, and the section offers no way to rename one. With no entry, the section says that a Bot asks for a credential in a Chat and the entry appears here. [Bot](../bot/product.md#credentials) covers the request.
 
 ### People
 

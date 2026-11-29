@@ -27,6 +27,8 @@ Management is what a signed-in User changes on the Space: its Providers and Mode
 
 The browser's Bot details panel, Settings dialog, and Computers section issue the same commands the CLI issues for a Bot, its memory, a Model, and a Computer, and the Settings dialog's People section issues the invitation, role, and transfer commands. Turning full access on means the same consent in both.
 
+Settings' Vault section and the CLI both change one entry's label, hint, and Bots and replace its value. The browser issues the `vault_update` and `vault_replace` commands that `neha vault edit` and `neha vault replace` send; a value comes from `NEHA_VAULT_VALUE` or a prompt that hides it, never from an argument, and no command prints it.
+
 ## A Bot's shell
 
 A run's shell gets `NEHA_BOT_TOKEN`, `NEHA_SPACE_URL`, and `NEHA_CHAT`. The token is bound to that run's Bot and Chat. It lives only in the Space's memory and expires; a restart drops it and a later run issues a new one.
@@ -63,7 +65,7 @@ A caller that names the `thinking` capability reads a Model's thinking mapping i
 
 A caller declares the Presentation event kinds it reads as a capability, and the command surface defines the capability names and the fixed set of kinds each one admits.
 
-`memory` admits `neha.memory.added`, `neha.memory.removed`, and `neha.memory.answered`; `compaction` admits `neha.chat.compacted`; `plan` admits `neha.run.planned`; `package_report` admits `neha.plugin.reported`; `vault` admits `neha.vault.requested`, `neha.vault.saved`, `neha.vault.answered`, `neha.vault.declined`, `neha.vault.removed`, and `neha.vault.used`.
+`memory` admits `neha.memory.added`, `neha.memory.removed`, and `neha.memory.answered`; `compaction` admits `neha.chat.compacted`; `plan` admits `neha.run.planned`; `package_report` admits `neha.plugin.reported`; `vault` admits `neha.vault.requested`, `neha.vault.saved`, `neha.vault.answered`, `neha.vault.declined`, `neha.vault.removed`, and `neha.vault.used`; `vault_update` admits `neha.vault.updated`.
 
 A capability admits no kind added after it was published; a later kind needs a new capability name.
 

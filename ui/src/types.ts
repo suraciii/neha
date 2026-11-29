@@ -63,6 +63,7 @@ import type {
   SearchResults,
   ServerFrame,
   ThinkingLevel,
+  VaultUpdate,
 } from "./generated/surface";
 import type { Usage } from "./generated/usage";
 
@@ -110,6 +111,7 @@ export type {
   UserView as User,
   VaultBots,
   VaultKind,
+  VaultUpdate,
 };
 
 // What the Space's record now says beyond the generated shapes above. The
@@ -332,6 +334,21 @@ export interface VaultSubmitResult {
 export interface VaultDeclineResult {
   request: string;
   run: string;
+}
+
+// The answer of `vault_update`: the entry it changed and the User whose Vault
+// holds it. The entry's metadata is read back with `vault_list`, never from
+// this answer.
+export interface VaultUpdateResult {
+  entry: string;
+  user: string;
+}
+
+// The answer of `vault_replace`: the entry whose value was replaced, and the
+// User whose Vault holds it. The value is write-only and no answer carries it.
+export interface VaultReplaceResult {
+  entry: string;
+  user: string;
 }
 
 // One item that waits for the User in the attention list: a pending Approval or

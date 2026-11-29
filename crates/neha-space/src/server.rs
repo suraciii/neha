@@ -37,6 +37,7 @@ use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, McpScope};
 use neha::surface::{
     ClientFrame, CommandCall, MAX_FRAME_BYTES, PROTOCOL_VERSION, ServerFrame, THINKING_CAPABILITY,
+    VAULT_UPDATE_CAPABILITY,
 };
 use neha_computer::channel::{CHANNEL_VERSION, DeviceFrame, HostFrame, MAX_CHANNEL_FRAME_BYTES};
 use serde::{Deserialize, Serialize};
@@ -56,7 +57,7 @@ use crate::commands;
 use crate::computer_link::{self, AccessCapabilities, ComputerLinks};
 use crate::config::{Config, ConfigError, Storage};
 use crate::diagnostics::{sanitize_value, scrub_error, storage_kind};
-use crate::home::Home;
+use crate::home::{Home, HomeLock};
 use crate::identity::{Account, Identity, IdentityError, PairingState};
 use crate::model::{ModelClient, ModelError};
 use crate::proxy::{self, TrustedProxies};
@@ -181,6 +182,9 @@ pub(crate) enum SignInStatus {
 /// A Space ready to answer clients.
 pub struct SpaceServer {
     pub(crate) home: Home,
+    /// The exclusive lock on this home. It is held for the server's lifetime;
+    /// dropping the server closes the handle and the OS releases the lock.
+    _home_lock: HomeLock,
     pub(crate) store: Store,
     pub(crate) identity: Identity,
     pub(crate) blobs: Blobs,
@@ -197,6 +201,9 @@ pub struct SpaceServer {
     /// The sessions a command or a sign-out just ended, so a socket holding one
     /// closes instead of acting on a dead session.
     pub(crate) revocations: broadcast::Sender<Id>,
+    /// Tells every accepted socket that the Space is stopping, so its handler
+    /// ends and the last handle to the server can drop.
+    stopping: broadcast::Sender<()>,
     pub(crate) tool_timeout: Duration,
     /// The live channel of each connected real Computer.
     pub(crate) links: ComputerLinks,
@@ -391,12 +398,18 @@ impl SpaceServer {
     }
 
     async fn open_with_ui_workers(
-        home: Home,
+        mut home: Home,
         ui: Option<PathBuf>,
         tool_timeout: Duration,
         public_url: Option<String>,
         worker_config: Option<crate::workers::WorkerConfig>,
     ) -> Result<Self, ServerError> {
+        // One Space per home. Take the lock before anything under the home is
+        // touched: a second server that replayed a stale projection would undo
+        // changes the first one appends, and it must not clear the running
+        // Space's scratch or rename its database while it is refused.
+        let home_lock = HomeLock::acquire(&home)?;
+        home.prepare_after_lock()?;
         let session_cookie = session_cookie_name(home.root());
         let browser_host = public_url
             .as_deref()
@@ -441,9 +454,11 @@ impl SpaceServer {
         let model = ModelClient::new()?;
         let (events, _) = broadcast::channel(256);
         let (revocations, _) = broadcast::channel(64);
+        let (stopping, _) = broadcast::channel(1);
 
         Ok(Self {
             home,
+            _home_lock: home_lock,
             store,
             identity,
             blobs,
@@ -457,6 +472,7 @@ impl SpaceServer {
             model,
             events,
             revocations,
+            stopping,
             tool_timeout,
             links: if worker_config.is_some() {
                 ComputerLinks::with_hosted_workers()
@@ -537,8 +553,12 @@ impl SpaceServer {
     }
 
     /// Refuses new work, then lets the queue drain.
+    ///
+    /// Accepted sockets are told to end: their handlers hold a server handle,
+    /// and the home lock lives as long as the last one.
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        let _ = self.stopping.send(());
     }
 
     /// Returns the home.
@@ -688,7 +708,9 @@ impl Running {
     ///
     /// It refuses new work first, then stops the queues, so a command that
     /// arrives during the stop cannot start a run. A run still working is
-    /// abandoned the way it was before a stop.
+    /// abandoned the way it was before a stop. Accepted sockets are told to
+    /// end; the stop waits briefly for their handles so the home becomes
+    /// available again without racing the previous Space's teardown.
     pub async fn shutdown(mut self) {
         self.server.close();
         self.server.runs.shutdown().await;
@@ -704,6 +726,15 @@ impl Running {
             task.abort();
             let _ = task.await;
         }
+        // The listener's accepted sockets are axum's tasks. `close` told them
+        // to end; wait for their handles so the home lock this server holds is
+        // released before the stop returns. The bound keeps a task stuck on a
+        // peer from hanging the stop; the OS releases the lock when the process
+        // exits anyway.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while Arc::strong_count(&self.server) > 1 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 }
 
@@ -712,6 +743,7 @@ impl Drop for Running {
         // A dropped Running stops its work even when the caller did not wait
         // for `shutdown`. The push task holds the server, so leaving it alive
         // would also keep the record's event sender open.
+        self.server.close();
         if let Some(task) = &self.task {
             task.abort();
         }
@@ -3996,29 +4028,39 @@ async fn handle_computer_socket(
     token: String,
 ) {
     // A connection that never greets is not the Computer we paired: it must
-    // not hold a task open while waiting for a frame that may never come.
-    let hello = match tokio::time::timeout(COMPUTER_HELLO, socket.recv()).await {
-        Ok(Some(Ok(Message::Text(text)))) => {
-            match serde_json::from_str::<DeviceFrame>(text.as_str()) {
-                Ok(DeviceFrame::Hello {
-                    version,
-                    computer: named,
-                    workspace: _,
-                    sandbox,
-                    supports_grants,
-                    supports_full_access,
-                    origin,
-                }) => Some((
-                    version,
-                    named,
-                    sandbox,
-                    hello_access(sandbox, supports_grants, supports_full_access),
-                    origin,
-                )),
+    // not hold a task open while waiting for a frame that may never come, and
+    // a stop must end that wait so its handler drops the home lock.
+    let mut stopping = server.stopping.subscribe();
+    if server.is_closed() {
+        return;
+    }
+    let hello = tokio::select! {
+        _ = stopping.recv() => return,
+        received = tokio::time::timeout(COMPUTER_HELLO, socket.recv()) => {
+            match received {
+                Ok(Some(Ok(Message::Text(text)))) => {
+                    match serde_json::from_str::<DeviceFrame>(text.as_str()) {
+                        Ok(DeviceFrame::Hello {
+                            version,
+                            computer: named,
+                            workspace: _,
+                            sandbox,
+                            supports_grants,
+                            supports_full_access,
+                            origin,
+                        }) => Some((
+                            version,
+                            named,
+                            sandbox,
+                            hello_access(sandbox, supports_grants, supports_full_access),
+                            origin,
+                        )),
+                        _ => None,
+                    }
+                }
                 _ => None,
             }
         }
-        _ => None,
     };
     // A daemon that cannot fence its machine never runs unless the Space
     // operator explicitly opted in to unsandboxed Local Computers. A connection
@@ -4196,10 +4238,13 @@ async fn handle_computer_socket(
         tokio::time::interval_at(tokio::time::Instant::now() + COMPUTER_PING, COMPUTER_PING);
     let mut last_pong = Instant::now();
     loop {
-        if *closing.borrow() {
+        if *closing.borrow() || server.is_closed() {
             break;
         }
         tokio::select! {
+            // The Space is stopping: end this channel so its handler can drop
+            // the server handle that keeps the home lock.
+            _ = stopping.recv() => break,
             changed = closing.changed() => {
                 let _ = changed;
                 break;
@@ -4350,8 +4395,22 @@ async fn handle_socket(
     }
     let mut handshake_heartbeat = tokio::time::interval(HEARTBEAT);
     handshake_heartbeat.tick().await;
+    // The greeting wait must end with the Space: a client that connects and
+    // never sends `hello` holds this handler, and with it a server handle that
+    // keeps the home lock. Subscribe before the wait and check the flag, so a
+    // stop that landed just before the subscription is still seen.
+    let mut stopping = server.stopping.subscribe();
+    if server.is_closed() {
+        let _ = socket.close().await;
+        return;
+    }
     let text = loop {
         tokio::select! {
+            // The Space is stopping before the handshake finished.
+            _ = stopping.recv() => {
+                let _ = socket.close().await;
+                return;
+            }
             revoked = revocations.recv() => {
                 let removed = match revoked {
                     Ok(id) => id == session.id,
@@ -4474,7 +4533,13 @@ async fn handle_socket(
     heartbeat.tick().await;
 
     loop {
+        if server.is_closed() {
+            break;
+        }
         tokio::select! {
+            // The Space is stopping: end this socket so its handler can drop
+            // the server handle that keeps the home lock.
+            _ = stopping.recv() => break,
             revoked = revocations.recv() => {
                 // A command or a sign-out ended this session; finish the frames
                 // already queued and tell the client why its next request will
@@ -4952,17 +5017,25 @@ enum StreamError {
 /// `bot_show`) carries a Model's thinking mapping. Only the wire frame
 /// changes; the recorded event stays as written.
 fn project_event(
-    event: neha::record::Event,
+    mut event: neha::record::Event,
     capabilities: &HashSet<String>,
 ) -> neha::record::Event {
-    if capabilities.contains(THINKING_CAPABILITY) {
-        return event;
-    }
-    let mut event = event;
     let kind = event.kind;
     let Some(data) = event.data.as_object_mut() else {
         return event;
     };
+    // A client that declared only the original `vault` capability reads the
+    // event shape it published: its `VaultSaved` decoder has no `sealed` field
+    // and rejects unknown keys, so the generation reference is absent for that
+    // reader alone. A caller that named `vault_update` reads the generation
+    // (replacement events only reach such callers). The recorded event keeps
+    // it either way.
+    if kind == EventKind::VaultSaved && !capabilities.contains(VAULT_UPDATE_CAPABILITY) {
+        data.remove("sealed");
+    }
+    if capabilities.contains(THINKING_CAPABILITY) {
+        return event;
+    }
     if matches!(
         kind,
         EventKind::ProviderAdded | EventKind::ProviderModelsUpdated
@@ -5840,6 +5913,12 @@ impl PairingAttempts {
 /// The server cannot start.
 #[derive(Debug, Error)]
 pub enum ServerError {
+    /// Another Space already serves this home.
+    #[error("home lock error: {0}")]
+    HomeLock(#[from] crate::home::HomeLockError),
+    /// The home cannot be opened.
+    #[error("home error: {0}")]
+    Home(#[from] crate::home::HomeError),
     /// The record failed.
     #[error("record error: {0}")]
     Store(#[from] StoreError),
@@ -6657,5 +6736,145 @@ mod tests {
                 .iter()
                 .any(|field| field == "error_kind=unavailable")
         );
+    }
+
+    /// The `VaultSaved` shape a client published before `sealed` existed. Its
+    /// decoder rejects any field it does not name, so projecting the generated
+    /// reference away is what keeps the event readable for that client.
+    ///
+    /// The fields exist so the published decoder can accept the projected
+    /// event; decoding is the assertion, so none is read afterwards.
+    #[allow(dead_code)]
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct BaselineVaultSaved {
+        entry: Id,
+        owner: Id,
+        kind: neha::vault::VaultKind,
+        name: String,
+        label: String,
+        hint: String,
+        bots: neha::vault::VaultBots,
+        #[serde(default)]
+        request: Option<Id>,
+        #[serde(default)]
+        replaced: Option<Id>,
+    }
+
+    #[tokio::test]
+    async fn a_baseline_vault_reader_never_sees_the_generation_reference() {
+        use std::collections::HashSet;
+
+        use neha::record::{Author, EventDraft, EventKind};
+        use neha::seq::Seq;
+
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let store = crate::store::Store::open(&home).await.unwrap();
+        let user = Id::new();
+        let entry = Id::new();
+        let generation = Id::new();
+        store
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                "seed",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(user),
+                        serde_json::json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::VaultSaved,
+                        Author::User(user),
+                        serde_json::json!({
+                            "entry": entry,
+                            "owner": user,
+                            "kind": "secret",
+                            "name": "site-api-key",
+                            "label": "Site API key",
+                            "hint": "Call the site.",
+                            "bots": "all",
+                            "sealed": generation,
+                        }),
+                    )
+                    .acting(user),
+                ],
+            ))
+            .await
+            .unwrap();
+        let page = store.events_from(Seq::ZERO, 10).await.unwrap();
+        let saved = page
+            .events
+            .into_iter()
+            .find(|event| event.kind == EventKind::VaultSaved)
+            .expect("the saved event");
+
+        // A subscriber that declared only the original vault capability reads
+        // the published shape: no generation key, and its strict decoder is
+        // satisfied.
+        let baseline: HashSet<String> = [neha::surface::VAULT_CAPABILITY.to_owned()]
+            .into_iter()
+            .collect();
+        let projected = super::project_event(saved.clone(), &baseline);
+        assert!(
+            projected.data.get("sealed").is_none(),
+            "a baseline reader never sees the generation: {}",
+            projected.data
+        );
+        let decoded: BaselineVaultSaved =
+            serde_json::from_value(projected.data).expect("a baseline shape decodes");
+        assert_eq!(decoded.entry, entry);
+        assert_eq!(decoded.owner, user);
+
+        // A caller that named `vault_update` reads the generation the record
+        // keeps, and the record itself still holds it.
+        let capable: HashSet<String> = [
+            neha::surface::VAULT_CAPABILITY.to_owned(),
+            neha::surface::VAULT_UPDATE_CAPABILITY.to_owned(),
+        ]
+        .into_iter()
+        .collect();
+        let projected = super::project_event(saved, &capable);
+        assert_eq!(projected.data["sealed"], serde_json::json!(generation));
+        assert_eq!(
+            serde_json::from_value::<neha::record::VaultSaved>(projected.data)
+                .expect("the recorded shape decodes")
+                .sealed,
+            Some(generation)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_space_on_one_home_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let record = home.db_path();
+        let server = super::SpaceServer::open(home.clone()).await.unwrap();
+        let before = std::fs::read(&record).unwrap_or_default();
+
+        // A second server on the same home stops at the home lock: it opens no
+        // record, so a stale replay cannot undo what the first Space appends.
+        let error = super::SpaceServer::open(home.clone())
+            .await
+            .err()
+            .expect("a second Space on the same home must be refused");
+        assert!(
+            matches!(
+                error,
+                super::ServerError::HomeLock(crate::home::HomeLockError::Busy)
+            ),
+            "the refusal is the occupied-home error: {error:?}"
+        );
+        assert_eq!(
+            std::fs::read(&record).unwrap_or_default(),
+            before,
+            "the refused start leaves the record untouched"
+        );
+
+        // The first Space keeps the home while it lives; once it drops, the OS
+        // releases the lock and the same home opens again.
+        drop(server);
+        super::SpaceServer::open(home).await.unwrap();
     }
 }

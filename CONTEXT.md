@@ -129,7 +129,7 @@ The Space's store of passwords and keys. A value in it never enters a Bot's cont
 _Avoid_: wallet, safe, secret store
 
 **Vault entry**:
-One item in the Vault: its kind, the User it belongs to, its name, a label, a hint on when to use it, and which Bots may use it.
+One item in the Vault: its kind, the User it belongs to, its name, a label, a hint on when to use it, and which Bots may use it. Its User may change its label, hint, and Bots and replace its value; the name never changes, and a value is never read back.
 _Avoid_: secret, credential item, key (as the entry)
 
 **Credential request**:

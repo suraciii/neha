@@ -261,17 +261,23 @@ Only the `secret` kind can be created. A `secret` entry's name derives the varia
 
 A reserved name is refused. None of the three tools returns a value, and a refusal is the tool result the Model reads.
 
+A Vault entry's name never changes: it derives the environment variable and is how a Bot names the entry. The User changes an entry's label, hint, and Bots, or replaces its value, through the command surface, and only its owner MAY do so; no Bot tool changes an entry, and a replacement never returns the value.
+
 A `request_credential` call stops the run in Waiting. The Chat shows a Credential request Card with the entry's label, the Bot's purpose, and the name; the User types the value into a masked field and saves it or declines.
 
 On a save, the Space records the entry and the run resumes from the record. The call's answer says that the entry is saved and that its value never enters the conversation. On a decline, the run fails and the Bot says that the User declined.
 
-The loop writes `neha.vault.requested` to ask and `neha.vault.answered` with a tool's answer. A save writes `neha.vault.saved`, a decline writes `neha.vault.declined`, a removal writes `neha.vault.removed`, and an action records one `neha.vault.used` for each secret it carries.
+The loop writes `neha.vault.requested` to ask and `neha.vault.answered` with a tool's answer. A save writes `neha.vault.saved`, an edit or a value replacement writes `neha.vault.updated`, a decline writes `neha.vault.declined`, a removal writes `neha.vault.removed`, and an action records one `neha.vault.used` for each secret it carries.
 
-An action that never runs records no use. [Space](../space/design.md#vault-events) owns the six kinds.
+An action that never runs records no use. [Space](../space/design.md#vault-events) owns the seven kinds.
 
 A `secret` entry reaches a Bot's actions when the acting User owns the entry and the entry's `bots` field admits the Bot. That field is `all` or `chosen` with the Bots that MAY use it.
 
+A change of the Bots reaches the next action through the record, and `list_vault` answers a changed hint. A replaced value is the one the next action carries; the old value is no longer delivered.
+
 The Space puts the value in each action's environment under the derived variable. This covers shell, file, and skill-script actions on a Local Computer and a Hosted Computer.
+
+Saving an entry, or changing or replacing it, is the User's approval for its delivery; the Space asks no separate approval before an action carries the value.
 
 The Space scrubs every result it records. It replaces each form with `[redacted]`: the plain value always, and the base64 and percent-encoded forms when the value is at least 6 bytes. The run token is redacted first, and the Vault values after it.
 

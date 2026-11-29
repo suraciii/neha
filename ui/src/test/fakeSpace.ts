@@ -40,6 +40,7 @@ import type {
   User,
   VaultEntry,
   VaultRequest,
+  VaultUpdate,
 } from "../types";
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
@@ -788,6 +789,14 @@ export const space = {
   vaultSubmits: [] as { request: string; value: string }[],
   vaultDeclines: [] as string[],
   vaultRemoves: [] as string[],
+  // The metadata changes the client sent, in order.
+  vaultUpdates: [] as VaultUpdate[],
+  // The value replacements the client sent, in order. The value is here because
+  // the test reads the boundary: a real Space seals it and records none of it.
+  vaultReplacements: [] as { entry: string; value: string }[],
+  // The values the fake holds for its entries, so a test can read what a real
+  // Space keeps sealed.
+  vaultValues: {} as Record<string, string>,
   // The decisions the client sent, in order.
   decisions: [] as { approval: string; allow: boolean; lasting: boolean }[],
   // Decisions that settled in the fake Space.
@@ -960,6 +969,9 @@ export const space = {
     space.vaultSubmits = [];
     space.vaultDeclines = [];
     space.vaultRemoves = [];
+    space.vaultUpdates = [];
+    space.vaultReplacements = [];
+    space.vaultValues = {};
     space.decisions = [];
     space.decidesDone = 0;
     space.providers = [
@@ -1701,6 +1713,49 @@ export class FakeCommands {
         // its own answer the way it hears about another client's.
         emit("neha.vault.removed", { entry: asked.entry });
         return { entry: asked.entry } as T;
+      }
+      case "vault_update": {
+        const asked = args as VaultUpdate;
+        space.vaultUpdates.push(asked);
+        // A change that names no field would change nothing, so the Space
+        // refuses it rather than writing an event about nothing.
+        if (asked.label == null && asked.hint == null && asked.bots == null) {
+          throw refuseCommand("invalid_argument", "no field to change");
+        }
+        const entry = space.vaultEntries.find((known) => known.entry === asked.entry);
+        if (!entry) throw refuseCommand("not_found", "no such Vault entry");
+        // Only the named fields change; an absent one keeps the recorded value.
+        if (asked.label !== undefined && asked.label !== null) entry.label = asked.label;
+        if (asked.hint !== undefined && asked.hint !== null) entry.hint = asked.hint;
+        if (asked.bots !== undefined && asked.bots !== null) entry.bots = asked.bots;
+        // The Space writes the change to the record, so the page hears about its
+        // own answer the way it hears about another client's.
+        emit("neha.vault.updated", {
+          entry: entry.entry,
+          owner: entry.owner,
+          label: entry.label,
+          hint: entry.hint,
+          bots: entry.bots,
+          value_replaced: false,
+        });
+        return { entry: entry.entry, user: account.id } as T;
+      }
+      case "vault_replace": {
+        const asked = args as { entry: string; value: string };
+        space.vaultReplacements.push({ entry: asked.entry, value: asked.value });
+        const entry = space.vaultEntries.find((known) => known.entry === asked.entry);
+        if (!entry) throw refuseCommand("not_found", "no such Vault entry");
+        space.vaultValues[asked.entry] = asked.value;
+        // The record states that the value changed, never the value.
+        emit("neha.vault.updated", {
+          entry: entry.entry,
+          owner: entry.owner,
+          label: entry.label,
+          hint: entry.hint,
+          bots: entry.bots,
+          value_replaced: true,
+        });
+        return { entry: entry.entry, user: account.id } as T;
       }
       case "vault_submit": {
         const asked = args as { request: string; value: string };

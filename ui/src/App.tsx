@@ -39,6 +39,7 @@ import {
   type ShortcutMatch,
   shortcutFor,
 } from "./lib/shortcuts";
+import { sameVaultBots } from "./lib/vault";
 import { watchViewportHeight } from "./lib/viewport";
 import { Commands, ProtocolError } from "./lib/ws";
 import type {
@@ -93,8 +94,11 @@ import type {
   VaultDeclineResult,
   VaultEntry,
   VaultList,
+  VaultReplaceResult,
   VaultRequest,
   VaultSubmitResult,
+  VaultUpdate,
+  VaultUpdateResult,
 } from "./types";
 
 type AuthMode = "join" | "login" | "missing-invite";
@@ -1910,6 +1914,12 @@ export default function App() {
       void refreshVault();
       return;
     }
+    if (event.kind === "neha.vault.updated") {
+      // A change to an entry, from this page or another client, reaches the
+      // dialog the same way a removal does.
+      void refreshVault();
+      return;
+    }
     if (chat && state.activeChat?.id === chat) {
       queueRefresh();
     }
@@ -2116,7 +2126,7 @@ export default function App() {
       (request) => !isRequestAnswered(request) && !answeredRequests.has(request.request),
     );
     setState((draft) => {
-      draft.vault = list.entries.map((entry) => ({ ...entry }));
+      draft.vault = mergeEntries(list.entries, draft.vault);
       for (const request of waiting) draft.requests[request.request] = { ...request };
     });
   }
@@ -4015,6 +4025,37 @@ export default function App() {
     }
   }
 
+  // Changes the fields of one Vault entry the User owns. Only the fields the
+  // User changed travel; the Space keeps the rest. The entry list is read again
+  // so the row shows what the record holds.
+  async function updateVaultEntry(input: VaultUpdate): Promise<boolean> {
+    update({ managing: true, manageError: null });
+    try {
+      await commands.command<VaultUpdateResult>("vault_update", input);
+      await refreshVault();
+      update({ managing: false });
+      return true;
+    } catch (reason) {
+      update({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  // Replaces one Vault entry's value. The value leaves with the command and is
+  // never kept on this page, read back, or shown again.
+  async function replaceVaultValue(entry: string, value: string): Promise<boolean> {
+    update({ managing: true, manageError: null });
+    try {
+      await commands.command<VaultReplaceResult>("vault_replace", { entry, value });
+      await refreshVault();
+      update({ managing: false });
+      return true;
+    } catch (reason) {
+      update({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
   // Opens one Bot's details panel from its Chat header. The panel is a surface
   // of the main area, so closing it returns to the Chat whose name opened it.
   function openBotPanel(bot: Bot) {
@@ -5344,6 +5385,8 @@ export default function App() {
                   onSignOutEverywhere={() => signOutEverywhere()}
                   onChangePassword={(current, next) => changePassword(current, next)}
                   onVaultRemove={(entry) => removeVaultEntry(entry)}
+                  onVaultUpdate={(input) => updateVaultEntry(input)}
+                  onVaultReplace={(entry, value) => replaceVaultValue(entry, value)}
                 />
               </Show>
             </div>
@@ -5423,6 +5466,26 @@ function isRequestAnswered(request: VaultRequest): boolean {
 // time.
 function byRequest(left: VaultRequest, right: VaultRequest): number {
   return left.request.localeCompare(right.request);
+}
+
+// The entries a Vault read keeps: the ones the page already shows, as long as
+// the read says the same about them. The Settings dialog's rows are keyed by the
+// entry object, so an unchanged entry keeps its element and an editor open on it
+// stays open while another read answers.
+function mergeEntries(listed: VaultEntry[], shown: VaultEntry[]): VaultEntry[] {
+  const known = new Map(shown.map((entry) => [entry.entry, entry]));
+  return listed.map((entry) => {
+    const current = known.get(entry.entry);
+    if (!current) return entry;
+    const same =
+      current.kind === entry.kind &&
+      current.name === entry.name &&
+      current.label === entry.label &&
+      current.hint === entry.hint &&
+      current.owner === entry.owner &&
+      sameVaultBots(current.bots, entry.bots);
+    return same ? current : entry;
+  });
 }
 
 // The Cards one Chat's read keeps: what the Space lists, and the ones this page

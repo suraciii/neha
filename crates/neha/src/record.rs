@@ -193,6 +193,9 @@ pub enum EventKind {
     /// A Bot used a Vault entry in a Computer action.
     #[serde(rename = "neha.vault.used")]
     VaultUsed,
+    /// The acting User changed a Vault entry's metadata.
+    #[serde(rename = "neha.vault.updated")]
+    VaultUpdated,
 }
 
 impl EventKind {
@@ -253,6 +256,7 @@ impl EventKind {
             Self::VaultDeclined => "neha.vault.declined",
             Self::VaultRemoved => "neha.vault.removed",
             Self::VaultUsed => "neha.vault.used",
+            Self::VaultUpdated => "neha.vault.updated",
         }
     }
 
@@ -289,7 +293,8 @@ impl EventKind {
             | Self::VaultAnswered
             | Self::VaultDeclined
             | Self::VaultRemoved
-            | Self::VaultUsed => EventClass::Presentation,
+            | Self::VaultUsed
+            | Self::VaultUpdated => EventClass::Presentation,
             // Steps and actions decide which work may run again and what a
             // budget counted: a reader that does not know them must stop.
             Self::RunContext
@@ -388,6 +393,7 @@ impl FromStr for EventKind {
             "neha.vault.declined" => Ok(Self::VaultDeclined),
             "neha.vault.removed" => Ok(Self::VaultRemoved),
             "neha.vault.used" => Ok(Self::VaultUsed),
+            "neha.vault.updated" => Ok(Self::VaultUpdated),
             _ => Err(UnknownEventKind(text.to_owned())),
         }
     }
@@ -471,7 +477,7 @@ mod tests {
         McpTransport, MemoryAdded, MemoryAnswered, MemoryRemoved, PlanEntry, PlanState,
         PluginReported, RunAccess, RunPlanned, RunQueued, SkillAdded, SkillLibrary, SkillScript,
         VaultAnswered, VaultDeclined, VaultKind, VaultRemoved, VaultRequested, VaultSaved,
-        VaultUsed,
+        VaultUpdated, VaultUsed,
     };
     use crate::event::EventClass;
     use crate::file::MAX_FILE_BYTES;
@@ -934,6 +940,7 @@ mod tests {
             EventKind::VaultDeclined,
             EventKind::VaultRemoved,
             EventKind::VaultUsed,
+            EventKind::VaultUpdated,
         ];
 
         for kind in kinds {
@@ -986,6 +993,7 @@ mod tests {
             EventKind::VaultDeclined,
             EventKind::VaultRemoved,
             EventKind::VaultUsed,
+            EventKind::VaultUpdated,
         ] {
             assert_eq!(kind.class(), EventClass::Presentation);
         }
@@ -2628,6 +2636,19 @@ mod tests {
             bots: VaultBots::All,
             request: None,
             replaced: None,
+            sealed: Some(Id::new()),
+        }
+    }
+
+    fn vault_updated() -> VaultUpdated {
+        VaultUpdated {
+            entry: Id::new(),
+            owner: Id::new(),
+            label: "Site API key".to_owned(),
+            hint: "For the site's API".to_owned(),
+            bots: VaultBots::All,
+            value_replaced: false,
+            sealed: None,
         }
     }
 
@@ -2653,6 +2674,20 @@ mod tests {
                 .unwrap(),
             EventData::VaultSaved(saved.clone())
         );
+        // A Save names the sealed generation it activates; a record written
+        // before generations existed names none and decodes as the legacy file.
+        assert_eq!(
+            serde_json::to_value(&saved).unwrap()["sealed"],
+            serde_json::to_value(saved.sealed.unwrap()).unwrap()
+        );
+        let mut legacy = serde_json::to_value(&saved).unwrap();
+        legacy.as_object_mut().unwrap().remove("sealed");
+        let EventData::VaultSaved(legacy) = EventKind::VaultSaved.decode(&legacy).unwrap() else {
+            panic!("a saved entry decodes to its data");
+        };
+        let mut expected = saved.clone();
+        expected.sealed = None;
+        assert_eq!(legacy, expected);
         // A Bot list is `all` or a list of ids, which the client reads the same
         // way the record spells it.
         assert_eq!(
@@ -2708,6 +2743,44 @@ mod tests {
                 .unwrap(),
             EventData::VaultUsed(used.clone())
         );
+
+        // A metadata edit names no bytes, so it names no generation and the
+        // wire spells none.
+        let mut updated = vault_updated();
+        updated.bots = VaultBots::Chosen(vec![bot]);
+        assert_eq!(
+            EventKind::VaultUpdated
+                .decode(&serde_json::to_value(&updated).unwrap())
+                .unwrap(),
+            EventData::VaultUpdated(updated.clone())
+        );
+        assert!(
+            !serde_json::to_value(&updated)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .contains_key("sealed"),
+            "a metadata edit names no generation"
+        );
+
+        // A replacement names the generation the record makes active.
+        let mut replaced = vault_updated();
+        replaced.bots = VaultBots::Chosen(vec![bot]);
+        replaced.value_replaced = true;
+        replaced.sealed = Some(Id::new());
+        assert_eq!(
+            EventKind::VaultUpdated
+                .decode(&serde_json::to_value(&replaced).unwrap())
+                .unwrap(),
+            EventData::VaultUpdated(replaced.clone())
+        );
+        assert!(
+            serde_json::to_value(&replaced)
+                .unwrap()
+                .get("sealed")
+                .is_some(),
+            "a replacement spells its generation"
+        );
     }
 
     #[test]
@@ -2745,6 +2818,10 @@ mod tests {
                     "bot": Id::new(),
                     "computer": Id::new(),
                 }),
+            ),
+            (
+                EventKind::VaultUpdated,
+                serde_json::to_value(vault_updated()).unwrap(),
             ),
         ];
         for (kind, mut value) in events {
@@ -2797,6 +2874,39 @@ mod tests {
             "answer": "{}",
         });
         assert!(EventKind::VaultAnswered.decode(&answered).is_err());
+
+        let updated = serde_json::to_value(vault_updated()).unwrap();
+        for (field, refused) in [
+            ("label", serde_json::json!("")),
+            ("hint", serde_json::json!("two\nlines")),
+        ] {
+            let mut value = updated.clone();
+            value[field] = refused;
+            assert!(
+                EventKind::VaultUpdated.decode(&value).is_err(),
+                "{field} is checked"
+            );
+        }
+        let bot = Id::new();
+        let mut duplicate = updated;
+        duplicate["bots"] = serde_json::json!({"chosen": [bot, bot]});
+        assert!(EventKind::VaultUpdated.decode(&duplicate).is_err());
+
+        // A replacement names the generation it makes active, and a metadata
+        // edit names no bytes, so neither may disagree with its flag.
+        let metadata = serde_json::to_value(vault_updated()).unwrap();
+        let mut replacement = metadata.clone();
+        replacement["value_replaced"] = serde_json::json!(true);
+        assert!(
+            EventKind::VaultUpdated.decode(&replacement).is_err(),
+            "a replacement names its sealed generation"
+        );
+        let mut named = metadata;
+        named["sealed"] = serde_json::json!(Id::new());
+        assert!(
+            EventKind::VaultUpdated.decode(&named).is_err(),
+            "a metadata edit names no sealed generation"
+        );
     }
 
     #[test]
@@ -2847,6 +2957,27 @@ mod tests {
                 .is_ok()
         );
         assert!(EventKind::VaultRemoved.validate_author(bot, None).is_err());
+
+        // An update is the User's own change to an entry they own.
+        assert!(EventKind::VaultUpdated.validate_author(user, None).is_ok());
+        let updating = Author::User(acting);
+        assert!(
+            EventKind::VaultUpdated
+                .validate_author(updating, Some(acting))
+                .is_ok()
+        );
+        assert!(
+            EventKind::VaultUpdated
+                .validate_author(user, Some(acting))
+                .is_err(),
+            "an update's acting User is the User"
+        );
+        assert!(
+            EventKind::VaultUpdated
+                .validate_author(bot, Some(acting))
+                .is_err()
+        );
+        assert!(EventKind::VaultUpdated.validate_author(bot, None).is_err());
     }
 }
 
@@ -2974,6 +3105,8 @@ pub enum EventData {
     VaultRemoved(VaultRemoved),
     /// A Bot used a Vault entry in a Computer action.
     VaultUsed(VaultUsed),
+    /// The acting User changed a Vault entry's metadata.
+    VaultUpdated(VaultUpdated),
 }
 
 /// The first version of every event kind.
@@ -3121,6 +3254,12 @@ impl EventKind {
             Self::VaultDeclined => EventData::VaultDeclined(decode(data)?),
             Self::VaultRemoved => EventData::VaultRemoved(decode(data)?),
             Self::VaultUsed => EventData::VaultUsed(decode(data)?),
+            Self::VaultUpdated => {
+                let data: VaultUpdated = decode(data)?;
+                data.validate()?;
+
+                EventData::VaultUpdated(data)
+            }
         };
 
         Ok(decoded)
@@ -3224,6 +3363,12 @@ impl EventKind {
                 (Author::User(_), None) => {}
                 (Author::User(user), Some(acting)) if user == acting => {}
                 (Author::Bot(_), Some(_)) => {}
+                _ => return Err(EventDataError::Author),
+            },
+            // An update is the acting User's change to their own entry.
+            Self::VaultUpdated => match (author, acting) {
+                (Author::User(_), None) => {}
+                (Author::User(user), Some(acting)) if user == acting => {}
                 _ => return Err(EventDataError::Author),
             },
         }
@@ -5760,7 +5905,8 @@ impl VaultRequested {
 ///
 /// One entry the acting User saved: its metadata, the request it answers when a
 /// card asked for it, and the entry it replaces. The value is not here: the
-/// Space seals it in its own store under `entry`.
+/// Space seals it into a generation of its own store, and `sealed` makes one of
+/// them the entry's active value.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
@@ -5785,6 +5931,11 @@ pub struct VaultSaved {
     /// The entry it replaces, when it replaced one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaced: Option<Id>,
+    /// The sealed generation that holds the entry's value, when this write
+    /// names one; absent on a record written before generations existed, whose
+    /// value is the legacy `vault-<entry>.key` file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed: Option<Id>,
 }
 
 impl VaultSaved {
@@ -5876,6 +6027,66 @@ pub struct VaultUsed {
     pub bot: Id,
     /// The Computer the action ran on.
     pub computer: Id,
+}
+
+/// The data of `neha.vault.updated`.
+///
+/// One change the acting User made to an entry they own: the label and hint the
+/// User reads, and the Bots that may use it. `value_replaced` says whether the
+/// same command replaced the sealed value; `sealed` names the generation that
+/// holds it, so the committed record selects the entry's active value. The value
+/// itself is never part of an event. The entry keeps its identifier, kind, and
+/// name, so a Bot's environment variable keeps naming the same entry after an
+/// edit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct VaultUpdated {
+    /// The entry.
+    pub entry: Id,
+    /// The User whose Vault holds it.
+    pub owner: Id,
+    /// The text the User reads for it.
+    pub label: String,
+    /// When a Bot should use it.
+    pub hint: String,
+    /// The Bots that may use it.
+    pub bots: VaultBots,
+    /// Whether the same command replaced the entry's sealed value.
+    pub value_replaced: bool,
+    /// The sealed generation that holds the entry's value, when this update
+    /// replaced it; absent for a metadata edit, which names no bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed: Option<Id>,
+}
+
+impl VaultUpdated {
+    /// Checks the parts of one update that its fields alone decide.
+    ///
+    /// The projection checks the rest: that the owner exists, that the entry
+    /// exists, and that the entry belongs to the owner the update names.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        vault::check_label(&self.label)?;
+        vault::check_hint(&self.hint)?;
+        vault::check_bots(&self.bots)?;
+        match (self.value_replaced, self.sealed) {
+            // A replacement names the generation it makes active; a metadata
+            // edit names no bytes, so it names no generation either.
+            (true, Some(_)) | (false, None) => {}
+            (true, None) => {
+                return Err(EventDataError::Data(
+                    "a Vault value replacement names its sealed generation".to_owned(),
+                ));
+            }
+            (false, Some(_)) => {
+                return Err(EventDataError::Data(
+                    "a Vault metadata edit names no sealed generation".to_owned(),
+                ));
+            }
+        }
+
+        Ok(())
+    }
 }
 
 impl From<vault::VaultError> for EventDataError {

@@ -121,7 +121,7 @@ describe("record subscription", () => {
     expect(socket.sent.find((frame) => frame.type === "hello")).toEqual({
       type: "hello",
       version: SERVER_PROTOCOL_VERSION,
-      capabilities: ["memory", "compaction", "plan", "thinking", "vault"],
+      capabilities: ["memory", "compaction", "plan", "thinking", "vault", "vault_update"],
     });
     await commands.close();
   });
@@ -175,12 +175,12 @@ describe("record subscription", () => {
     await Promise.resolve();
     const socket = FakeSocket.instances[0]!;
     // The client declares the Presentation kinds it reads, so the Space sends
-    // it the memory, compaction, plan, and Vault events, and that it reads the
-    // recorded thinking shape; an older client that stays silent receives the
-    // shape written before the mapping existed.
+    // it the memory, compaction, plan, Vault, and Vault update events, and that
+    // it reads the recorded thinking shape; an older client that stays silent
+    // receives the shape written before the mapping existed.
     expect(socket.sent.find((frame) => frame.type === "hello")).toMatchObject({
       version: SERVER_PROTOCOL_VERSION,
-      capabilities: ["memory", "compaction", "plan", "thinking", "vault"],
+      capabilities: ["memory", "compaction", "plan", "thinking", "vault", "vault_update"],
     });
     expect(socket.sent.find((frame) => frame.type === "subscribe")).toMatchObject({
       cursor: "4",

@@ -1409,6 +1409,18 @@ mod tests {
                 serde_json::json!({"entry": Id::new(), "bot": Id::new(), "computer": Id::new()}),
             )
             .acting(user),
+            EventKind::VaultUpdated => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({
+                    "entry": Id::new(),
+                    "owner": user,
+                    "label": "Site API key",
+                    "hint": "Use it to call the site.",
+                    "bots": "all",
+                    "value_replaced": false,
+                }),
+            ),
         }
     }
 

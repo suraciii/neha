@@ -8,7 +8,7 @@ use sqlx::{Connection, Row, SqliteConnection};
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 13;
+pub const SCHEMA_VERSION: i64 = 14;
 
 /// The statements that create the tables of schema version 1.
 ///
@@ -162,6 +162,12 @@ const VERSION_TWELVE_STATEMENTS: [&str; 0] = [];
 /// that records the end.
 const VERSION_THIRTEEN_STATEMENTS: [&str; 0] = [];
 
+/// Version 14 carries record vocabulary instead of a table: a Vault entry's
+/// owner can change its label, hint, and Bots, and replace the sealed generation
+/// that holds its value. The marker makes a build without that vocabulary refuse
+/// the database instead of failing to decode an event it cannot read.
+const VERSION_FOURTEEN_STATEMENTS: [&str; 0] = [];
+
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
@@ -219,6 +225,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             for statement in VERSION_THIRTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_FOURTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         1 => {
             // A version 1 database has the record and the account tables;
@@ -259,6 +268,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             for statement in VERSION_THIRTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_FOURTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         2 => {
             // Version 2 paired Computers: their token rows were final, which
@@ -296,6 +308,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             for statement in VERSION_THIRTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_FOURTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         3 => {
             // Version 3 pairings are final tokens; local tickets are new and
@@ -330,6 +345,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             for statement in VERSION_THIRTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_FOURTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         4 => {
             // Version 4 has every table but the continuation cache.
@@ -360,6 +378,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             for statement in VERSION_THIRTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_FOURTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         5 => {
             // Version 5 has every table; version 6 adds record vocabulary.
@@ -387,6 +408,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             for statement in VERSION_THIRTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_FOURTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         6 => {
             // Version 6 has every table; version 7 adds pairing
@@ -412,6 +436,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             for statement in VERSION_THIRTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_FOURTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         7 => {
             // Version 7 has every table; version 8 adds device logins, and
@@ -434,6 +461,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             for statement in VERSION_THIRTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_FOURTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         8 => {
             // Version 8 signs CLI sessions in with a device code; version 9
@@ -453,11 +483,15 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             for statement in VERSION_THIRTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_FOURTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         9 => {
             // Version 9 has the role and invitation tables; version 10 adds
-            // sessions, version 11 the Model thinking vocabulary, and version
-            // 12 the approval cautions.
+            // sessions, version 11 the Model thinking vocabulary, version 12
+            // the approval cautions, version 13 the cancelled run status, and
+            // version 14 the Vault update vocabulary.
             for statement in VERSION_TEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
@@ -470,11 +504,15 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             for statement in VERSION_THIRTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_FOURTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         10 => {
             // Version 10 has every table; version 11 adds the Model thinking
-            // mapping and version 12 the approval cautions to the record
-            // vocabulary.
+            // mapping, version 12 the approval cautions, version 13 the
+            // cancelled run status, and version 14 the Vault update vocabulary
+            // to the record.
             for statement in VERSION_ELEVEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
@@ -484,22 +522,38 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             for statement in VERSION_THIRTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_FOURTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         11 => {
             // Version 11 has every table; version 12 adds the approval
-            // cautions to the record vocabulary, and version 13 the cancelled
-            // run status.
+            // cautions to the record vocabulary, version 13 the cancelled run
+            // status, and version 14 the Vault update vocabulary.
             for statement in VERSION_TWELVE_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
             for statement in VERSION_THIRTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_FOURTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         12 => {
             // Version 12 has every table; version 13 adds the cancelled run
-            // status to the record vocabulary.
+            // status and version 14 the Vault update vocabulary to the record.
             for statement in VERSION_THIRTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
+            for statement in VERSION_FOURTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
+        }
+        13 => {
+            // Version 13 has every table; version 14 adds the Vault update
+            // vocabulary to the record.
+            for statement in VERSION_FOURTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
         }
@@ -567,10 +621,10 @@ pub enum SchemaError {
 mod tests {
     use super::{
         SCHEMA_VERSION, SchemaError, VERSION_EIGHT_STATEMENTS, VERSION_ELEVEN_STATEMENTS,
-        VERSION_FIVE_STATEMENTS, VERSION_FOUR_STATEMENTS, VERSION_NINE_STATEMENTS,
-        VERSION_ONE_STATEMENTS, VERSION_SEVEN_STATEMENTS, VERSION_SIX_STATEMENTS,
-        VERSION_TEN_STATEMENTS, VERSION_THIRTEEN_STATEMENTS, VERSION_THREE_STATEMENTS,
-        VERSION_TWELVE_STATEMENTS, VERSION_TWO_STATEMENTS, migrate,
+        VERSION_FIVE_STATEMENTS, VERSION_FOUR_STATEMENTS, VERSION_FOURTEEN_STATEMENTS,
+        VERSION_NINE_STATEMENTS, VERSION_ONE_STATEMENTS, VERSION_SEVEN_STATEMENTS,
+        VERSION_SIX_STATEMENTS, VERSION_TEN_STATEMENTS, VERSION_THIRTEEN_STATEMENTS,
+        VERSION_THREE_STATEMENTS, VERSION_TWELVE_STATEMENTS, VERSION_TWO_STATEMENTS, migrate,
     };
     use sqlx::sqlite::SqliteConnectOptions;
     use sqlx::{Connection, SqliteConnection};
@@ -694,6 +748,22 @@ mod tests {
         connection
     }
 
+    async fn connection_at_version_eleven() -> SqliteConnection {
+        let mut connection = connection_at_version_ten().await;
+        for statement in VERSION_ELEVEN_STATEMENTS {
+            sqlx::query(statement)
+                .execute(&mut connection)
+                .await
+                .unwrap();
+        }
+        sqlx::query("PRAGMA user_version = 11")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+
+        connection
+    }
+
     async fn connection_at_version_twelve() -> SqliteConnection {
         let mut connection = connection_at_version_eleven().await;
         for statement in VERSION_TWELVE_STATEMENTS {
@@ -710,15 +780,15 @@ mod tests {
         connection
     }
 
-    async fn connection_at_version_eleven() -> SqliteConnection {
-        let mut connection = connection_at_version_ten().await;
-        for statement in VERSION_ELEVEN_STATEMENTS {
+    async fn connection_at_version_thirteen() -> SqliteConnection {
+        let mut connection = connection_at_version_twelve().await;
+        for statement in VERSION_THIRTEEN_STATEMENTS {
             sqlx::query(statement)
                 .execute(&mut connection)
                 .await
                 .unwrap();
         }
-        sqlx::query("PRAGMA user_version = 11")
+        sqlx::query("PRAGMA user_version = 13")
             .execute(&mut connection)
             .await
             .unwrap();
@@ -1207,6 +1277,22 @@ mod tests {
         assert!(
             VERSION_THIRTEEN_STATEMENTS.is_empty(),
             "version 13 adds record vocabulary, not a table"
+        );
+        for table in TABLES {
+            assert!(table_exists(&mut connection, table).await, "no {table}");
+        }
+    }
+
+    #[tokio::test]
+    async fn upgrades_a_version_thirteen_database_for_the_new_record_vocabulary() {
+        let mut connection = connection_at_version_thirteen().await;
+
+        migrate(&mut connection).await.unwrap();
+
+        assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+        assert!(
+            VERSION_FOURTEEN_STATEMENTS.is_empty(),
+            "version 14 adds record vocabulary, not a table"
         );
         for table in TABLES {
             assert!(table_exists(&mut connection, table).await, "no {table}");

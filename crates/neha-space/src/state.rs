@@ -964,6 +964,10 @@ pub struct VaultView {
     pub hint: String,
     /// The Bots that may use it.
     pub bots: VaultBots,
+    /// The sealed generation that holds the value the record names, when the
+    /// record names one; `None` is an entry written before generations existed,
+    /// whose value is the legacy file.
+    pub sealed: Option<Id>,
     /// The cursor of `neha.vault.saved`.
     pub seq: Seq,
 }
@@ -3262,6 +3266,7 @@ impl Projection for State {
                     label: data.label,
                     hint: data.hint,
                     bots: data.bots,
+                    sealed: data.sealed,
                     seq: event.seq,
                 });
                 if let Some(request) = request {
@@ -3372,6 +3377,38 @@ impl Projection for State {
                 if !self.computers.contains_key(&data.computer) {
                     return Err("a Vault use must name an existing Computer".to_owned());
                 }
+            }
+            // An edit changes what the User reads and which Bots may use the
+            // entry. Its name and kind identify it to tools, and a replacement
+            // switches the entry to the sealed generation its event names; a
+            // metadata edit names none and keeps the active one.
+            EventData::VaultUpdated(data) => {
+                let position = self
+                    .vault
+                    .iter()
+                    .position(|entry| entry.entry == data.entry)
+                    .ok_or("a Vault update names an existing entry")?;
+                if !self.users.contains_key(&data.owner) {
+                    return Err("a Vault update names an existing User".to_owned());
+                }
+                if self.vault[position].owner != data.owner {
+                    return Err("a Vault update is its owner's".to_owned());
+                }
+                // The record's author rule admits any User, so the projection
+                // decides that the edit is the owner's own.
+                if !matches!(event.author, Author::User(author) if author == data.owner) {
+                    return Err("a Vault update is authored by its owner".to_owned());
+                }
+                let entry = &mut self.vault[position];
+                entry.label = data.label;
+                entry.hint = data.hint;
+                entry.bots = data.bots;
+                if let Some(sealed) = data.sealed {
+                    entry.sealed = Some(sealed);
+                }
+                // The last change's cursor is what a client reads to refresh
+                // the entry it shows.
+                entry.seq = event.seq;
             }
         }
 
@@ -7964,5 +8001,211 @@ mod tests {
             Some("The Vault holds no entry I may use.")
         );
         assert_eq!(state.runs[&run].vault_request, None);
+    }
+
+    #[test]
+    fn a_vault_update_is_authored_by_its_owner() {
+        let (mut state, owner, _bot, _chat) = vault_state();
+        let entry = Id::new();
+        state
+            .apply(&event(
+                EventKind::VaultSaved,
+                Author::User(owner),
+                vault_saved(entry, owner, "site-api-key", VaultBots::All, None, None),
+                4,
+            ))
+            .unwrap();
+        let before = state.vault_entry(entry).cloned().unwrap();
+        let stranger = Id::new();
+        let update = vault_updated(
+            entry,
+            owner,
+            "Stolen key",
+            "Never.",
+            VaultBots::All,
+            true,
+            Some(Id::new()),
+        );
+
+        // The payload names the real owner, but the author is another User:
+        // the record's author rule admits any User, so the projection decides.
+        assert!(
+            state
+                .apply(&event(
+                    EventKind::VaultUpdated,
+                    Author::User(stranger),
+                    update.clone(),
+                    5,
+                ))
+                .is_err(),
+            "a foreign author may not edit the owner's entry"
+        );
+        assert!(
+            state
+                .apply(&acted_event(
+                    EventKind::VaultUpdated,
+                    Author::User(stranger),
+                    stranger,
+                    update,
+                    6,
+                ))
+                .is_err(),
+            "a foreign User acting for themselves may not edit it either"
+        );
+        assert_eq!(
+            state.vault_entry(entry).unwrap(),
+            &before,
+            "a refused update leaves the metadata and the cursor as they were"
+        );
+    }
+
+    /// One edit of an entry as the record keeps it.
+    ///
+    /// A replacement names the sealed generation it activates; a metadata edit
+    /// names none, so the wire omits the key.
+    fn vault_updated(
+        entry: Id,
+        owner: Id,
+        label: &str,
+        hint: &str,
+        bots: VaultBots,
+        value_replaced: bool,
+        sealed: Option<Id>,
+    ) -> serde_json::Value {
+        let mut data = serde_json::json!({
+            "entry": entry,
+            "owner": owner,
+            "label": label,
+            "hint": hint,
+            "bots": bots,
+            "value_replaced": value_replaced,
+        });
+        if let Some(sealed) = sealed {
+            data["sealed"] = serde_json::json!(sealed);
+        }
+        data
+    }
+
+    #[test]
+    fn a_vault_update_changes_what_the_user_reads_and_who_may_use_it() {
+        let (mut state, owner, bot, _chat) = vault_state();
+        let entry = Id::new();
+        state
+            .apply(&event(
+                EventKind::VaultSaved,
+                Author::User(owner),
+                vault_saved(entry, owner, "site-api-key", VaultBots::All, None, None),
+                4,
+            ))
+            .unwrap();
+        let other_bot = Id::new();
+        let sealed = Id::new();
+        state
+            .apply(&event(
+                EventKind::VaultUpdated,
+                Author::User(owner),
+                vault_updated(
+                    entry,
+                    owner,
+                    "Production key",
+                    "Use it for deploys.",
+                    VaultBots::Chosen(vec![bot]),
+                    true,
+                    Some(sealed),
+                ),
+                5,
+            ))
+            .unwrap();
+
+        let view = state.vault_entry(entry).expect("the edited entry");
+        assert_eq!(view.label, "Production key");
+        assert_eq!(view.hint, "Use it for deploys.");
+        assert_eq!(view.bots, VaultBots::Chosen(vec![bot]));
+        assert_eq!(view.kind, VaultKind::Secret, "the kind never changes");
+        assert_eq!(view.name, "site-api-key", "the name never changes");
+        assert_eq!(view.owner, owner);
+        assert_eq!(
+            view.sealed,
+            Some(sealed),
+            "a replacement selects the sealed generation it names"
+        );
+        assert_eq!(
+            view.seq,
+            Seq::from_i64(5).unwrap(),
+            "the last change's cursor is what a client reads"
+        );
+        assert_eq!(
+            state.usable_vault_entries(owner, bot).len(),
+            1,
+            "the new Bots decide the next action"
+        );
+        assert!(
+            state.usable_vault_entries(owner, other_bot).is_empty(),
+            "a Bot the edit no longer names may not use the entry"
+        );
+
+        // An update that names no entry, another User's entry, or an owner
+        // that is no User is refused and changes nothing.
+        let before = state.vault_entry(entry).cloned().unwrap();
+        let stranger = Id::new();
+        state
+            .apply(&event(
+                EventKind::UserJoined,
+                Author::User(stranger),
+                serde_json::json!({"display_name": "Eve", "is_admin": false}),
+                6,
+            ))
+            .unwrap();
+        for (data, seq) in [
+            (
+                vault_updated(
+                    Id::new(),
+                    owner,
+                    "Nowhere",
+                    "Nothing.",
+                    VaultBots::All,
+                    false,
+                    None,
+                ),
+                7,
+            ),
+            (
+                vault_updated(
+                    entry,
+                    stranger,
+                    "Stolen",
+                    "Never.",
+                    VaultBots::All,
+                    false,
+                    None,
+                ),
+                8,
+            ),
+            (
+                vault_updated(
+                    entry,
+                    Id::new(),
+                    "Unknown",
+                    "Nowhere.",
+                    VaultBots::All,
+                    false,
+                    None,
+                ),
+                9,
+            ),
+        ] {
+            assert!(
+                state
+                    .apply(&event(
+                        EventKind::VaultUpdated,
+                        Author::User(owner),
+                        data,
+                        seq,
+                    ))
+                    .is_err(),
+                "a refused update leaves the projection as it was"
+            );
+        }
+        assert_eq!(state.vault_entry(entry).unwrap(), &before);
     }
 }
