@@ -35,6 +35,7 @@ const siteKey: VaultEntry = {
   label: "Site API key",
   hint: "Sign in to the site.",
   bots: "all",
+  readable: true,
   owner: "u1",
 };
 
@@ -211,6 +212,42 @@ describe("App Vault entry management", () => {
     expect(field(view, "vault_value").value).toBe("");
   });
 
+  it("repairs an unreadable entry and clears its warning", async () => {
+    space.vaultEntries = [{ ...siteKey, readable: false }];
+    const view = await openVault();
+    expect(panelText(view, "Vault")).toContain("Needs attention");
+
+    // The Replace action the warning names is the repair.
+    await openEditor(view, "replace");
+    typed(view, "vault_value", "repair-value");
+    flush(() => fireEvent.click(button(view, "Replace")));
+
+    await waitFor(() => expect(space.vaultReplacements).toHaveLength(1));
+    // The fake Space repairs the entry, and the read that follows clears the
+    // warning while keeping the row and its metadata.
+    await waitFor(() => expect(panelText(view, "Vault")).not.toContain("Needs attention"));
+    expect(panelText(view, "Vault")).toContain("Site API key");
+    expect(view.container.querySelectorAll(".rows .row")).toHaveLength(1);
+    // The repair value is write-only: it is nowhere on the page.
+    expect(view.container.textContent).not.toContain("repair-value");
+  });
+
+  it("keeps a needs-attention entry's flag while its metadata changes", async () => {
+    space.vaultEntries = [{ ...siteKey, readable: false }];
+    const view = await openVault();
+    expect(panelText(view, "Vault")).toContain("Needs attention");
+
+    // Editing the label leaves the unreadable value as it is: the read the
+    // dialog performs after the change still says the entry needs repair.
+    await openEditor(view, "edit");
+    typed(view, "vault_label", "Still damaged");
+    flush(() => fireEvent.click(button(view, "Save")));
+    await waitFor(() => expect(space.vaultUpdates).toHaveLength(1));
+    expect(space.vaultUpdates[0]).toEqual({ entry: "e1", label: "Still damaged" });
+    await waitFor(() => expect(panelText(view, "Vault")).toContain("Still damaged"));
+    expect(panelText(view, "Vault")).toContain("Needs attention");
+  });
+
   it("keeps a refused replacement's draft for another try", async () => {
     space.vaultEntries = [{ ...siteKey }];
     space.refuse.vault_replace = new ProtocolError(
@@ -329,9 +366,9 @@ describe("App Vault entry management", () => {
     expect(button(view, "更换")).toBeTruthy();
   });
 
-  it("keeps every row control reachable on a phone", async () => {
+  it("keeps a needs-attention row's controls reachable on a phone", async () => {
     threeBots();
-    space.vaultEntries = [{ ...siteKey }];
+    space.vaultEntries = [{ ...siteKey, readable: false }];
     mobile();
     history.replaceState(null, "");
     const view = await openVault();
@@ -341,6 +378,10 @@ describe("App Vault entry management", () => {
     await waitFor(() => expect(button(view, "Edit").disabled).toBe(false));
     await waitFor(() => expect(button(view, "Replace value").disabled).toBe(false));
     await waitFor(() => expect(button(view, "Remove").disabled).toBe(false));
+    // The warning is on screen at this width, and the repair action beside it
+    // stays reachable.
+    expect(panelText(view, "Vault")).toContain("Needs attention");
+    expect(panelText(view, "Vault")).toContain("Replace value");
     await openEditor(view, "edit");
     // A read the surface started when it opened may still be in flight; its
     // answer releases the controls.

@@ -1746,6 +1746,9 @@ export class FakeCommands {
         const entry = space.vaultEntries.find((known) => known.entry === asked.entry);
         if (!entry) throw refuseCommand("not_found", "no such Vault entry");
         space.vaultValues[asked.entry] = asked.value;
+        // Replacing the value is the repair a needs-attention entry asked for:
+        // the sealed value now opens.
+        entry.readable = true;
         // The record states that the value changed, never the value.
         emit("neha.vault.updated", {
           entry: entry.entry,
@@ -1780,6 +1783,7 @@ export class FakeCommands {
           label: waiting.label,
           hint: waiting.purpose,
           bots: { chosen: [waiting.bot] },
+          readable: true,
           owner: account.id,
         };
         space.vaultEntries = [...space.vaultEntries, saved];

@@ -5482,6 +5482,7 @@ function mergeEntries(listed: VaultEntry[], shown: VaultEntry[]): VaultEntry[] {
       current.name === entry.name &&
       current.label === entry.label &&
       current.hint === entry.hint &&
+      current.readable === entry.readable &&
       current.owner === entry.owner &&
       sameVaultBots(current.bots, entry.bots);
     return same ? current : entry;

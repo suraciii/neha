@@ -1122,6 +1122,13 @@ pub struct State {
     /// The answers Vault tool calls gave, by run, step, and call. A replay
     /// returns the answer instead of asking for the credential again.
     pub vault_answers: HashMap<(Id, u32, String), String>,
+    /// The (entry, Computer) pairs a `neha.vault.used` event delivered.
+    ///
+    /// Not part of the wire model: a value a Computer already received can
+    /// appear in a later action's output after the entry becomes unreadable,
+    /// so the runtime withholds that output instead of scrubbing bytes it can
+    /// no longer name.
+    vault_uses: HashSet<(Id, Id)>,
     /// Each Chat's current compaction boundary. A later compaction replaces
     /// the entry; the events it replaced stay in the record.
     pub compactions: HashMap<Id, CompactionView>,
@@ -1472,6 +1479,36 @@ impl State {
             .iter()
             .filter(|entry| entry.owner == owner && entry.bots.allows(bot))
             .collect()
+    }
+
+    /// Returns whether one Vault entry was delivered to one Computer before.
+    ///
+    /// The durable `neha.vault.used` events name every entry a Computer's
+    /// action carried. A value the Computer received then can appear in a later
+    /// action's output even after its entry becomes unreadable, so the runtime
+    /// asks this before deciding whether an output can be scrubbed.
+    #[must_use]
+    pub(crate) fn vault_use_seen(&self, entry: Id, computer: Id) -> bool {
+        self.vault_uses.contains(&(entry, computer))
+    }
+
+    /// Returns every Vault entry one Computer was delivered before, each once.
+    ///
+    /// A shared Computer keeps a value in its workspace after the Bot that
+    /// received it stops acting: another Bot that may not select the entry can
+    /// still read its bytes. The runtime asks for the whole Computer's uses
+    /// when it decides whether an output can be scrubbed.
+    #[must_use]
+    pub(crate) fn vault_uses_on(&self, computer: Id) -> Vec<Id> {
+        let mut entries: Vec<Id> = self
+            .vault_uses
+            .iter()
+            .filter(|(_, used_on)| *used_on == computer)
+            .map(|(entry, _)| *entry)
+            .collect();
+        entries.sort_unstable();
+
+        entries
     }
 
     /// Returns how many Vault entries one User holds.
@@ -3369,7 +3406,9 @@ impl Projection for State {
                 }
                 self.vault.retain(|entry| entry.entry != data.entry);
             }
-            // A use is audit for the record; it changes no projected state.
+            // A use is audit for the record; the (entry, Computer) pair is kept
+            // so a later action can tell that this Computer already holds a
+            // value its entry can no longer name.
             EventData::VaultUsed(data) => {
                 if !self.bots.contains_key(&data.bot) {
                     return Err("a Vault use must name an existing Bot".to_owned());
@@ -3377,6 +3416,7 @@ impl Projection for State {
                 if !self.computers.contains_key(&data.computer) {
                     return Err("a Vault use must name an existing Computer".to_owned());
                 }
+                self.vault_uses.insert((data.entry, data.computer));
             }
             // An edit changes what the User reads and which Bots may use the
             // entry. Its name and kind identify it to tools, and a replacement

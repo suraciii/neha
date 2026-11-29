@@ -378,6 +378,16 @@ function VaultRow(props: {
           {vaultKindLabel(entry().kind)} · {entry().hint}
         </span>
         <span class="row__meta">{vaultBotsLabel(entry().bots, props.bots)}</span>
+        {/* Only an explicit false needs repair: a Space written before the
+            flag answers no field, and its entries are readable. */}
+        <Show when={entry().readable === false}>
+          <span class="banner row__warning">
+            <Icon name="alert" size="sm" />
+            <span>
+              <b>{t("settings.vault.readable.title")}</b> {t("settings.vault.readable.text")}
+            </span>
+          </span>
+        </Show>
       </span>
       <div class="row__actions">
         <button

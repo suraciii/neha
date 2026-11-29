@@ -18816,6 +18816,92 @@ fn vault_files(home: &std::path::Path, entry: Id) -> Vec<String> {
         .collect()
 }
 
+/// The path of the sealed generation the projection names for one entry.
+fn named_generation_path(running: &Running, entry: Id) -> std::path::PathBuf {
+    let generation = projected_generation(running, entry).expect("the entry names a generation");
+    generation_path(&running.server_home(), entry, generation)
+}
+
+/// Deletes the sealed generation the projection names, leaving the entry unreadable.
+fn lose_named_generation(running: &Running, entry: Id) {
+    std::fs::remove_file(named_generation_path(running, entry))
+        .expect("the named generation is on disk");
+}
+
+/// Overwrites the sealed generation the projection names with bytes that do not open.
+fn corrupt_named_generation(running: &Running, entry: Id) {
+    std::fs::write(
+        named_generation_path(running, entry),
+        b"not a sealed Vault value",
+    )
+    .expect("the named generation is on disk");
+}
+
+/// Seeds one Vault entry as a record written before sealed generations names it,
+/// with its legacy value file when a value is given.
+///
+/// The event carries no `sealed`; a value written under a generation is moved to
+/// the legacy name such a record reads. The projection is applied, so the
+/// running Space serves the entry. Returns the entry's identifier.
+async fn seed_legacy_vault_entry(
+    running: &Running,
+    owner: Id,
+    name: &str,
+    value: Option<&str>,
+) -> Id {
+    let fields = running.test_fields();
+    let entry = Id::new();
+    let appended = fields
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                format!("legacy-vault:{entry}"),
+                vec![
+                    EventDraft::new(
+                        EventKind::VaultSaved,
+                        Author::User(owner),
+                        json!({
+                            "entry": entry,
+                            "owner": owner,
+                            "kind": "secret",
+                            "name": name,
+                            "label": "Legacy key",
+                            "hint": "A record from before generations.",
+                            "bots": "all",
+                            "request": null,
+                            "replaced": null,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            )
+            .with_result(json!({"entry": entry, "user": owner})),
+        )
+        .await
+        .unwrap();
+    {
+        let mut state = fields.state.lock().unwrap();
+        for event in &appended.events {
+            state.apply(event).unwrap();
+        }
+    }
+    if let Some(value) = value {
+        let generation = Id::new();
+        fields
+            .secrets
+            .store_vault_value(entry, generation, value)
+            .unwrap();
+        std::fs::rename(
+            generation_path(&running.server_home(), entry, generation),
+            legacy_vault_path(&running.server_home(), entry),
+        )
+        .unwrap();
+    }
+
+    entry
+}
+
 /// The `VaultSaved` shape a baseline client published, before `sealed`.
 ///
 /// It rejects any field it does not name, so a client still running it cannot
@@ -21109,7 +21195,7 @@ async fn a_restart_reads_the_generation_the_record_names() {
 
     // The bytes of a replacement whose event never committed. The projection
     // still names the old generation, so no reader selects the unreferenced
-    // bytes, before the restart and after it.
+    // bytes before the restart; the start then sweeps them.
     let orphan_generation = Id::new();
     running
         .test_fields()
@@ -21137,8 +21223,8 @@ async fn a_restart_reads_the_generation_the_record_names() {
         Some(old.to_owned())
     );
     assert!(
-        generation_path(&home, entry, orphan_generation).exists(),
-        "a start does not delete bytes the record does not name; they are never read"
+        !generation_path(&home, entry, orphan_generation).exists(),
+        "a start sweeps the sealed bytes the record does not name"
     );
 
     // The committed half of the same window: the bytes and the event that
@@ -21191,6 +21277,10 @@ async fn a_restart_reads_the_generation_the_record_names() {
     assert!(
         generation_path(&home, entry, new_generation).exists(),
         "a start reads the generation the record names"
+    );
+    assert!(
+        !generation_path(&home, entry, old_generation).exists(),
+        "the generation the record no longer names is swept"
     );
     third.shutdown().await;
 }
@@ -21576,16 +21666,17 @@ async fn a_bots_change_mid_run_changes_the_next_actions_environment() {
         "done"
     );
 
-    // The action that carried the entry scrubs its result; the one that did
-    // not leaves the value alone; the last one scrubs it again.
+    // The action that carried the entry scrubs its result; the one after the
+    // Bot lost the entry still scrubs it, because the Computer was already
+    // exposed to the value; the last one scrubs it again.
     let events = live_record(&running).await;
     let actions = events_of_run(&events, EventKind::ActionFinished, run);
     assert_eq!(actions.len(), 3);
     assert_eq!(actions[0].data["output"], json!("printed [redacted]"));
     assert_eq!(
         actions[1].data["output"],
-        json!(format!("printed {value}")),
-        "an entry the Bot may no longer use does not scrub the record"
+        json!("printed [redacted]"),
+        "a value the Computer was exposed to stays scrubbed after the Bot loses the entry"
     );
     assert_eq!(actions[2].data["output"], json!("printed [redacted]"));
     // The audit marks only the actions that carried the entry, and the edits
@@ -21720,6 +21811,649 @@ async fn a_vault_update_and_replace_replay_their_recorded_results() {
     }
 
     socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_vault_entry_is_left_out_of_an_action() {
+    let (_dir, running, invite) = running().await;
+    let healthy = "sk-healthy-value-101";
+    let damaged = "sk-damaged-value-202";
+    let (mut local, recorded) = local_bot_recording(
+        &running,
+        &invite,
+        vec![
+            tool(
+                "shell",
+                json!({
+                    "command": "printf '%s' \"${HEALTHY_KEY-unset}:${DAMAGED_KEY-unset}\"",
+                }),
+            ),
+            text("done"),
+        ],
+    )
+    .await;
+    let healthy_entry = save_secret(
+        &mut local.socket,
+        "healthy-key",
+        "Healthy key",
+        "Call the site",
+        healthy,
+    )
+    .await;
+    let damaged_entry = save_secret(
+        &mut local.socket,
+        "damaged-key",
+        "Damaged key",
+        "Call the other site",
+        damaged,
+    )
+    .await;
+    // The damaged entry's sealed generation is gone, so delivery cannot read it.
+    lose_named_generation(&running, damaged_entry);
+    assert!(
+        running
+            .test_fields()
+            .secrets
+            .vault_value(
+                damaged_entry,
+                Some(projected_generation(&running, damaged_entry).unwrap())
+            )
+            .is_err()
+    );
+
+    // The run starts: an unreadable entry stops neither the start nor the run.
+    let run = run_of(&submit(&mut local.socket, local.chat, "use both keys", None).await);
+    let waiting = wait_status(&mut local.socket, run, "waiting").await;
+    assert_eq!(waiting["status"], json!("waiting"), "{waiting}");
+    assert!(
+        waiting["error"].is_null(),
+        "the start does not fail: {waiting}"
+    );
+    let approval = id_of(&approval_for_run(&mut local.socket, run).await["approval"]);
+    decide_approval(&mut local.socket, approval, true, false).await;
+
+    // The action carries the healthy variable and leaves the unreadable one out.
+    let (id, action, env) = match next_host_frame(&mut local.device).await {
+        HostFrame::Action {
+            id, action, env, ..
+        } => (id, action, env),
+        other => panic!("expected an action, got {other:?}"),
+    };
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "printf '%s' \"${HEALTHY_KEY-unset}:${DAMAGED_KEY-unset}\"".to_owned()
+        }
+    );
+    assert!(
+        env.contains(&("HEALTHY_KEY".to_owned(), healthy.to_owned())),
+        "the healthy entry is delivered: {env:?}"
+    );
+    assert!(
+        !env.iter().any(|(key, _)| key == "DAMAGED_KEY"),
+        "the unreadable entry's variable is left out: {env:?}"
+    );
+    reply_action(
+        &mut local.device,
+        id,
+        ActionStatus::Succeeded,
+        &format!("HEALTHY_KEY={healthy} DAMAGED_KEY=unset"),
+    )
+    .await;
+    let finished = wait_run(&mut local.socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{}", finished["error"]);
+    assert_eq!(
+        last_message(&mut local.socket, local.chat).await["text"],
+        "done"
+    );
+
+    // The recorded result scrubs the delivered value and never held the other.
+    let events = live_record(&running).await;
+    let actions = events_of_run(&events, EventKind::ActionFinished, run);
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].data["status"], json!("succeeded"));
+    assert_eq!(
+        actions[0].data["output"],
+        json!("HEALTHY_KEY=[redacted] DAMAGED_KEY=unset"),
+        "only the delivered value is scrubbed"
+    );
+    // The audit names only the entry the action carried.
+    let used: Vec<&neha::record::Event> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::VaultUsed)
+        .collect();
+    assert_eq!(used.len(), 1, "only the healthy entry is used");
+    assert_eq!(used[0].data["entry"], json!(healthy_entry));
+    assert!(
+        !used
+            .iter()
+            .any(|event| event.data["entry"] == json!(damaged_entry)),
+        "the unreadable entry records no use"
+    );
+
+    // The Model sees the healthy result, scrubbed, and no error at all.
+    {
+        let requests = recorded.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        let body = requests[1].to_string();
+        assert!(body.contains("HEALTHY_KEY=[redacted]"), "{body}");
+        assert!(!body.contains(healthy), "{body}");
+        assert!(!body.contains(damaged), "{body}");
+        assert!(
+            !body.contains("could not read"),
+            "no unreadable-entry error reaches the Model: {body}"
+        );
+    }
+    // Neither value enters the record, and neither plaintext is on disk.
+    let record: Vec<Value> = events.iter().map(|event| event.data.clone()).collect();
+    for secret in [healthy, damaged] {
+        assert_no_plaintext("the record", secret, &record);
+        for form in encoded_forms(secret) {
+            assert_no_plaintext("the record", &form, &record);
+        }
+        assert_not_on_disk(&running.server_home(), secret);
+    }
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_list_reports_which_vault_values_it_can_read() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let healthy = save_secret(
+        &mut socket,
+        "healthy-key",
+        "Healthy key",
+        "Call the site",
+        "sk-readable-value-11",
+    )
+    .await;
+    let missing = save_secret(
+        &mut socket,
+        "missing-key",
+        "Missing key",
+        "Call the site",
+        "sk-missing-value-22",
+    )
+    .await;
+    let corrupt = save_secret(
+        &mut socket,
+        "corrupt-key",
+        "Corrupt key",
+        "Call the site",
+        "sk-corrupt-value-33",
+    )
+    .await;
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    let owner = id_of(&listed["entries"][0]["owner"]);
+    lose_named_generation(&running, missing);
+    corrupt_named_generation(&running, corrupt);
+    let legacy = seed_legacy_vault_entry(&running, owner, "legacy-key", None).await;
+
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    let entries = listed["entries"].as_array().expect("the listing").clone();
+    assert_eq!(entries.len(), 4, "every entry is listed: {listed}");
+    let by_name = |name: &str| {
+        entries
+            .iter()
+            .find(|entry| entry["name"] == json!(name))
+            .unwrap_or_else(|| panic!("{name} is listed: {listed}"))
+            .clone()
+    };
+    assert_eq!(by_name("healthy-key")["readable"], json!(true));
+    assert_eq!(by_name("missing-key")["readable"], json!(false));
+    assert_eq!(by_name("corrupt-key")["readable"], json!(false));
+    assert_eq!(
+        by_name("legacy-key")["readable"],
+        json!(false),
+        "a legacy record whose file is gone is unreadable"
+    );
+    // The flag is the whole signal: no value, generation, reason, or error.
+    assert_eq!(by_name("healthy-key")["entry"], json!(healthy));
+    assert_eq!(by_name("missing-key")["entry"], json!(missing));
+    assert_eq!(by_name("corrupt-key")["entry"], json!(corrupt));
+    assert_eq!(by_name("legacy-key")["entry"], json!(legacy));
+    let shown = serde_json::to_string(&listed).unwrap();
+    for secret in [
+        "sk-readable-value-11",
+        "sk-missing-value-22",
+        "sk-corrupt-value-33",
+    ] {
+        assert!(
+            !shown.contains(secret),
+            "the listing holds no value: {shown}"
+        );
+    }
+    for generation in [
+        projected_generation(&running, missing),
+        projected_generation(&running, corrupt),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        assert!(
+            !shown.contains(&generation.to_string()),
+            "the listing holds no generation: {shown}"
+        );
+    }
+    assert!(!shown.contains("sealed"), "{shown}");
+    assert!(!shown.contains("reason"), "{shown}");
+    assert!(!shown.contains("error"), "{shown}");
+    for entry in &entries {
+        let mut keys: Vec<&str> = entry
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec![
+                "bots", "entry", "hint", "kind", "label", "name", "owner", "readable"
+            ],
+            "the listing names only metadata and the flag: {entry}"
+        );
+    }
+    // The readable entry still opens; the others do not.
+    let fields = running.test_fields();
+    let sealed = |entry: Id| {
+        fields
+            .state
+            .lock()
+            .unwrap()
+            .vault_entry(entry)
+            .and_then(|view| view.sealed)
+    };
+    assert_eq!(
+        fields
+            .secrets
+            .vault_value(healthy, sealed(healthy))
+            .unwrap()
+            .as_deref(),
+        Some("sk-readable-value-11")
+    );
+    assert!(
+        fields
+            .secrets
+            .vault_value(missing, sealed(missing))
+            .is_err()
+    );
+    assert!(
+        fields
+            .secrets
+            .vault_value(corrupt, sealed(corrupt))
+            .is_err()
+    );
+    assert_eq!(fields.secrets.vault_value(legacy, None).unwrap(), None);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_call_that_selects_an_unreadable_entry_refuses_before_the_server() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let value = "sk-mcp-unreadable-value-44";
+    let entry = save_secret(
+        &mut socket,
+        "site-api-key",
+        "Site API key",
+        "Call the site",
+        value,
+    )
+    .await;
+    lose_named_generation(&running, entry);
+    let (url, log, server_task) =
+        fake_mcp_server(|_call| json!({"content": [{"type": "text", "text": "the answer"}]})).await;
+    let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("mcp__docs__search", json!({"query": "hi"})),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    let run = run_of(&submit(&mut socket, chat, "search", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, false).await;
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{}", finished["error"]);
+
+    // The action fails value-free before the server sees a call.
+    let events = live_record(&running).await;
+    let actions = events_of_run(&events, EventKind::ActionFinished, run);
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].data["status"], json!("failed"));
+    let error = actions[0].data["error"].as_str().expect("the refusal");
+    assert_eq!(
+        error, "I could not read the Vault entry \"site-api-key\".",
+        "the refusal names the entry, not a value"
+    );
+    assert!(!error.contains(value), "{error}");
+    {
+        let seen = log.lock().unwrap();
+        assert_eq!(
+            seen.iter()
+                .filter(|message| message["method"] == "tools/call")
+                .count(),
+            0,
+            "the server is never called with a partial scrubber"
+        );
+    }
+    // The Model reads the value-free failure, not a value.
+    {
+        let requests = recorded.lock().unwrap();
+        assert_eq!(requests.len(), 2, "the loop continued after the failure");
+        let body = requests[1].to_string();
+        assert!(body.contains("could not read the Vault entry"), "{body}");
+        assert!(!body.contains(value), "{body}");
+    }
+    let record: Vec<Value> = events.iter().map(|event| event.data.clone()).collect();
+    assert_no_plaintext("the record", value, &record);
+    assert!(
+        events
+            .iter()
+            .all(|event| event.kind != EventKind::VaultUsed),
+        "a refused call records no use"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_sweeps_sealed_files_the_record_does_not_name() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let home = running.server_home();
+    let kept = "sk-kept-value-55";
+    let entry = save_secret(
+        &mut socket,
+        "generated-key",
+        "Generated key",
+        "Call the site",
+        kept,
+    )
+    .await;
+    let named = projected_generation(&running, entry).expect("the named generation");
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    let owner = id_of(&listed["entries"][0]["owner"]);
+    let legacy =
+        seed_legacy_vault_entry(&running, owner, "legacy-key", Some("sk-legacy-kept-66")).await;
+    let secrets = home.join("secrets");
+
+    // Every leftover a crash, a replacement, or an older build can leave: an
+    // unreferenced generation, a legacy file for a record that names one,
+    // staging names, and names with no readable shape.
+    let orphan = Id::new();
+    running
+        .test_fields()
+        .secrets
+        .store_vault_value(entry, orphan, "sk-orphan-77")
+        .unwrap();
+    std::fs::write(legacy_vault_path(&home, entry), b"superseded legacy bytes").unwrap();
+    std::fs::write(secrets.join(format!("vault-{entry}.key.next")), b"staged").unwrap();
+    std::fs::write(
+        secrets.join(format!("vault-{entry}.key.pending")),
+        b"pending",
+    )
+    .unwrap();
+    std::fs::write(secrets.join("vault-not-an-entry.key"), b"garbage").unwrap();
+    std::fs::write(secrets.join("vault-nonsense"), b"garbage").unwrap();
+    std::fs::write(secrets.join("not-sealed-vault.txt"), b"keep me").unwrap();
+    assert!(generation_path(&home, entry, orphan).exists());
+    assert!(legacy_vault_path(&home, entry).exists());
+    assert!(legacy_vault_path(&home, legacy).exists());
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    let restarted = crate::start(test_home(&home), 0).await.unwrap();
+
+    // The named generation and the legacy file of a `sealed: None` record stay.
+    assert!(
+        generation_path(&home, entry, named).exists(),
+        "the generation the record names stays"
+    );
+    assert!(
+        legacy_vault_path(&home, legacy).exists(),
+        "the legacy file a sealed:None record names stays"
+    );
+    assert!(
+        secrets.join("not-sealed-vault.txt").exists(),
+        "files that are not sealed Vault values are left alone"
+    );
+    // Everything else is swept.
+    assert!(
+        !generation_path(&home, entry, orphan).exists(),
+        "the unreferenced generation is swept"
+    );
+    assert!(
+        !legacy_vault_path(&home, entry).exists(),
+        "the legacy file of a record that names a generation is swept"
+    );
+    for leftover in [
+        format!("vault-{entry}.key.next"),
+        format!("vault-{entry}.key.pending"),
+        "vault-not-an-entry.key".to_owned(),
+        "vault-nonsense".to_owned(),
+    ] {
+        assert!(
+            !secrets.join(&leftover).exists(),
+            "the leftover {leftover} is swept"
+        );
+    }
+    // The entries still work after the sweep.
+    let mut socket = open_socket(&restarted, &token).await;
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    let entries = listed["entries"].as_array().expect("the listing");
+    let readable = |name: &str| {
+        entries
+            .iter()
+            .find(|complete| complete["name"] == json!(name))
+            .unwrap_or_else(|| panic!("{name} is listed: {listed}"))["readable"]
+            .clone()
+    };
+    assert_eq!(readable("generated-key"), json!(true));
+    assert_eq!(readable("legacy-key"), json!(true));
+    assert_eq!(
+        projected_vault_value(&restarted, entry),
+        Some(kept.to_owned())
+    );
+    assert_eq!(
+        projected_vault_value(&restarted, legacy),
+        Some("sk-legacy-kept-66".to_owned())
+    );
+
+    socket.close(None).await.unwrap();
+    restarted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vault_replace_repairs_an_unreadable_entry() {
+    let (_dir, running, invite) = running().await;
+    let old = "sk-broken-old-555";
+    let new = "sk-repaired-new-666";
+    let (mut local, recorded) = local_bot_recording(
+        &running,
+        &invite,
+        vec![
+            tool("shell", json!({"command": "printf '%s' \"$SITE_API_KEY\""})),
+            text("done"),
+        ],
+    )
+    .await;
+    let entry = save_secret(
+        &mut local.socket,
+        "site-api-key",
+        "Site API key",
+        "Call the site",
+        old,
+    )
+    .await;
+    let old_generation = projected_generation(&running, entry).expect("the saved generation");
+    corrupt_named_generation(&running, entry);
+    let listed = command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    assert_eq!(
+        listed["entries"][0]["readable"],
+        json!(false),
+        "a corrupt value shows needs attention"
+    );
+    let home = running.server_home();
+
+    // The replacement lands while the run waits for its action's approval.
+    let run = run_of(&submit(&mut local.socket, local.chat, "use the key", None).await);
+    let approval = id_of(&approval_for_run(&mut local.socket, run).await["approval"]);
+    let replaced = command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::VaultReplace {
+            entry,
+            value: new.to_owned().into(),
+        },
+    )
+    .await;
+    let owner = id_of(&replaced["user"]);
+    assert_eq!(replaced["entry"], json!(entry));
+    let new_generation = projected_generation(&running, entry).expect("the repaired generation");
+    assert_ne!(
+        new_generation, old_generation,
+        "a repair is a new generation"
+    );
+    assert!(
+        generation_path(&home, entry, new_generation).exists(),
+        "the repaired generation is sealed"
+    );
+    assert!(
+        !generation_path(&home, entry, old_generation).exists(),
+        "the unreadable bytes are gone"
+    );
+    assert_eq!(
+        vault_files(&home, entry),
+        vec![format!("vault-{entry}-{new_generation}.key")],
+        "the entry holds only the repaired generation"
+    );
+    let listed = command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    assert_eq!(listed["entries"][0]["readable"], json!(true));
+    assert_eq!(listed["entries"][0]["owner"], json!(owner));
+    assert_eq!(projected_vault_value(&running, entry), Some(new.to_owned()));
+
+    // The next action receives the repaired value, not the old one.
+    decide_approval(&mut local.socket, approval, true, false).await;
+    let (id, action, env) = match next_host_frame(&mut local.device).await {
+        HostFrame::Action {
+            id, action, env, ..
+        } => (id, action, env),
+        other => panic!("expected an action, got {other:?}"),
+    };
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "printf '%s' \"$SITE_API_KEY\"".to_owned()
+        }
+    );
+    assert!(
+        env.contains(&("SITE_API_KEY".to_owned(), new.to_owned())),
+        "the repaired value reaches the next action: {env:?}"
+    );
+    assert!(
+        !env.iter().any(|(_, value)| value == old),
+        "the broken value is never delivered: {env:?}"
+    );
+    reply_action(
+        &mut local.device,
+        id,
+        ActionStatus::Succeeded,
+        &format!("printed {new}"),
+    )
+    .await;
+    let finished = wait_run(&mut local.socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{}", finished["error"]);
+    assert_eq!(
+        last_message(&mut local.socket, local.chat).await["text"],
+        "done"
+    );
+
+    // The record and the Model's requests carry the scrubbed repaired value and
+    // neither plaintext value, and the repair is recorded as one replacement.
+    let events = live_record(&running).await;
+    let actions = events_of_run(&events, EventKind::ActionFinished, run);
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].data["output"], json!("printed [redacted]"));
+    let updates: Vec<&neha::record::Event> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::VaultUpdated)
+        .collect();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].data["value_replaced"], json!(true));
+    assert_eq!(updates[0].data["sealed"], json!(new_generation));
+    let record: Vec<Value> = events.iter().map(|event| event.data.clone()).collect();
+    for secret in [old, new] {
+        assert_no_plaintext("the record", secret, &record);
+        for form in encoded_forms(secret) {
+            assert_no_plaintext("the record", &form, &record);
+        }
+    }
+    {
+        let requests = recorded.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        let body = requests[1].to_string();
+        assert!(body.contains("printed [redacted]"), "{body}");
+        assert!(!body.contains(old), "{body}");
+        assert!(!body.contains(new), "{body}");
+    }
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
     running.shutdown().await;
 }
 

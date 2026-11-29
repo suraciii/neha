@@ -335,6 +335,8 @@ The Vault section lists the signed-in User's Vault entries: each row shows the e
 | Replace value | Opens a form with one field that hides the value; saving it stores the value, which the section never shows again |
 | Remove | Asks first, and a second press removes the entry |
 
+The row of an entry whose value cannot be read shows a needs-attention warning: Bots do not receive the entry until it is repaired. Replace value repairs it, and Remove still removes it.
+
 An entry's name never changes, and the section offers no way to rename one. With no entry, the section says that a Bot asks for a credential in a Chat and the entry appears here. [Bot](../bot/product.md#credentials) covers the request.
 
 ### People

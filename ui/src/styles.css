@@ -1602,6 +1602,12 @@ code,
   overflow-wrap: anywhere;
 }
 
+/* A Vault row whose value cannot be read says so beside its metadata: the
+   entry stays listed, but no Bot receives it until the value is replaced. */
+.row__warning {
+  margin-top: 4px;
+}
+
 .row__remove {
   display: grid;
   place-items: center;

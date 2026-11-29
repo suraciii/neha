@@ -731,6 +731,9 @@ const en = {
   "settings.vault.empty.text":
     "A Bot asks you for a credential in a Chat, and the entry appears here.",
   "settings.vault.bots.all": "Bots: all",
+  "settings.vault.readable.title": "Needs attention",
+  "settings.vault.readable.text":
+    "The value cannot be read, so no Bot receives this entry. Replace the value to repair it.",
   "settings.vault.bots.chosen": "Bots: {names}",
   "settings.vault.remove.armed": "Press again to remove",
   "settings.vault.remove.done": "Entry removed",
@@ -1467,6 +1470,8 @@ const zh: Record<MessageKey, string> = {
   "settings.vault.empty.title": "还没有 Vault 条目",
   "settings.vault.empty.text": "Bot 在 Chat 里要凭据，条目会出现在这里。",
   "settings.vault.bots.all": "Bots：全部",
+  "settings.vault.readable.title": "需要处理",
+  "settings.vault.readable.text": "无法读取值，没有 Bot 会收到这个条目。更换值就能修复。",
   "settings.vault.bots.chosen": "Bots：{names}",
   "settings.vault.remove.armed": "再按一次确认移除",
   "settings.vault.remove.done": "条目已移除",

@@ -241,7 +241,14 @@ The Vault and the keys of Providers are encrypted on disk. The key that decrypts
 
 A Vault entry's value is sealed under the Vault's master key, in an immutable file named `vault-<entry>-<generation>.key` with mode 0600. Every reader opens the generation the record names, never an older one. A generation the reader cannot open is an error, never a fallback to an older value.
 
-A record written before generations existed names none, and its value is the legacy `vault-<entry>.key` file. A crash during a replacement can leave an unreferenced sealed file, which is never read because the record does not name it. A later maintenance pass removes it, not this start.
+A record written before generations existed names none, and its value is the legacy `vault-<entry>.key` file. A start sweeps every sealed Vault file the record does not name, under the home lock:
+
+- an unreferenced generation;
+- a superseded legacy file;
+- a stale `.key.next` or `.pending` file from the pre-generation design;
+- an unparsable `vault-*` file.
+
+It keeps the generation the record names and the legacy file of a record that names no generation. A scan or removal that fails is logged and never fails the start.
 
 A replacement writes and syncs a new generation before its event; the event makes it current, and the old generation is discarded after.
 

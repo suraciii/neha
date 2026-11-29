@@ -287,6 +287,10 @@ export interface VaultEntry {
   hint: string;
   // Which Bots may use it: all of them, or the ones the User chose.
   bots: VaultBots;
+  // Whether the sealed value the record names opens. An unreadable entry stays
+  // listed with its metadata, but no Bot receives it until the value is
+  // replaced; the flag is the whole signal, never a value or a reason.
+  readable: boolean;
   // The User whose Vault holds it.
   owner: string;
 }

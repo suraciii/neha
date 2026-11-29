@@ -277,6 +277,14 @@ A change of the Bots reaches the next action through the record, and `list_vault
 
 The Space puts the value in each action's environment under the derived variable. This covers shell, file, and skill-script actions on a Local Computer and a Hosted Computer.
 
+A Vault value the Space cannot read, such as a missing or corrupt generation, is left out of that action's environment only. The other entries are still delivered, the action runs, and the run continues; no error and no value reaches the Model.
+
+When an unreadable entry was already delivered to the action's Computer, the Space replaces that action's output with a neutral note and keeps its status. The action still runs, the run continues, and no Vault diagnosis reaches the Model. A value the action never received cannot appear in its output, so its result is scrubbed as usual.
+
+An action records `neha.vault.used` for the entries it carried, and an unreadable entry records no use. `list_vault` answers the same metadata whether or not a value can be read, and returns no value or failure reason.
+
+An MCP call stays strict: when a Vault entry it selects cannot be read, the call fails value-free before the server is called. A recovered action stays strict the same way, so its recorded result never holds an unscrubbable secret.
+
 Saving an entry, or changing or replacing it, is the User's approval for its delivery; the Space asks no separate approval before an action carries the value.
 
 The Space scrubs every result it records. It replaces each form with `[redacted]`: the plain value always, and the base64 and percent-encoded forms when the value is at least 6 bytes. The run token is redacted first, and the Vault values after it.

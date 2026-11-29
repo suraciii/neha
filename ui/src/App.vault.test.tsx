@@ -4,6 +4,7 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
+import { setLocale } from "./i18n";
 import { space } from "./test/fakeSpace";
 import {
   button,
@@ -30,6 +31,7 @@ const siteKey: VaultEntry = {
   label: "Site API key",
   hint: "Sign in to the site.",
   bots: "all",
+  readable: true,
   owner: "u1",
 };
 
@@ -73,8 +75,60 @@ describe("App Vault settings", () => {
     );
   });
 
-  it("removes an entry after a second press", async () => {
+  it("warns when an entry's value cannot be read", async () => {
+    space.vaultEntries = [{ ...siteKey, readable: false }];
+    const view = await openVault();
+
+    // The entry keeps its metadata and its actions; the warning says what the
+    // flag means and which action repairs it.
+    const row = view.container.querySelector(".rows .row");
+    expect(row?.textContent).toContain("Site API key");
+    expect(row?.textContent).toContain("Bots: all");
+    expect(row?.textContent).toContain("Needs attention");
+    expect(row?.textContent).toContain(
+      "The value cannot be read, so no Bot receives this entry. Replace the value to repair it.",
+    );
+    expect(button(view, "Replace value").disabled).toBe(false);
+    expect(button(view, "Remove").disabled).toBe(false);
+  });
+
+  it("shows no warning for an entry the Space can read", async () => {
     space.vaultEntries = [siteKey];
+    const view = await openVault();
+
+    expect(view.container.querySelector(".rows .row")?.textContent).not.toContain(
+      "Needs attention",
+    );
+  });
+
+  it("shows no warning when a Space written before the flag omits it", async () => {
+    // A Space written before the flag answers `vault_list` without `readable`;
+    // the missing field is not an attention state.
+    const legacy = { ...siteKey } as Partial<VaultEntry>;
+    delete legacy.readable;
+    space.vaultEntries = [legacy as VaultEntry];
+    const view = await openVault();
+
+    expect(panelText(view, "Vault")).toContain("Site API key");
+    expect(panelText(view, "Vault")).not.toContain("Needs attention");
+  });
+
+  it("says needs attention in the reader's language", async () => {
+    space.vaultEntries = [{ ...siteKey, readable: false }];
+    const view = await openVault();
+    flush(() => setLocale("zh-CN"));
+
+    await waitFor(() => expect(panelText(view, "Vault")).toContain("需要处理"));
+    expect(panelText(view, "Vault")).toContain(
+      "无法读取值，没有 Bot 会收到这个条目。更换值就能修复。",
+    );
+    expect(panelText(view, "Vault")).not.toContain("Needs attention");
+    expect(panelText(view, "Vault")).not.toContain("The value cannot be read");
+  });
+
+  it("removes an unreadable entry after a second press", async () => {
+    // A needs-attention entry is still the User's to remove.
+    space.vaultEntries = [{ ...siteKey, readable: false }];
     const view = await openVault();
 
     // The first press only arms the removal. The page reads the Vault as the
