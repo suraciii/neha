@@ -26,6 +26,33 @@ fn runtime() -> (tempfile::TempDir, LocalRuntime) {
     (directory, runtime)
 }
 
+/// Builds a machine around a `bwrap` the test wrote just now.
+///
+/// Linux returns `ETXTBSY` from `execve` while any process holds a write
+/// descriptor for the file. The write here is closed before the call, but a
+/// concurrent `fork` in another test thread can inherit the descriptor for a
+/// moment before its child execs; the file is complete by then, so retrying
+/// that one error is safe. Every other failure is returned unchanged.
+#[cfg(unix)]
+fn machine_with_written_bwrap(
+    folder: impl Into<std::path::PathBuf>,
+    bwrap: impl Into<std::path::PathBuf>,
+) -> Result<LocalRuntime, RuntimeError> {
+    let folder = folder.into();
+    let bwrap = bwrap.into();
+    for attempt in 0..5 {
+        match machine_with_bwrap(folder.clone(), Some(bwrap.clone()), Vec::new()) {
+            Err(RuntimeError::NoSandbox(message))
+                if message.contains("Text file busy") && attempt < 4 =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+    unreachable!("the retry loop returns every result")
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_worker_starts_in_its_bot_directory_without_a_nested_sandbox() {
@@ -578,7 +605,7 @@ fn a_machine_without_a_working_bubblewrap_is_refused() {
     let fake = directory.path().join("bwrap");
     std::fs::write(&fake, "#!/bin/sh\nexit 1\n").unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let error = machine_with_bwrap(directory.path().join("bot2"), Some(fake), Vec::new())
+    let error = machine_with_written_bwrap(directory.path().join("bot2"), fake)
         .err()
         .expect("a bwrap that cannot start a sandbox must refuse the machine");
     assert!(matches!(error, RuntimeError::NoSandbox(_)), "{error}");
@@ -3480,7 +3507,7 @@ exit 0
     .unwrap();
     std::fs::set_permissions(&bwrap, std::fs::Permissions::from_mode(0o755)).unwrap();
     let folder = directory.path().join("bot");
-    let runtime = machine_with_bwrap(folder.clone(), Some(bwrap), Vec::new())
+    let runtime = machine_with_written_bwrap(folder.clone(), bwrap)
         .expect("the old bubblewrap answers the constructor's probe");
     let result = runtime
         .execute(Action::RunScript {
