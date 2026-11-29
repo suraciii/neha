@@ -83,37 +83,40 @@ export default function ComputerPanel(props: ComputerPanelProps) {
         }
       >
         {(computer) => (
-          <dl class="computer__facts">
-            <div class="computer__fact">
-              <dt>{t("bot.computer.name")}</dt>
-              <dd>{computer().name}</dd>
-            </div>
-            <div class="computer__fact">
-              <dt>{t("bot.computer.kind")}</dt>
-              <dd>{computerKind(computer())}</dd>
-            </div>
-            <div class="computer__fact">
-              <dt>{t("bot.computer.status")}</dt>
-              <dd>
-                <span class={online() ? "state-text state-text--online" : "state-text"}>
-                  {online() ? t("chat.online") : t("chat.offline")}
-                </span>
-              </dd>
-            </div>
-            <div class="computer__fact">
-              <dt>{t("bot.computer.sharing")}</dt>
-              <dd>{computerSharing(computer().sharing)}</dd>
-            </div>
-            {/* A Local Computer's record names no Workspace: the machine keeps
-                it, and the Space holds no copy. Say nothing rather than invent
-                one. */}
-            <Show when={computer().workspace !== ""}>
+          <>
+            <h3 class="computer__section">{t("computer.panel.details")}</h3>
+            <dl class="computer__facts">
               <div class="computer__fact">
-                <dt>{t("bot.computer.workspace")}</dt>
-                <dd class="mono">{computer().workspace}</dd>
+                <dt>{t("bot.computer.name")}</dt>
+                <dd>{computer().name}</dd>
               </div>
-            </Show>
-          </dl>
+              <div class="computer__fact">
+                <dt>{t("bot.computer.kind")}</dt>
+                <dd>{computerKind(computer())}</dd>
+              </div>
+              <div class="computer__fact">
+                <dt>{t("bot.computer.status")}</dt>
+                <dd>
+                  <span class={online() ? "state-text state-text--online" : "state-text"}>
+                    {online() ? t("chat.online") : t("chat.offline")}
+                  </span>
+                </dd>
+              </div>
+              <div class="computer__fact">
+                <dt>{t("bot.computer.sharing")}</dt>
+                <dd>{computerSharing(computer().sharing)}</dd>
+              </div>
+              {/* A Local Computer's record names no Workspace: the machine keeps
+                  it, and the Space holds no copy. Say nothing rather than invent
+                  one. */}
+              <Show when={computer().workspace !== ""}>
+                <div class="computer__fact">
+                  <dt>{t("bot.computer.workspace")}</dt>
+                  <dd class="mono">{computer().workspace}</dd>
+                </div>
+              </Show>
+            </dl>
+          </>
         )}
       </Show>
 

@@ -1,45 +1,47 @@
 /* The Chat's Computer panel: the third column a wide viewport adds beside the
-   roster and the conversation. It holds the Computer's real record and a quiet
-   screen frame that states what the client does not show yet. The component
-   owns these styles; the tokens they use live in styles.css. */
+   roster and the conversation. It follows the reference's right column: a
+   compact header line, the screen's frame with a centred caption, and quiet
+   section labels over hairline rows. The component owns these styles; the
+   tokens they use live in styles.css. */
 
 .computer {
   display: flex;
   flex: none;
   flex-direction: column;
-  gap: var(--sp-4);
+  gap: 10px;
   width: 320px;
   min-height: 0;
   overflow-y: auto;
-  padding: var(--sp-5) var(--sp-4) var(--sp-6);
+  padding: var(--sp-3) 14px var(--sp-6);
   border-left: 1px solid var(--line);
   background: var(--raised);
 }
 
+/* One compact line: the panel's title, and the Chat's Bot with its picture. A
+   long name truncates instead of pushing the title. */
 .computer__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-3);
   min-width: 0;
+  min-height: 32px;
 }
 
 .computer__title {
   flex: none;
-  font-size: var(--text-lg);
+  color: var(--ink-3);
+  font-size: var(--text-sm);
   line-height: 1.2;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-weight: 500;
 }
 
-/* The panel belongs to the Chat's Bot, so the Bot's picture and name stand in
-   its head. A long name truncates instead of pushing the title. */
 .computer__bot {
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-2);
+  gap: 6px;
   min-width: 0;
-  color: var(--ink-3);
+  color: var(--ink-4);
   font-size: var(--text-sm);
 }
 
@@ -56,18 +58,19 @@
   white-space: nowrap;
 }
 
-/* The bounded frame the live screen takes. Until screen streaming arrives it
-   says so, and the note below it names the controls that arrive with it. */
+/* The bounded frame the live screen takes: the reference's 8px corner on a
+   light grey ground. Until screen streaming arrives it says so, and the caption
+   below it names what arrives with it. */
 .computer__screen {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: var(--sp-3);
+  gap: 6px;
   aspect-ratio: 16 / 10;
-  padding: var(--sp-5);
+  padding: var(--sp-3);
   border: 1px solid var(--line);
-  border-radius: var(--r-lg);
+  border-radius: var(--r-sm);
   background: var(--sunken);
   color: var(--ink-3);
   text-align: center;
@@ -78,17 +81,30 @@
 }
 
 .computer__screen-text {
-  max-width: 24ch;
+  max-width: 26ch;
+  color: var(--ink-3);
   font-size: var(--text-sm);
-  line-height: 1.5;
+  line-height: 1.45;
   text-wrap: pretty;
 }
 
+/* The screen's caption: one centred quiet line, as the reference draws the
+   name under its preview. */
 .computer__note {
+  margin-top: -2px;
   color: var(--ink-4);
   font-size: var(--text-sm);
-  line-height: 1.55;
+  line-height: 1.5;
+  text-align: center;
   text-wrap: pretty;
+}
+
+/* A quiet section label over the rows it names. */
+.computer__section {
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 1.3;
 }
 
 .computer__loading {
@@ -96,11 +112,13 @@
   font-size: var(--text-sm);
 }
 
-/* What the Space's record knows about the Computer, one quiet row each. */
+/* What the Space's record knows about the Computer: one hairline row each,
+   label and value on the body step. */
 .computer__facts {
   display: flex;
   flex-direction: column;
   margin: 0;
+  border-top: 1px solid var(--line);
 }
 
 .computer__fact {
@@ -108,7 +126,7 @@
   align-items: baseline;
   justify-content: space-between;
   gap: var(--sp-3);
-  padding: 9px 0;
+  padding: 8px 0;
 }
 
 .computer__fact + .computer__fact {
@@ -135,7 +153,7 @@
 .computer__work {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2);
+  gap: 6px;
   padding-top: var(--sp-3);
   border-top: 1px solid var(--line);
 }

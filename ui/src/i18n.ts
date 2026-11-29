@@ -464,6 +464,7 @@ const en = {
   "computer.panel.title": "Computer",
   "computer.panel.live": "The live screen is not available yet.",
   "computer.panel.arrive": "Watch, Take control, and I'm done arrive with screen streaming.",
+  "computer.panel.details": "Details",
   "computer.work.title": "Current work",
 
   "bot.loading": "Loading the Bot…",
@@ -1226,6 +1227,7 @@ const zh: Record<MessageKey, string> = {
   "computer.panel.title": "Computer",
   "computer.panel.live": "屏幕预览还不可用。",
   "computer.panel.arrive": "屏幕显示可用后，Watch、Take control 和 I'm done 才能使用。",
+  "computer.panel.details": "详情",
   "computer.work.title": "正在做的事",
 
   "bot.loading": "正在加载 Bot…",

@@ -52,7 +52,7 @@ Inter carries the interface; Noto Sans SC carries Chinese. Geist Mono is limited
 
 Functional text keeps a 13px floor, and body text is 14px. A details row draws its label and value on the body step, at medium and regular weight; a roster name is body-step medium. A Chat author uses the functional step at semibold, and the roster's state, preview, and time use it at medium and regular.
 
-A management surface's title uses the display step, and its sections use the title step; a full-screen sheet takes the title step for its title. A surface title never repeats its own value.
+A management surface's title uses the small title step (16px) at semibold, and so does a section heading inside it; a dialog's title, the Bot details panel's name, and a full-screen sheet keep that step. No panel, dialog, or details surface draws a display-size heading. A surface title never repeats its own value.
 
 The scale is role-named in [styles.css](../../ui/src/styles.css).
 
@@ -78,7 +78,9 @@ One roster and one main area frame every signed-in surface. The Bot details pane
 
 The Settings dialog covers the client, because it is the one surface a User MUST answer or close. It is a full-screen sheet on a narrow viewport.
 
-At 1280 CSS pixels and wider, the Chat adds the Computer panel as a third column beside the roster and the conversation. The panel keeps the shell's surface, border, and type, and it scrolls on its own; below the breakpoint it is absent and the conversation keeps the main area.
+At 1280 CSS pixels and wider, the Chat adds the Computer panel as a third column beside the roster and the conversation. The column is the reference's right side: a compact head, the screen's frame with a centred caption under it, then quiet section labels over hairline rows.
+
+The panel keeps the shell's surface, border, and type, and it scrolls on its own; below the breakpoint it is absent and the conversation keeps the main area.
 
 The conversation keeps one reading column of at most 720 CSS pixels, centred with growing side gutters. The stream's bubbles and the composer share that column.
 
@@ -94,9 +96,9 @@ The product owns the narrow breakpoint and the Computer panel's breakpoint; the 
 | Roster row | Bot picture, name, time, and one line: the Chat's state or the latest Message's preview | Idle, selected, waiting, working, unread | [Roster.tsx](../../ui/src/components/Roster.tsx) |
 | Search entry | Magnifier, placeholder, field-shaped pill | Closed, open | [Roster.tsx](../../ui/src/components/Roster.tsx) |
 | Account menu | Name, role, Settings, Sign out | Closed, open | [Roster.tsx](../../ui/src/components/Roster.tsx) |
-| Bot details panel | Back, Bot picture and name, four tabs, label-value rows | Activity, Computer, Info, Library; working, failed, loading | [BotPanel.tsx](../../ui/src/components/BotPanel.tsx) |
+| Bot details panel | Compact head with Back, Bot picture and name; four quiet tab pills; label-value rows with hairlines | Activity, Computer, Info, Library; working, failed, loading | [BotPanel.tsx](../../ui/src/components/BotPanel.tsx) |
 | Details row | Label, optional explanation, value or control | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/components/BotPanel.tsx) |
-| Settings dialog | Title, section list, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/components/SettingsDialog.tsx) |
+| Settings dialog | Small semibold title, quiet section list with icons, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/components/SettingsDialog.tsx) |
 | Appearance section | Heading, three theme choices with the chosen one marked | System, Light, Dark | [SettingsDialog.tsx](../../ui/src/components/SettingsDialog.tsx) |
 | Chat header | Bot picture and name, Computer kind, online state, state marks, Stop | Online, offline, working, waiting, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Attention pill | Button, waiting label, compact icon | Waiting | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
@@ -105,12 +107,13 @@ The product owns the narrow breakpoint and the Computer panel's breakpoint; the 
 | Message | Grey Bot bubble at the start, ink User bubble at the end, File card, hidden author label | Text, File, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Time group | Centred time above a span of Messages; a five-minute lull or the day's first span opens one, and the day's label carries that span's time | First span of a day, later span | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Activity | Card shell, Bot picture, 14px medium title, state, plan progress or step, tools | Working, failed, stopped, expanded | [ActivityCard.tsx](../../ui/src/components/ActivityCard.tsx) |
-| Computer panel | Title, Bot picture and name, Computer rows, screen frame, note, current work | Loading, idle, working, waiting, failed | [ComputerPanel.tsx](../../ui/src/components/ComputerPanel.tsx) |
-| Search | Query field, narrowings, kind headings, result rows | Loading, empty, no match, failed; full-screen sheet on a narrow viewport | [SearchDialog.tsx](../../ui/src/components/SearchDialog.tsx) |
+| Computer panel | Compact head, screen frame, centred caption, quiet section labels, hairline rows, current work | Loading, idle, working, waiting, failed | [ComputerPanel.tsx](../../ui/src/components/ComputerPanel.tsx) |
+| Search | Query field, narrowings, quiet kind headings, hairline result rows | Loading, empty, no match, failed; full-screen sheet on a narrow viewport | [SearchDialog.tsx](../../ui/src/components/SearchDialog.tsx) |
 | Approval | Card shell, Bot picture, 14px semibold heading, tool, summary, directory, cautions, reason, scope, ink Allow once, quiet Always allow where a lasting rule applies, danger-outlined Deny, place | Waiting, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/components/ApprovalCard.tsx) |
 | Credential request | Card shell, Bot picture, entry title, purpose, entry name, warning, hidden field, Save and Not now | Waiting, saved, declined | [CredentialCard.tsx](../../ui/src/components/CredentialCard.tsx) |
 | Composer | Pill, attach control, field, circular send control, status caption, attachment chip | Empty, attached, disabled, redirect, queued | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Attachment | File icon, name, size, remove | Attached | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
+| App Card | Raised card shell around a framed Card document | Loading, ready, failed | [AppCard.tsx](../../ui/src/components/AppCard.tsx) |
 | File card | Download link, name, size, download icon; a 10px row inside the Message bubble, with no shell or answers of its own | Ready, metadata pending | [FileCard.tsx](../../ui/src/components/FileCard.tsx) |
 | Package page | Back, icon, title, facts, preview image, contents rows | Compatible, incompatible, loading, failed | [PackageDetailView.tsx](../../ui/src/components/PackageDetailView.tsx) |
 | Browse list | Tabs, search, index warning, category groups, entry rows | Loading, empty, no match, index unavailable | [PluginBrowseView.tsx](../../ui/src/components/PluginBrowseView.tsx) |
@@ -131,6 +134,28 @@ The reference's conversation values the client applies:
 | Composer | Full-round pill, 50px tall (52px on a phone), 1px `--control-line`; 36px ink send circle, 40px on a phone |
 | In-chat card | Raised surface, 1px `--line`, 14px corner; 14px semibold titles on the Approval and Credential cards, 14px medium on the activity title |
 | File card | 10px corner; a compact row inside the Message bubble, with no card shell or answers |
+
+The reference's panel, dialog, and card values the client applies:
+
+| Part | Value |
+| --- | --- |
+| Computer panel | 320px beside the Chat; white surface; 1px `--line` column border; 10px inner rhythm |
+| Panel head | One 32px line: 13px medium tertiary title and a 13px medium Bot name beside its picture |
+| Screen frame | 8px corner; 16:10 box; `--sunken` placeholder ground; 13px placeholder in tertiary grey |
+| Screen caption | Centred under the frame, 13px `--ink-4` |
+| Panel section label | 13px medium `--ink-4` |
+| Panel row | 8px vertical padding; hairline rules; 13px label in `--ink-4` and 13px value in `--ink-2` |
+| Details head | 56px line: 32px Back, 42px picture, 16px semibold name, 13px sub line |
+| Details tabs | Quiet pills: 8px corner, 6px 12px padding, 14px medium; the chosen pill is `--accent-soft` |
+| Details section title | 16px semibold |
+| Details row | 12px vertical padding; hairline rules; 14px medium label and 14px value, with an optional 13px `--ink-4` note |
+| Dialog | White sheet, 14px corner, the soft shadow alone; a 56px head with a 16px semibold title |
+| Settings list | 224px wide on the sheet's white surface; 14px rows with 8px corners; the chosen row is `--accent-soft` |
+| Settings section title | 16px semibold |
+| Search row | A hairline rule between rows; 10px 8px padding; 14px medium title, 13px secondary snippet, 13px `--ink-4` meta |
+| New Bot sheet | Raised white sheet, 10px corner, the soft shadow alone; ink primary action |
+| Account menu | Raised popover, 8px corner, the soft shadow alone, 13px rows |
+| App Card | Raised, 1px `--line`, 14px corner |
 
 The reference's roster values the client applies:
 
@@ -173,6 +198,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 - Do reuse an existing component and state.
 - Do keep the chrome neutral; a Bot's picture and the semantic marks carry the only color.
 - Don't place a kicker or eyebrow above a heading.
+- Don't draw a display-size heading in a panel, dialog, or details surface.
 - Don't put a card inside a card: a details row is a hairline-separated line, and a dialog's section is not a raised block.
 - Don't show internal implementation copy: no cookie names, storage details, or protocol diagnostics; a File's size is user data.
 - Don't use monospace outside code, commands, URLs, and machine data.
