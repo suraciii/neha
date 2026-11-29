@@ -1,0 +1,394 @@
+// The search surface and the keyboard layer that opens it.
+//
+// The Space's own matching, grouping, and widening are tested where they live,
+// against a real record. These tests read the surface the client shows for one
+// answer, and the keyboard that reaches it: one registry, one Escape, and no
+// shortcut that fires where the User is typing.
+import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { describe, expect, it, vi } from "vitest";
+
+import { setLocale } from "./i18n";
+import { space } from "./test/fakeSpace";
+import {
+  button,
+  drain,
+  element,
+  openBotPanel,
+  openChat,
+  openSettingsSurface,
+  useView,
+  type View,
+} from "./test/view";
+import type { Message, SearchResults } from "./types";
+
+vi.mock("./lib/ws", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./lib/ws")>()),
+  Commands: (await import("./test/fakeSpace")).FakeCommands,
+}));
+
+useView();
+
+// One search answer that names every kind the surface shows.
+function groupedAnswer(): SearchResults {
+  return {
+    groups: [
+      {
+        kind: "message",
+        more: true,
+        results: [
+          {
+            id: "m1",
+            place: "h1",
+            message: "m1",
+            snippet: "the budget is approved",
+            author: { kind: "user", id: "u1" },
+            acting: null,
+            at: "2026-11-20T09:00:00.000Z",
+          },
+          {
+            id: "m2",
+            place: "h2",
+            message: "m2",
+            snippet: "a budget note from Quill",
+            author: { kind: "bot", id: "b2" },
+            acting: null,
+            at: "2026-11-21T09:00:00.000Z",
+          },
+        ],
+      },
+      {
+        kind: "file",
+        more: false,
+        results: [
+          {
+            id: "f1",
+            place: "h1",
+            message: "m3",
+            title: "budget.xlsx",
+            snippet: "the sheet is attached",
+            author: { kind: "user", id: "u1" },
+            acting: null,
+            at: "2026-11-22T09:00:00.000Z",
+          },
+        ],
+      },
+      {
+        kind: "bot",
+        more: false,
+        results: [
+          {
+            id: "b3",
+            place: "h3",
+            title: "Sage",
+            at: "2026-11-01T09:00:00.000Z",
+          },
+        ],
+      },
+    ],
+  };
+}
+
+// One recorded Message, so a Chat opened at it has a row to find.
+function messageOf(id: string, chat: string, text: string, file: string | null = null): Message {
+  return {
+    id,
+    chat,
+    author: { kind: "user", id: "u1" },
+    acting: null,
+    text,
+    at: "2026-11-20T09:00:00.000Z",
+    seq: "1",
+    run: null,
+    file,
+  };
+}
+
+// The words every test types into the field.
+function type(view: View, text: string) {
+  flush(() =>
+    fireEvent.input(element<HTMLInputElement>(view, ".search__input"), {
+      target: { value: text },
+    }),
+  );
+}
+
+// Presses a key on the page, as a shortcut reaches the client.
+function press(key: string, init: KeyboardEventInit = {}) {
+  flush(() => fireEvent.keyDown(document, { key, ...init }));
+}
+
+// Presses a key on one element, as a shortcut reaches a field.
+function pressOn(target: Element, key: string, init: KeyboardEventInit = {}) {
+  flush(() => fireEvent.keyDown(target, { key, ...init }));
+}
+
+// Opens the search surface from the roster entry and waits for its field.
+async function openSearch(view: View): Promise<HTMLButtonElement> {
+  const entry = Array.from(view.container.querySelectorAll<HTMLButtonElement>("button")).find(
+    (known) => known.textContent?.trim() === "Search",
+  );
+  if (!entry) throw new Error("no Search entry in the roster");
+  entry.focus();
+  flush(() => fireEvent.click(entry));
+  await waitFor(() => expect(element(view, ".search__input")).toBeTruthy());
+
+  return entry;
+}
+
+// The last search command the client sent, with its arguments.
+function lastSearch(): Record<string, unknown> {
+  const frame = [...space.frames].reverse().find((known) => known.name === "search");
+  if (!frame) throw new Error("the client sent no search command");
+
+  return (frame.args ?? {}) as Record<string, unknown>;
+}
+
+// The search results on screen, by the words each row shows.
+function headings(view: View): string[] {
+  return Array.from(view.container.querySelectorAll<HTMLElement>(".search__heading")).map(
+    (known) => known.textContent ?? "",
+  );
+}
+
+function rows(view: View): HTMLElement[] {
+  return Array.from(view.container.querySelectorAll<HTMLElement>(".search__row"));
+}
+
+describe("the search surface", () => {
+  it("opens from the roster and from Cmd/Ctrl+K, and Escape closes it", async () => {
+    const view = await openChat();
+    const entry = await openSearch(view);
+    expect(document.activeElement).toBe(element(view, ".search__input"));
+
+    press("Escape");
+    await waitFor(() => expect(view.container.querySelector(".search")).toBeNull());
+    expect(document.activeElement).toBe(entry);
+
+    // The shortcut opens it from a field too: Cmd/Ctrl+K is the app's search.
+    const composer = element<HTMLTextAreaElement>(view, "textarea");
+    composer.focus();
+    pressOn(composer, "k", { metaKey: true });
+    await waitFor(() => expect(element(view, ".search__input")).toBeTruthy());
+  });
+
+  it("groups the answer by kind, with where, who, when, and the words", async () => {
+    space.chats = [space.chat, space.otherChat, space.thirdChat];
+    space.searchAnswers.budget = groupedAnswer();
+    const view = await openChat();
+    await openSearch(view);
+    type(view, "budget");
+    await waitFor(() => expect(rows(view)).toHaveLength(4));
+
+    expect(headings(view)).toEqual(["Messages", "Files", "Bots"]);
+    expect(lastSearch()).toEqual({ query: "budget" });
+    const shown = rows(view).map((row) => row.textContent ?? "");
+    // A Message says what it says, the Chat it is in, who wrote it, and when.
+    expect(shown[0]).toContain("the budget is approved");
+    // A Message's words appear once: the row is the snippet.
+    expect(shown[0]?.match(/the budget is approved/g) ?? []).toHaveLength(1);
+    expect(shown[0]).toContain("in Scout");
+    expect(shown[0]).toContain("Ada");
+    expect(shown[1]).toContain("a budget note from Quill");
+    expect(shown[1]).toContain("in Quill");
+    // A File names its File, and opens at the Message that carried it.
+    expect(shown[2]).toContain("budget.xlsx");
+    expect(shown[2]).toContain("the sheet is attached");
+    // A Bot names itself, its Chat, and when it was created.
+    expect(shown[3]).toContain("Sage");
+    expect(shown[3]).toContain("created");
+
+    // The day speaks the language the User chose.
+    flush(() => setLocale("zh-CN"));
+    await waitFor(() => expect(rows(view)[0]?.textContent).toContain("11 月 20 日"));
+  });
+
+  it("shows the loading, empty, and failed states, and reads again after a retry", async () => {
+    let release: () => void = () => undefined;
+    space.searchAnswers.zzz = { groups: [] };
+    space.searchDelay = () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    const view = await openChat();
+    await openSearch(view);
+
+    type(view, "zzz");
+    await waitFor(() => expect(element(view, ".search__body").textContent).toContain("Searching…"));
+    flush(release);
+    await waitFor(() =>
+      expect(element(view, ".search__body").textContent).toContain("No matches for “zzz”."),
+    );
+
+    space.searchDelay = null;
+    space.refuse.search = new Error("the Space said no");
+    type(view, "budget");
+    await waitFor(() => expect(element(view, ".search__body [role='alert']")).toBeTruthy());
+    expect(element(view, ".search__body").textContent).toContain(
+      "The Space cannot complete this request.",
+    );
+
+    space.refuse.search = undefined;
+    space.searchAnswers.budget = groupedAnswer();
+    flush(() => fireEvent.click(button(view, "Try again")));
+    await waitFor(() => expect(rows(view).length).toBeGreaterThan(0));
+  });
+
+  it("narrows with a Bot, a File, and a time range, and widens to older matches", async () => {
+    space.chats = [space.chat, space.otherChat, space.thirdChat];
+    space.searchAnswers.budget = groupedAnswer();
+    const view = await openChat();
+    await openSearch(view);
+    type(view, "budget");
+    await waitFor(() => expect(rows(view)).toHaveLength(4));
+
+    // The Bot narrowing names one Bot's Chat.
+    const [botSelect] = Array.from(
+      view.container.querySelectorAll<HTMLSelectElement>(".search__select"),
+    );
+    flush(() => fireEvent.change(botSelect!, { target: { value: "b2" } }));
+    await waitFor(() => expect(lastSearch()).toMatchObject({ bot: "b2" }));
+
+    // The File narrowing names Messages that carry a File.
+    flush(() => fireEvent.click(button(view, "With a File")));
+    await waitFor(() => expect(lastSearch()).toMatchObject({ file: true }));
+
+    // A time range reaches back from now.
+    const [, rangeSelect] = Array.from(
+      view.container.querySelectorAll<HTMLSelectElement>(".search__select"),
+    );
+    flush(() => fireEvent.change(rangeSelect!, { target: { value: "day" } }));
+    await waitFor(() => {
+      const since = lastSearch().since;
+      expect(typeof since).toBe("string");
+      expect(Number.isNaN(Date.parse(String(since)))).toBe(false);
+    });
+
+    // The recent answer says older matches exist; widening asks for them.
+    await waitFor(() => expect(button(view, "Show older results")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Show older results")));
+    await waitFor(() => expect(lastSearch()).toMatchObject({ older: true }));
+    await waitFor(() =>
+      expect(element(view, ".search__body").textContent).toContain(
+        "Older matches exist beyond the results shown.",
+      ),
+    );
+  });
+
+  it("opens each result at its place", async () => {
+    space.chats = [space.chat, space.otherChat, space.thirdChat];
+    space.extraBots = [space.thirdBot];
+    space.messages.push(messageOf("m3", "h1", "the sheet is attached", "f1"));
+    space.otherMessages.push(messageOf("m2", "h2", "a budget note from Quill"));
+    space.searchAnswers.budget = groupedAnswer();
+    const scrolled: (string | null)[] = [];
+    const hadScroll = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function scrollIntoView(this: Element) {
+      scrolled.push(this.getAttribute("data-message"));
+    };
+    const view = await openChat();
+    try {
+      await openSearch(view);
+      type(view, "budget");
+      await waitFor(() => expect(rows(view)).toHaveLength(4));
+
+      // A Message opens its Chat at that Message.
+      flush(() => fireEvent.click(rows(view)[1]!));
+      await waitFor(() =>
+        expect(element(view, ".chat__titles h1").textContent).toBe(space.otherBot.name),
+      );
+      await waitFor(() => expect(scrolled).toContain("m2"));
+      expect(view.container.querySelector(".search")).toBeNull();
+
+      // A File opens the Chat at the Message that carried it.
+      await openSearch(view);
+      type(view, "budget");
+      await waitFor(() => expect(rows(view)).toHaveLength(4));
+      flush(() => fireEvent.click(rows(view)[2]!));
+      await waitFor(() =>
+        expect(element(view, ".chat__titles h1").textContent).toBe(space.bot.name),
+      );
+      await waitFor(() => expect(scrolled).toContain("m3"));
+
+      // A Bot opens its Chat.
+      await openSearch(view);
+      type(view, "budget");
+      await waitFor(() => expect(rows(view)).toHaveLength(4));
+      flush(() => fireEvent.click(rows(view)[3]!));
+      await waitFor(() =>
+        expect(element(view, ".chat__titles h1").textContent).toBe(space.thirdBot.name),
+      );
+    } finally {
+      Element.prototype.scrollIntoView = hadScroll;
+    }
+  });
+});
+
+describe("the keyboard layer", () => {
+  it("starts a new Bot, opens roster rows, and walks the Chats", async () => {
+    space.chats = [space.chat, space.otherChat, space.thirdChat];
+    const view = await openChat();
+
+    press("n", { metaKey: true });
+    await waitFor(() => expect(view.container.querySelector(".roster__form")).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        Array.from(view.container.querySelectorAll<HTMLButtonElement>(".roster__form button")).find(
+          (known) => known.textContent?.trim() === "Cancel",
+        )!,
+      ),
+    );
+    await waitFor(() => expect(view.container.querySelector(".roster__form")).toBeNull());
+
+    // Cmd/Ctrl+1–9 opens the row at that place in the roster.
+    press("3", { metaKey: true });
+    await waitFor(() =>
+      expect(element(view, ".chat__titles h1").textContent).toBe(space.thirdBot.name),
+    );
+
+    // Alt+↑ and Alt+↓ walk the roster's order.
+    press("ArrowUp", { altKey: true });
+    await waitFor(() =>
+      expect(element(view, ".chat__titles h1").textContent).toBe(space.otherBot.name),
+    );
+    press("ArrowDown", { altKey: true });
+    await waitFor(() =>
+      expect(element(view, ".chat__titles h1").textContent).toBe(space.thirdBot.name),
+    );
+  });
+
+  it("does not fire in a text field, except for Cmd/Ctrl+K", async () => {
+    space.chats = [space.chat, space.otherChat, space.thirdChat];
+    const view = await openChat();
+    const composer = element<HTMLTextAreaElement>(view, "textarea");
+    composer.focus();
+    const opened = element(view, ".chat__titles h1").textContent;
+
+    // A numbered row, a new Bot, and a walk all wait for the field to be left.
+    pressOn(composer, "1", { metaKey: true });
+    pressOn(composer, "n", { metaKey: true });
+    pressOn(composer, "ArrowDown", { altKey: true });
+    await drain();
+    expect(element(view, ".chat__titles h1").textContent).toBe(opened);
+    expect(view.container.querySelector(".roster__form")).toBeNull();
+
+    // The search shortcut is the browser convention: it fires from the field.
+    pressOn(composer, "k", { ctrlKey: true });
+    await waitFor(() => expect(element(view, ".search__input")).toBeTruthy());
+  });
+
+  it("closes the surface that covers the others, one Escape at a time", async () => {
+    const view = await openChat();
+    await openBotPanel(view);
+    await openSettingsSurface(view);
+
+    // The Settings dialog covers the Bot panel, so it leaves first.
+    press("Escape");
+    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    expect(element(view, ".bot-panel [role='tablist']")).toBeTruthy();
+
+    press("Escape");
+    await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeNull());
+    expect(element(view, ".chat__titles h1").textContent).toBe(space.bot.name);
+  });
+});

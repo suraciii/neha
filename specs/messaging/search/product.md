@@ -29,3 +29,7 @@ Recent results come first. A User can widen a search to older Messages, or narro
 ## Results
 
 Results are grouped by kind, each showing where it is, who wrote it, when, and a snippet. Choosing a result opens it at its place.
+
+## Gaps
+
+- The record holds no Groups yet, so a search returns no Group result.

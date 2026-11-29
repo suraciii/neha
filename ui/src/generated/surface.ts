@@ -188,7 +188,7 @@ chat: string,
 /**
  * Starts after this cursor.
  */
-from?: string | null, } } | { "name": "message_send", "args": MessageSend } | { "name": "run_show", "args": { 
+from?: string | null, } } | { "name": "search", "args": Search } | { "name": "message_send", "args": MessageSend } | { "name": "run_show", "args": { 
 /**
  * The run.
  */
@@ -917,6 +917,113 @@ thinking?: ThinkingLevel | null, };
  * A provider protocol the Space can speak.
  */
 export type ProviderProtocol = "chat_completions" | "openai_responses" | "anthropic_messages";
+
+/**
+ * The parameters of `search`.
+ *
+ * A search reads only what the caller can read: the caller's own Chats, the
+ * Groups the caller belongs to, and the Bots the caller may use. Another
+ * User's Chats, the Vault, and a Bot's memory are never read.
+ */
+export type Search = { 
+/**
+ * The words to look for.
+ */
+query: string, 
+/**
+ * Only this Chat's Messages and Files, when named.
+ */
+chat?: string | null, 
+/**
+ * Only this Bot's Chat, and the Bot itself, when named.
+ */
+bot?: string | null, 
+/**
+ * Only Messages that carry a File.
+ */
+file?: boolean, 
+/**
+ * Only what the record holds at or after this time, when named.
+ */
+since?: string | null, 
+/**
+ * Only what the record holds at or before this time, when named.
+ */
+until?: string | null, 
+/**
+ * Widens each kind to older matches.
+ */
+older?: boolean, };
+
+/**
+ * The matches of one kind, newest first.
+ */
+export type SearchGroup = { 
+/**
+ * What the group holds.
+ */
+kind: SearchKind, 
+/**
+ * The matches of this kind, newest first.
+ */
+results: Array<SearchResult>, 
+/**
+ * Whether older matches of this kind exist beyond `results`.
+ */
+more: boolean, };
+
+/**
+ * The kind of thing a search matched.
+ */
+export type SearchKind = "message" | "file" | "bot" | "group";
+
+/**
+ * One match, and the place to open it.
+ */
+export type SearchResult = { 
+/**
+ * The Message, File, Bot, or Group that matched.
+ */
+id: string, 
+/**
+ * The Chat or Group the result opens in.
+ */
+place?: string | null, 
+/**
+ * The Message to open at, when the result is a Message or a File.
+ */
+message?: string | null, 
+/**
+ * The name of a File, Bot, or Group.
+ */
+title?: string | null, 
+/**
+ * What the record says around the words that matched.
+ */
+snippet?: string | null, 
+/**
+ * Who wrote it, when a User or a Bot did.
+ */
+author?: Author | null, 
+/**
+ * The User a Bot acted for, when a Bot wrote it.
+ */
+acting?: string | null, 
+/**
+ * When the record holds it.
+ */
+at?: string | null, };
+
+/**
+ * The answer to `search`.
+ */
+export type SearchResults = { 
+/**
+ * The matches the search found, one group per kind, newest first.
+ *
+ * A kind the search matched nothing of has no group.
+ */
+groups: Array<SearchGroup>, };
 
 /**
  * A frame the Space sends.

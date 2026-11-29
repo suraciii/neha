@@ -204,6 +204,16 @@ The command that was waiting on the redirected Run prints `The run was stopped b
 
 A `neha chat send` that meets a waiting Credential request asks for the value with a prompt that hides it and submits it.
 
+## Search
+
+`neha search <query>` prints the matches the caller can read, grouped by kind. Each match prints where it is, who wrote it, when the record holds it, and the words that matched.
+
+`--chat <chat>` and `--bot <bot>` narrow the search to one Chat. `--file` narrows it to Messages that carry a File.
+
+`--since <time>` and `--until <time>` narrow the search to a time range, as RFC 3339 instants. `--older` widens the search to older matches.
+
+The command searches the same record the browser client does. Another User's Chats, the Vault, and a Bot's memory are never searched.
+
 ## Memory
 
 The Bot's owner and a User allowed to use the Bot read its memory from the CLI. [Bot](../bot/product.md#memory) owns what a memory entry is, its kinds and scopes, and who reads and clears one.

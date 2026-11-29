@@ -671,8 +671,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   const active = () => props.section ?? (props.mobile ? null : "providers");
 
   // The dialog holds the keyboard while it is open: Tab and Shift and Tab stay
-  // on its own controls, and Escape closes it. Opening it puts focus on Close,
-  // so a keyboard reader can leave the way they arrived.
+  // on its own controls. Opening it puts focus on Close, so a keyboard reader
+  // can leave the way they arrived.
   let panel: HTMLDivElement | undefined;
   let closeButton: HTMLButtonElement | undefined;
   const focusable = (): HTMLElement[] => {
@@ -687,11 +687,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // on the dialog's words, or on the pane that replaced the phone's list, can
   // leave the focus on the page body; the keys must still be the dialog's.
   function holdKey(event: KeyboardEvent) {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      props.onClose();
-      return;
-    }
+    // Escape closes the dialog through the client's keyboard layer, which
+    // registers while the dialog covers the client.
     if (event.key !== "Tab") return;
     const items = focusable();
     const first = items[0];

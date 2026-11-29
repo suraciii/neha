@@ -419,6 +419,7 @@ describe("App bots", () => {
       chat: "h-made-1",
       view: "chats",
       settings: false,
+      search: false,
       section: null,
       bot: null,
     });

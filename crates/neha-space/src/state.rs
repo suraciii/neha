@@ -267,6 +267,11 @@ pub struct BotView {
     pub computer: Id,
     /// Its Chat with the owner.
     pub chat: Id,
+    /// When the record created it.
+    ///
+    /// A reader that predates the field ignores it; a search names it as the
+    /// time a Bot matched.
+    pub created: Timestamp,
     /// Whether it may write outside its Workspace fence.
     #[serde(default)]
     pub full_access: bool,
@@ -1969,6 +1974,7 @@ impl Projection for State {
                         name: data.name,
                         computer: data.computer,
                         chat: data.chat,
+                        created: event.at,
                         full_access: false,
                         grants: Vec::new(),
                         thinking: data.thinking,

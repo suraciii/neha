@@ -1,0 +1,164 @@
+// The client's one keyboard layer.
+//
+// Every shortcut the product promises lives here: the keys, the capability it
+// names, and the one rule about text fields. The shell installs one document
+// listener and asks this module what an event means, so no surface invents a
+// second handler for a shortcut another surface already answers.
+//
+// A surface the Escape shortcut closes registers itself as a layer when it
+// opens. The top layer is the surface that covers the others, so Escape closes
+// exactly one surface and every surface returns focus the way its own Close
+// control does.
+
+/** The shortcuts the client ships. */
+export type ShortcutId =
+  | "search"
+  | "new-bot"
+  | "roster-row"
+  | "previous-chat"
+  | "next-chat"
+  | "escape";
+
+/** What one press means: the shortcut it names, and the row a numbered shortcut names. */
+export interface ShortcutMatch {
+  id: ShortcutId;
+  // The roster row a `roster-row` press names, counting from one.
+  row?: number;
+}
+
+/** The keys the product documentation names for each shortcut. */
+export const SHORTCUT_KEYS: Record<ShortcutId, string> = {
+  search: "Cmd/Ctrl+K",
+  "new-bot": "Cmd/Ctrl+N",
+  "roster-row": "Cmd/Ctrl+1–9",
+  "previous-chat": "Alt+↑",
+  "next-chat": "Alt+↓",
+  escape: "Escape",
+};
+
+/** Whether the shortcut runs while the focus is in a text field. */
+const WHILE_TYPING: Record<ShortcutId, boolean> = {
+  // The browser reserves Cmd/Ctrl+K in a text field for the app's search, and
+  // every app the User knows opens search from there.
+  search: true,
+  "new-bot": false,
+  "roster-row": false,
+  "previous-chat": false,
+  "next-chat": false,
+  // Escape closes the surface the User is in, wherever the focus is.
+  escape: true,
+};
+
+/** The platform modifier: Command on a Mac, Control elsewhere. */
+function platformModifier(event: KeyboardEvent): boolean {
+  return (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
+}
+
+/** Whether a modifier that makes a shortcut is held, whatever the platform. */
+function anyModifier(event: KeyboardEvent): boolean {
+  return event.metaKey || event.ctrlKey;
+}
+
+// The rows Cmd/Ctrl+1 through Cmd/Ctrl+9 name.
+const NUMBERED_ROWS: Record<string, number> = {
+  "1": 1,
+  "2": 2,
+  "3": 3,
+  "4": 4,
+  "5": 5,
+  "6": 6,
+  "7": 7,
+  "8": 8,
+  "9": 9,
+};
+
+/** Whether the event's target takes typed text, so most shortcuts must not fire. */
+export function isTyping(event: KeyboardEvent): boolean {
+  const target = event.target;
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  if (target instanceof HTMLTextAreaElement) return true;
+  if (target instanceof HTMLInputElement) {
+    // A checkbox or a button answers Space and Enter; it takes no typed text.
+    return !["checkbox", "radio", "range", "button", "submit", "reset", "file", "color"].includes(
+      target.type,
+    );
+  }
+
+  return false;
+}
+
+/** Names the shortcut one press runs, or nothing when it runs none. */
+export function shortcutFor(event: KeyboardEvent): ShortcutMatch | null {
+  // A press an input method is composing belongs to the composition.
+  if (event.isComposing || event.keyCode === 229) return null;
+  if (event.repeat) return null;
+  const press = matchEvent(event);
+  if (press === null) return null;
+  if (isTyping(event) && !WHILE_TYPING[press.id]) return null;
+
+  return press;
+}
+
+function matchEvent(event: KeyboardEvent): ShortcutMatch | null {
+  if (event.key === "Escape" && !anyModifier(event)) return { id: "escape" };
+  if (platformModifier(event)) {
+    const key = event.key.toLowerCase();
+    if (key === "k") return { id: "search" };
+    if (key === "n") return { id: "new-bot" };
+    const row = NUMBERED_ROWS[event.key];
+    if (row !== undefined) return { id: "roster-row", row };
+    return null;
+  }
+  if (event.altKey && !anyModifier(event) && !event.shiftKey) {
+    if (event.key === "ArrowUp") return { id: "previous-chat" };
+    if (event.key === "ArrowDown") return { id: "next-chat" };
+  }
+
+  return null;
+}
+
+/** A surface the Escape shortcut closes. */
+export interface ShortcutLayer {
+  // What the layer is, for the tests that name the surface a press closed.
+  id: string;
+  // Closes the surface, giving focus back the way its Close control does.
+  close: () => void;
+}
+
+// The open surfaces, in the order they opened: the last one covers the others.
+const layers: ShortcutLayer[] = [];
+
+/**
+ * Registers the surface Escape closes next; returns the registration's remover.
+ *
+ * A surface registers while it is open and removes the layer when it closes:
+ * the caller owns the signal, so a surface that closed itself is not closed a
+ * second time.
+ */
+export function openShortcutLayer(layer: ShortcutLayer): () => void {
+  layers.push(layer);
+  let registered = true;
+
+  return () => {
+    if (!registered) return;
+    registered = false;
+    const at = layers.lastIndexOf(layer);
+    if (at >= 0) layers.splice(at, 1);
+  };
+}
+
+/** Closes the surface that covers the others; returns whether one was open. */
+export function closeShortcutLayer(): boolean {
+  const top = layers.at(-1);
+  if (top === undefined) return false;
+  layers.pop();
+  top.close();
+
+  return true;
+}
+
+/** Removes every open layer, as leaving the signed-in client does. */
+export function closeShortcutLayers(): void {
+  while (layers.length > 0) layers.pop()?.close();
+}

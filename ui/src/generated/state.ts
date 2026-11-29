@@ -196,6 +196,13 @@ computer: string,
  */
 chat: string, 
 /**
+ * When the record created it.
+ *
+ * A reader that predates the field ignores it; a search names it as the
+ * time a Bot matched.
+ */
+created: string, 
+/**
  * Whether it may write outside its Workspace fence.
  */
 full_access: boolean, 

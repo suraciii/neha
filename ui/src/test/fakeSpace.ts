@@ -33,6 +33,7 @@ import type {
   RecordEvent,
   Rule,
   RunView,
+  SearchResults,
   Session,
   Skill,
   ThinkingLevel,
@@ -108,6 +109,7 @@ const bot = {
   name: "Scout",
   computer: "p1",
   chat: "h1",
+  created: "2026-01-01T00:00:00.000Z",
   full_access: false,
   grants: [] as string[],
   // The Space holds these as absent until a Bot names one, and a test may give
@@ -124,6 +126,7 @@ const otherBot = {
   name: "Quill",
   computer: "p1",
   chat: "h2",
+  created: "2026-01-01T00:00:01.000Z",
   full_access: false,
   grants: [] as string[],
   thinking: null,
@@ -137,6 +140,7 @@ const thirdBot = {
   name: "Sage",
   computer: "p1",
   chat: "h3",
+  created: "2026-01-01T00:00:02.000Z",
   full_access: false,
   grants: [] as string[],
   thinking: null,
@@ -720,6 +724,14 @@ export const space = {
   fileContents: {} as Record<string, string>,
   messages: [] as Message[],
   otherMessages: [] as Message[],
+  // What a `search` command answers, by the words the surface sent. The
+  // command's own matching and grouping belong to the Space and are tested
+  // there; the client surface is tested against the answer it is given.
+  searchAnswers: {} as Record<string, SearchResults>,
+  // Every `search` command the client sent, with its arguments as they arrived.
+  searches: [] as Record<string, unknown>[],
+  // A search can be held open, so a test can read the loading state.
+  searchDelay: null as null | (() => Promise<void>),
   chats: [chat] as Chat[],
   // Bots the Space lists that the page's Chat list does not carry, so a test
   // can open a Bot whose Chat this page has not read yet.
@@ -908,6 +920,9 @@ export const space = {
     space.fileContents = {};
     space.messages = [];
     space.otherMessages = [];
+    space.searchAnswers = {};
+    space.searches = [];
+    space.searchDelay = null;
     space.chats = [chat];
     space.extraBots = [];
     space.servers = [searchServer, reportServer, stdioServer];
@@ -1343,6 +1358,12 @@ export class FakeCommands {
         // Like the Space's JSON, each answer carries its own copies, with what
         // the Space projects the Chat to be doing and the Run it follows.
         return space.chats.map((known) => project(known)) as T;
+      case "search": {
+        const asked = args as { query: string };
+        space.searches.push(asked as unknown as Record<string, unknown>);
+        if (space.searchDelay) await space.searchDelay();
+        return (space.searchAnswers[asked.query] ?? { groups: [] }) as T;
+      }
       case "chat_read": {
         const asked = args as { chat: string };
         // The answer describes the record as it was when the read was sent, so
@@ -1458,6 +1479,7 @@ export class FakeCommands {
           name,
           computer: target.id,
           chat: chatId,
+          created: new Date().toISOString(),
           full_access: false,
           grants: [],
           thinking: null,

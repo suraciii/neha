@@ -19,6 +19,7 @@ const bot: Bot = {
   name: "Scout",
   computer: "p1",
   chat: "h1",
+  created: "2026-01-01T00:00:00.000Z",
   full_access: false,
   grants: [],
   thinking: null,
@@ -559,5 +560,88 @@ describe("ChatView", () => {
     expect(element(screen.container, ".chat__empty-avatar .bav")).toBeTruthy();
     expect(element(screen.container, ".chat__empty h2").textContent).toContain("Scout");
     expect(screen.container.querySelectorAll(".chat__empty .chip").length).toBeGreaterThan(0);
+  });
+
+  // A Chat the reader opens at a named Message holds at that Message: the
+  // newest reply does not pull the stream to the foot underneath them.
+  it("holds at the Message it was opened at until the reader sends", async () => {
+    const [messages, setMessages] = createSignal([
+      message("first", "user", "2026-01-01T00:00:00.000Z", "m1"),
+      message("second", "bot", "2026-01-01T00:01:00.000Z", "m2"),
+    ]);
+    const [focusMessage, setFocusMessage] = createSignal<string | null>(null);
+    const [draft, setDraft] = createSignal("");
+    const [edits, setEdits] = createSignal(0);
+    const scrolled: (string | null)[] = [];
+    const hadScroll = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function scrollIntoView(this: Element) {
+      scrolled.push(this.getAttribute("data-message"));
+    };
+    try {
+      const screen = render(() => (
+        <ChatView
+          account={account}
+          bot={bot}
+          computer={computer}
+          messages={messages()}
+          files={{}}
+          approvals={[]}
+          credentials={[]}
+          expired={{}}
+          answering={null}
+          submitting={false}
+          status="idle"
+          queue={null}
+          busy={false}
+          canStop={false}
+          stopping={false}
+          onStop={() => undefined}
+          activity={null}
+          stopped={null}
+          focus={null}
+          focusMessage={focusMessage()}
+          onFocused={() => setFocusMessage(null)}
+          deciding={null}
+          error={null}
+          onSaveCredential={() => undefined}
+          onDeclineCredential={() => undefined}
+          onDecide={() => undefined}
+          onAllowAll={() => undefined}
+          onBack={() => undefined}
+          onBot={() => undefined}
+          draft={draft()}
+          edits={edits()}
+          onDraft={(text) => setDraft(text)}
+          onEdit={(text) => setDraft(text)}
+          onSend={async () => "sent"}
+        />
+      ));
+      const stream = element<HTMLElement>(screen.container, ".chat__stream");
+      Object.defineProperty(stream, "scrollHeight", { configurable: true, value: 1000 });
+
+      // The Chat opens at the newest Message.
+      await waitFor(() => expect(stream.scrollTop).toBe(1000));
+
+      // A Message the page opens the Chat at takes the scroll and holds it.
+      setFocusMessage("m1");
+      await waitFor(() => expect(scrolled).toContain("m1"));
+      stream.scrollTop = 300;
+      setMessages((held) => [...held, message("third", "bot", "2026-01-01T00:02:00.000Z", "m3")]);
+      await Promise.resolve();
+      expect(stream.scrollTop).toBe(300);
+
+      // Sending joins the conversation at the foot again.
+      flush(() =>
+        fireEvent.input(element(screen.container, ".composer__input"), {
+          target: { value: "hello" },
+        }),
+      );
+      fireEvent.submit(element(screen.container, ".composer"));
+      await waitFor(() => expect(draft()).toBe(""));
+      setMessages((sent) => [...sent, message("fourth", "bot", "2026-01-01T00:03:00.000Z", "m4")]);
+      await waitFor(() => expect(stream.scrollTop).toBe(1000));
+    } finally {
+      Element.prototype.scrollIntoView = hadScroll;
+    }
   });
 });

@@ -101,6 +101,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "bot_show",
   "file_list",
   "chat_read",
+  "search",
   "message_send",
   "run_show",
   "run_stop",
