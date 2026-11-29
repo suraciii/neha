@@ -2,6 +2,7 @@ import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 
 import { locale, type MessageKey, t } from "../i18n";
 import { messageFor } from "../lib/errors";
+import { holdFocusIn } from "../lib/focusTrap";
 import { dayLabel, timeOfDay } from "../lib/format";
 import { openShortcutLayer } from "../lib/shortcuts";
 import type { Account, Bot, SearchKind, SearchResult, SearchResults } from "../types";
@@ -146,56 +147,9 @@ export default function SearchDialog(props: SearchDialogProps) {
   });
   onCleanup(clearTimer);
 
-  // The dialog is modal: it holds the keyboard while it is open. Tab and
-  // Shift+Tab stay on its own controls, and a focus that lands outside comes
-  // back to the field. A click on the dialog's words can leave the focus on the
-  // page body, and the keys must still be the dialog's.
-  const focusable = (): HTMLElement[] => {
-    if (!panel) return [];
-
-    return Array.from(
-      panel.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
-      ),
-    );
-  };
-  function holdKey(event: KeyboardEvent) {
-    if (event.key !== "Tab") return;
-    const items = focusable();
-    const first = items[0];
-    const last = items[items.length - 1];
-    if (first === undefined || last === undefined) {
-      // The dialog is open but its controls are not rendered yet: a Tab that
-      // reached the client behind it belongs to the dialog all the same.
-      event.preventDefault();
-      return;
-    }
-    const active = document.activeElement;
-    const inside = panel !== undefined && active instanceof Node && panel.contains(active);
-    if (!inside) {
-      event.preventDefault();
-      (event.shiftKey ? last : first).focus();
-      return;
-    }
-    if (event.shiftKey && active === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && active === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  }
-  function holdFocus(event: FocusEvent) {
-    const target = event.target;
-    if (!panel?.isConnected || !(target instanceof Node) || panel.contains(target)) return;
-    input?.focus();
-  }
-  document.addEventListener("keydown", holdKey, true);
-  document.addEventListener("focusin", holdFocus, true);
-  onCleanup(() => {
-    document.removeEventListener("keydown", holdKey, true);
-    document.removeEventListener("focusin", holdFocus, true);
-  });
+  // The dialog is modal: it holds the keyboard while it is open, and an
+  // outside focus comes back to its field.
+  onCleanup(holdFocusIn({ panel: () => panel, fallback: () => input }));
 
   // The Chat or Bot a result sits in, in the User's words.
   function placeName(place: string | null | undefined): string | null {
