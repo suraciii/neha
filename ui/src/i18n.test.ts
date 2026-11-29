@@ -44,6 +44,19 @@ describe("i18n", () => {
     expect(t("bot.memory.scope.owner")).toBe("所有者");
   });
 
+  it("names what search covers in both locales", () => {
+    expect(t("search.placeholder")).toBe("Search Messages, Files, Bots, and Groups");
+    expect(t("search.kind.message")).toBe("Messages");
+    expect(t("search.kind.group")).toBe("Groups");
+    flush(() => setLocale("zh-CN"));
+    // The placeholder names the kinds the contract lists, with the product
+    // terms the Chinese catalog keeps in English.
+    expect(t("search.placeholder")).toBe("搜索消息、文件、Bot 和 Group");
+    expect(t("search.kind.bot")).toBe("Bot");
+    expect(t("search.kind.group")).toBe("Group");
+    expect(t("search.empty", { query: "预算" })).toBe("没有匹配“预算”的结果。");
+  });
+
   it("names the Space's People and the role each holds", () => {
     expect(t("settings.section.people")).toBe("People");
     expect(t("settings.people.role.owner")).toBe("Owner");

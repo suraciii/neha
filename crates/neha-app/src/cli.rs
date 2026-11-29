@@ -12,7 +12,7 @@ use neha::record::{ComputerSharing, McpScope, RuleEffect, SkillLibrary};
 use neha::seq::Seq;
 use neha::surface::{
     BotComputer, BotCreate, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate, McpAdd,
-    McpSignInStart, MessageSend, ModelSpec, ProviderAdd, ProviderConnect, ProviderProtocol,
+    McpSignInStart, MessageSend, ModelSpec, ProviderAdd, ProviderConnect, ProviderProtocol, Search,
     SkillAdd, SkillAddScript, ThinkingLevel, ThinkingLevelInput, VaultSet,
 };
 use neha::vault::{VaultBots, VaultKind};
@@ -138,6 +138,29 @@ enum Top {
     File {
         #[command(subcommand)]
         command: FileCommand,
+    },
+    /// Search the record you can read.
+    Search {
+        /// The words to look for.
+        query: String,
+        /// Only this Chat's Messages and Files.
+        #[arg(long)]
+        chat: Option<Id>,
+        /// Only this Bot's Chat, and the Bot itself.
+        #[arg(long)]
+        bot: Option<Id>,
+        /// Only Messages that carry a File.
+        #[arg(long)]
+        file: bool,
+        /// Only what the record holds at or after this time (RFC 3339).
+        #[arg(long, value_parser = parse_time)]
+        since: Option<neha::time::Timestamp>,
+        /// Only what the record holds at or before this time (RFC 3339).
+        #[arg(long, value_parser = parse_time)]
+        until: Option<neha::time::Timestamp>,
+        /// Widen the search to older matches.
+        #[arg(long)]
+        older: bool,
     },
     /// Read a run.
     Run {
@@ -937,6 +960,15 @@ pub async fn run() -> Result<()> {
         Top::Computer { command } => computer_command(command).await,
         Top::Chat { command } => chat(command).await,
         Top::File { command } => file(command).await,
+        Top::Search {
+            query,
+            chat,
+            bot,
+            file,
+            since,
+            until,
+            older,
+        } => search(query, chat, bot, file, since, until, older).await,
         Top::Run { command } => run_command(command).await,
         Top::Approval { command } => approval(command).await,
         Top::Rule { command } => rule(command).await,
@@ -1995,6 +2027,13 @@ fn parse_thinking(value: &str) -> Result<ThinkingLevel> {
     }
 }
 
+/// Parses the RFC 3339 time a `search` filter names.
+fn parse_time(value: &str) -> Result<neha::time::Timestamp> {
+    value
+        .parse()
+        .with_context(|| format!("{value:?} is not an RFC 3339 time, such as 2026-01-02T03:04:05Z"))
+}
+
 /// Parses one `LEVEL` or `LEVEL=API` pair for `neha model thinking set`.
 fn parse_thinking_level(value: &str) -> Result<ThinkingLevelInput> {
     let (level, api) = match value.split_once('=') {
@@ -2930,6 +2969,105 @@ async fn file(command: FileCommand) -> Result<()> {
     }
 
     Ok(())
+}
+
+async fn search(
+    query: String,
+    chat: Option<Id>,
+    bot: Option<Id>,
+    file: bool,
+    since: Option<neha::time::Timestamp>,
+    until: Option<neha::time::Timestamp>,
+    older: bool,
+) -> Result<()> {
+    let credential = Credential::load()?;
+    let result = client::command(
+        &credential,
+        CommandCall::Search(Search {
+            query,
+            chat,
+            bot,
+            file,
+            since,
+            until,
+            older,
+        }),
+    )
+    .await?;
+    let groups = result["groups"]
+        .as_array()
+        .context("no search groups in the answer")?;
+    if groups.is_empty() {
+        println!("No matches.");
+        return Ok(());
+    }
+    let mut more = false;
+    for group in groups {
+        let kind = text_of(group, "kind")?;
+        println!("{}", search_heading(kind)?);
+        let rows = group["results"]
+            .as_array()
+            .context("no results in a search group")?;
+        for row in rows {
+            println!("{}", search_row(kind, row)?);
+        }
+        if group["more"].as_bool().unwrap_or(false) {
+            more = true;
+        }
+    }
+    if more {
+        if older {
+            println!("Older matches exist beyond the results shown.");
+        } else {
+            println!("Older matches exist; pass --older to widen the search.");
+        }
+    }
+
+    Ok(())
+}
+
+/// The heading one kind's matches print under.
+fn search_heading(kind: &str) -> Result<&'static str> {
+    match kind {
+        "message" => Ok("Messages"),
+        "file" => Ok("Files"),
+        "bot" => Ok("Bots"),
+        "group" => Ok("Groups"),
+        other => bail!("the Space named an unknown result kind {other:?}"),
+    }
+}
+
+/// One search result as `neha search` prints it: where it is, who wrote it,
+/// when the record holds it, and the words that matched.
+fn search_row(kind: &str, row: &Value) -> Result<String> {
+    let id = id_of(row, "id")?;
+    let snippet = row["snippet"]
+        .as_str()
+        .map(visible_text)
+        .unwrap_or_default();
+    let at = row["at"].as_str().unwrap_or("-");
+    let place = row["place"].as_str().unwrap_or("-");
+    let author = match row["author"].as_object() {
+        Some(author) => format!(
+            "{} {}",
+            author["kind"].as_str().unwrap_or("?"),
+            author["id"].as_str().unwrap_or("?")
+        ),
+        None => "-".to_owned(),
+    };
+    let title = row["title"].as_str().map(visible_text).unwrap_or_default();
+    let line = match kind {
+        "message" => format!("  [{at}] {author} in Chat {place}: {snippet}"),
+        "file" => format!("  {title} (File {id})  {author} in Chat {place}  [{at}]"),
+        "bot" => format!("  {title} (Bot {id})  Chat {place}  created {at}"),
+        "group" => format!("  {title} (Group {id})  created {at}"),
+        other => bail!("the Space named an unknown result kind {other:?}"),
+    };
+    if kind == "file" && !snippet.is_empty() {
+        return Ok(format!("{line}  {snippet}"));
+    }
+
+    Ok(line)
 }
 
 /// Prints one run's plan the way `run plan` reports it.

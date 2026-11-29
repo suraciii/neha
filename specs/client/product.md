@@ -118,6 +118,36 @@ Unread is the client's own memory of a Message that landed while the User was no
 
 A waiting row names the reason the Bot waits: `Waiting for you: {reason}`.
 
+## Search
+
+The top of the roster offers Search, and Cmd/Ctrl+K opens it.
+
+Search covers the newest matching Messages, Files, and Bots the User can read, grouped by kind. A User can widen the search to older matches. A File result is matched by its File name, and a Bot result by its name.
+
+The surface holds the query field, the narrowings, and the grouped results. The narrowings are one Bot, Messages with a File, and a time range. The query field names the kinds the search covers.
+
+Each result shows where it is, who wrote it, when the record holds it, and the words that matched. Choosing a Message opens its Chat at the Message; a File opens the Message that carries it; a Bot opens its Chat.
+
+The surface shows its wait, says when nothing matches, and offers a retry when the Space refuses the read. Escape closes it and returns the focus to the control that opened it.
+
+## Keyboard
+
+The client's shortcuts are one set, and each shortcut runs the capability it names.
+
+| Shortcut | What it does |
+| --- | --- |
+| Cmd/Ctrl+K | Opens Search |
+| Cmd/Ctrl+Alt+N | Opens New Bot |
+| Cmd/Ctrl+1–9 | Opens the Chat of the Nth roster row |
+| Alt+↑ and Alt+↓ | Opens the previous or next Chat in roster order |
+| Escape | Closes the surface that covers the others and returns the focus |
+
+The shortcuts in the table reach the page in the browsers the client supports; delivery is verified in Chrome, and the Firefox and Safari reservations are documented.
+
+Browsers reserve Cmd/Ctrl+N for a new window and Cmd/Ctrl+Shift+N for a private one, so New Bot takes Cmd/Ctrl+Alt+N; the roster's New Bot entry is the same action. On a Windows layout that puts AltGr on Ctrl+Alt, AltGr+N sends the same chord.
+
+A shortcut other than Cmd/Ctrl+K and Escape does not run while the focus is in a text field. Escape closes the top surface: Search, the Settings dialog, the Bot details panel, the account menu, or the notification panel.
+
 ## A Chat
 
 A Chat shows its Messages oldest first, under the day they arrived. A run of Messages by one author states the author and the time once; a Bot's run carries the Bot's picture. A User Message aligns to the end of the stream; a Bot Message aligns to the start.

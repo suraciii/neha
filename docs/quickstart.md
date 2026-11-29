@@ -295,6 +295,38 @@ A Bot delivers a File with a Bot Message. Open that Chat in the browser: the Mes
 
 The browser downloads every File and opens none itself, so a downloaded File opens in the application the machine names for its type. The CLI downloads the same File with `neha file get <file-id>`, from an id that `neha chat files` prints.
 
+## Search the record
+
+The browser client has one Search surface. The Search entry at the top of the roster opens it, and Cmd/Ctrl+K opens it from anywhere, including the composer.
+
+The surface searches the newest Messages, Files, and Bots you can read, grouped by kind. Each result states where it is, who wrote it, when the record holds it, and the words that matched. Choosing a Message opens its Chat at the Message, a File opens the Message that carries it, and a Bot opens its Chat.
+
+Narrow the search to one Bot, to Messages that carry a File, or to a time range: the past 24 hours, the past 7 days, or the past 30 days. Show older results widens the search to older matches. Escape closes the surface and gives the focus back to the control that opened it.
+
+The CLI searches the same record:
+
+```bash
+target/debug/neha search budget
+target/debug/neha search budget --chat "$CHAT_ID" --older
+target/debug/neha search budget --bot "$BOT_ID" --since 2026-01-01T00:00:00Z
+```
+
+`neha search` prints each kind's matches with the place, the author, the time, and the words that matched. `--file` narrows to Messages that carry a File, `--until` ends a time range, and `--older` widens the search. Another User's Chats, the Vault, and a Bot's memory are never searched. [Search](../specs/messaging/search/product.md) states what search covers.
+
+## Keyboard shortcuts
+
+| Shortcut | What it does |
+| --- | --- |
+| Cmd/Ctrl+K | Opens Search |
+| Cmd/Ctrl+Alt+N | Opens New Bot |
+| Cmd/Ctrl+1–9 | Opens the Chat of the Nth roster row |
+| Alt+↑ and Alt+↓ | Opens the previous or next Chat in roster order |
+| Escape | Closes the surface that covers the others and returns the focus |
+
+Every shortcut in the table reaches the page. Browsers keep Cmd/Ctrl+N for a new window and Cmd/Ctrl+Shift+N for a private one, so New Bot uses Cmd/Ctrl+Alt+N; the roster's New Bot entry does the same.
+
+A shortcut other than Cmd/Ctrl+K and Escape does nothing while the focus is in a text field.
+
 ## Connect a client over the network
 
 A Space that a desktop or phone client reaches over the network sits behind a
@@ -346,9 +378,9 @@ The terminal's session lasts until it signs out; closing the terminal does not e
 - Hosted Computers run only in the Space process in this milestone. Starting, stopping, or deleting one on demand, and worker containers or a Supervisor, are not available.
 - A Hosted Computer has no screen, browser, or Take control yet, and it does not ask before an action. [Approvals](approvals.md) covers the gate on a Local Computer.
 - An unattended run's approval does not expire yet.
-- Group Chats, Boards, and search arrive in later milestones.
+- Group Chats and Boards arrive in later milestones.
 - Removing a User or leaving a Space, resetting a forgotten password, sharing a Bot with another User, and managing devices and sessions come later.
-- The browser client covers joining, first-run setup, and one-to-one Chat with its live state, tool activity, and the Approvals that wait, plus the Bot details panel, the Settings dialog, and the Computers section. It does not show Groups, Tasks, or search. Notifications are available in an installed browser client on a public HTTPS origin; see [Notifications](notifications.md).
+- The browser client covers joining, first-run setup, and one-to-one Chat with its live state, tool activity, and the Approvals that wait, plus search, the Bot details panel, the Settings dialog, and the Computers section. It does not show Groups or Tasks, and a search returns no Group result because the record holds no Groups. Notifications are available in an installed browser client on a public HTTPS origin; see [Notifications](notifications.md).
 - The browser client downloads a File and opens no preview of it. Choosing a file card downloads the File.
 - The Bot's details panel shows a Bot's picture and who can use it. The picture is drawn from the Bot's name and a User cannot replace it; sharing a Bot with other Users comes later.
 - A Bot on a Hosted Computer does not ask before the actions its Computer runs, so its panel offers no rule for those. It still lists and removes its rules for a skill's script or an MCP server's tool, which ask on either Computer.

@@ -20,16 +20,25 @@ import IntegrationsView from "./components/IntegrationsView";
 import PackageDetailView from "./components/PackageDetailView";
 import PluginBrowseView from "./components/PluginBrowseView";
 import Roster, { type ShellView } from "./components/Roster";
+import SearchDialog, { type SearchFilters } from "./components/SearchDialog";
 import SettingsDialog, { type SettingsSection } from "./components/SettingsDialog";
 import SetupView from "./components/SetupView";
 import SkillsView from "./components/SkillsView";
-import { type MessageKey, t } from "./i18n";
+import { t } from "./i18n";
 import { ApiError, api } from "./lib/api";
 import { isWaitingApproval, knownCautions, legacyCautions } from "./lib/approvals";
 import { attentionId } from "./lib/attention";
 import { readCard } from "./lib/cards";
+import { messageFor } from "./lib/errors";
 import { indexFiles, MAX_FILE_BYTES, MAX_FILE_LABEL, mediaTypeFor } from "./lib/files";
 import { planProgress } from "./lib/run";
+import {
+  closeShortcutLayer,
+  forgetShortcutLayers,
+  openShortcutLayer,
+  type ShortcutMatch,
+  shortcutFor,
+} from "./lib/shortcuts";
 import { watchViewportHeight } from "./lib/viewport";
 import { Commands, ProtocolError } from "./lib/ws";
 import type {
@@ -71,6 +80,9 @@ import type {
   RunProgress,
   RunStopResult,
   RunView,
+  SearchKind,
+  SearchResult,
+  SearchResults,
   SendOutcome,
   SendResult,
   Session,
@@ -99,6 +111,8 @@ interface Screen {
   view: ShellView;
   // Whether the Settings dialog is open over the client.
   settings: boolean;
+  // Whether the search surface is open over the client.
+  search: boolean;
   // The Settings section open in the dialog, or null for its list.
   section: SettingsSection | null;
   // The Bot whose details panel is open, or null for the Chat behind it.
@@ -551,6 +565,15 @@ export default function App() {
   const [view, setView] = createSignal<ShellView>("chats");
   // Whether the Settings dialog is open over the client.
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  // Whether the search surface is open over the client.
+  const [searchOpen, setSearchOpen] = createSignal(false);
+  // The control that opened the search surface, which takes the focus back
+  // when the surface closes. A chosen result moves the User somewhere else, so
+  // it clears the wish first.
+  let searchReturnFocus: HTMLElement | null = null;
+  // How many times the New Bot shortcut asked the roster for its form. The
+  // roster owns the form's state, so the shortcut only counts requests.
+  const [newBotRequest, setNewBotRequest] = createSignal(0);
   // The section the dialog shows, or null until the User chooses one. The
   // choice is remembered for the life of the page.
   const [settingsSection, setSettingsSection] = createSignal<SettingsSection | null>(null);
@@ -673,6 +696,7 @@ export default function App() {
   let wideQuery: MediaQueryList | null = null;
   let onWideChange: ((event: MediaQueryListEvent) => void) | null = null;
   let onPopState: (() => void) | null = null;
+  let onKeydown: ((event: KeyboardEvent) => void) | null = null;
   let stopViewport: (() => void) | null = null;
 
   // The Run this page follows: the newest one it submitted, or the one its Chat
@@ -1380,6 +1404,24 @@ export default function App() {
     wideQuery.addEventListener("change", onWideChange);
     stopViewport = watchViewportHeight();
 
+    onKeydown = (event: KeyboardEvent) => {
+      const press = shortcutFor(event);
+      if (press === null) return;
+      if (!ready() || state.account === null) return;
+      // A surface that already answered the press owns it.
+      if (event.defaultPrevented) return;
+      if (press.id === "escape") {
+        if (closeShortcutLayer()) event.preventDefault();
+        return;
+      }
+      // A dialog holds the keyboard: Escape closes it, and no other shortcut
+      // reaches the client behind it.
+      if (searchOpen() || settingsOpen()) return;
+      event.preventDefault();
+      runShortcut(press);
+    };
+    document.addEventListener("keydown", onKeydown);
+
     onPopState = () => {
       if (!isMobile()) return;
       // The entry the User landed on names the screen it showed, so a Back or a
@@ -1413,6 +1455,7 @@ export default function App() {
     if (mediaQuery && onMediaChange) mediaQuery.removeEventListener("change", onMediaChange);
     if (wideQuery && onWideChange) wideQuery.removeEventListener("change", onWideChange);
     if (onPopState) window.removeEventListener("popstate", onPopState);
+    if (onKeydown) document.removeEventListener("keydown", onKeydown);
     if (stopViewport) stopViewport();
     if (handoffTimer !== null) {
       window.clearTimeout(handoffTimer);
@@ -2238,6 +2281,7 @@ export default function App() {
       chat: state.activeChat?.id ?? null,
       view: next,
       settings: false,
+      search: false,
       section: null,
       bot: null,
     });
@@ -2948,6 +2992,9 @@ export default function App() {
   // here too: a refused session cannot be resumed.
   function leaveSession(): void {
     if (state.account === null) return;
+    // The surfaces unmount with the session; their Escape registrations must
+    // not outlive them.
+    forgetShortcutLayers();
     resetAccountReads();
     following = false;
     pageGen += 1;
@@ -3031,7 +3078,14 @@ export default function App() {
       // the entry it landed on records it before it opens: the restore that
       // follows reads it there rather than closing the Chat the link opened.
       if (requested && target) {
-        remember({ chat: target.id, view: "chats", settings: false, section: null, bot: null });
+        remember({
+          chat: target.id,
+          view: "chats",
+          settings: false,
+          search: false,
+          section: null,
+          bot: null,
+        });
       }
       // A notification names the Card it is about: an Approval or a credential
       // request. Both are Cards in the stream, so the Chat's focus path takes
@@ -3092,7 +3146,14 @@ export default function App() {
     setView("chats");
     // Choosing a Chat is a step of its own: the phone's history gets an entry,
     // so its system Back closes the Chat the way the page's own Back does.
-    remember({ chat: chat.id, view: "chats", settings: false, section: null, bot: null });
+    remember({
+      chat: chat.id,
+      view: "chats",
+      settings: false,
+      search: false,
+      section: null,
+      bot: null,
+    });
     await selectChat(chat);
     // The read named the Chat, so the roster holds it from now on and the row
     // stops offering to start it.
@@ -3461,7 +3522,14 @@ export default function App() {
     // phone's history records the screen it lands on: a reload after a create
     // stays in the new Bot's Chat, and Back returns to the list it was made
     // from rather than to an entry that still names that list.
-    remember({ chat: opened.id, view: "chats", settings: false, section: null, bot: null });
+    remember({
+      chat: opened.id,
+      view: "chats",
+      settings: false,
+      search: false,
+      section: null,
+      bot: null,
+    });
     await selectChat(opened);
     return null;
   }
@@ -3497,6 +3565,7 @@ export default function App() {
       chat: state.activeChat?.id ?? null,
       view: view(),
       settings: settingsOpen(),
+      search: searchOpen(),
       section: settingsOpen() ? settingsSection() : null,
       bot: pageBotId(),
     };
@@ -3513,6 +3582,7 @@ export default function App() {
     // A client before this dialog wrote its Settings as a surface of its own.
     // The same dialog is open over whatever the rest of the entry names.
     const settings = entry.settings === true || view === "settings";
+    const search = entry.search === true;
     const bot = typeof entry.bot === "string" ? entry.bot : null;
     // The Bots view is a Bot's details panel, never a list of Bots: an entry
     // that names it without a Bot to show (another client's step, or a panel
@@ -3528,6 +3598,7 @@ export default function App() {
       chat: typeof named === "string" ? named : null,
       view: surface,
       settings,
+      search,
       section: typeof entry.section === "string" ? (entry.section as SettingsSection) : null,
       bot,
     };
@@ -3539,6 +3610,7 @@ export default function App() {
       left.chat === right.chat &&
       left.view === right.view &&
       left.settings === right.settings &&
+      left.search === right.search &&
       left.section === right.section &&
       left.bot === right.bot
     );
@@ -3549,7 +3621,7 @@ export default function App() {
   // surface opened leaves no step for it, and the trail does the work instead.
   function onPhoneStep(): boolean {
     const entry = screenOf(history.state);
-    return (entry.view === "bots" || entry.settings) && sameScreen(entry, screen());
+    return (entry.view === "bots" || entry.settings || entry.search) && sameScreen(entry, screen());
   }
 
   // Gives the phone's history one entry for the screen. A step the User takes
@@ -3570,6 +3642,8 @@ export default function App() {
       next.view === "chats" &&
       !entry.settings &&
       !next.settings &&
+      !entry.search &&
+      !next.search &&
       entry.bot === null &&
       next.bot === null;
     if (swapping) history.replaceState(next, "");
@@ -3607,6 +3681,9 @@ export default function App() {
       setSettingsSection(shown.section);
       void loadSettings();
     }
+    // The search surface is a step of the phone's history too: Back and
+    // Forward land on it the way they land on a dialog.
+    setSearchOpen(shown.search);
     // The Bot details panel reads the Computers a move would offer, the way
     // opening it does.
     if (shown.view === "bots") void refreshComputers();
@@ -3947,6 +4024,7 @@ export default function App() {
       chat: state.activeChat?.id ?? null,
       view: "bots",
       settings: false,
+      search: false,
       section: null,
       bot: bot.id,
     });
@@ -4422,6 +4500,7 @@ export default function App() {
       chat: state.activeChat?.id ?? null,
       view: view(),
       settings: true,
+      search: false,
       section: settingsSection(),
       bot: pageBotId(),
     });
@@ -4440,6 +4519,102 @@ export default function App() {
       return;
     }
     setSettingsOpen(false);
+  }
+
+  // Opens the search surface over the client. The control that opened it takes
+  // the focus back when the surface closes.
+  function openSearch() {
+    if (searchOpen()) return;
+    searchReturnFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // The phone's history gets the surface as a step of its own, so its system
+    // Back closes it the way its Close control does.
+    if (isMobile()) remember({ ...screen(), search: true });
+    setSearchOpen(true);
+  }
+
+  // Closes the search surface, giving the focus back to the control that
+  // opened it.
+  function closeSearch() {
+    if (!searchOpen()) return;
+    if (isMobile() && onPhoneStep()) {
+      history.back();
+      return;
+    }
+    setSearchOpen(false);
+  }
+
+  // Runs one search for the surface. The Space groups the matches by kind and
+  // reads only what this account can read.
+  async function runSearch(query: string, filters: SearchFilters): Promise<SearchResults> {
+    const arguments_: Record<string, unknown> = { query };
+    if (filters.bot !== null) arguments_.bot = filters.bot;
+    if (filters.file) arguments_.file = true;
+    if (filters.since !== null) arguments_.since = filters.since;
+    if (filters.older) arguments_.older = true;
+
+    return commands.command<SearchResults>("search", arguments_);
+  }
+
+  // Opens one search result at its place. A result whose place this page cannot
+  // open leaves the surface on screen rather than dropping the User nowhere.
+  function openSearchResult(kind: SearchKind, result: SearchResult): boolean {
+    // A Group opens when the record holds Groups; this client's record does
+    // not, so nothing opens it yet.
+    if (kind === "group") return false;
+    if (view() === "bots") closeBotPanel();
+    // A chosen result moves the User to the place it names; the surface's
+    // opener no longer owns the focus once it closes.
+    searchReturnFocus = null;
+    if (kind === "bot") {
+      const bot = state.bots.find((known) => known.id === result.id);
+      if (bot === undefined) return false;
+      void openBotChat(bot);
+
+      return true;
+    }
+    const chat = state.chats.find((known) => known.id === result.place);
+    if (chat === undefined) return false;
+    // Choosing a result consumes the surface's history step: a phone's Back
+    // from the opened place returns to the screen before the search rather
+    // than to a search that no longer holds its words.
+    if (isMobile()) {
+      history.replaceState(
+        { chat: chat.id, view: "chats", settings: false, search: false, section: null, bot: null },
+        "",
+      );
+    }
+    void selectChat(chat, null, result.message);
+
+    return true;
+  }
+
+  // Runs one shortcut the keyboard layer names. Every shortcut has a visible
+  // effect: the capability its name states.
+  function runShortcut(press: ShortcutMatch) {
+    if (press.id === "search") {
+      openSearch();
+      return;
+    }
+    if (press.id === "new-bot") {
+      // A Space with no Provider creates no Bot, so it offers no such action.
+      if (canCreateBot()) setNewBotRequest((count) => count + 1);
+      return;
+    }
+    if (press.id === "roster-row") {
+      const row = state.bots[(press.row ?? 0) - 1];
+      if (row !== undefined) void openBotChat(row);
+      return;
+    }
+    // Alt+↑ and Alt+↓ walk the Chats in the roster's order. No open Chat starts
+    // the walk at the end it moves toward.
+    if (press.id === "previous-chat" || press.id === "next-chat") {
+      const step = press.id === "next-chat" ? 1 : -1;
+      const at = state.bots.findIndex((bot) => bot.id === state.activeChat?.bot);
+      const start = at === -1 ? (step === 1 ? -1 : state.bots.length) : at;
+      const row = state.bots[start + step];
+      if (row !== undefined) void openBotChat(row);
+    }
   }
 
   // Chooses the section the dialog shows. The dialog is one step of the
@@ -4482,6 +4657,19 @@ export default function App() {
     update({ pageBot: null, pageComputer: null, manageError: null });
   }
 
+  // The Settings dialog and the Bot details panel are surfaces the Escape
+  // shortcut closes. Each registers while it covers the client, so one Escape
+  // closes the surface that covers the others; the surface's own close path
+  // gives the focus back.
+  createTrackedEffect(() => {
+    if (!settingsOpen()) return;
+    return openShortcutLayer({ id: "settings", close: () => closeSettings() });
+  });
+  createTrackedEffect(() => {
+    if (view() !== "bots") return;
+    return openShortcutLayer({ id: "bot-panel", close: () => closeBotPanel() });
+  });
+
   // The Chat whose header opened the panel takes the keyboard again when the
   // panel closes. The Chat is on screen by the time this effect runs, because a
   // view change renders before its effects do.
@@ -4499,6 +4687,15 @@ export default function App() {
     if (settingsOpen() || !accountWanted) return;
     accountWanted = false;
     document.querySelector<HTMLElement>(".roster__account")?.focus();
+  });
+
+  // The search surface gives the focus back to the control that opened it once
+  // it has left the screen.
+  createTrackedEffect(() => {
+    if (searchOpen() || searchReturnFocus === null) return;
+    const wanted = searchReturnFocus;
+    searchReturnFocus = null;
+    wanted.focus();
   });
 
   const errorText = () => (state.error ? messageFor(state.error) : null);
@@ -4704,6 +4901,7 @@ export default function App() {
                     chat: chat.id,
                     view: "chats",
                     settings: false,
+                    search: false,
                     section: null,
                     bot: null,
                   });
@@ -4711,6 +4909,9 @@ export default function App() {
                 }}
                 onStart={(bot) => void openBotChat(bot)}
                 onNameBot={() => void refreshComputers()}
+                onSearch={() => openSearch()}
+                searchOpen={searchOpen()}
+                newBotRequest={newBotRequest()}
                 onPlugins={() => selectView("integrations")}
                 onSettings={() => openSettings()}
                 onSignOut={() => signOut()}
@@ -5095,6 +5296,15 @@ export default function App() {
                   </Show>
                 </Show>
               </main>
+              <Show when={searchOpen()}>
+                <SearchDialog
+                  account={account()}
+                  bots={state.bots}
+                  onSearch={(query, filters) => runSearch(query, filters)}
+                  onOpen={(kind, result) => openSearchResult(kind, result)}
+                  onClose={() => closeSearch()}
+                />
+              </Show>
               <Show when={settingsOpen()}>
                 <SettingsDialog
                   account={account()}
@@ -5356,47 +5566,6 @@ function uploadFailure(reason: unknown): unknown {
     return { key: "error.upload" };
   }
   return reason;
-}
-
-function messageFor(reason: unknown): string {
-  if (
-    reason !== null &&
-    typeof reason === "object" &&
-    "key" in reason &&
-    typeof (reason as { key?: unknown }).key === "string"
-  ) {
-    const { key, params } = reason as { key: MessageKey; params?: Record<string, string | number> };
-    return t(key, params);
-  }
-  if (reason instanceof ProtocolError) {
-    if (reason.code === "unauthorized") return t("error.session");
-    if (reason.code === "forbidden") return t("error.permission");
-    if (reason.code === "not_found") return t("error.record");
-    if (reason.code === "invalid_argument") return t("error.invalid");
-    if (
-      reason.code === "closed" ||
-      reason.code === "network" ||
-      reason.code === "timeout" ||
-      reason.code === "hello_timeout"
-    ) {
-      return t("error.unreachable");
-    }
-    return t("error.generic");
-  }
-  if (reason instanceof ApiError) {
-    if (reason.code === "unauthorized") return t("error.session");
-    if (reason.code === "forbidden") return t("error.permission");
-    if (reason.code === "not_found") return t("error.record");
-    if (reason.code === "rate_limited") return t("error.rate");
-    if (reason.code === "invalid_argument" && /password/i.test(reason.message)) {
-      return t("error.password");
-    }
-    if (reason.code === "invalid_argument") return t("error.invalid");
-    return t("error.generic");
-  }
-  if (reason instanceof TypeError) return t("error.unreachable");
-  if (typeof reason === "string") return reason;
-  return t("error.generic");
 }
 
 const CURSOR_KEY = "neha.record.cursor";

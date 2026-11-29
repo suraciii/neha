@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "../lib/api";
 import { isMuted } from "../lib/push";
+import { closeShortcutLayer, shortcutFor } from "../lib/shortcuts";
 import NotificationSetting from "./NotificationSetting";
 
 const environment = vi.hoisted(() => ({
@@ -74,6 +75,29 @@ afterEach(() => {
 });
 
 describe("notification settings", () => {
+  it("closes the panel on Escape through the client's keyboard layer", async () => {
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted_until: null });
+    browser({ permission: "default", subscription: null });
+    const view = render(() => <NotificationSetting />);
+    await waitFor(() => expect(view.container.querySelector(".notify__button")).toBeTruthy());
+    fireEvent.click(view.container.querySelector(".notify__button")!);
+    await waitFor(() => expect(view.container.querySelector(".notify__panel")).toBeTruthy());
+
+    // The shell asks the registry what a press means and closes the top layer;
+    // the panel only closes because it registered itself as that layer.
+    const onKeydown = (event: KeyboardEvent) => {
+      const press = shortcutFor(event);
+      if (press?.id === "escape") closeShortcutLayer();
+    };
+    document.addEventListener("keydown", onKeydown);
+    try {
+      fireEvent.keyDown(document, { key: "Escape" });
+    } finally {
+      document.removeEventListener("keydown", onKeydown);
+    }
+    await waitFor(() => expect(view.container.querySelector(".notify__panel")).toBeNull());
+  });
+
   it("shows the install hint on an iPhone that is not on the Home Screen", async () => {
     environment.current = {
       ...environment.current,

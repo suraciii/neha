@@ -2,6 +2,7 @@ import qrcode from "qrcode-generator";
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 
 import { locale, type MessageKey, t } from "../i18n";
+import { holdFocusIn } from "../lib/focusTrap";
 import { dayLabel, timeOfDay } from "../lib/format";
 import { reachesOnlyLocally } from "../lib/reach";
 import type {
@@ -670,66 +671,11 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // list, where no section is open yet.
   const active = () => props.section ?? (props.mobile ? null : "providers");
 
-  // The dialog holds the keyboard while it is open: Tab and Shift and Tab stay
-  // on its own controls, and Escape closes it. Opening it puts focus on Close,
-  // so a keyboard reader can leave the way they arrived.
+  // The dialog holds the keyboard while it is open, and opening it puts focus
+  // on Close, so a keyboard reader can leave the way they arrived.
   let panel: HTMLDivElement | undefined;
   let closeButton: HTMLButtonElement | undefined;
-  const focusable = (): HTMLElement[] => {
-    if (!panel) return [];
-    return Array.from(
-      panel.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
-      ),
-    );
-  };
-  // The keyboard listener sits on the document, in the capture phase. A press
-  // on the dialog's words, or on the pane that replaced the phone's list, can
-  // leave the focus on the page body; the keys must still be the dialog's.
-  function holdKey(event: KeyboardEvent) {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      props.onClose();
-      return;
-    }
-    if (event.key !== "Tab") return;
-    const items = focusable();
-    const first = items[0];
-    const last = items[items.length - 1];
-    if (first === undefined || last === undefined) {
-      // The dialog is open but its controls are not rendered yet: a Tab that
-      // reached the client behind it belongs to the dialog all the same.
-      event.preventDefault();
-      return;
-    }
-    const active = document.activeElement;
-    const inside = panel !== undefined && active instanceof Node && panel.contains(active);
-    if (!inside) {
-      event.preventDefault();
-      (event.shiftKey ? last : first).focus();
-      return;
-    }
-    if (event.shiftKey && active === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && active === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  }
-  // A focus that lands outside the open dialog comes back to it, so the client
-  // behind it can never hold the keyboard.
-  function holdFocus(event: FocusEvent) {
-    const target = event.target;
-    if (!panel?.isConnected || !(target instanceof Node) || panel.contains(target)) return;
-    closeButton?.focus();
-  }
-  document.addEventListener("keydown", holdKey, true);
-  document.addEventListener("focusin", holdFocus, true);
-  onCleanup(() => {
-    document.removeEventListener("keydown", holdKey, true);
-    document.removeEventListener("focusin", holdFocus, true);
-  });
+  onCleanup(holdFocusIn({ panel: () => panel, fallback: () => closeButton }));
   onSettled(() => closeButton?.focus());
 
   // The Bots that work on one Computer, and what each of them may write. A

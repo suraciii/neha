@@ -237,6 +237,10 @@ export default function ChatView(props: ChatViewProps) {
   // very composer, and each leave starts a new visit.
   const [visit, setVisit] = createSignal(0);
 
+  // A Chat opened at a named Message holds at that Message. The stream does not
+  // run back to the newest Message until the reader sends one of their own.
+  const [anchored, setAnchored] = createSignal<string | null>(null);
+
   // The reader left this Chat, and its view stays mounted — hidden — while its
   // apps answer the host's teardown request. A File the composer picked belongs
   // to the visit that just ended, so it goes now rather than when the frame
@@ -254,6 +258,9 @@ export default function ChatView(props: ChatViewProps) {
   createEffect(
     () => ({ count: props.messages.length, status: props.status }),
     () => {
+      // A Chat that opened at a Message holds at it; a reply for another request
+      // must not pull the stream to the foot underneath the reader.
+      if (props.focusMessage !== null || anchored() !== null) return;
       queueMicrotask(() => {
         if (stream) stream.scrollTop = stream.scrollHeight;
       });
@@ -368,6 +375,7 @@ export default function ChatView(props: ChatViewProps) {
         if (!row) return;
         if (typeof row.scrollIntoView !== "function") return;
         row.scrollIntoView({ block: "center" });
+        setAnchored(message);
         props.onFocused();
       });
     },
@@ -397,6 +405,8 @@ export default function ChatView(props: ChatViewProps) {
     const started = visit();
     const edits = props.edits;
     if (!canSend()) return;
+    // The reader joins the conversation at the foot again.
+    setAnchored(null);
     props.onDraft("");
     setAttachment(null);
     const outcome = await props.onSend(text.trim(), file);

@@ -627,6 +627,40 @@ code,
   color: var(--ink);
 }
 
+/* The search entry, between the action that makes a Bot and the roster it
+   joins. It opens the surface that searches everything the User can read. */
+.roster__search {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex: none;
+  margin: 0 12px var(--sp-2);
+  padding: 9px var(--sp-3);
+  border-radius: var(--r-md);
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  text-align: left;
+  transition:
+    background-color 140ms var(--ease-soft),
+    color 140ms var(--ease-soft);
+}
+
+.roster__search:hover {
+  background: var(--ink-hover-soft);
+  color: var(--ink);
+}
+
+.roster__search .icon {
+  color: var(--ink-4);
+}
+
+.roster__search[aria-expanded="true"] {
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line-soft);
+  color: var(--ink);
+}
+
 .roster__nav {
   display: flex;
   flex: 1;
@@ -2674,6 +2708,162 @@ textarea.library__script__content {
   font-size: var(--text-sm);
 }
 
+/* --------------------------------------------------------- the search --- */
+
+/* The search surface covers the client like Settings. It is narrower and
+   taller: one field, the narrowings, and the grouped matches scrolling under
+   the field that asked for them. */
+.search {
+  width: min(100%, 760px);
+  height: min(100%, 780px);
+}
+
+.search__field {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  margin: var(--sp-4) var(--sp-6) 0;
+  padding: 0 12px;
+  border: 1px solid var(--control-line);
+  border-radius: var(--r-md);
+  color: var(--ink-4);
+}
+
+.search__field:focus-within {
+  border-color: var(--accent);
+}
+
+.search__input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-base);
+  outline: none;
+}
+
+.search__filters {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-6) 0;
+}
+
+.search__filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.search__filter-label {
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
+.search__select {
+  width: auto;
+  min-height: 36px;
+  padding: 0 8px;
+  font-size: var(--text-sm);
+}
+
+.search__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--sp-4) var(--sp-6) var(--sp-6);
+}
+
+.search__state {
+  margin: 0;
+}
+
+.search__state-text {
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}
+
+.search__group + .search__group {
+  margin-top: var(--sp-5);
+}
+
+.search__heading {
+  margin: 0 0 var(--sp-2);
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.search__results {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.search__row {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: var(--r-sm);
+  text-align: left;
+  transition: background-color 140ms var(--ease-soft);
+}
+
+.search__row:hover {
+  background: var(--ink-hover-soft);
+}
+
+.search__row-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.search__row-head .icon {
+  flex: none;
+  color: var(--ink-4);
+}
+
+.search__row-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: var(--text-md);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search__row-snippet {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.search__row-meta {
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
+.search__older {
+  margin-top: var(--sp-4);
+}
+
 /* The list of sections beside the chosen one. */
 .settings__body {
   display: grid;
@@ -2891,7 +3081,8 @@ textarea.library__script__content {
   }
   /* iOS zooms a focused field under 16px, then leaves the page scrolled. */
   .input,
-  .composer__input {
+  .composer__input,
+  .search__input {
     font-size: 16px;
   }
   button,
@@ -2988,6 +3179,7 @@ textarea.library__script__content {
   .roster__row,
   .roster__plugins,
   .roster__new,
+  .roster__search,
   .roster__account,
   .roster__menu-item {
     min-height: 44px;
@@ -3019,6 +3211,21 @@ textarea.library__script__content {
   .dialog__close {
     width: 40px;
     height: 40px;
+  }
+  .search__field {
+    margin: var(--sp-3) var(--sp-4) 0;
+  }
+  .search__filters {
+    padding: var(--sp-3) var(--sp-4) 0;
+  }
+  .search__body {
+    padding: var(--sp-3) var(--sp-4) calc(var(--sp-6) + env(safe-area-inset-bottom, 0px));
+  }
+  .search__select {
+    min-height: 40px;
+  }
+  .search__row {
+    min-height: 44px;
   }
   .settings__body {
     display: block;

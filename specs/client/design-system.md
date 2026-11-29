@@ -80,7 +80,7 @@ The product owns the narrow breakpoint and the Computer panel's breakpoint; the 
 | --- | --- | --- | --- |
 | Auth card | Card, title, fields, error, locale switch | Join, sign in, working, error | [AuthView.tsx](../../ui/src/components/AuthView.tsx) |
 | Setup | Two-step progress, provider and Bot panels | Step 1/2, working, error | [SetupView.tsx](../../ui/src/components/SetupView.tsx) |
-| Roster | Brand, New Bot, Bot rows, Plugins row, account menu | Empty, selected, waiting, working, unread | [Roster.tsx](../../ui/src/components/Roster.tsx) |
+| Roster | Brand, New Bot, Search, Bot rows, Plugins row, account menu | Empty, selected, waiting, working, unread | [Roster.tsx](../../ui/src/components/Roster.tsx) |
 | Roster row | Bot picture, name, latest Message, time, state | Idle, selected, waiting, working, unread | [Roster.tsx](../../ui/src/components/Roster.tsx) |
 | Account menu | Name, role, Settings, Sign out | Closed, open | [Roster.tsx](../../ui/src/components/Roster.tsx) |
 | Bot details panel | Back, Bot picture and name, four tabs, label-value rows | Activity, Computer, Info, Library; working, failed, loading | [BotPanel.tsx](../../ui/src/components/BotPanel.tsx) |
@@ -93,6 +93,7 @@ The product owns the narrow breakpoint and the Computer panel's breakpoint; the 
 | Message | Author line, day divider, User and Bot alignment, File card | Text, File, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Activity | Picture, state, plan progress or step, tools | Working, failed, expanded | [ActivityCard.tsx](../../ui/src/components/ActivityCard.tsx) |
 | Computer panel | Title, Bot picture and name, Computer rows, screen frame, note, current work | Loading, idle, working, waiting, failed | [ComputerPanel.tsx](../../ui/src/components/ComputerPanel.tsx) |
+| Search | Query field, narrowings, kind headings, result rows | Loading, empty, no match, failed; full-screen sheet on a narrow viewport | [SearchDialog.tsx](../../ui/src/components/SearchDialog.tsx) |
 | Approval | Heading, tool, summary, directory, cautions, reason, scope, actions, place | Waiting, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/components/ApprovalCard.tsx) |
 | Composer | Input, attach, send, attachment row | Empty, attached, disabled | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Attachment | File icon, name, size, remove | Attached | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
@@ -111,6 +112,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 - Waiting: the roster row names the wait, the followed Run uses one header attention pill, and the stream shows one waiting Approval Card at a time.
 - Failure: one inline recovery line; no modal.
 - Narrow Chat: one surface at a time, with Back at the top and the composer at the foot.
+- Search: one field over the grouped matches, with the narrowings under it; the field and the narrowings stay in place while the matches scroll.
 - Management: the Bot's details panel is surface of the main area with one tab at a time; the Settings dialog is modal and holds the keyboard until it closes.
 - Mobile: 40px primary controls, a 44px attachment row, and safe-area padding.
 - Mobile fields: form fields use at least 16px text so the browser does not zoom on focus.

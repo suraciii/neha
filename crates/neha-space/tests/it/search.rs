@@ -1,0 +1,366 @@
+//! Search across the record: the read laws, the kinds it groups, and the
+//! place each result opens at.
+//!
+//! The tests call the command layer the socket calls, on a real Space whose
+//! record they seed, so an answer proves the command a client sends.
+
+use neha::id::Id;
+use neha::record::{Author, EventDraft, EventKind};
+use neha::role::Role;
+use neha::surface::{CommandCall, Search, SearchKind, SearchResults};
+use neha::time::Timestamp;
+use neha_space::commands;
+use neha_space::identity::{Account, Session};
+use neha_space::server::ApiError;
+use neha_space::store::{AppendRequest, Projection as _};
+use neha_space::{Home, Running, start};
+use serde_json::json;
+
+const PASSWORD: &str = "correct horse battery";
+
+/// A Space whose record holds two Users, each with a Bot, a Chat, a Message
+/// and a File that carry the same word.
+struct Seeded {
+    // Dropped after the Space: it holds the directories the Space uses.
+    directory: tempfile::TempDir,
+    running: Running,
+    ada: Account,
+    eve: Account,
+    scout: Id,
+    scout_chat: Id,
+}
+
+async fn seeded() -> Seeded {
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let running = start(home, 0).await.unwrap();
+    let fields = running.test_fields();
+    let ada = Id::new();
+    let eve = Id::new();
+    for (id, name) in [(ada, "Ada"), (eve, "Eve")] {
+        fields
+            .identity
+            .create_invited(id, name, PASSWORD)
+            .await
+            .unwrap();
+    }
+    let computer = Id::new();
+    let scout = Id::new();
+    let scout_chat = Id::new();
+    let eve_bot = Id::new();
+    let eve_chat = Id::new();
+    let scout_message = Id::new();
+    let eve_message = Id::new();
+    let report = Id::new();
+    let carrier = Id::new();
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(ada),
+            json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(eve),
+            json!({"display_name": "Eve", "is_admin": false}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(ada),
+            json!({
+                "computer": computer,
+                "owner": ada,
+                "kind": "hosted",
+                "workspace": "/tmp/workspace",
+                "sharing": "shared",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(ada),
+            json!({
+                "bot": scout,
+                "owner": ada,
+                "name": "Budget Scout",
+                "computer": computer,
+                "chat": scout_chat,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(ada),
+            json!({"chat": scout_chat, "owner": ada, "bot": scout}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(eve),
+            json!({
+                "bot": eve_bot,
+                "owner": eve,
+                "name": "Budgeteer",
+                "computer": computer,
+                "chat": eve_chat,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(eve),
+            json!({"chat": eve_chat, "owner": eve, "bot": eve_bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(ada),
+            json!({
+                "message": scout_message,
+                "chat": scout_chat,
+                "text": "the budget is approved",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(eve),
+            json!({
+                "message": eve_message,
+                "chat": eve_chat,
+                "text": "the budget of another User",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::FileAdded,
+            Author::User(ada),
+            json!({
+                "file": report,
+                "chat": scout_chat,
+                "name": "budget.xlsx",
+                "media_type": "application/vnd.ms-excel",
+                "size": 4,
+                "sha256": "a".repeat(64),
+            }),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(ada),
+            json!({
+                "message": carrier,
+                "chat": scout_chat,
+                "text": "the budget sheet is attached",
+                "file": report,
+            }),
+        ),
+    ];
+    let appended = fields
+        .store
+        .append(AppendRequest::new(Id::new(), "search-seed", drafts))
+        .await
+        .unwrap();
+    {
+        let mut state = fields.state.lock().unwrap();
+        for event in &appended.events {
+            state.apply(event).unwrap();
+        }
+    }
+
+    Seeded {
+        directory,
+        running,
+        ada: account(ada, "Ada", Role::Owner),
+        eve: account(eve, "Eve", Role::Member),
+        scout,
+        scout_chat,
+    }
+}
+
+fn account(id: Id, display_name: &str, role: Role) -> Account {
+    Account {
+        id,
+        display_name: display_name.to_owned(),
+        is_admin: role.administers(),
+        role,
+    }
+}
+
+/// The session a command runs as, which a read neither names nor changes.
+fn session() -> Session {
+    Session {
+        id: Id::new(),
+        kind: "test".to_owned(),
+        name: "test".to_owned(),
+        created_at: 0,
+        last_seen: 0,
+    }
+}
+
+async fn search(
+    seeded: &Seeded,
+    caller: &Account,
+    arguments: Search,
+) -> Result<SearchResults, ApiError> {
+    let context = seeded.running.command_context();
+    let outcome = commands::execute(
+        &context,
+        caller,
+        &session(),
+        Id::new(),
+        CommandCall::Search(arguments),
+    )
+    .await?;
+
+    Ok(serde_json::from_value(outcome.result).unwrap())
+}
+
+fn query() -> Search {
+    Search {
+        query: "budget".to_owned(),
+        chat: None,
+        bot: None,
+        file: false,
+        since: None,
+        until: None,
+        older: false,
+    }
+}
+
+fn group(answer: &SearchResults, kind: SearchKind) -> Option<&neha::surface::SearchGroup> {
+    answer.groups.iter().find(|group| group.kind == kind)
+}
+
+fn titles(answer: &SearchResults, kind: SearchKind) -> Vec<String> {
+    group(answer, kind)
+        .map(|group| {
+            group
+                .results
+                .iter()
+                .map(|result| {
+                    result
+                        .snippet
+                        .clone()
+                        .or_else(|| result.title.clone())
+                        .unwrap_or_default()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_names_each_kind_it_matched() {
+    let seeded = seeded().await;
+
+    let answer = search(&seeded, &seeded.ada, query()).await.unwrap();
+
+    assert_eq!(
+        answer
+            .groups
+            .iter()
+            .map(|group| group.kind)
+            .collect::<Vec<_>>(),
+        [SearchKind::Message, SearchKind::File, SearchKind::Bot],
+        "the answer groups Messages, Files, and Bots"
+    );
+    assert_eq!(
+        titles(&answer, SearchKind::Message),
+        ["the budget sheet is attached", "the budget is approved"],
+        "the newest Message comes first"
+    );
+    let files = &group(&answer, SearchKind::File).unwrap().results[0];
+    assert_eq!(files.title.as_deref(), Some("budget.xlsx"));
+    assert_eq!(files.place, Some(seeded.scout_chat));
+    assert!(
+        files.message.is_some(),
+        "a File result names the Message that carries it"
+    );
+    let bots = &group(&answer, SearchKind::Bot).unwrap().results[0];
+    assert_eq!(bots.id, seeded.scout);
+    assert_eq!(bots.place, Some(seeded.scout_chat));
+    assert!(
+        bots.at.is_some(),
+        "a Bot result names when the record created it"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_never_reads_another_users_record() {
+    let seeded = seeded().await;
+
+    // Eve's own answer holds her Chat's Message and her Bot, and Ada's record
+    // answers neither.
+    let eve = search(&seeded, &seeded.eve, query()).await.unwrap();
+    assert_eq!(
+        titles(&eve, SearchKind::Message),
+        ["the budget of another User"]
+    );
+    assert_eq!(titles(&eve, SearchKind::Bot), ["Budgeteer"]);
+
+    let ada = search(&seeded, &seeded.ada, query()).await.unwrap();
+    assert_eq!(
+        titles(&ada, SearchKind::Message),
+        ["the budget sheet is attached", "the budget is approved"],
+        "another User's Message is never returned"
+    );
+    assert_eq!(titles(&ada, SearchKind::Bot), ["Budget Scout"]);
+    assert!(
+        group(&ada, SearchKind::File).is_some(),
+        "Ada reads the File her Chat holds"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_narrows_widens_and_refuses() {
+    let seeded = seeded().await;
+
+    let scoped = Search {
+        chat: Some(seeded.scout_chat),
+        ..query()
+    };
+    let answer = search(&seeded, &seeded.ada, scoped).await.unwrap();
+    assert_eq!(
+        titles(&answer, SearchKind::Message),
+        ["the budget sheet is attached", "the budget is approved"]
+    );
+
+    let bot_scope = Search {
+        bot: Some(seeded.scout),
+        ..query()
+    };
+    let answer = search(&seeded, &seeded.ada, bot_scope).await.unwrap();
+    assert_eq!(titles(&answer, SearchKind::Bot), ["Budget Scout"]);
+
+    let narrowed = Search {
+        file: true,
+        ..query()
+    };
+    let answer = search(&seeded, &seeded.ada, narrowed).await.unwrap();
+    assert_eq!(
+        titles(&answer, SearchKind::Message),
+        ["the budget sheet is attached"],
+        "Messages with a File narrow the answer"
+    );
+
+    // A range before the seeded Messages holds nothing.
+    let early = Search {
+        until: Some(Timestamp::UNIX_EPOCH),
+        ..query()
+    };
+    let answer = search(&seeded, &seeded.ada, early).await.unwrap();
+    assert!(answer.groups.is_empty(), "a time range narrows the answer");
+
+    let unknown_bot = Search {
+        bot: Some(Id::new()),
+        ..query()
+    };
+    let answer = search(&seeded, &seeded.ada, unknown_bot).await.unwrap();
+    assert!(
+        answer.groups.is_empty(),
+        "a Bot the caller may not use matches nothing"
+    );
+
+    let empty = Search {
+        query: "  ".to_owned(),
+        ..query()
+    };
+    let refused = search(&seeded, &seeded.ada, empty).await;
+    assert!(refused.is_err(), "a search needs words to look for");
+
+    seeded.running.shutdown().await;
+    drop(seeded.directory);
+}

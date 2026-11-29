@@ -1,8 +1,9 @@
-import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, createTrackedEffect, For, onSettled, Show } from "solid-js";
 
 import { computerLabel } from "../computer";
 import { t } from "../i18n";
 import { timeOfDay } from "../lib/format";
+import { openShortcutLayer } from "../lib/shortcuts";
 import type {
   Account,
   AttentionEntry,
@@ -64,6 +65,13 @@ interface RosterProps {
   onStart: (bot: Bot) => void;
   // Reads the Computers a new Bot may work on, before the form offers them.
   onNameBot: () => void;
+  // Opens the search surface over the client.
+  onSearch: () => void;
+  // Whether the search surface is open, so the entry reads as the one open.
+  searchOpen: boolean;
+  // How many times the New Bot shortcut asked for the form. The roster owns
+  // the form, so the shortcut only counts requests.
+  newBotRequest: number;
   onPlugins: () => void;
   onSettings: () => void;
   onSignOut: () => void;
@@ -259,6 +267,24 @@ export default function Roster(props: RosterProps) {
     setNaming(true);
   }
 
+  // The New Bot shortcut asks the roster for the form it owns.
+  let requestedNewBot = 0;
+  createTrackedEffect(() => {
+    const request = props.newBotRequest;
+    if (request === requestedNewBot) return;
+    requestedNewBot = request;
+    if (!props.canCreateBot || naming()) return;
+    nameBot();
+  });
+
+  // The account menu is a surface the Escape shortcut closes: it registers
+  // while open, so one Escape closes the menu and gives the focus back to the
+  // button that opened it.
+  createTrackedEffect(() => {
+    if (!menuOpen()) return;
+    return openShortcutLayer({ id: "account-menu", close: () => closeMenu() });
+  });
+
   function chooseMenu(action: () => void) {
     setMenuOpen(false);
     action();
@@ -305,14 +331,9 @@ export default function Roster(props: RosterProps) {
         setMenuOpen(false);
       }
     };
-    const onKeydown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && menuOpen()) closeMenu();
-    };
     document.addEventListener("mousedown", dismiss);
-    document.addEventListener("keydown", onKeydown);
     return () => {
       document.removeEventListener("mousedown", dismiss);
-      document.removeEventListener("keydown", onKeydown);
     };
   });
 
@@ -323,11 +344,28 @@ export default function Roster(props: RosterProps) {
       </header>
 
       <Show when={props.canCreateBot && !naming()}>
-        <button class="roster__new" type="button" onClick={nameBot}>
+        <button
+          class="roster__new"
+          type="button"
+          aria-keyshortcuts="Meta+Alt+N Control+Alt+N"
+          onClick={nameBot}
+        >
           <Icon name="plus" size="sm" />
           {t("bots.new")}
         </button>
       </Show>
+
+      <button
+        class="roster__search"
+        type="button"
+        aria-haspopup="dialog"
+        aria-expanded={props.searchOpen ? "true" : "false"}
+        aria-keyshortcuts="Meta+K Control+K"
+        onClick={props.onSearch}
+      >
+        <Icon name="search" size="sm" />
+        {t("search.open")}
+      </button>
 
       <nav class="roster__nav" aria-label={t("roster.nav")}>
         <div class="roster__list">

@@ -953,6 +953,7 @@ mod tests {
                 name: "Scout".to_owned(),
                 computer,
                 chat,
+                created: neha::time::Timestamp::UNIX_EPOCH,
                 full_access: false,
                 grants: Vec::new(),
                 thinking: None,

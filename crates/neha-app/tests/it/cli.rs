@@ -7733,3 +7733,133 @@ async fn a_terminal_chat_send_asks_for_a_credential_value() {
     drop(server);
     provider_task.abort();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_searches_the_record_from_the_cli() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential: PathBuf = directory.path().join("session").join("credential.json");
+    let (provider, provider_task) = fake_provider().await;
+
+    let (server, _url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            &provider,
+            "--model",
+            "test-model",
+        ],
+    );
+    let created = run(&home, &credential, &["bot", "create", "Scout"]);
+    let bot = field(&created, "Created Bot ")
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned();
+    let chat = field(&created, "Chat:");
+    let sent = run(
+        &home,
+        &credential,
+        &["chat", "send", "the budget is approved"],
+    );
+    assert!(sent.contains("Hello from fake"), "{sent}");
+    // A second Bot and its Chat hold the word too, so a Chat narrowing can
+    // leave a match out.
+    let other = run(&home, &credential, &["bot", "create", "Quill"]);
+    let other_chat = field(&other, "Chat:");
+    let other_sent = run(
+        &home,
+        &credential,
+        &[
+            "chat",
+            "send",
+            "--chat",
+            &other_chat,
+            "the budget note is elsewhere",
+        ],
+    );
+    assert!(other_sent.contains("Hello from fake"), "{other_sent}");
+    let sheet = directory.path().join("budget.csv");
+    std::fs::write(&sheet, "a,b\n").unwrap();
+    run(
+        &home,
+        &credential,
+        &[
+            "chat",
+            "send",
+            "--chat",
+            &chat,
+            "--file",
+            sheet.to_str().unwrap(),
+            "read the budget sheet",
+        ],
+    );
+
+    // The answer groups what the record holds, and says where each result is.
+    let found = run(&home, &credential, &["search", "budget"]);
+    assert!(found.contains("Messages"), "{found}");
+    assert!(found.contains("the budget is approved"), "{found}");
+    assert!(found.contains(&format!("in Chat {chat}")), "{found}");
+    assert!(found.contains("Files"), "{found}");
+    assert!(found.contains("budget.csv"), "{found}");
+
+    // The words no Message carries find nothing.
+    assert_eq!(
+        run(&home, &credential, &["search", "xyzzy"]).trim(),
+        "No matches."
+    );
+
+    // A Bot narrowing searches that Bot's Chat; a range ending before the
+    // record holds nothing; a File narrowing holds only Messages with a File.
+    let narrowed = run(&home, &credential, &["search", "budget", "--bot", &bot]);
+    assert!(narrowed.contains("the budget is approved"), "{narrowed}");
+    let early = run(
+        &home,
+        &credential,
+        &["search", "budget", "--until", "2000-01-01T00:00:00Z"],
+    );
+    assert_eq!(early.trim(), "No matches.");
+    let files = run(&home, &credential, &["search", "budget", "--file"]);
+    assert!(!files.contains("the budget is approved"), "{files}");
+    assert!(files.contains("budget.csv"), "{files}");
+
+    // A Chat narrowing holds one Chat's record, and a widening that already
+    // holds every match answers the same page.
+    let scoped = run(&home, &credential, &["search", "budget", "--chat", &chat]);
+    assert!(scoped.contains("the budget is approved"), "{scoped}");
+    assert!(!scoped.contains("the budget note is elsewhere"), "{scoped}");
+    let widened = run(&home, &credential, &["search", "budget", "--older"]);
+    assert_eq!(
+        widened.trim(),
+        found.trim(),
+        "a complete page reads the same"
+    );
+    assert!(!widened.contains("Older matches exist"), "{widened}");
+    let from_beginning = run(
+        &home,
+        &credential,
+        &["search", "budget", "--since", "2000-01-01T00:00:00Z"],
+    );
+    assert!(
+        from_beginning.contains("the budget is approved"),
+        "a range that reaches back to the beginning holds every match:\n{from_beginning}"
+    );
+
+    // A filter the command cannot read is refused before it reaches the Space.
+    let refused = cli(
+        &home,
+        &credential,
+        &["search", "budget", "--since", "yesterday"],
+    );
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("RFC 3339"));
+
+    drop(server);
+    provider_task.abort();
+}

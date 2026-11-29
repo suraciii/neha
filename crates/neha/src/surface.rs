@@ -202,6 +202,11 @@ pub enum CommandCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<Seq>,
     },
+    /// Searches the record the caller can read.
+    ///
+    /// The answer groups the newest matches by kind; `older` widens each
+    /// group to older matches.
+    Search(Search),
     /// Sends a Message to a Chat.
     MessageSend(MessageSend),
     /// Shows one run.
@@ -1062,6 +1067,105 @@ pub struct MessageSend {
     /// not name for writing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd_writable: Option<bool>,
+}
+
+/// The parameters of `search`.
+///
+/// A search reads only what the caller can read: the caller's own Chats, the
+/// Groups the caller belongs to, and the Bots the caller may use. Another
+/// User's Chats, the Vault, and a Bot's memory are never read.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct Search {
+    /// The words to look for.
+    pub query: String,
+    /// Only this Chat's Messages and Files, when named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<Id>,
+    /// Only this Bot's Chat, and the Bot itself, when named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<Id>,
+    /// Only Messages that carry a File.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub file: bool,
+    /// Only what the record holds at or after this time, when named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Timestamp>,
+    /// Only what the record holds at or before this time, when named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<Timestamp>,
+    /// Widens each kind to older matches.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub older: bool,
+}
+
+/// The kind of thing a search matched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum SearchKind {
+    /// A Message, matched by its text.
+    Message,
+    /// A File, matched by its name.
+    File,
+    /// A Bot, matched by its name.
+    Bot,
+    /// A Group, matched by its name.
+    ///
+    /// A Group result arrives with Groups: this build's record holds none, so
+    /// a search returns no Group group.
+    Group,
+}
+
+/// One match, and the place to open it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct SearchResult {
+    /// The Message, File, Bot, or Group that matched.
+    pub id: Id,
+    /// The Chat or Group the result opens in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Id>,
+    /// The Message to open at, when the result is a Message or a File.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<Id>,
+    /// The name of a File, Bot, or Group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// What the record says around the words that matched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+    /// Who wrote it, when a User or a Bot did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<Author>,
+    /// The User a Bot acted for, when a Bot wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting: Option<Id>,
+    /// When the record holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Timestamp>,
+}
+
+/// The matches of one kind, newest first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct SearchGroup {
+    /// What the group holds.
+    pub kind: SearchKind,
+    /// The matches of this kind, newest first.
+    pub results: Vec<SearchResult>,
+    /// Whether older matches of this kind exist beyond `results`.
+    pub more: bool,
+}
+
+/// The answer to `search`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct SearchResults {
+    /// The matches the search found, one group per kind, newest first.
+    ///
+    /// A kind the search matched nothing of has no group.
+    pub groups: Vec<SearchGroup>,
 }
 
 /// A frame the Space sends.

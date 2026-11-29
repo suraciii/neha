@@ -1,4 +1,4 @@
-import { createSignal, onSettled, Show } from "solid-js";
+import { createSignal, createTrackedEffect, onSettled, Show } from "solid-js";
 
 import { t } from "../i18n";
 import { api } from "../lib/api";
@@ -10,6 +10,7 @@ import {
   subscriptionBody,
   urlBase64ToUint8Array,
 } from "../lib/push";
+import { openShortcutLayer } from "../lib/shortcuts";
 import Icon from "./Icon";
 
 // What the control has to say right now. "unsupported" is not rendered.
@@ -196,16 +197,18 @@ export default function NotificationSetting() {
         setOpen(false);
       }
     };
-    const onKeydown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
     document.addEventListener("mousedown", dismiss);
-    document.addEventListener("keydown", onKeydown);
     return () => {
       document.removeEventListener("mousedown", dismiss);
-      document.removeEventListener("keydown", onKeydown);
       if (muteTimer !== undefined) clearTimeout(muteTimer);
     };
+  });
+
+  // The panel is a surface the Escape shortcut closes: it registers while open,
+  // so one Escape closes it and the button that opened it keeps the focus.
+  createTrackedEffect(() => {
+    if (!open()) return;
+    return openShortcutLayer({ id: "notifications", close: () => setOpen(false) });
   });
 
   return (
