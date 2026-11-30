@@ -895,6 +895,24 @@ code,
   line-height: 1.25;
 }
 
+/* A Bot the reader does not own names its owner beside the name. The badge
+   stands at the name's end and never widens the row: the name keeps its
+   ellipsis, and the badge takes the ellipsis when the two cannot share the
+   line. */
+.roster__badge {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--sunken);
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .roster__time {
   flex: none;
   margin-left: auto;
@@ -3947,6 +3965,12 @@ html[lang="zh-CN"] .library__name h3 {
 
   .desktop__choice-action {
     grid-column: 2;
+  }
+
+  /* A shared Bot's owner badge shares the row's line with the time, so it keeps
+     to the room the name can spare. */
+  .roster__badge {
+    max-width: 40%;
   }
 }
 

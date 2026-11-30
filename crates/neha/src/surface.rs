@@ -9,7 +9,7 @@ use ts_rs::TS;
 
 use crate::error::ErrorCode;
 use crate::id::Id;
-use crate::record::{Author, ComputerSharing, Event, RuleEffect, SkillLibrary};
+use crate::record::{Author, BotAccess, ComputerSharing, Event, RuleEffect, SkillLibrary};
 use crate::seq::Seq;
 use crate::time::Timestamp;
 use crate::vault::{VaultBots, VaultKind};
@@ -189,6 +189,8 @@ pub enum CommandCall {
     BotCreate(BotCreate),
     /// Changes a Bot's file access.
     BotUpdate(BotUpdate),
+    /// Changes who else may use a Bot.
+    BotSharing(BotSharing),
     /// Moves a Bot to another Computer its owner owns.
     BotMove {
         /// The Bot.
@@ -205,6 +207,11 @@ pub enum CommandCall {
     },
     /// Lists the caller's Chats.
     ChatList,
+    /// Opens the caller's Chat with a Bot, creating it on first open.
+    ChatOpen {
+        /// The Bot.
+        bot: Id,
+    },
     /// Lists a Chat's Files.
     FileList {
         /// The Chat.
@@ -1119,6 +1126,16 @@ pub struct BotUpdate {
     /// The Space refuses a reset together with a level.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reset_thinking: bool,
+}
+
+/// The parameters of `bot_sharing`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct BotSharing {
+    /// The Bot to share.
+    pub bot: Id,
+    /// Who else may use it.
+    pub access: BotAccess,
 }
 
 /// The Computer a `bot_create` asks for.

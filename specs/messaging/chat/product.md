@@ -12,9 +12,9 @@ Owned by messaging. A Chat depends on [Message](../message/product.md) for its s
 
 ## Opening a Chat
 
-The owner's Chat is created with the Bot. A User the owner allows gets a Chat with the Bot when they first open it.
+The owner's Chat is created with the Bot. A User the owner allows opens a Chat with the Bot: the first open creates that Chat, and every later open returns the same one.
 
-A User who is not allowed to use a Bot sees no Chat with it.
+A User who is not allowed to use a Bot sees no Chat with it. Losing the Bot's access hides its Chat from that User at once, and the record keeps the Chat. Access that comes back returns the same Chat.
 
 ## The stream
 

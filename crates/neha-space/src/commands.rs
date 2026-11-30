@@ -23,17 +23,18 @@ use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
     APP_CARD_KIND, ActionStatus as RecordedActionStatus, ApprovalReason, ApprovalScope, Author,
-    CardData, Caution, Compacted, ComputerSharing, Event, EventDraft, EventKind,
+    BotAccess, CardData, Caution, Compacted, ComputerSharing, Event, EventDraft, EventKind,
     FULL_ACCESS_CONSENT_VERSION, FileAdded, MAX_FILE_NAME_BYTES, MAX_PLUGIN_SOURCE_BYTES,
     McpTransport, MemoryAdded, MemoryAnswered, PlanState, RuleEffect, RunPlanned, SkillLibrary,
     SkillScript, valid_script_name,
 };
 use neha::seq::Seq;
 use neha::surface::{
-    BotComputer, BotCreate, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate, FileSummary,
-    McpSignInStart, MessageSend, ModelSpec, ProviderAdd, ProviderConnect, ProviderProtocol, Search,
-    SearchGroup, SearchKind, SearchResult, SearchResults, SkillAdd, Thinking, ThinkingApi,
-    ThinkingLevel, ThinkingLevelInput, ThinkingOption, VaultSet, VaultUpdate,
+    BotComputer, BotCreate, BotSharing, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate,
+    FileSummary, McpSignInStart, MessageSend, ModelSpec, ProviderAdd, ProviderConnect,
+    ProviderProtocol, Search, SearchGroup, SearchKind, SearchResult, SearchResults, SkillAdd,
+    Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, VaultSet,
+    VaultUpdate,
 };
 use neha::vault::{
     MAX_ENTRIES as MAX_VAULT_ENTRIES, VaultBots, VaultKind, check_bots, check_hint,
@@ -65,8 +66,8 @@ use crate::server::{
     identity_error, notify_control_change,
 };
 use crate::state::{
-    ApprovalView, BotView, ChatView, ComputerView, InvitationView, McpServerView, MemoryView,
-    ModelView, ProviderView, RemovedMcpView, RuleView, RunStatus, State, UserView,
+    ApprovalView, BotView, ChatStatus, ChatView, ComputerView, InvitationView, McpServerView,
+    MemoryView, ModelView, ProviderView, RemovedMcpView, RuleView, RunStatus, State, UserView,
     VaultRequestView, legacy_thinking_levels,
 };
 use crate::store::{
@@ -419,29 +420,34 @@ pub async fn execute(
         CommandCall::BotUpdate(arguments) => {
             bot_update(context, account, command_id, fingerprint, arguments).await
         }
+        CommandCall::BotSharing(arguments) => {
+            bot_sharing(context, account, command_id, fingerprint, arguments).await
+        }
         CommandCall::BotList => read(context.state, |state| {
-            let bots: Vec<&BotView> = state
+            let bots: Vec<Value> = state
                 .bots
                 .values()
-                .filter(|bot| bot.owner == account.id)
-                .collect();
-            serde_json::to_value(bots).map_err(json_error)
+                .filter(|bot| bot.access.allows(bot.owner, account.id))
+                .map(|bot| viewed_bot(state, bot, account.id))
+                .collect::<Result<_, ApiError>>()?;
+            Ok(Value::Array(bots))
         }),
         CommandCall::BotShow { bot } => read(context.state, |state| {
             let bot = state
-                .owned_bot(bot, account.id)
+                .can_use_bot(bot, account.id)
                 .ok_or_else(|| ApiError::not_found("no such Bot"))?;
             let computer = state
                 .computers
                 .get(&bot.computer)
                 .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
             let chat = state
-                .chats
-                .get(&bot.chat)
-                .ok_or_else(|| ApiError::internal("the Bot has no Chat"))?;
+                .chat_with(bot.id, account.id)
+                .map(serde_json::to_value)
+                .transpose()
+                .map_err(json_error)?;
             Ok(json!({
-                "bot": bot,
-                "computer": viewed_computer(computer, context.links),
+                "bot": viewed_bot(state, bot, account.id)?,
+                "computer": viewed_computer_for(computer, context.links, bot.owner, account.id),
                 "chat": chat,
             }))
         }),
@@ -450,18 +456,22 @@ pub async fn execute(
                 .chats
                 .values()
                 .filter(|chat| chat.owner == account.id)
+                .filter(|chat| state.can_use_bot(chat.bot, account.id).is_some())
                 .collect();
             serde_json::to_value(chats).map_err(json_error)
         }),
+        CommandCall::ChatOpen { bot } => {
+            chat_open(context, account, command_id, fingerprint, bot).await
+        }
         CommandCall::FileList { chat } => read(context.state, |state| {
             state
-                .owned_chat(chat, account.id)
+                .reads_chat(chat, account.id)
                 .ok_or_else(|| ApiError::not_found("no such Chat"))?;
             serde_json::to_value(state.files_of(chat, None)).map_err(json_error)
         }),
         CommandCall::ChatRead { chat, from } => read(context.state, |state| {
             state
-                .owned_chat(chat, account.id)
+                .reads_chat(chat, account.id)
                 .ok_or_else(|| ApiError::not_found("no such Chat"))?;
             serde_json::to_value(state.messages_of(chat, from)).map_err(json_error)
         }),
@@ -728,7 +738,7 @@ pub async fn execute(
         }
         CommandCall::MemoryList { bot } => read(context.state, |state| {
             let bot = state
-                .owned_bot(bot, account.id)
+                .can_use_bot(bot, account.id)
                 .ok_or_else(|| ApiError::not_found("no such Bot"))?;
             memory_list(state, bot, account.id)
         }),
@@ -1685,7 +1695,7 @@ async fn control_release(
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
-            .owned_bot(bot, account.id)
+            .can_use_bot(bot, account.id)
             .ok_or_else(|| ApiError::not_found("no such Bot"))?;
         let computer = view.computer;
         let computer_view = state
@@ -5012,6 +5022,7 @@ fn memory_list(state: &State, bot: &BotView, viewer: Id) -> Result<Value, ApiErr
     let entries: Vec<Value> = state
         .active_memories_of(bot.id)
         .into_iter()
+        .filter(|entry| viewer == bot.owner || state.reads_memory(entry, viewer))
         .map(|entry| memory_entry_json(state, entry, viewer))
         .collect();
 
@@ -5054,10 +5065,9 @@ async fn memory_remove(
             return Err(ApiError::not_found("no such memory entry"));
         }
         let owner = state
-            .bots
-            .get(&entry.bot)
+            .can_use_bot(entry.bot, account.id)
             .map(|bot| bot.owner)
-            .ok_or_else(|| ApiError::internal("the Bot is gone"))?;
+            .ok_or_else(|| ApiError::not_found("no such memory entry"))?;
         if account.id != owner {
             // A User who does not read an entry cannot tell it exists; answer
             // as if it did not.
@@ -10740,6 +10750,199 @@ async fn bot_update(
     })
 }
 
+/// Changes who else may use a Bot.
+///
+/// Only the owner changes it. A request that names the access the Bot already
+/// has answers without a record, so sharing again is safe to retry.
+async fn bot_sharing(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: BotSharing,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    // The access and a run's start snapshot are one order: take the locks a
+    // run start takes, then re-read, so the record decides which access a
+    // starting run keeps.
+    let _decisions = context.approvals.lock().await;
+    let _admit = context.runs.admit(arguments.bot).await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let (result, access, changed) = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let bot = state
+            .owned_bot(arguments.bot, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Bot"))?
+            .clone();
+        let access = checked_bot_access(&state, bot.owner, arguments.access)?;
+        let changed = bot.access != access;
+        let mut result = viewed_bot(&state, &bot, account.id)?;
+        result["access"] = serde_json::to_value(&access).map_err(json_error)?;
+        result["user"] = json!(account.id);
+        (result, access, changed)
+    };
+    if !changed {
+        // A repeated share is the same answer, and recording it keeps its
+        // command id answered by the record rather than by an empty write.
+        context
+            .store
+            .record_command_result(command_id, fingerprint, result.clone())
+            .await
+            .map_err(store_error)?;
+        return Ok(Outcome {
+            committed: None,
+            result,
+            queued: None,
+            events: Vec::new(),
+        });
+    }
+    let draft = EventDraft::new(
+        EventKind::BotAccessChanged,
+        Author::User(account.id),
+        json!({"bot": arguments.bot, "access": access}),
+    );
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: None,
+        events: appended.events,
+    })
+}
+
+/// Opens the caller's Chat with a Bot, creating it on first open.
+///
+/// Only a User the Bot allows may open one. A Chat the record already holds is
+/// answered as it is, so the command is idempotent across retries.
+async fn chat_open(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    bot: Id,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    if let Some(outcome) = open_chat_outcome(context, account, bot).await? {
+        context
+            .store
+            .record_command_result(command_id, fingerprint, outcome.result.clone())
+            .await
+            .map_err(store_error)?;
+        return Ok(outcome);
+    }
+    // The Bot's admit lock serializes two opens of the same Bot, so two
+    // command ids cannot record two Chats for one User and Bot.
+    let _admit = context.runs.admit(bot).await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    if let Some(outcome) = open_chat_outcome(context, account, bot).await? {
+        context
+            .store
+            .record_command_result(command_id, fingerprint, outcome.result.clone())
+            .await
+            .map_err(store_error)?;
+        return Ok(outcome);
+    }
+    let chat = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .can_use_bot(bot, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+        Id::new()
+    };
+    let view = ChatView {
+        id: chat,
+        owner: account.id,
+        bot,
+        status: ChatStatus::Idle,
+        active_run: None,
+        plan: None,
+        waiting: None,
+    };
+    let result = json!({"chat": view, "user": account.id, "created": true});
+    let draft = EventDraft::new(
+        EventKind::ChatCreated,
+        Author::User(account.id),
+        json!({"chat": chat, "owner": account.id, "bot": bot}),
+    );
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: None,
+        events: appended.events,
+    })
+}
+
+/// Answers a `chat_open` with the Chat a User already has, without a record.
+async fn open_chat_outcome(
+    context: &CommandContext<'_>,
+    account: &Account,
+    bot: Id,
+) -> Result<Option<Outcome>, ApiError> {
+    let chat = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        // A Chat answers only while its Bot still lets the User use it:
+        // revoking the sharing hides the Chat at once.
+        state
+            .can_use_bot(bot, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+        state.chat_with(bot, account.id).cloned()
+    };
+    let Some(chat) = chat else {
+        return Ok(None);
+    };
+
+    Ok(Some(Outcome {
+        committed: None,
+        result: json!({"chat": chat, "user": account.id, "created": false}),
+        queued: None,
+        events: Vec::new(),
+    }))
+}
+
 async fn bot_create(
     context: &CommandContext<'_>,
     account: &Account,
@@ -10870,9 +11073,11 @@ async fn bot_create(
         "bot": {
             "id": bot,
             "owner": account.id,
+            "access": {"kind": "owner_only"},
             "name": name,
             "computer": computer,
             "chat": chat,
+            "viewer_chat": chat,
             "full_access": false,
             "grants": Vec::<String>::new(),
             "thinking": arguments.thinking,
@@ -12416,6 +12621,67 @@ fn clear_workspace(path: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Returns a Bot as one User reads it.
+///
+/// The owner reads every field. Another User reads the Bot they may use, and
+/// learns which Chat is theirs; the owner's local file access stays the
+/// owner's.
+fn viewed_bot(state: &State, bot: &BotView, viewer: Id) -> Result<Value, ApiError> {
+    let mut value = serde_json::to_value(bot).map_err(json_error)?;
+    value["viewer_chat"] = json!(state.chat_with(bot.id, viewer).map(|chat| chat.id));
+    if viewer != bot.owner {
+        value["full_access"] = json!(false);
+        value["grants"] = json!([]);
+    }
+
+    Ok(value)
+}
+
+/// Returns a Computer as one User reads it through a Bot.
+///
+/// The owner's Workspace is where their machine keeps the Bot's files; a User
+/// who does not own the Computer learns that it runs there, not the path.
+fn viewed_computer_for(
+    computer: &ComputerView,
+    links: &ComputerLinks,
+    owner: Id,
+    viewer: Id,
+) -> ComputerView {
+    let mut view = viewed_computer(computer, links);
+    if viewer != owner {
+        view.workspace = String::new();
+    }
+
+    view
+}
+
+/// Checks a Bot access a command asks for and returns it in its recorded form.
+///
+/// The owner is always allowed, so a named access never lists them; a name
+/// list is ordered by identifier so two equivalent requests record the same
+/// access, and an empty list names nobody to share with.
+fn checked_bot_access(state: &State, owner: Id, access: BotAccess) -> Result<BotAccess, ApiError> {
+    match access {
+        BotAccess::Named { users } => {
+            let mut users: Vec<Id> = users.into_iter().filter(|user| *user != owner).collect();
+            users.sort_by_key(|user| user.to_string());
+            users.dedup();
+            if users.is_empty() {
+                return Err(ApiError::invalid_argument(
+                    "sharing a Bot with named Users needs at least one other User",
+                ));
+            }
+            if let Some(missing) = users.iter().find(|user| !state.users.contains_key(user)) {
+                return Err(ApiError::invalid_argument(format!(
+                    "no such User: {missing}"
+                )));
+            }
+            Ok(BotAccess::Named { users })
+        }
+        other => Ok(other),
+    }
+}
+
 fn viewed_computer(computer: &ComputerView, links: &ComputerLinks) -> ComputerView {
     let mut computer = computer.clone();
     // A process-local Hosted Computer is online whenever the Space is; a
@@ -12690,7 +12956,7 @@ async fn record_file(
     {
         let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
         state
-            .owned_chat(chat, owner)
+            .reads_chat(chat, owner)
             .ok_or_else(|| ApiError::not_found("no such Chat"))?;
     }
     // The name and type are refused before the bytes take any room.
@@ -20159,7 +20425,7 @@ fn preflight(
 > {
     let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
     state
-        .owned_chat(chat, owner)
+        .reads_chat(chat, owner)
         .ok_or_else(|| ApiError::not_found("no such Chat"))?;
     let chat_view = state.chats.get(&chat).expect("checked above");
     if let Some(file) = file
@@ -20636,13 +20902,13 @@ fn search(state: &State, viewer: Id, arguments: &Search) -> Result<SearchResults
     };
     // A scope the caller names but cannot read narrows the search to nothing
     // rather than widening it.
-    let scoped_bot = arguments.bot.map(|bot| state.owned_bot(bot, viewer));
+    let scoped_bot = arguments.bot.map(|bot| state.can_use_bot(bot, viewer));
     // The Chats and Groups the caller can read: the caller's own Chats, and
     // the Groups the caller belongs to once the record holds Groups. Another
     // User's Chat answers no content, and a Bot scope limits content to that
     // Bot's Chat.
     let readable = |chat: Id| {
-        if state.owned_chat(chat, viewer).is_none() {
+        if state.reads_chat(chat, viewer).is_none() {
             return false;
         }
         if let Some(named) = arguments.chat
@@ -20651,7 +20917,9 @@ fn search(state: &State, viewer: Id, arguments: &Search) -> Result<SearchResults
             return false;
         }
         match scoped_bot {
-            Some(Some(bot)) => bot.chat == chat,
+            Some(Some(bot)) => state
+                .chat_with(bot.id, viewer)
+                .is_some_and(|mine| mine.id == chat),
             Some(None) => false,
             None => true,
         }
@@ -20724,7 +20992,7 @@ fn search(state: &State, viewer: Id, arguments: &Search) -> Result<SearchResults
         let mut matched: Vec<&BotView> = state
             .bots
             .values()
-            .filter(|bot| bot.owner == viewer)
+            .filter(|bot| bot.access.allows(bot.owner, viewer))
             .filter(|bot| match scoped_bot {
                 Some(Some(scope)) => scope.id == bot.id,
                 Some(None) => false,
@@ -20748,7 +21016,7 @@ fn search(state: &State, viewer: Id, arguments: &Search) -> Result<SearchResults
                 .into_iter()
                 .map(|bot| SearchResult {
                     id: bot.id,
-                    place: Some(bot.chat),
+                    place: state.chat_with(bot.id, viewer).map(|chat| chat.id),
                     message: None,
                     title: Some(bot.name.clone()),
                     snippet: None,
@@ -21727,6 +21995,7 @@ mod tests {
         BotView {
             id: Id::new(),
             owner: Id::new(),
+            access: neha::record::BotAccess::OwnerOnly,
             name: "Scout".to_owned(),
             computer: Id::new(),
             chat: Id::new(),
@@ -38225,6 +38494,7 @@ mod search_tests {
         BotView {
             id,
             owner,
+            access: neha::record::BotAccess::OwnerOnly,
             name: name.to_owned(),
             computer: Id::new(),
             chat,

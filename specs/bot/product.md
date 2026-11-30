@@ -37,7 +37,7 @@ The owner edits the Bot's name, Computer, access, and Model; its picture follows
 | Name | The Bot's name | The owner, on the panel or with `neha bot rename` |
 | Picture | The Bot's picture, which the client draws from its name | No one |
 | Computer | The Hosted or Local Computer it lives on | The owner, on the panel or with `neha bot move` |
-| Access | Who else can use the Bot, the folders it can write, whether it has full access, and its Ask and Allow rules | The owner |
+| Access | Who MAY use the Bot: the owner alone, every User of the Space, or named Users | The owner |
 | Model | The Model it thinks with and its thinking level; the Space's default unless the owner chooses | The owner; an Admin sets the Space's default |
 | Memory | The entries it keeps, as `rule` and `note`, and the room each kind has left | The Bot writes its `note` entries; a User's words start a `rule`; the owner clears any entry |
 
@@ -114,11 +114,23 @@ A Local Computer offers the Bot no screen tool. [Computer](../computer/product.m
 
 ## Access
 
-The owner sets who else can use the Bot. The Space lists the Bots a User owns and the Bots they are allowed to use.
+A Bot's access is one of three modes, and `owner_only` is the default.
 
-A User who is allowed can open a Chat with it and add it to a Group.
+| Mode | Who MAY use the Bot |
+| --- | --- |
+| `owner_only` | The Bot's owner alone |
+| `everyone` | Every User of the Space |
+| `named` | The Users the owner names |
+
+Only the owner changes the access, on the Bot's details panel or with `neha bot share` and `neha bot unshare`; [CLI](../cli/product.md#sharing-a-bot) owns the commands. M7 has no Manager, so no other User changes it.
+
+An allowed User sees the Bot in the roster and opens a Chat with it. That Chat is the User's own: the owner cannot read it, answer its Approvals, or stop its Runs. [Chat](../messaging/chat/product.md#opening-a-chat) owns the Chat.
 
 A User who is not allowed sees the Bot's name and picture in shared Groups and nothing else.
+
+The owner takes access away by setting the mode back to `owner_only` or by naming fewer Users. The Bot and its Chats leave that User's view at once, and the record keeps the Chat. Access that comes back returns the same Chat.
+
+When the Bot's Computer is a Local Computer, the client states the machine risk where the owner changes its access: an allowed User makes the Bot act on that machine and approves those actions themselves. Nothing in the record limits that sharing, and the owner withdraws it at any time.
 
 ## Working
 
@@ -241,7 +253,6 @@ The owner shares a Bot as a template: a link that admits any User of the Space t
 - An independent reviewer of approvals is not yet specified.
 - Group memory, its suggestions, and their approval are not yet available.
 - A template shared across Spaces is not yet specified.
-- Changing who else can use a Bot is not yet available; it arrives when a Bot is shared among several Users.
 - Vault entries of kinds other than `secret`, and the browser fill or HTTP injection they enable, are not available.
 - A saved entry is used without asking each time; an entry that asks before each use is not available.
 - A Bot cannot generate a password, import one from a password manager, or keep an entry for one run only.

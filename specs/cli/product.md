@@ -139,7 +139,7 @@ Only the Computer's owner resets it, and only a Hosted Computer is reset. A Comp
 
 Without the option, a new Bot starts on its owner's Space Computer. A machine where a Hosted Computer cannot start fails the command and names `--computer local` as the alternative. `neha bot move` moves a Bot to another Computer its owner owns.
 
-`neha bot access <bot>` shows a Bot's file access: `full access: on` or `full access: off`, then one `grant <path>` line per granted folder, or `grants: none`. `neha bot show` prints the same lines and the Bot's own Model and thinking level when set.
+`neha bot access <bot>` shows a Bot's file access: `full access: on` or `full access: off`, then one `grant <path>` line per granted folder, or `grants: none`. `neha bot show` prints the same lines, the Bot's [sharing](#sharing-a-bot), and the Bot's own Model and thinking level when set.
 
 A Hosted Bot has no file access to change: it starts in its own directory inside its Computer's Workspace, and that Workspace is the place where its shell writes persistent files.
 
@@ -159,7 +159,7 @@ A revoke matches the path `neha bot access` shows, so it also removes a grant wh
 
 A revoke compares the path exactly as the owner spelled it first: a name that ends in a space takes the grant for that name.
 
-Only the Bot's owner can change a Bot's access. A run uses the access recorded when it starts, so a change made during a run applies to the next one.
+Only the Bot's owner can change a Bot's file access. A run uses the file access recorded when it starts, so a change made during a run applies to the next one.
 
 `neha bot full-access <bot> on` gives the Bot the machine user's own file rights and starts no sandbox for it; `neha bot full-access <bot> off` restores the granted folders fence. The `on` command sends the current consent version with the owner's answer.
 
@@ -170,6 +170,18 @@ Only the Bot's owner can change a Bot's access. A run uses the access recorded w
 The directory is that run's write root, is recorded with the run and shown on an approval card, and grants nothing to a later run. A path that is not absolute is refused.
 
 The directory MUST exist and be a folder. In granted mode a directory inside a hidden root, or one that holds a hidden path, is refused. The shell mounts an external write root read-write only when its tree holds no link or special file and stays inside the Computer's scan limits; the file tools check every write path.
+
+## Sharing a Bot
+
+A Bot's access says who MAY use it: the owner alone, every User of the Space, or named Users. [Bot](../bot/product.md#access) owns the modes and who changes them, and only the Bot's owner runs the commands here.
+
+`neha bot share <bot> --everyone` lets every User of the Space use the Bot. `neha bot share <bot> --user <name|id>` names the Users who MAY use it, and the option repeats for more than one.
+
+`neha bot unshare <bot>` puts the Bot back to its owner alone. `neha bot unshare <bot> --user <name|id>` takes named Users out of that list. `--user` reads a User as [a User argument](#users-and-invitations) does.
+
+`neha bot show <bot>` prints the Bot's sharing after the lines `neha bot access` shows: `sharing: owner only`, `sharing: everyone`, or `sharing: <name>, <name>` for the Users it names. `neha bot list` prints each Bot's id, name, its sharing, and the id of the caller's Chat with that Bot, or `-` when the caller has none.
+
+These commands are not `neha bot access`, which shows and changes the folders a Local Bot MAY write.
 
 ## Runs
 
@@ -197,6 +209,8 @@ Each entry prints its state in brackets before its title, and a line break or a 
 ## Chat
 
 `neha chat read <chat>` prints the Chat's Messages oldest first. Where a compacted span ends, it marks that earlier Messages were compacted and prints no summary.
+
+`neha chat send --bot <bot>` sends to that Bot, and it opens the caller's Chat with the Bot when the caller has none. [Chat](../messaging/chat/product.md#opening-a-chat) owns when a Chat is created.
 
 `neha chat send` follows its Run and prints the Bot's reply. A Run that waits for the User's screen keeps the command following until the User acts, even when no terminal can answer it.
 

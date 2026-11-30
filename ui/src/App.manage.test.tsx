@@ -1939,8 +1939,11 @@ describe("App management", () => {
     expect(dialog.getAttribute("role")).toBe("dialog");
     expect(dialog.getAttribute("aria-modal")).toBe("true");
     expect(dialog.getAttribute("aria-labelledby")).toBe("settings-title");
-    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(9);
+    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(10);
     expect(element(view, ".settings__item").textContent).toBe("Providers");
+    // Members and Invitations are two sections now, in the product's order.
+    expect(settingsSection(view, "Members")).toBeTruthy();
+    expect(settingsSection(view, "Invitations")).toBeTruthy();
     // The dialog opens on Close, so the keyboard is inside it at once.
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Close Settings");
 

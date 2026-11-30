@@ -94,6 +94,17 @@ describe("the roster", () => {
     expect(declaration(sharedRule(styles, ".roster__preview"), "font-size")).toBe("var(--text-sm)");
   });
 
+  it("names a shared Bot's owner beside its name without widening the row", () => {
+    // A Bot the reader does not own carries its owner's name as a badge. The
+    // badge takes no room the name could use, and elides on its own.
+    const badge = rule(styles, ".roster__badge");
+    expect(declaration(badge, "flex")).toBe("none");
+    expect(declaration(badge, "max-width")).toBe("45%");
+    expect(declaration(badge, "overflow")).toBe("hidden");
+    expect(declaration(badge, "text-overflow")).toBe("ellipsis");
+    expect(declaration(badge, "white-space")).toBe("nowrap");
+  });
+
   it("draws the search entry as a field pill", () => {
     const search = rule(styles, ".roster__search");
     expect(declaration(search, "height")).toBe("34px");

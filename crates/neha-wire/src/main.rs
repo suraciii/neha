@@ -32,6 +32,8 @@ fn main() {
         neha::record::ApprovalScope,
         neha::record::ApprovalRequested,
         neha::record::Author,
+        neha::record::BotAccess,
+        neha::record::BotAccessChanged,
         neha::record::BotCreated,
         neha::record::BotMoved,
         neha::record::BotRenamed,
@@ -97,6 +99,7 @@ fn main() {
         neha::vault::VaultKind,
         // The command surface.
         neha::surface::BotCreate,
+        neha::surface::BotSharing,
         neha::surface::BotUpdate,
         neha::surface::ComputerCreate,
         neha::surface::ComputerUpdate,

@@ -75,7 +75,7 @@ A Space with no Provider creates no Bot, so the roster offers no `+ New Bot` act
 
 The account menu signs this client out. Settings opens the Space's settings in a [dialog](#settings) that covers the client; its Close control and Escape leave it. The menu is a quiet popover over the roster: the User's name and role, then Settings and Sign out as quiet rows.
 
-Selecting a Bot opens its Chat, and the main area shows the selected Chat. A Bot whose Chat the client has not read yet offers `Start a Chat`, and selecting it opens the Chat the Bot names.
+Selecting a Bot opens the User's Chat with it, and the main area shows the selected Chat. A Bot the User has no Chat with yet offers `Start a Chat`, and selecting it opens that Chat.
 
 The Chat header names the Bot and shows its picture. Selecting the name or the picture opens that Bot's [details panel](#bots) in the main area, and Back returns to the Chat.
 
@@ -257,7 +257,7 @@ The client has no Needs attention view. A waiting Approval or Credential request
 
 ## Bots
 
-The roster lists the User's Bots, and a row opens that Bot's Chat.
+The roster lists the Bots the User owns or can use, and a row opens the User's Chat with that Bot. [Bot](../bot/product.md#access) owns who MAY use a Bot. The row of a Bot the User does not own names its owner.
 
 The roster offers **New Bot**: the User names the Bot and picks its Computer. The choice lists the Local Computers the User owns, and one that is offline cannot be picked. Without a choice the Bot starts on the User's Space Computer.
 
@@ -296,7 +296,9 @@ The Library tab lists the Bot's Ask and Allow rules, and the owner removes them 
 
 A Hosted Bot's Library still lists and removes the rules it holds for calls the Space answers — a skill's script or an MCP server's tool — which apply on either Computer. [Bot](../bot/product.md#asking-before-an-action) owns what a rule covers.
 
-Info shows who can use the Bot, and changing that is not yet available.
+Info shows who MAY use the Bot: the owner alone, every User of the Space, or named Users. The owner changes it there, and a User who is not the owner reads it and changes nothing. The panel offers that User no owner-only control.
+
+When the Bot's Computer is a Local Computer, Info states the machine risk beside that access: an allowed User makes the Bot act on the owner's machine and approves those actions themselves. [Bot](../bot/product.md#access) owns the wording and the access modes.
 
 ### Memory
 
@@ -334,9 +336,9 @@ The Skills view lists the skills the Space holds and the skills of the User's Bo
 
 ## Settings
 
-The account menu opens the Space's settings in a dialog over the client. Every User reads them, and only an Admin changes them.
+The account menu opens the Space's settings in a dialog over the client. Each section states who reads it and who changes it.
 
-The dialog is a white sheet. It shows one quiet list of sections, each with its icon, on the left and the chosen section on the right: Providers, Models, Computers, Vault, People, Devices, Catalog, Account, and Appearance. The chosen list row is a soft filled pill, and the chosen section's title is a small semibold line over hairline rows.
+The dialog is a white sheet. It shows one quiet list of sections, each with its icon, on the left and the chosen section on the right: Providers, Models, Computers, Vault, Members, Invitations, Devices, Catalog, Account, and Appearance. The chosen list row is a soft filled pill, and the chosen section's title is a small semibold line over hairline rows.
 
 On a wide viewport it shows the section the User chose last while the page lives, and the first section when the page has none; the narrow sheet opens on its list.
 
@@ -392,13 +394,19 @@ The row of an entry whose value cannot be read shows a needs-attention warning: 
 
 An entry's name never changes, and the section offers no way to rename one. With no entry, the section says that a Bot asks for a credential in a Chat and the entry appears here. [Bot](../bot/product.md#credentials) covers the request.
 
-### People
+### Members
 
-The People section lists the Space's Users and each User's role for every signed-in User. The Space Owner and Admins create an invitation there and revoke a pending one, and the list shows when each pending invitation expires.
+The Members section lists the Space's Users and each User's role for every signed-in User. [Identity](../identity/product.md#roles) covers the roles.
 
-The invitation link and its QR code appear only in the answer that creates them; a client hides that one-time panel as soon as the pending invitation changes. Another Admin's create, replacement, or revoke reaches an open People section as a secret-free event, so no client keeps copying a link the Space no longer offers.
+The Space Owner changes a User's role there, and transfers the Space at the foot of the section. A User who is neither the Space Owner nor an Admin reads the list and changes nothing.
 
-The Space Owner changes a role and transfers the Space there. [Identity](../identity/product.md#roles) covers the roles.
+### Invitations
+
+The Invitations section lists each pending invitation and when it expires. The Space Owner and Admins create an invitation there and revoke a pending one.
+
+The invitation link and its QR code appear only in the answer that creates them; a client hides that one-time panel as soon as the pending invitation changes. Another Admin's create, replacement, or revoke reaches an open Invitations section as a secret-free event, so no client keeps copying a link the Space no longer offers.
+
+A User who is neither the Space Owner nor an Admin sees no Invitations section.
 
 ## Computers
 
@@ -443,7 +451,6 @@ A failed command keeps the record the client already shows. The client retries n
 
 ## Gaps
 
-- Changing who else can use a Bot is not yet available; the Bot's details panel shows that access read-only.
 - The Space's unattended-approval expiry is not yet available ([Bot product](../bot/product.md#gaps)); the page's 30-minute offer ends only the card's offer, a reload starts a new one, and the header keeps reading Waiting.
 - The Chat's Computer panel shows the live screen of a Hosted Computer; a Local Computer's screen remains unavailable.
 - Typing Chinese or another composed script into a controlled screen is not yet available. The panel sends the keys a keyboard sends and ignores a key while an input method composes it.

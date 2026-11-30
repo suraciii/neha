@@ -1,5 +1,6 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import qrcode from "qrcode-generator";
+import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
 import { ProtocolError } from "./lib/ws";
@@ -11,6 +12,7 @@ import {
   panelText,
   record,
   renderApp,
+  settingsSection,
   useView,
 } from "./test/view";
 import type { Invitation } from "./types";
@@ -55,18 +57,18 @@ function rowButton(row: HTMLElement, text: string): HTMLButtonElement {
 }
 
 // Opens the Settings surface on the section the test names: Providers, Models,
-// Computers, People, or the catalog.
+// Computers, Members, Invitations, or the catalog.
 async function openSettings(section = "Providers"): Promise<View> {
   const view = renderApp();
   await openSettingsSection(view, section);
   return view;
 }
 
-describe("Settings People", () => {
+describe("Settings Members and Invitations", () => {
   useView();
 
   it("lists every User with the role each holds and marks the reader", async () => {
-    const view = await openSettings("People");
+    const view = await openSettings("Members");
 
     // The signed-in User is marked, and every role reads in the User's words.
     expect(userRow(view, "Ada").textContent).toContain("(you)");
@@ -78,7 +80,7 @@ describe("Settings People", () => {
   });
 
   it("makes an invitation and shows its link and QR code once", async () => {
-    const view = await openSettings("People");
+    const view = await openSettings("Invitations");
     press(view, "Create invitation");
 
     await waitFor(() => expect(space.invitationSeq).toBe(1));
@@ -93,7 +95,7 @@ describe("Settings People", () => {
     expect(qr?.getAttribute("aria-label")).toBe("Invitation QR code");
     expect(qr?.querySelector("path")?.getAttribute("d")).not.toBe("");
     // The answer says the link is one-time and admits a Member.
-    const panel = panelText(view, "People");
+    const panel = panelText(view, "Invitations");
     expect(panel).toContain("shown only once");
     expect(panel).toContain("one new User as a Member");
     // The invitation now pending is listed with its expiry and the way back.
@@ -105,7 +107,7 @@ describe("Settings People", () => {
   });
 
   it("replaces the one-time panel when another invitation is made", async () => {
-    const view = await openSettings("People");
+    const view = await openSettings("Invitations");
     press(view, "Create invitation");
     await waitFor(() =>
       expect(view.container.querySelector(".invite__link")?.textContent).toBe(
@@ -123,7 +125,7 @@ describe("Settings People", () => {
     // it, so the Space still holds one pending invitation.
     expect(view.container.querySelectorAll(".invite")).toHaveLength(1);
     expect(view.container.querySelectorAll(".invite__qr")).toHaveLength(1);
-    expect(panelText(view, "People")).not.toContain("secret1");
+    expect(panelText(view, "Invitations")).not.toContain("secret1");
     expect(space.invitations).toHaveLength(1);
   });
 
@@ -134,7 +136,7 @@ describe("Settings People", () => {
       value: { writeText },
     });
     try {
-      const view = await openSettings("People");
+      const view = await openSettings("Invitations");
       press(view, "Create invitation");
       await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeTruthy());
 
@@ -150,7 +152,7 @@ describe("Settings People", () => {
 
   it("shows how to get a link when the answer carries no secret", async () => {
     space.redactInvitation = true;
-    const view = await openSettings("People");
+    const view = await openSettings("Invitations");
     press(view, "Create invitation");
 
     await waitFor(() =>
@@ -163,7 +165,7 @@ describe("Settings People", () => {
   });
 
   it("draws the QR code the link makes, with a quiet zone", async () => {
-    const view = await openSettings("People");
+    const view = await openSettings("Invitations");
     press(view, "Create invitation");
     await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeTruthy());
 
@@ -185,7 +187,7 @@ describe("Settings People", () => {
   });
 
   it("drops the one-time panel when another Admin replaces the invitation", async () => {
-    const view = await openSettings("People");
+    const view = await openSettings("Invitations");
     press(view, "Create invitation");
     await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeTruthy());
 
@@ -194,11 +196,11 @@ describe("Settings People", () => {
     space.invitations = [pendingInvitation("inv8")];
     record("neha.invitation.changed", {});
     await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeNull());
-    expect(panelText(view, "People")).toContain("Pending invitation");
+    expect(panelText(view, "Invitations")).toContain("Pending invitation");
   });
 
   it("drops the one-time panel when another Admin revokes the invitation", async () => {
-    const view = await openSettings("People");
+    const view = await openSettings("Invitations");
     press(view, "Create invitation");
     await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeTruthy());
 
@@ -209,15 +211,15 @@ describe("Settings People", () => {
   });
 
   it("warns that a Local Space's link reaches only nearby devices", async () => {
-    const view = await openSettings("People");
+    const view = await openSettings("Invitations");
 
-    expect(panelText(view, "People")).toContain(
+    expect(panelText(view, "Invitations")).toContain(
       "A Local Space's link works only from a device that can reach this machine.",
     );
   });
 
   it("hides the one-time panel when its invitation is revoked", async () => {
-    const view = await openSettings("People");
+    const view = await openSettings("Invitations");
     press(view, "Create invitation");
     await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeTruthy());
 
@@ -231,10 +233,10 @@ describe("Settings People", () => {
 
   it("shows the pending invitation's expiry and revokes it after a second press", async () => {
     space.invitations = [pendingInvitation()];
-    const view = await openSettings("People");
+    const view = await openSettings("Invitations");
 
-    await waitFor(() => expect(panelText(view, "People")).toContain("Pending invitation"));
-    expect(panelText(view, "People")).toMatch(/Expires .+ · 12:00/);
+    await waitFor(() => expect(panelText(view, "Invitations")).toContain("Pending invitation"));
+    expect(panelText(view, "Invitations")).toMatch(/Expires .+ · 12:00/);
 
     // The first press arms the revoke; the second takes the invitation away.
     press(view, "Revoke");
@@ -250,7 +252,7 @@ describe("Settings People", () => {
   });
 
   it("changes a Member's role and lists the answer", async () => {
-    const view = await openSettings("People");
+    const view = await openSettings("Members");
 
     press(view, "Make Admin");
     await waitFor(() => expect(space.roleChanges).toEqual([{ user: "u3", role: "admin" }]));
@@ -261,7 +263,7 @@ describe("Settings People", () => {
   });
 
   it("transfers the Space after a confirmation that names the User", async () => {
-    const view = await openSettings("People");
+    const view = await openSettings("Members");
 
     press(view, "Transfer Space");
     // The first press names the User the Space would move to; nothing happens.
@@ -276,11 +278,12 @@ describe("Settings People", () => {
     await waitFor(() => expect(userRow(view, "Grace").textContent).toContain("Owner"));
     expect(userRow(view, "Ada").textContent).toContain("(you)");
     expect(userRow(view, "Ada").textContent).toContain("Admin");
-    // Only the Owner changes roles, and Ada is not the Owner any more; the
-    // Admins still invite.
+    // Only the Owner changes roles, and Ada is not the Owner any more.
     await waitFor(() => expect(() => button(view, "Transfer Space")).toThrow());
     expect(() => button(view, "Make Admin")).toThrow();
-    expect(button(view, "Create invitation")).toBeTruthy();
+    // The Admins still invite, from the Invitations section of their own.
+    flush(() => fireEvent.click(settingsSection(view, "Invitations")));
+    await waitFor(() => expect(button(view, "Create invitation")).toBeTruthy());
     await waitFor(() =>
       expect(element(view, ".dialog__note").textContent).toBe("Space transferred"),
     );
@@ -294,16 +297,17 @@ describe("Settings People", () => {
       { id: "u3", display_name: "Linus", role: "member" },
     ];
     space.invitations = [pendingInvitation()];
-    const view = await openSettings("People");
+    const view = await openSettings("Members");
 
-    await waitFor(() => expect(button(view, "Revoke")).toBeTruthy());
     expect(userRow(view, "Ada").textContent).toContain("Admin");
-    // The Owner's row carries its role, and the Admin may invite and revoke.
-    expect(button(view, "Create invitation")).toBeTruthy();
-    expect(button(view, "Revoke")).toBeTruthy();
+    // The Owner's row carries its role, and the Admin changes no role.
     expect(() => button(view, "Make Admin")).toThrow();
     expect(() => button(view, "Make Member")).toThrow();
     expect(() => button(view, "Transfer Space")).toThrow();
+    // The Admin may invite and revoke, from the Invitations section.
+    flush(() => fireEvent.click(settingsSection(view, "Invitations")));
+    await waitFor(() => expect(button(view, "Revoke")).toBeTruthy());
+    expect(button(view, "Create invitation")).toBeTruthy();
   });
 
   it("shows a Member the list alone", async () => {
@@ -314,12 +318,14 @@ describe("Settings People", () => {
       { id: "u2", display_name: "Grace", role: "owner" },
       { id: "u3", display_name: "Linus", role: "member" },
     ];
-    const view = await openSettings("People");
+    const view = await openSettings("Members");
 
     expect(userRow(view, "Ada").textContent).toContain("(you)");
     expect(userRow(view, "Grace").textContent).toContain("Owner");
     expect(view.container.querySelector(".dialog__error")).toBeNull();
-    // A Member neither sees nor asks for the invitation controls.
+    // A Member neither sees nor asks for the invitation controls: their
+    // Settings lists no Invitations section at all.
+    expect(() => settingsSection(view, "Invitations")).toThrow();
     expect(() => button(view, "Create invitation")).toThrow();
     expect(() => button(view, "Revoke")).toThrow();
     expect(space.asked).toContain("user_list");
@@ -328,7 +334,7 @@ describe("Settings People", () => {
   });
 
   it("reads the Users again when another client moves a role", async () => {
-    const view = await openSettings("People");
+    const view = await openSettings("Members");
     expect(userRow(view, "Linus").textContent).toContain("Member");
 
     // Another client made Linus an Admin: the record says so, and the page
@@ -348,8 +354,8 @@ describe("Settings People", () => {
       { id: "u1", display_name: "Ada", role: "member" },
       { id: "u2", display_name: "Grace", role: "owner" },
     ];
-    const view = await openSettings("People");
-    expect(() => button(view, "Create invitation")).toThrow();
+    const view = await openSettings("Members");
+    expect(() => settingsSection(view, "Invitations")).toThrow();
 
     // The Space's Owner made the reader an Admin, which the record reports.
     space.account.role = "admin";
@@ -360,11 +366,13 @@ describe("Settings People", () => {
     record("neha.user.updated", { user: "u1", role: "admin" });
 
     // The reader may now invite, and the list says so.
+    await waitFor(() => expect(settingsSection(view, "Invitations")).toBeTruthy());
+    flush(() => fireEvent.click(settingsSection(view, "Invitations")));
     await waitFor(() => expect(button(view, "Create invitation")).toBeTruthy());
   });
 
   it("says which role a refused role change needs", async () => {
-    const view = await openSettings("People");
+    const view = await openSettings("Members");
     space.refuse.user_set_role = new ProtocolError(
       "forbidden",
       "only the Space Owner changes a role",
@@ -379,7 +387,7 @@ describe("Settings People", () => {
   });
 
   it("says which role a refused invitation needs", async () => {
-    const view = await openSettings("People");
+    const view = await openSettings("Invitations");
     space.refuse.invitation_create = new ProtocolError(
       "forbidden",
       "only the Space Owner or an Admin invites a User",
@@ -395,7 +403,7 @@ describe("Settings People", () => {
 
   it("keeps the page's inline error for an invitation that is gone", async () => {
     space.invitations = [pendingInvitation()];
-    const view = await openSettings("People");
+    const view = await openSettings("Invitations");
     space.refuse.invitation_revoke = new ProtocolError("not_found", "no such invitation");
 
     await waitFor(() => expect(button(view, "Revoke")).toBeTruthy());

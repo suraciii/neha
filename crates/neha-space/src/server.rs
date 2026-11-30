@@ -6495,7 +6495,7 @@ fn spawn_forwarder(
             return;
         }
         let reader = server.store.reader();
-        let allows = || administers(&server, account);
+        let allows = || visibility(&server, account);
         let mut cursor = match catch_up(
             &reader,
             &out,
@@ -6564,7 +6564,7 @@ fn spawn_forwarder(
                             limit,
                             account,
                             &capabilities,
-                            &|| administers(&server, account),
+                            &|| visibility(&server, account),
                         )
                         .await
                         {
@@ -6588,7 +6588,7 @@ fn spawn_forwarder(
                     // and a later kind only when it named the capability that
                     // admits it. A skipped event still advances the cursor, so
                     // a later reconnect neither repeats nor misses it.
-                    if !visible_to(account, &event, administers(&server, account))
+                    if !visible_to(account, &event, &visibility(&server, account))
                         || !admits(&capabilities, event.kind)
                     {
                         cursor = seq;
@@ -6612,7 +6612,7 @@ fn spawn_forwarder(
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     crate::metrics::install().ws_events_lagged();
-                    let allows = || administers(&server, account);
+                    let allows = || visibility(&server, account);
                     match catch_up(
                         &reader,
                         &out,
@@ -6720,13 +6720,13 @@ async fn catch_up(
     limit: Option<usize>,
     account: Id,
     capabilities: &HashSet<String>,
-    administers: &(dyn Fn() -> bool + Send + Sync),
+    visibility: &(dyn Fn() -> Visibility + Send + Sync),
 ) -> Result<neha::seq::Seq, StreamError> {
     let page_size = limit.unwrap_or(256).clamp(1, 256);
     let mut cursor = cursor;
     let mut sent = false;
     loop {
-        let administers = administers();
+        let view = visibility();
         let page = reader
             .events_from(cursor, page_size)
             .await
@@ -6766,9 +6766,7 @@ async fn catch_up(
         let mut events: Vec<neha::record::Event> = page
             .events
             .into_iter()
-            .filter(|event| {
-                visible_to(account, event, administers) && admits(capabilities, event.kind)
-            })
+            .filter(|event| visible_to(account, event, &view) && admits(capabilities, event.kind))
             .map(|event| project_event(event, capabilities))
             .collect();
         if events.is_empty() {
@@ -6854,26 +6852,55 @@ fn admits(capabilities: &HashSet<String>, kind: neha::record::EventKind) -> bool
 /// The record is what decides: an event that names no scope is a historical
 /// one, and a reader treats it the way the command surface treats a personal
 /// resource, so it never widens what an older record lets a member read.
-/// Whether one account currently administers the Space.
-fn administers(server: &SpaceServer, account: Id) -> bool {
-    server
-        .state
-        .lock()
-        .ok()
-        .and_then(|state| {
-            state
-                .users
-                .get(&account)
-                .map(|user| user.role.administers())
-        })
-        .unwrap_or(false)
+/// What the projection lets one account read right now.
+///
+/// The filter is rebuilt when a page starts, never held across a send: a
+/// record page is filtered from a snapshot, and an event that changed the
+/// snapshot reaches the next page.
+pub(crate) struct Visibility {
+    /// Whether the account administers the Space.
+    pub(crate) administers: bool,
+    /// The Bots the account may use.
+    pub(crate) usable_bots: HashSet<Id>,
 }
 
-/// Whether one account may see an event, given whether it administers the
-/// Space now.
-fn visible_to(account: Id, event: &neha::record::Event, administers: bool) -> bool {
+/// Reads the visibility snapshot one account has now.
+fn visibility(server: &SpaceServer, account: Id) -> Visibility {
+    match server.state.lock() {
+        Ok(state) => Visibility {
+            administers: state
+                .users
+                .get(&account)
+                .is_some_and(|user| user.role.administers()),
+            usable_bots: state
+                .bots
+                .values()
+                .filter(|bot| bot.access.allows(bot.owner, account))
+                .map(|bot| bot.id)
+                .collect(),
+        },
+        Err(_) => Visibility {
+            administers: false,
+            usable_bots: HashSet::new(),
+        },
+    }
+}
+
+/// Returns the Bot an event is about, when it names one.
+fn event_bot(event: &neha::record::Event) -> Option<Id> {
+    event
+        .data
+        .get("bot")
+        .and_then(Value::as_str)
+        .and_then(|bot| bot.parse().ok())
+}
+
+/// Whether one account may see an event, given what the projection lets it
+/// read now.
+fn visible_to(account: Id, event: &neha::record::Event, view: &Visibility) -> bool {
     use neha::record::EventKind;
 
+    let administers = view.administers;
     // The invitation change belongs to the account's current role, not to the
     // author: a demoted Admin stops seeing it, including changes it made.
     if event.kind == EventKind::InvitationChanged {
@@ -6930,6 +6957,14 @@ fn visible_to(account: Id, event: &neha::record::Event, administers: bool) -> bo
         // metadata and stay the Admin's, as do the package events of a record
         // this rule does not name.
         EventKind::PluginRemoved => true,
+        // Who may use a Bot is not a secret between its Users: every User of
+        // the Space learns a sharing change, so a revoked User drops the Bot
+        // and a newly allowed one lists it.
+        EventKind::BotAccessChanged => true,
+        // A User who may use a Bot needs its current name and Computer.
+        EventKind::BotRenamed | EventKind::BotMoved => {
+            event_bot(event).is_some_and(|bot| view.usable_bots.contains(&bot))
+        }
         _ => false,
     }
 }
@@ -7836,7 +7871,12 @@ pub mod test_support {
         capabilities: &std::collections::HashSet<String>,
         administers: bool,
     ) -> Result<neha::seq::Seq, CatchUpError> {
-        let allows = || administers;
+        // The test hook filters by role alone; a test that needs shared Bots
+        // builds its own visibility.
+        let allows = || crate::server::Visibility {
+            administers,
+            usable_bots: std::collections::HashSet::new(),
+        };
         super::catch_up(reader, out, cursor, limit, account, capabilities, &allows)
             .await
             .map_err(|error| match error {
@@ -8170,7 +8210,10 @@ mod tests {
         let reader = store.reader();
         let (out, mut frames) = tokio::sync::mpsc::channel(8);
         let admin = AtomicBool::new(true);
-        let allows = || admin.swap(false, Ordering::SeqCst);
+        let allows = || crate::server::Visibility {
+            administers: admin.swap(false, Ordering::SeqCst),
+            usable_bots: std::collections::HashSet::new(),
+        };
         super::catch_up(
             &reader,
             &out,

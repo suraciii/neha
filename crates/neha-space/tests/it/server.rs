@@ -449,6 +449,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
             neha_space::state::BotView {
                 id: bot,
                 owner: account,
+                access: neha::record::BotAccess::OwnerOnly,
                 name: "Scout".to_owned(),
                 computer,
                 chat,
@@ -634,6 +635,7 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
             neha_space::state::BotView {
                 id: bot,
                 owner: account,
+                access: neha::record::BotAccess::OwnerOnly,
                 name: "Scout".to_owned(),
                 computer,
                 chat,
@@ -815,6 +817,7 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
             neha_space::state::BotView {
                 id: bot,
                 owner: account,
+                access: neha::record::BotAccess::OwnerOnly,
                 name: "Scout".to_owned(),
                 computer,
                 chat,

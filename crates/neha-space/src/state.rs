@@ -15,10 +15,10 @@ use rand::RngExt as _;
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
-    ActionStatus, ApprovalReason, ApprovalScope, Author, CardData, Caution, ComputerSharing, Event,
-    EventData, FULL_ACCESS_CONSENT_VERSION, McpScope, McpTransport, PlanEntry, PlanState,
-    RuleEffect, RunReply, RunResumeReason, RunWaitReason, ScreenControlAction, SkillLibrary,
-    TakeoverAnswer,
+    ActionStatus, ApprovalReason, ApprovalScope, Author, BotAccess, CardData, Caution,
+    ComputerSharing, Event, EventData, FULL_ACCESS_CONSENT_VERSION, McpScope, McpTransport,
+    PlanEntry, PlanState, RuleEffect, RunReply, RunResumeReason, RunWaitReason,
+    ScreenControlAction, SkillLibrary, TakeoverAnswer,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -267,6 +267,11 @@ pub struct BotView {
     pub id: Id,
     /// The User who owns it.
     pub owner: Id,
+    /// Who else may use it.
+    ///
+    /// A reader that predates the field reads a Bot as its owner's alone.
+    #[serde(default)]
+    pub access: BotAccess,
     /// Its name.
     pub name: String,
     /// Its Computer.
@@ -1321,10 +1326,38 @@ impl State {
         self.chats.get(&chat).filter(|chat| chat.owner == owner)
     }
 
+    /// Returns a Chat the User reads: its owner, while its Bot still lets them
+    /// use it.
+    ///
+    /// Removing a Bot's sharing hides the Chats with it, though the record
+    /// keeps them and restoring the sharing returns the same Chat.
+    #[must_use]
+    pub fn reads_chat(&self, chat: Id, account: Id) -> Option<&ChatView> {
+        self.chats
+            .get(&chat)
+            .filter(|chat| chat.owner == account && self.can_use_bot(chat.bot, account).is_some())
+    }
+
     /// Returns a Bot the User owns.
     #[must_use]
     pub fn owned_bot(&self, bot: Id, owner: Id) -> Option<&BotView> {
         self.bots.get(&bot).filter(|bot| bot.owner == owner)
+    }
+
+    /// Returns a Bot the User may use, whether it owns it or was allowed it.
+    #[must_use]
+    pub fn can_use_bot(&self, bot: Id, account: Id) -> Option<&BotView> {
+        self.bots
+            .get(&bot)
+            .filter(|bot| bot.access.allows(bot.owner, account))
+    }
+
+    /// Returns the User's own Chat with a Bot, when it exists.
+    #[must_use]
+    pub fn chat_with(&self, bot: Id, account: Id) -> Option<&ChatView> {
+        self.chats
+            .values()
+            .find(|chat| chat.bot == bot && chat.owner == account)
     }
 
     /// Returns whether a Bot's first Local use for a User on one Computer was
@@ -2040,7 +2073,7 @@ impl State {
     pub fn owned_file(&self, file: Id, owner: Id) -> Option<&FileView> {
         self.files
             .iter()
-            .find(|view| view.id == file && self.owned_chat(view.chat, owner).is_some())
+            .find(|view| view.id == file && self.reads_chat(view.chat, owner).is_some())
     }
 
     /// Returns a File of a Chat.
@@ -2408,6 +2441,7 @@ impl Projection for State {
                     BotView {
                         id: data.bot,
                         owner: data.owner,
+                        access: BotAccess::OwnerOnly,
                         name: data.name,
                         computer: data.computer,
                         chat: data.chat,
@@ -2486,6 +2520,19 @@ impl Projection for State {
                     .get_mut(&data.bot)
                     .ok_or("a renamed Bot must exist")?;
                 bot.name = data.name;
+            }
+            EventData::BotAccessChanged(data) => {
+                let Author::User(author) = event.author else {
+                    return Err("a Bot's access must be authored by a User".to_owned());
+                };
+                let bot = self
+                    .bots
+                    .get_mut(&data.bot)
+                    .ok_or("a Bot whose access changed must exist")?;
+                if author != bot.owner {
+                    return Err("only a Bot's owner changes its access".to_owned());
+                }
+                bot.access = data.access;
             }
             EventData::ProviderModelsUpdated(data) => {
                 if !self.providers.contains_key(&data.provider) {
@@ -2628,6 +2675,19 @@ impl Projection for State {
                 computer.sharing = data.sharing;
             }
             EventData::ChatCreated(data) => {
+                // A Chat belongs to its User: the command checks that the Bot
+                // allows them, and the projection keeps the law that one User
+                // has at most one Chat with one Bot.
+                if self.chats.contains_key(&data.chat) {
+                    return Err("a Chat is created once".to_owned());
+                }
+                if self
+                    .chats
+                    .values()
+                    .any(|chat| chat.bot == data.bot && chat.owner == data.owner)
+                {
+                    return Err("a User has at most one Chat with a Bot".to_owned());
+                }
                 self.chats.insert(
                     data.chat,
                     ChatView {
@@ -2694,8 +2754,12 @@ impl Projection for State {
                 if !self.bots.contains_key(&data.bot) {
                     return Err("a queued run must belong to an existing Bot".to_owned());
                 }
-                if !self.chats.contains_key(&data.chat) {
-                    return Err("a queued run must belong to an existing Chat".to_owned());
+                let chat = self
+                    .chats
+                    .get(&data.chat)
+                    .ok_or("a queued run must belong to an existing Chat")?;
+                if chat.bot != data.bot {
+                    return Err("a queued run's Chat is with its Bot".to_owned());
                 }
                 self.runs.insert(
                     data.run,
@@ -4183,7 +4247,7 @@ mod tests {
     use neha::id::Id;
     use neha::memory::MemoryKind;
     use neha::record::{
-        ActionStatus, Author, ComputerSharing, Event, EventKind, KIND_VERSION, McpScope,
+        ActionStatus, Author, BotAccess, ComputerSharing, Event, EventKind, KIND_VERSION, McpScope,
         McpTransport, RunWaitReason, TakeoverAnswer,
     };
     use neha::seq::Seq;
@@ -4957,20 +5021,13 @@ mod tests {
         let user = Author::User(owner);
         let (chat, file) = (Id::new(), Id::new());
         let mut state = State::default();
-        state
-            .apply(&event(
-                EventKind::ChatCreated,
-                user,
-                chat_created(chat, owner),
-                1,
-            ))
-            .unwrap();
+        bot_chat(&mut state, owner, Id::new(), chat, Id::new());
         state
             .apply(&event(
                 EventKind::FileAdded,
                 user,
                 file_added(file, chat),
-                2,
+                4,
             ))
             .unwrap();
 
@@ -4988,7 +5045,7 @@ mod tests {
             EventKind::FileAdded,
             user,
             file_added(Id::new(), Id::new()),
-            3,
+            5,
         );
         assert!(state.apply(&orphan).is_err());
         assert_eq!(state.files_of(chat, None).len(), 1);
@@ -7653,6 +7710,68 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_access_change_projects_and_only_its_owner_writes_it() {
+        let (mut state, owner, bot, _chat) = bot_state(1);
+
+        state
+            .apply(&event(
+                EventKind::BotAccessChanged,
+                Author::User(owner),
+                serde_json::json!({"bot": bot, "access": {"kind": "everyone"}}),
+                4,
+            ))
+            .unwrap();
+        assert_eq!(state.bots[&bot].access, BotAccess::Everyone);
+
+        let other = Id::new();
+        let error = state
+            .apply(&event(
+                EventKind::BotAccessChanged,
+                Author::User(other),
+                serde_json::json!({"bot": bot, "access": {"kind": "owner_only"}}),
+                5,
+            ))
+            .unwrap_err();
+        assert_eq!(error, "only a Bot's owner changes its access");
+    }
+
+    #[test]
+    fn a_chat_with_a_shared_bot_belongs_to_the_allowed_user_only() {
+        let (mut state, owner, bot, _chat) = bot_state(1);
+        let member = Id::new();
+        state
+            .apply(&event(
+                EventKind::BotAccessChanged,
+                Author::User(owner),
+                serde_json::json!({"bot": bot, "access": {"kind": "everyone"}}),
+                4,
+            ))
+            .unwrap();
+        let chat = Id::new();
+        state
+            .apply(&event(
+                EventKind::ChatCreated,
+                Author::User(member),
+                serde_json::json!({"chat": chat, "owner": member, "bot": bot}),
+                5,
+            ))
+            .unwrap();
+        assert_eq!(state.chats[&chat].owner, member);
+        assert_eq!(state.chats[&chat].bot, bot);
+
+        // One Chat for one User and Bot, however it is opened.
+        let error = state
+            .apply(&event(
+                EventKind::ChatCreated,
+                Author::User(member),
+                serde_json::json!({"chat": Id::new(), "owner": member, "bot": bot}),
+                6,
+            ))
+            .unwrap_err();
+        assert_eq!(error, "a User has at most one Chat with a Bot");
+    }
+
+    #[test]
     fn a_renamed_bot_must_exist() {
         let mut state = State::default();
         let error = state
@@ -8490,10 +8609,11 @@ mod tests {
 
     #[test]
     fn a_memory_write_replaces_only_entries_the_acting_user_can_remove() {
-        let (mut state, owner, bot, chat) = bot_state(1);
+        let (mut state, owner, bot, _chat) = bot_state(1);
         let alice = Id::new();
         let bob = Id::new();
         // A User's rule in that User's Chat; Bob acts for nobody.
+        let chat = Id::new();
         let rule = Id::new();
         state
             .apply(&event(

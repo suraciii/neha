@@ -13,6 +13,7 @@ import type {
   Computer,
   PlanProgress,
   Preview,
+  User,
 } from "../types";
 import Avatar from "./Avatar";
 import BotAvatar, { type BotState } from "./BotAvatar";
@@ -34,6 +35,10 @@ interface RosterProps {
   account: Account;
   // Every Bot the User owns or may use, in record order.
   bots: Bot[];
+  // The Space's Users, so a row names the owner of a Bot this User does not
+  // own. A Space can be read by a User who does not read the People list, so an
+  // unknown owner keeps a plain shared mark.
+  users: User[];
   // The Chats this page knows, one per Bot at most.
   chats: Chat[];
   // The Chat on screen, so its row reads as the one open.
@@ -200,6 +205,14 @@ export default function Roster(props: RosterProps) {
       props.chats.find((chat) => chat.bot === bot.id) ??
       (props.activeChat?.bot === bot.id ? props.activeChat : null)
     );
+  }
+
+  // The owner of a Bot this User does not own, by the name the Space lists. An
+  // owner the page cannot name keeps a plain shared mark rather than a made-up
+  // name.
+  function ownerOf(bot: Bot): string | null {
+    if (bot.owner === props.account.id) return null;
+    return props.users.find((known) => known.id === bot.owner)?.display_name ?? t("roster.shared");
   }
 
   // The one state a row shows, in the precedence the Chat specification sets:
@@ -424,6 +437,20 @@ export default function Roster(props: RosterProps) {
                       <span class="roster__text">
                         <span class="roster__top">
                           <span class="roster__name">{bot.name}</span>
+                          {/* A Bot the reader does not own names its owner, so a
+                              shared Bot is not mistaken for one of theirs. The
+                              badge stands beside the ellipsised name rather
+                              than inside it, so a long name still truncates. */}
+                          <Show when={ownerOf(bot)}>
+                            {(owner) => (
+                              <span
+                                class="roster__badge"
+                                title={t("roster.sharedBy", { name: owner() })}
+                              >
+                                {owner()}
+                              </span>
+                            )}
+                          </Show>
                           <Show when={time()}>
                             {(at) => <span class="roster__time">{at()}</span>}
                           </Show>

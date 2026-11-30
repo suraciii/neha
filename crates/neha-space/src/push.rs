@@ -950,6 +950,7 @@ mod tests {
             BotView {
                 id: bot,
                 owner: user,
+                access: neha::record::BotAccess::OwnerOnly,
                 name: "Scout".to_owned(),
                 computer,
                 chat,

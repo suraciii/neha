@@ -322,6 +322,9 @@ describe("the phone roster", () => {
     );
     // The New Bot form is the phone's floating white sheet.
     expect(declaration(media(styles, PHONE, ".roster__form"), "border-radius")).toBe("20px");
+    // A shared Bot's owner badge shares the row's line with the time, so on
+    // the narrowest phone it keeps to the room the name can spare.
+    expect(declaration(media(styles, SMALL, ".roster__badge"), "max-width")).toBe("40%");
     // The wide roster keeps its sidebar ground and its rule.
     expect(declaration(rule(styles, ".roster"), "background")).toBe("var(--sidebar)");
     expect(declaration(rule(styles, ".roster"), "border-right")).toBe("1px solid var(--line)");
