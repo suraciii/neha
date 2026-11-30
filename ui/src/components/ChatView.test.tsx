@@ -1,9 +1,8 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
-import { timeOfDay } from "../lib/format";
-import type { Account, Approval, Bot, ChatStatus, Computer, Message } from "../types";
+import type { Account, Approval, Bot, ChatStatus, Computer, Message } from "@/shared/api/wire";
+import { timeOfDay } from "@/shared/lib/format";
 import ChatView from "./ChatView";
 
 const account: Account = {

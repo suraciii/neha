@@ -1,8 +1,7 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
-
-import { t } from "../i18n";
-import type { Bot, InstalledPackage, McpServer } from "../types";
-import Icon from "./Icon";
+import type { Bot, InstalledPackage, McpServer } from "@/shared/api/wire";
+import { t } from "@/shared/i18n";
+import Icon from "@/shared/ui/Icon";
 
 export interface IntegrationsViewProps {
   account: { id: string; displayName: string; isAdmin: boolean };

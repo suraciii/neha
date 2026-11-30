@@ -1,12 +1,5 @@
 import qrcode from "qrcode-generator";
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
-
-import { locale, type MessageKey, t } from "../i18n";
-import { holdFocusIn } from "../lib/focusTrap";
-import { dayLabel, timeOfDay } from "../lib/format";
-import { reachesOnlyLocally } from "../lib/reach";
-import { setTheme, type ThemePreference, themePreference } from "../lib/theme";
-import { sameVaultBots } from "../lib/vault";
 import type {
   Account,
   Bot,
@@ -25,8 +18,14 @@ import type {
   VaultEntry,
   VaultKind,
   VaultUpdate,
-} from "../types";
-import Icon from "./Icon";
+} from "@/shared/api/wire";
+import { locale, type MessageKey, t } from "@/shared/i18n";
+import { holdFocusIn } from "@/shared/lib/focusTrap";
+import { dayLabel, timeOfDay } from "@/shared/lib/format";
+import { setTheme, type ThemePreference, themePreference } from "@/shared/lib/theme";
+import Icon from "@/shared/ui/Icon";
+import { reachesOnlyLocally } from "../lib/reach";
+import { sameVaultBots } from "../lib/vault";
 
 // What the Settings dialog lists: the Providers, the Models, the Computers, the
 // Vault, the People, the Devices, the catalog, the reader's own account, or the

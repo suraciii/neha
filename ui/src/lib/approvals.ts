@@ -1,5 +1,5 @@
-import type { MessageKey } from "../i18n";
-import type { Approval, Caution } from "../types";
+import type { Approval, Caution } from "@/shared/api/wire";
+import type { MessageKey } from "@/shared/i18n";
 
 // The tools whose Always allow covers a directory.
 const FILE_TOOLS = new Set(["read_file", "write_file", "list_files"]);

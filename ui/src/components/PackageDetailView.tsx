@@ -1,8 +1,7 @@
 import { createSignal, For, Match, Show, Switch } from "solid-js";
-
-import { t } from "../i18n";
-import type { PackageView } from "../types";
-import Icon from "./Icon";
+import type { PackageView } from "@/shared/api/wire";
+import { t } from "@/shared/i18n";
+import Icon from "@/shared/ui/Icon";
 
 export interface PackageDetailViewProps {
   package: PackageView;

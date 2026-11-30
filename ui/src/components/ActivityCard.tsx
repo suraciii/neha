@@ -1,10 +1,10 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
-import { t } from "../i18n";
+import type { FileSummary, PlanState, RunActivity, ToolAction } from "@/shared/api/wire";
+import { t } from "@/shared/i18n";
+import BotAvatar from "@/shared/ui/BotAvatar";
+import Icon from "@/shared/ui/Icon";
 import { planProgress, runFailure, usedTools } from "../lib/run";
-import type { FileSummary, PlanState, RunActivity, ToolAction } from "../types";
-import BotAvatar from "./BotAvatar";
 import FileCard from "./FileCard";
-import Icon from "./Icon";
 import "./ActivityCard.css";
 
 interface ActivityCardProps {

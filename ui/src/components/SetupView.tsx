@@ -1,9 +1,8 @@
 import { createSignal, Show } from "solid-js";
-
-import { t } from "../i18n";
-import type { Account, Bot, Model, Provider } from "../types";
-import Icon from "./Icon";
-import LocaleSwitch from "./LocaleSwitch";
+import type { Account, Bot, Model, Provider } from "@/shared/api/wire";
+import { t } from "@/shared/i18n";
+import Icon from "@/shared/ui/Icon";
+import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 
 interface ProviderInput {
   baseUrl: string;

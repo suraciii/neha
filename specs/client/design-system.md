@@ -4,7 +4,7 @@
 
 ## Authority
 
-Owned by client. The design system applies to the browser client and the shells that reuse it. Exact token values live in [styles.css](../../ui/src/styles.css); visual checks live in [testing.md](../../eng/testing.md).
+Owned by client. The design system applies to the browser client and the shells that reuse it. Exact token values live in [styles.css](../../ui/src/app/styles.css); visual checks live in [testing.md](../../eng/testing.md).
 
 ## Design language
 
@@ -38,7 +38,7 @@ Warm neutral monochrome: the product app's warm off-white ground, black ink, and
 
 The client draws one palette of neutral roles in two themes. The light ground is the warm off-white the product app paints its window background, and its surfaces, lines, and ink all derive from it. The dark theme keeps the product's near-black ground and turns the same roles over into light ink and hairlines raised just enough to see.
 
-The exact role values live in [styles.css](../../ui/src/styles.css).
+The exact role values live in [styles.css](../../ui/src/app/styles.css).
 
 The light chrome is one warm-neutral family: every surface, line, and text role runs red, then green, then blue, within a small tint, and the dark chrome stays neutral. Only a Bot's picture and the danger and success marks spend real saturation; the accent and the attention state are the ink itself.
 
@@ -82,11 +82,11 @@ A management surface's title uses the small title step (16px) at semibold, and s
 
 No panel, dialog, or details surface draws a display-size heading. A surface title never repeats its own value.
 
-The scale is role-named in [styles.css](../../ui/src/styles.css).
+The scale is role-named in [styles.css](../../ui/src/app/styles.css).
 
 #### Space
 
-Spacing uses a 4px scale, and its shared steps are the `--sp-*` tokens in [styles.css](../../ui/src/styles.css). Component groups stay tight; sections separate with generous space.
+Spacing uses a 4px scale, and its shared steps are the `--sp-*` tokens in [styles.css](../../ui/src/app/styles.css). Component groups stay tight; sections separate with generous space.
 
 #### Elevation
 
@@ -112,7 +112,7 @@ The panel keeps the shell's surface, border, and type, and it scrolls on its own
 
 The conversation keeps one reading column of at most 720 CSS pixels, centred with growing side gutters. The stream's bubbles and the composer share that column.
 
-The product owns the narrow breakpoint and the Computer panel's breakpoint; the visual breakpoints and shell sizes live in the client ([styles.css](../../ui/src/styles.css), [ComputerPanel.css](../../ui/src/components/ComputerPanel.css), [ComputerPanel.tsx](../../ui/src/components/ComputerPanel.tsx)). The setup steps fill the main area on a narrow viewport; the roster and Chat share that viewport after setup.
+The product owns the narrow breakpoint and the Computer panel's breakpoint; the visual breakpoints and shell sizes live in the client ([styles.css](../../ui/src/app/styles.css), [ComputerPanel.css](../../ui/src/components/ComputerPanel.css), [ComputerPanel.tsx](../../ui/src/components/ComputerPanel.tsx)). The setup steps fill the main area on a narrow viewport; the roster and Chat share that viewport after setup.
 
 On a viewport 900 CSS pixels or narrower, the composition is the reference's iOS app: floating controls over the warm off-white ground instead of a bar. The Chat header floats a Back circle and the Bot's name pill, the composer floats the `+` circle beside the pill field, and the roster is the white raised home surface.
 
@@ -122,7 +122,7 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 
 | Component | Anatomy | States | Source |
 | --- | --- | --- | --- |
-| Auth card | Card, title, fields, error, locale switch | Join, sign in, working, error | [AuthView.tsx](../../ui/src/components/AuthView.tsx) |
+| Auth card | Card, title, fields, error, locale switch | Join, sign in, working, error | [AuthView.tsx](../../ui/src/pages/auth/ui/AuthView.tsx) |
 | Setup | Two-step progress, provider and Bot panels | Step 1/2, working, error | [SetupView.tsx](../../ui/src/components/SetupView.tsx) |
 | Roster | Brand mark or the desktop app's Space chip, New Bot, Search entry, Bot rows, Plugins row, language and notification controls, account menu | Empty, selected, waiting, working, unread | [Roster.tsx](../../ui/src/components/Roster.tsx) |
 | Roster row | Bot picture, name, time, and one line: the Chat's state or the latest Message's preview | Idle, selected, waiting, working, unread | [Roster.tsx](../../ui/src/components/Roster.tsx) |
@@ -135,7 +135,7 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Chat header | Bot picture and name, Computer kind, online state, state marks, Stop | Online, offline, working, waiting, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Attention pill | Button, waiting label, compact icon | Waiting | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Chat empty | Bot picture, heading, body, prompt chips | No Messages | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
-| Bot picture | Solid product shape (one of twenty-six), the same pair of eyes, state mark | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/components/BotAvatar.tsx) |
+| Bot picture | Solid product shape (one of twenty-six), the same pair of eyes, state mark | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/shared/ui/BotAvatar/BotAvatar.tsx) |
 | Message | Grey Bot bubble at the start, ink User bubble at the end, File card, hidden author label | Text, File, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Time group | Centred time above a span of Messages; a five-minute lull or the day's first span opens one, and the day's label carries that span's time | First span of a day, later span | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
 | Activity | Card shell, Bot picture, 14px medium title, state, plan progress or step, tools | Working, failed, stopped, expanded | [ActivityCard.tsx](../../ui/src/components/ActivityCard.tsx) |
@@ -261,7 +261,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 
 ### Do's and Don'ts
 
-- Do use the semantic tokens and radius scale in [styles.css](../../ui/src/styles.css).
+- Do use the semantic tokens and radius scale in [styles.css](../../ui/src/app/styles.css).
 - Do reuse an existing component and state.
 - Do keep the chrome neutral; a Bot's picture and the semantic marks carry the only color.
 - Don't place a kicker or eyebrow above a heading.
@@ -277,15 +277,15 @@ These patterns state composition; behavior is in [product.md](product.md).
 
 | Group | Contract | Source |
 | --- | --- | --- |
-| Color | Warm near-white or near-black ground, black or light ink, one semantic role list per theme; the light roles are one warm-neutral family and the dark roles stay neutral; 4.5:1 body, placeholder, and selected-row text contrast; 3:1 form-field boundary. | `--ground`, `--ink`, `--accent`, `--control-line` in [styles.css](../../ui/src/styles.css) |
-| Theme | System follows the device; Light and Dark pin the client; both themes stand behind one token list, and no component carries a theme-specific rule. | `data-theme` in [styles.css](../../ui/src/styles.css), the pre-paint script in [theme-boot.js](../../ui/public/theme-boot.js) |
-| Type | 13px functional floor; 14px body; role-named scale; Inter substitutes the product's Chirp under the OFL. | `--font-*`, `--text-*` in [styles.css](../../ui/src/styles.css) |
-| Space | 4px scale; the shared steps are tokens. | `--sp-*` in [styles.css](../../ui/src/styles.css) |
-| Radius | Chat bubbles 18px, and 24px on a phone; the composer is a full-round pill; raised cards and panels 12–14px, and 16px for phone inline cards; fields and File cards 10px; controls 8–10px; pills for small controls. | `--r-*` in [styles.css](../../ui/src/styles.css) |
-| Elevation | Border or shadow, not both; no default card shadow. | `--line`, `--line-strong`, `--control-line` in [styles.css](../../ui/src/styles.css) |
-| Picture | The product's twenty-six shapes and eleven colors, each color 3:1 on the ground (not on a selected fill); the shape and the color come from the name and every picture carries the same eyes. The eyes take `--raised` — the light theme's white or the dark theme's raised near-black — so they keep the 3.2:1 eye floor on every picture color in both themes. | `--bav-c-*` in [styles.css](../../ui/src/styles.css) |
-| Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [styles.css](../../ui/src/styles.css) |
-| Touch | 40px primary controls; 44px navigation and attachment circles on a phone; 36px compact language switch. | [styles.css](../../ui/src/styles.css) |
-| Breakpoints | 900px product boundary; 1280px Computer panel boundary; 1080, 560, and 360px visual breakpoints. | [product.md](product.md), [ComputerPanel.tsx](../../ui/src/components/ComputerPanel.tsx), [styles.css](../../ui/src/styles.css) |
+| Color | Warm near-white or near-black ground, black or light ink, one semantic role list per theme; the light roles are one warm-neutral family and the dark roles stay neutral; 4.5:1 body, placeholder, and selected-row text contrast; 3:1 form-field boundary. | `--ground`, `--ink`, `--accent`, `--control-line` in [styles.css](../../ui/src/app/styles.css) |
+| Theme | System follows the device; Light and Dark pin the client; both themes stand behind one token list, and no component carries a theme-specific rule. | `data-theme` in [styles.css](../../ui/src/app/styles.css), the pre-paint script in [theme-boot.js](../../ui/public/theme-boot.js) |
+| Type | 13px functional floor; 14px body; role-named scale; Inter substitutes the product's Chirp under the OFL. | `--font-*`, `--text-*` in [styles.css](../../ui/src/app/styles.css) |
+| Space | 4px scale; the shared steps are tokens. | `--sp-*` in [styles.css](../../ui/src/app/styles.css) |
+| Radius | Chat bubbles 18px, and 24px on a phone; the composer is a full-round pill; raised cards and panels 12–14px, and 16px for phone inline cards; fields and File cards 10px; controls 8–10px; pills for small controls. | `--r-*` in [styles.css](../../ui/src/app/styles.css) |
+| Elevation | Border or shadow, not both; no default card shadow. | `--line`, `--line-strong`, `--control-line` in [styles.css](../../ui/src/app/styles.css) |
+| Picture | The product's twenty-six shapes and eleven colors, each color 3:1 on the ground (not on a selected fill); the shape and the color come from the name and every picture carries the same eyes. The eyes take `--raised` — the light theme's white or the dark theme's raised near-black — so they keep the 3.2:1 eye floor on every picture color in both themes. | `--bav-c-*` in [styles.css](../../ui/src/app/styles.css) |
+| Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [styles.css](../../ui/src/app/styles.css) |
+| Touch | 40px primary controls; 44px navigation and attachment circles on a phone; 36px compact language switch. | [styles.css](../../ui/src/app/styles.css) |
+| Breakpoints | 900px product boundary; 1280px Computer panel boundary; 1080, 560, and 360px visual breakpoints. | [product.md](product.md), [ComputerPanel.tsx](../../ui/src/components/ComputerPanel.tsx), [styles.css](../../ui/src/app/styles.css) |
 
-These rules are the contract. The exact values live in [styles.css](../../ui/src/styles.css). A change to a value that keeps these rules does not change this page.
+These rules are the contract. The exact values live in [styles.css](../../ui/src/app/styles.css). A change to a value that keeps these rules does not change this page.

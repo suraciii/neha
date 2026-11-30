@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Approval } from "../types";
+import type { Approval } from "@/shared/api/wire";
 import { cautionsOf, escapeControls, localScope, parentOf } from "./approvals";
 
 // An approval whose summary is prose for the User, not a tool-prefixed action.

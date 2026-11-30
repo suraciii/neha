@@ -1,11 +1,5 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
-
-import { locale, t } from "../i18n";
-import { isWaitingApproval } from "../lib/approvals";
-import { cardFile } from "../lib/cards";
-import { computerKind } from "../lib/computer";
-import { formatBytes } from "../lib/files";
-import { dayLabel, timeOfDay } from "../lib/format";
+import { formatBytes } from "@/shared/api/files";
 import type {
   Account,
   Approval,
@@ -19,15 +13,20 @@ import type {
   RunWait,
   SendOutcome,
   VaultRequest,
-} from "../types";
+} from "@/shared/api/wire";
+import { locale, t } from "@/shared/i18n";
+import { dayLabel, timeOfDay } from "@/shared/lib/format";
+import BotAvatar from "@/shared/ui/BotAvatar";
+import Icon from "@/shared/ui/Icon";
+import { isWaitingApproval } from "../lib/approvals";
+import { cardFile } from "../lib/cards";
+import { computerKind } from "../lib/computer";
 import ActivityCard from "./ActivityCard";
 import AppCard from "./AppCard";
 import ApprovalCard from "./ApprovalCard";
-import BotAvatar from "./BotAvatar";
 import CardPlaceholder from "./CardPlaceholder";
 import CredentialCard from "./CredentialCard";
 import FileCard from "./FileCard";
-import Icon from "./Icon";
 import "./ChatView.css";
 import ScreenPanel from "./ScreenPanel";
 import TakeoverCard from "./TakeoverCard";

@@ -4,9 +4,8 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
-import { setLocale } from "../i18n";
-import type { SpaceEntry } from "../lib/spaces";
+import type { SpaceEntry } from "@/shared/desktop";
+import { setLocale } from "@/shared/i18n";
 import SpacesMenu from "./SpacesMenu";
 
 const spaces: SpaceEntry[] = [

@@ -1,11 +1,10 @@
 import { Show } from "solid-js";
-
-import { t } from "../i18n";
+import type { Bot, ChatStatus, Computer, RunActivity } from "@/shared/api/wire";
+import { t } from "@/shared/i18n";
+import BotAvatar from "@/shared/ui/BotAvatar";
+import Icon from "@/shared/ui/Icon";
 import { computerKind, computerSharing } from "../lib/computer";
 import { planProgress, runningTool } from "../lib/run";
-import type { Bot, ChatStatus, Computer, RunActivity } from "../types";
-import BotAvatar from "./BotAvatar";
-import Icon from "./Icon";
 import "./ComputerPanel.css";
 
 // The viewport that gives the Chat its third column: the roster and the panel

@@ -1,6 +1,7 @@
 // What a Computer is called where the User chooses between several of them.
-import { t } from "./i18n";
-import type { Computer } from "./types";
+
+import type { Computer } from "@/shared/api/wire";
+import { t } from "@/shared/i18n";
 
 // A Computer's workspace is a path on a Computer the User paired, and a paired
 // record does not always name one: the identifier the Space gave it is what

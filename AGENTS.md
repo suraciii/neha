@@ -19,7 +19,7 @@ Neha is a Rust workspace. Product scope lives in [specs/](specs/); the domain la
 - Keep plans, research, probes, logs, build artifacts, and session state outside the repository.
 - Put durable non-contract conclusions in the relevant Issue or pull request. Never commit transient artifacts, even if ignored.
 - Write tests that catch meaningful failures. See [eng/testing.md](eng/testing.md).
-- For UI work, read [product.md](specs/client/product.md) for behavior and [design.md](specs/client/design.md) for technical boundaries; exact visual values live in [styles.css](ui/src/styles.css).
+- For UI work, read [product.md](specs/client/product.md) for behavior and [design.md](specs/client/design.md) for technical boundaries; exact visual values live in [styles.css](ui/src/app/styles.css).
 - A test that takes minutes has no value: an assertion nobody runs protects nothing. Measure a test's cost before adding it, and delete a slow test rather than quarantining it.
 
 ## Verification

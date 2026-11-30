@@ -72,12 +72,12 @@ function declaration(body: string, property: string): string {
   return match[1].trim();
 }
 
-const styles = read("src", "styles.css");
+const styles = read("src", "app", "styles.css");
 const chat = read("src", "components", "ChatView.css");
 const chatView = read("src", "components", "ChatView.tsx");
 const approval = read("src", "components", "ApprovalCard.css");
 const activity = read("src", "components", "ActivityCard.css");
-const auth = read("src", "components", "AuthView.tsx");
+const auth = read("src", "pages", "auth", "ui", "AuthView.tsx");
 const panel = read("src", "components", "BotPanel.tsx");
 const screenPanel = read("src", "components", "ScreenPanel.tsx");
 const takeover = read("src", "components", "TakeoverCard.tsx");

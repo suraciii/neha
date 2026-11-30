@@ -1,13 +1,12 @@
 import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
-
-import { locale, type MessageKey, t } from "../i18n";
-import { messageFor } from "../lib/errors";
-import { holdFocusIn } from "../lib/focusTrap";
-import { dayLabel, timeOfDay } from "../lib/format";
-import { openShortcutLayer } from "../lib/shortcuts";
-import type { Account, Bot, SearchKind, SearchResult, SearchResults } from "../types";
-import BotAvatar from "./BotAvatar";
-import Icon from "./Icon";
+import type { Account, Bot, SearchKind, SearchResult, SearchResults } from "@/shared/api/wire";
+import { locale, type MessageKey, t } from "@/shared/i18n";
+import { messageFor } from "@/shared/lib/errors";
+import { holdFocusIn } from "@/shared/lib/focusTrap";
+import { dayLabel, timeOfDay } from "@/shared/lib/format";
+import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import BotAvatar from "@/shared/ui/BotAvatar";
+import Icon from "@/shared/ui/Icon";
 
 // How long the surface waits after a keystroke before it asks the Space.
 const SEARCH_DELAY_MS = 150;

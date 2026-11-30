@@ -46,8 +46,8 @@ function declaration(body: string, property: string): string {
   return match[1].trim();
 }
 
-const styles = read("src", "styles.css");
-const avatar = read("src", "components", "BotAvatar.css");
+const styles = read("src", "app", "styles.css");
+const avatar = read("src", "shared", "ui", "BotAvatar", "BotAvatar.css");
 
 describe("the roster", () => {
   it("draws a Bot row as two lines with the reference's compact height", () => {

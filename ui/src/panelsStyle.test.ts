@@ -43,7 +43,7 @@ function expectTokensOnly(body: string, what: string) {
   expect(body, `${what} carries no raw colour`).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(/i);
 }
 
-const styles = read("src", "styles.css");
+const styles = read("src", "app", "styles.css");
 const computerCss = read("src", "components", "ComputerPanel.css");
 const computer = read("src", "components", "ComputerPanel.tsx");
 const botPanel = read("src", "components", "BotPanel.tsx");

@@ -1,9 +1,8 @@
 import { Show } from "solid-js";
-
-import { t } from "../i18n";
-import { formatBytes } from "../lib/files";
-import type { FileSummary } from "../types";
-import Icon from "./Icon";
+import { formatBytes } from "@/shared/api/files";
+import type { FileSummary } from "@/shared/api/wire";
+import { t } from "@/shared/i18n";
+import Icon from "@/shared/ui/Icon";
 
 interface FileCardProps {
   id: string;

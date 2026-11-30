@@ -1,9 +1,8 @@
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
-
-import { t } from "../i18n";
-import { launcherBridge, type SpaceEntry, spacesBridge, validSpaceUrl } from "../lib/spaces";
-import Icon from "./Icon";
-import SpaceList from "./SpaceList";
+import { launcherBridge, type SpaceEntry, spacesBridge, validSpaceUrl } from "@/shared/desktop";
+import { t } from "@/shared/i18n";
+import Icon from "@/shared/ui/Icon";
+import SpaceList from "@/shared/ui/SpaceList";
 
 // The picker the desktop shell shows over a Space's chip: every Space the shell
 // remembers, with the two row actions, and the way to add one. It reads and

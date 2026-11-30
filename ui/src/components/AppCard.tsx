@@ -1,6 +1,8 @@
 import { createEffect, createSignal, onCleanup, onSettled, Show } from "solid-js";
-
-import { locale, t } from "../i18n";
+import type { Card, FileSummary, SendOutcome } from "@/shared/api/wire";
+import { locale, t } from "@/shared/i18n";
+import type { ResolvedTheme } from "@/shared/lib/theme";
+import { resolvedTheme } from "@/shared/lib/theme";
 import {
   CARD_HOST_CAPABILITIES,
   CARD_HOST_INFO,
@@ -16,9 +18,6 @@ import {
   loadCardHtml,
   plainJson,
 } from "../lib/cards";
-import type { ResolvedTheme } from "../lib/theme";
-import { resolvedTheme } from "../lib/theme";
-import type { Card, FileSummary, SendOutcome } from "../types";
 
 interface AppCardProps {
   card: Card;

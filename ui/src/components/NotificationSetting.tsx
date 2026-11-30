@@ -1,7 +1,6 @@
 import { createSignal, createTrackedEffect, onSettled, Show } from "solid-js";
-
-import { t } from "../i18n";
-import { api } from "../lib/api";
+import { api } from "@/shared/api/client";
+import { t } from "@/shared/i18n";
 import {
   currentPushEnvironment,
   isMuted,
@@ -9,9 +8,9 @@ import {
   serviceWorkerReady,
   subscriptionBody,
   urlBase64ToUint8Array,
-} from "../lib/push";
-import { openShortcutLayer } from "../lib/shortcuts";
-import Icon from "./Icon";
+} from "@/shared/lib/push";
+import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import Icon from "@/shared/ui/Icon";
 
 // What the control has to say right now. "unsupported" is not rendered.
 type State = "loading" | "unsupported" | "ios" | "unavailable" | "off" | "on" | "muted" | "denied";

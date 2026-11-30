@@ -1,12 +1,11 @@
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
-
-import { t } from "../i18n";
-import { launcherBridge, type SpaceEntry, spacesBridge, validSpaceUrl } from "../lib/spaces";
-import { watchSystemTheme } from "../lib/theme";
-import Brand from "./Brand";
-import Icon from "./Icon";
-import LocaleSwitch from "./LocaleSwitch";
-import SpaceList from "./SpaceList";
+import { launcherBridge, type SpaceEntry, spacesBridge, validSpaceUrl } from "@/shared/desktop";
+import { t } from "@/shared/i18n";
+import { watchSystemTheme } from "@/shared/lib/theme";
+import Brand from "@/shared/ui/Brand";
+import Icon from "@/shared/ui/Icon";
+import LocaleSwitch from "@/shared/ui/LocaleSwitch";
+import SpaceList from "@/shared/ui/SpaceList";
 
 // The launcher a `neha:` window shows before a Space is on screen: the Spaces
 // this computer remembers, the way to add one, and the one Local Space this

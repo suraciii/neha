@@ -1,7 +1,7 @@
-import type { Card, FileSummary } from "../types";
-import { MAX_FILE_BYTES } from "./files";
-import type { ResolvedTheme } from "./theme";
-import { resolvedTheme } from "./theme";
+import { MAX_FILE_BYTES } from "@/shared/api/files";
+import type { Card, FileSummary } from "@/shared/api/wire";
+import type { ResolvedTheme } from "@/shared/lib/theme";
+import { resolvedTheme } from "@/shared/lib/theme";
 
 // The MCP Apps protocol version the host answers with.
 export const CARD_PROTOCOL_VERSION = "2026-01-26";

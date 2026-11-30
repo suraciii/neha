@@ -1,9 +1,9 @@
 import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
 
-import { t } from "../i18n";
+import { t } from "@/shared/i18n";
+import Icon from "@/shared/ui/Icon";
 import { attachInput } from "../lib/input";
 import { openScreen, type Screen, type ScreenState } from "../lib/screen";
-import Icon from "./Icon";
 
 interface ScreenPanelProps {
   // The Bot whose screen this panel shows.

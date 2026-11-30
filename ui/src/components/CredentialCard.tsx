@@ -1,9 +1,8 @@
 import { createSignal, Show } from "solid-js";
-
-import { t } from "../i18n";
-import type { VaultRequest } from "../types";
-import BotAvatar from "./BotAvatar";
-import Icon from "./Icon";
+import type { VaultRequest } from "@/shared/api/wire";
+import { t } from "@/shared/i18n";
+import BotAvatar from "@/shared/ui/BotAvatar";
+import Icon from "@/shared/ui/Icon";
 
 interface CredentialCardProps {
   request: VaultRequest;

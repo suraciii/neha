@@ -1,9 +1,9 @@
 import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { api } from "../lib/api";
-import { isMuted } from "../lib/push";
-import { closeShortcutLayer, shortcutFor } from "../lib/shortcuts";
+import { api } from "@/shared/api/client";
+import { isMuted } from "@/shared/lib/push";
+import { closeShortcutLayer, shortcutFor } from "@/shared/lib/shortcuts";
 import NotificationSetting from "./NotificationSetting";
 
 const environment = vi.hoisted(() => ({
@@ -19,8 +19,8 @@ const environment = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("../lib/push", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../lib/push")>();
+vi.mock("@/shared/lib/push", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/lib/push")>();
   return { ...actual, currentPushEnvironment: () => environment.current };
 });
 

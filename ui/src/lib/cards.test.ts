@@ -1,6 +1,6 @@
 import { flush } from "solid-js";
 import { describe, expect, it } from "vitest";
-
+import { setTheme } from "@/shared/lib/theme";
 import {
   cardCsp,
   cardLink,
@@ -15,7 +15,6 @@ import {
   plainJson,
   readCard,
 } from "./cards";
-import { setTheme } from "./theme";
 
 describe("cards", () => {
   it("gives a card the host's safe policy when it names none of its own", () => {

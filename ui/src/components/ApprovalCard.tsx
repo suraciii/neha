@@ -1,6 +1,8 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
-
-import { type MessageKey, t } from "../i18n";
+import type { Approval, ApprovalScope, Caution } from "@/shared/api/wire";
+import { type MessageKey, t } from "@/shared/i18n";
+import BotAvatar from "@/shared/ui/BotAvatar";
+import Icon from "@/shared/ui/Icon";
 import {
   cautionsOf,
   escapeControls,
@@ -8,9 +10,6 @@ import {
   isWaitingApproval,
   localScope,
 } from "../lib/approvals";
-import type { Approval, ApprovalScope, Caution } from "../types";
-import BotAvatar from "./BotAvatar";
-import Icon from "./Icon";
 import "./ApprovalCard.css";
 
 interface ApprovalCardProps {

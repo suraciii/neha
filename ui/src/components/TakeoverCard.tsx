@@ -1,7 +1,7 @@
 import { Show } from "solid-js";
 
-import { t } from "../i18n";
-import Avatar from "./Avatar";
+import { t } from "@/shared/i18n";
+import Avatar from "@/shared/ui/Avatar";
 
 interface TakeoverCardProps {
   // The Bot that asks.

@@ -1,8 +1,7 @@
 import { createSignal, For, Show } from "solid-js";
-
-import { t } from "../i18n";
-import type { Bot, InstalledPackage, Skill } from "../types";
-import Icon from "./Icon";
+import type { Bot, InstalledPackage, Skill } from "@/shared/api/wire";
+import { t } from "@/shared/i18n";
+import Icon from "@/shared/ui/Icon";
 
 export interface SkillsViewProps {
   account: { id: string; displayName: string; isAdmin: boolean };

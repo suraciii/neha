@@ -3,8 +3,8 @@ import { resolve } from "node:path";
 import { create } from "fontkit";
 import { describe, expect, it } from "vitest";
 
-import { catalogs } from "./i18n";
-import { dayLabel } from "./lib/format";
+import { catalogs } from "@/shared/i18n";
+import { dayLabel } from "@/shared/lib/format";
 
 describe("bundled CJK font", () => {
   it("covers every non-ASCII character in the Chinese catalog", () => {
@@ -68,7 +68,7 @@ describe("the interface font wiring", () => {
     // Removing the face, or dropping Inter from the stack, would silently fall
     // back to another installed font while the bundle sat unused. The three
     // places must agree: the face, the stack, and the service worker's shell.
-    const styles = readFileSync(resolve(process.cwd(), "src", "styles.css"), "utf8");
+    const styles = readFileSync(resolve(process.cwd(), "src", "app", "styles.css"), "utf8");
     expect(styles).toMatch(
       /@font-face\s*\{\s*font-family:\s*"Inter";\s*src:\s*url\("\/fonts\/Inter-latin\.woff2"\)\s*format\("woff2"\);/,
     );

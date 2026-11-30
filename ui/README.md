@@ -2,6 +2,33 @@
 
 The Solid client the Space serves at its own origin.
 
+## Structure
+
+The client is organized by [Feature-Sliced Design](https://fsd.how)'s minimal
+layers, and only those:
+
+- `src/app/` — the three entry points, the signed-in shell, global styles.
+- `src/pages/` — page surfaces and the state they own; each page exposes one
+  `index.ts`.
+- `src/shared/` — transport, i18n, the UI kit and infrastructure, with no
+  business rule.
+
+`features/`, `entities/` and `widgets/` are deliberately absent: a layer is
+created only when code is reused across pages and has a reason to change of its
+own. Imports run one way, `app → pages → shared`; a page never imports another
+page or `app`, and `shared` imports neither.
+
+`@/` is the alias for `src/`. Import a page through its `index.ts` and a shared
+UI component through its folder (`@/shared/ui/Icon`). Shared modules are
+imported by segment path (`@/shared/api/ws`, `@/shared/lib/theme`): the client
+builds three entries (`app`, `desktop`, `spaces`), so one segment barrel would
+pull unused code into the two smaller ones.
+
+The migration is in progress. `src/components/` and `src/lib/` still hold code
+whose page has not moved yet; do not add files there — move the owning page as
+you touch it. `src/generated/` keeps its exact path because `just wire-types`
+compares it byte for byte.
+
 ## Develop
 
 Start a Space in one terminal:

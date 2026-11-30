@@ -1,8 +1,5 @@
 import { createSignal, createTrackedEffect, For, onSettled, Show, untrack } from "solid-js";
-
-import { t } from "../i18n";
-import { computerKind, computerSharing } from "../lib/computer";
-import { formatBytes } from "../lib/files";
+import { formatBytes } from "@/shared/api/files";
 import type {
   Account,
   Bot,
@@ -19,9 +16,11 @@ import type {
   Skill,
   ThinkingLevel,
   User,
-} from "../types";
-import BotAvatar from "./BotAvatar";
-import Icon from "./Icon";
+} from "@/shared/api/wire";
+import { t } from "@/shared/i18n";
+import BotAvatar from "@/shared/ui/BotAvatar";
+import Icon from "@/shared/ui/Icon";
+import { computerKind, computerSharing } from "../lib/computer";
 
 // The four sections of the Bot's details, in the order the tabs show them.
 // Activity says what it is doing, Computer where it works and what it may do

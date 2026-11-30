@@ -1,8 +1,7 @@
 import { createSignal, For, Show } from "solid-js";
-
-import { t } from "../i18n";
-import type { IndexEntryView, PackageBrowseView } from "../types";
-import Icon from "./Icon";
+import type { IndexEntryView, PackageBrowseView } from "@/shared/api/wire";
+import { t } from "@/shared/i18n";
+import Icon from "@/shared/ui/Icon";
 
 export interface PluginBrowseViewProps {
   // The indexes and the packages they offered, once the read answered. A null

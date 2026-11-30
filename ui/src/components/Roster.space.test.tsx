@@ -5,9 +5,8 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
-import { setLocale } from "../i18n";
-import type { Account } from "../types";
+import type { Account } from "@/shared/api/wire";
+import { setLocale } from "@/shared/i18n";
 import Roster from "./Roster";
 
 const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;

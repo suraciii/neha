@@ -6,7 +6,7 @@
  * where styles.css hangs the dark tokens, and moves the address-bar colour with
  * it.
  *
- * `ui/src/lib/theme.ts` owns the same rule while the page lives: it reads the
+ * `ui/src/shared/lib/theme.ts` owns the same rule while the page lives: it reads the
  * theme this script names, it stores a new choice under the same key, and it
  * follows the device when System is chosen. `ui/src/theme.test.ts` runs this
  * source against every choice and device preference, and compares the answer

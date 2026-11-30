@@ -1,10 +1,4 @@
 import { createEffect, createSignal, createTrackedEffect, For, onSettled, Show } from "solid-js";
-
-import { computerLabel } from "../computer";
-import { t } from "../i18n";
-import { timeOfDay } from "../lib/format";
-import { openShortcutLayer } from "../lib/shortcuts";
-import { spaceInitial, spacePageBridge } from "../lib/spaces";
 import type {
   Account,
   AttentionEntry,
@@ -14,12 +8,17 @@ import type {
   Computer,
   PlanProgress,
   Preview,
-} from "../types";
-import Avatar from "./Avatar";
-import BotAvatar, { type BotState } from "./BotAvatar";
-import Brand from "./Brand";
-import Icon from "./Icon";
-import LocaleSwitch from "./LocaleSwitch";
+} from "@/shared/api/wire";
+import { spaceInitial, spacePageBridge } from "@/shared/desktop";
+import { t } from "@/shared/i18n";
+import { timeOfDay } from "@/shared/lib/format";
+import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import Avatar from "@/shared/ui/Avatar";
+import BotAvatar, { type BotState } from "@/shared/ui/BotAvatar";
+import Brand from "@/shared/ui/Brand";
+import Icon from "@/shared/ui/Icon";
+import LocaleSwitch from "@/shared/ui/LocaleSwitch";
+import { computerLabel } from "../computer";
 import NotificationSetting from "./NotificationSetting";
 
 // What the main area shows beside the roster: the Chats, a Bot's details panel,
