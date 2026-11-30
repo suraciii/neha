@@ -1,5 +1,6 @@
 // noVNC ships JavaScript modules without type declarations. The panel uses one
-// entry point, and the wrapper in `lib/screen.ts` states what it needs.
+// entry point, and the wrapper in `pages/chat/model/screen.ts` states what it
+// needs.
 declare module "@novnc/novnc" {
   const RFB: new (
     target: HTMLElement,

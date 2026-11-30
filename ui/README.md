@@ -30,10 +30,10 @@ Computer and screen rules its components read; the library page owns the
 Integrations and Skills surfaces, their lists, commands, browse pages and the
 server sign-in they poll (`src/pages/library`). The app shell keeps the
 connection, the session, the route, and the record effects that decide what a
-page shows or re-reads. `src/components/` still holds the roster shell, the spaces menu and
-the settings, search, setup and desktop pages, and `src/lib/` holds the settings
-page's rules (`reach`, `vault`); do not add files there — move the owning page
-as you touch it. The chat page's only remaining import from those directories is
+page shows or re-reads. The shell's roster and notification setting live in `src/app/ui/`. The settings,
+search, setup, desktop and spaces surfaces still use the transitional
+`src/components/`, and `src/lib/` holds the settings page's rules (`reach`,
+`vault`); do not add files there — move the owning page as you touch it. The chat page's only remaining import from those directories is
 `SetupView` in `pages/chat/ui/ChatPage.tsx`, which moves with the setup page.
 `src/generated/` keeps its exact path because `just wire-types` compares it byte
 for byte.

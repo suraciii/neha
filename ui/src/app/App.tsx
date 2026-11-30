@@ -13,7 +13,7 @@ import { readCursor, refusedSession, saveCursor } from "@/app/model/connection";
 import { emptyShellState, type ShellState } from "@/app/model/store";
 import Boot from "@/app/ui/Boot";
 import Offline from "@/app/ui/Offline";
-import Roster, { type ShellView } from "@/components/Roster";
+import Roster, { type ShellView } from "@/app/ui/Roster";
 import SearchDialog, { type SearchFilters } from "@/components/SearchDialog";
 import SettingsDialog, { type SettingsSection } from "@/components/SettingsDialog";
 import { sameVaultBots } from "@/lib/vault";

@@ -1,4 +1,5 @@
 import { createEffect, createSignal, createTrackedEffect, For, onSettled, Show } from "solid-js";
+import { computerLabel } from "@/pages/chat";
 import type {
   Account,
   AttentionEntry,
@@ -18,7 +19,6 @@ import BotAvatar, { type BotState } from "@/shared/ui/BotAvatar";
 import Brand from "@/shared/ui/Brand";
 import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
-import { computerLabel } from "../computer";
 import NotificationSetting from "./NotificationSetting";
 
 // What the main area shows beside the roster: the Chats, a Bot's details panel,
