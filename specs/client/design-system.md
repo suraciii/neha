@@ -149,8 +149,8 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Attachment | File icon, name, size, remove | Attached | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | App Card | Raised card shell around a framed Card document | Loading, ready, failed | [AppCard.tsx](../../ui/src/pages/chat/ui/AppCard.tsx) |
 | File card | Download link, name, size, download icon; a 10px row inside the Message bubble, with no shell or answers of its own | Ready, metadata pending | [FileCard.tsx](../../ui/src/pages/chat/ui/FileCard.tsx) |
-| Package page | Back, icon, title, facts, preview image, contents rows | Compatible, incompatible, loading, failed | [PackageDetailView.tsx](../../ui/src/components/PackageDetailView.tsx) |
-| Browse list | Tabs, search, index warning, category groups, entry rows | Loading, empty, no match, index unavailable | [PluginBrowseView.tsx](../../ui/src/components/PluginBrowseView.tsx) |
+| Package page | Back, icon, title, facts, preview image, contents rows | Compatible, incompatible, loading, failed | [PackageDetailView.tsx](../../ui/src/pages/library/ui/PackageDetailView.tsx) |
+| Browse list | Tabs, search, index warning, category groups, entry rows | Loading, empty, no match, index unavailable | [PluginBrowseView.tsx](../../ui/src/pages/library/ui/PluginBrowseView.tsx) |
 
 The Approval Card's fields and answers are owned by [the message specification](../messaging/message/product.md). This page owns their visual presentation.
 

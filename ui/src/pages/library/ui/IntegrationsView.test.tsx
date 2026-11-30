@@ -1,12 +1,11 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
-import IntegrationsView, { type IntegrationsViewProps } from "@/components/IntegrationsView";
 import type { Bot, InstalledPackage, McpServer } from "@/shared/api/wire";
 import { setLocale } from "@/shared/i18n";
 import { FakeCommands, stdioServer } from "@/test/fakeSpace";
 import { element } from "@/test/view";
+import IntegrationsView, { type IntegrationsViewProps } from "./IntegrationsView";
 
 const admin = { id: "u1", displayName: "Ada", isAdmin: true };
 const member = { id: "u2", displayName: "Bo", isAdmin: false };

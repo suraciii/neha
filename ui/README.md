@@ -26,10 +26,12 @@ pull unused code into the two smaller ones.
 
 The migration is in progress. The chat page owns its model, its state and the
 surface it renders (`src/pages/chat`), including the approval, Run, Card,
-Computer and screen rules its components read; the app shell keeps the
-connection, the session, the route and the record effects that decide what the
-page shows. `src/components/` still holds the roster shell and the library,
-settings, search, setup and desktop pages, and `src/lib/` holds the settings
+Computer and screen rules its components read; the library page owns the
+Integrations and Skills surfaces, their lists, commands, browse pages and the
+server sign-in they poll (`src/pages/library`). The app shell keeps the
+connection, the session, the route, and the record effects that decide what a
+page shows or re-reads. `src/components/` still holds the roster shell, the spaces menu and
+the settings, search, setup and desktop pages, and `src/lib/` holds the settings
 page's rules (`reach`, `vault`); do not add files there — move the owning page
 as you touch it. The chat page's only remaining import from those directories is
 `SetupView` in `pages/chat/ui/ChatPage.tsx`, which moves with the setup page.

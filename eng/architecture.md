@@ -98,7 +98,7 @@ specs/            product contracts
 
 The Android shell sits outside the core workspace as well. The repository root is a virtual manifest: the root `Cargo.toml` declares the members and the shared settings, and each crate lives under `crates/`. `just ci` covers the core workspace only.
 
-Within `ui/src` the client keeps Feature-Sliced Design's minimal layers, `app/`, `pages/`, and `shared/`, and adds a layer only when code earns one; [ui/README.md](../ui/README.md) states the import rules. The chat page owns its model, its state and the surface it renders, including the approval, Run, Card, Computer and screen rules its components read. The shell keeps the connection, the session, the route and the record effects. The library, settings, search, setup and desktop pages still use the transitional `components/` and `lib/` directories until their slices move.
+Within `ui/src` the client keeps Feature-Sliced Design's minimal layers, `app/`, `pages/`, and `shared/`, and adds a layer only when code earns one; [ui/README.md](../ui/README.md) states the import rules. The chat page owns its model, its state and the surface it renders, including the approval, Run, Card, Computer and screen rules its components read, and the library page owns the Integrations and Skills surfaces with their lists, commands, browse pages and server sign-in. The shell keeps the connection, the session, the route and the record effects. The settings, search, setup, desktop and spaces surfaces, and the roster shell, still use the transitional `components/` and `lib/` directories until their slices move.
 
 ## Adding a crate
 
