@@ -3,7 +3,7 @@ import type { FileSummary, PlanState, RunActivity, ToolAction } from "@/shared/a
 import { t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
-import { planProgress, runFailure, usedTools } from "../lib/run";
+import { planProgress, runFailure, usedTools } from "../model/runs";
 import FileCard from "./FileCard";
 import "./ActivityCard.css";
 
@@ -161,7 +161,7 @@ export default function ActivityCard(props: ActivityCardProps) {
                 <span class="activity__tool">{action.tool}</span>
                 <span class="activity__status">{statusOf(action)}</span>
                 <Show when={action.image}>
-                  {(image) => (
+                  {(_image) => (
                     <img
                       class="activity__image"
                       src={`/api/runs/${props.activity.run}/actions/${action.action}/image`}

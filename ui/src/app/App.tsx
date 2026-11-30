@@ -4,7 +4,6 @@ import {
   createSignal,
   createStore,
   createTrackedEffect,
-  For,
   onCleanup,
   onSettled,
   Show,
@@ -14,21 +13,13 @@ import { readCursor, refusedSession, saveCursor } from "@/app/model/connection";
 import { emptyShellState, type ShellState } from "@/app/model/store";
 import Boot from "@/app/ui/Boot";
 import Offline from "@/app/ui/Offline";
-import BotPanel from "@/components/BotPanel";
-import ChatView from "@/components/ChatView";
-import ComputerPanel, { COMPUTER_PANEL_MEDIA } from "@/components/ComputerPanel";
 import IntegrationsView from "@/components/IntegrationsView";
 import PackageDetailView from "@/components/PackageDetailView";
 import PluginBrowseView from "@/components/PluginBrowseView";
 import Roster, { type ShellView } from "@/components/Roster";
 import SearchDialog, { type SearchFilters } from "@/components/SearchDialog";
 import SettingsDialog, { type SettingsSection } from "@/components/SettingsDialog";
-import SetupView from "@/components/SetupView";
 import SkillsView from "@/components/SkillsView";
-import { isWaitingApproval } from "@/lib/approvals";
-import { attentionId } from "@/lib/attention";
-import { readCard } from "@/lib/cards";
-import { planProgress } from "@/lib/run";
 import { sameVaultBots } from "@/lib/vault";
 import AuthView from "@/pages/auth";
 import {
@@ -38,12 +29,13 @@ import {
   adoptChatCredentials,
   answerApproval,
   approvalRequested,
-  byApproval,
-  byRequest,
+  attentionId,
+  BotPanel,
   CHAT_HANDOFF_MS,
+  ChatPage,
   type ChatPane,
-  type ChatRuns,
   type ChatState,
+  COMPUTER_PANEL_MEDIA,
   EXPIRY_TICK_MS,
   emptyChatState,
   emptyMemories,
@@ -54,27 +46,28 @@ import {
   forgetRunAttention,
   holdRun,
   isRequestAnswered,
+  isWaitingApproval,
   LIVE_CARD_LIMIT,
   LIVE_CHAT_LIMIT,
   LIVE_MESSAGE_LIMIT,
   liveRetained,
   markUnread,
   mergeApprovals,
-  mergeCredentials,
   mergeFiles,
   outcomeFrom,
   outcomeOf,
   planEntriesOf,
+  planProgress,
   preserveMessages,
   previewOf,
   type RunOutcome,
   type RunStep,
   rank,
+  readCard,
   releaseRuns,
   rememberAttention,
   rememberRequest,
   seedRun,
-  setDraft,
   setPreview,
   setWait,
   showApproval,
@@ -87,7 +80,7 @@ import {
 } from "@/pages/chat";
 import { emptySettingsState, type SettingsState } from "@/pages/settings";
 import { ApiError, api } from "@/shared/api/client";
-import { indexFiles, MAX_FILE_BYTES, MAX_FILE_LABEL, mediaTypeFor } from "@/shared/api/files";
+import { MAX_FILE_BYTES, MAX_FILE_LABEL, mediaTypeFor } from "@/shared/api/files";
 import type {
   Account,
   Approval,
@@ -123,7 +116,6 @@ import type {
   RecordEvent,
   Rule,
   RunActivity,
-  RunProgress,
   RunStopResult,
   RunView,
   RunWait,
@@ -152,7 +144,6 @@ import { spacePageBridge } from "@/shared/desktop";
 
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
-import { sameJson } from "@/shared/lib/same-json";
 import {
   closeShortcutLayer,
   forgetShortcutLayers,
@@ -3306,6 +3297,7 @@ export default function App() {
       bots: [...chatState.bots, created.bot].sort((left, right) => left.id.localeCompare(right.id)),
       chats: [...chatState.chats, opened].sort((left, right) => left.id.localeCompare(right.id)),
     });
+    updateShell({ busy: false });
     await loadPreviews([opened]);
     // The Chat the Space opened with the Bot is the one that opens, the way the
     // first run's own create leaves the User in it, from wherever the create was
@@ -3457,6 +3449,7 @@ export default function App() {
           rules: [],
           memories: emptyMemories(),
         });
+        updateSettings({ manageError: null });
       }
     } else if (shown.bot !== pageBotId()) {
       const bot = chatState.bots.find((known) => known.id === shown.bot);
@@ -3527,6 +3520,7 @@ export default function App() {
       rules: [],
       memories: emptyMemories(),
     });
+    updateSettings({ manageError: null, managing: true });
     await reloadPageBot(bot.id);
   }
 
@@ -5025,236 +5019,51 @@ export default function App() {
                     onMemoryRemove={(memory) => removeMemory(memory)}
                   />
                 </Show>
-                <Show when={!showManage() && !libraryView()}>
-                  <For each={panes()}>
-                    {(pane) => {
-                      // The values a view renders while it is leaving. The page's
-                      // own fields have already moved to the Chat on screen, so
-                      // the leaving view must read only what it showed before.
-                      const frozen = () => {
-                        const leaving = leavingChat();
-                        return leaving !== null && leaving.id === pane.id ? leaving.frozen : null;
-                      };
-                      const retiring = () => frozen() !== null;
-                      // One value the view renders: the page's live state while
-                      // the Chat is on screen, the frozen copy once it leaves.
-                      const shown = <T,>(
-                        live: () => T,
-                        fromFrozen: (values: FrozenChat) => T,
-                      ): (() => T) => {
-                        return () => {
-                          const values = frozen();
-                          return values === null ? live() : fromFrozen(values);
-                        };
-                      };
-                      const bot = shown(
-                        () => chatState.activeBot,
-                        (values) => values.bot,
-                      );
-                      const computer = shown(
-                        () => chatState.activeComputer,
-                        (values) => values.computer,
-                      );
-                      const messages = shown(
-                        () => chatState.messages,
-                        (values) => values.messages,
-                      );
-                      const files = shown(
-                        () => chatState.files,
-                        (values) => values.files,
-                      );
-                      const approvals = shown(
-                        () => chatState.approvals,
-                        (values) => values.approvals,
-                      );
-                      const credentials = shown(
-                        () => chatState.credentials,
-                        (values) => values.credentials,
-                      );
-                      const submitting = shown(
-                        () => chatState.submitting,
-                        (values) => values.submitting,
-                      );
-                      const stopping = shown(
-                        () => chatState.stopping,
-                        (values) => values.stopping,
-                      );
-                      const stoppable = shown(
-                        () => canStop(),
-                        (values) => values.canStop,
-                      );
-                      const status = shown(
-                        () => chatStatus(),
-                        (values) => values.status,
-                      );
-                      const queue = shown(
-                        () => chatState.queue,
-                        (values) => values.queue,
-                      );
-                      const busy = shown(
-                        () => busyChat(),
-                        (values) => values.busy,
-                      );
-                      const activity = shown(
-                        () => shownActivity(),
-                        (values) => values.activity,
-                      );
-                      const stopped = shown(
-                        () => stoppedActivity(),
-                        (values) => values.stopped,
-                      );
-                      const deciding = shown(
-                        () => chatState.deciding,
-                        (values) => values.deciding,
-                      );
-                      const answering = shown(
-                        () => chatState.answering,
-                        (values) => values.answering,
-                      );
-                      const expired = shown(
-                        () => expiredApprovals(),
-                        (values) => values.expired,
-                      );
-                      const waiting = shown(
-                        () => waitingOf(),
-                        (values) => values.waiting,
-                      );
-                      const waitingRun = shown(
-                        () => waitingRunOf(),
-                        (values) => values.waitingRun,
-                      );
-                      const takeoverPending = shown(
-                        () => chatState.takeover !== null,
-                        (values) => values.takeoverPending,
-                      );
-                      const error = shown(
-                        () => errorText(),
-                        (values) => values.error,
-                      );
-                      const paneFocus = shown(
-                        () => focus(),
-                        () => null,
-                      );
-                      const paneMessage = shown(
-                        () => focusMessage(),
-                        () => null,
-                      );
-                      return (
-                        <div
-                          class={retiring() ? "chat-pane chat-pane--retiring" : "chat-pane"}
-                          aria-hidden={retiring() ? "true" : undefined}
-                        >
-                          <ChatView
-                            account={account()}
-                            bot={bot()}
-                            computer={computer()}
-                            messages={messages()}
-                            files={files()}
-                            approvals={approvals()}
-                            credentials={credentials()}
-                            expired={expired()}
-                            submitting={submitting()}
-                            stopping={stopping()}
-                            status={status()}
-                            queue={queue()}
-                            busy={busy()}
-                            canStop={stoppable()}
-                            onStop={() => {
-                              if (!retiring()) void stopRun();
-                            }}
-                            activity={activity()}
-                            stopped={stopped()}
-                            focus={paneFocus()}
-                            focusMessage={paneMessage()}
-                            onFocused={() => {
-                              if (retiring()) return;
-                              setFocus(null);
-                              setFocusMessage(null);
-                            }}
-                            deciding={deciding()}
-                            answering={answering()}
-                            error={error()}
-                            draft={chatState.drafts[pane.id] ?? ""}
-                            edits={chatState.draftEdits[pane.id] ?? 0}
-                            onDraft={(text) => setDraft(setChatState, pane.id, text)}
-                            onEdit={(text) => setDraft(setChatState, pane.id, text, true)}
-                            onSend={(text, file) =>
-                              retiring() ? Promise.resolve("failed") : sendMessage(text, file)
-                            }
-                            onDecide={(approval, allow, lasting) => {
-                              if (!retiring()) decideApproval(approval, allow, lasting);
-                            }}
-                            onSaveCredential={(request, value) => {
-                              if (!retiring()) void saveCredential(request, value);
-                            }}
-                            onDeclineCredential={(request) => {
-                              if (!retiring()) void declineCredential(request);
-                            }}
-                            onAllowAll={(cards) => {
-                              if (!retiring()) void allowAllApprovals(cards);
-                            }}
-                            waiting={waiting()}
-                            waitingRun={waitingRun()}
-                            takeoverPending={takeoverPending()}
-                            onTakeover={(run, takeControl) => {
-                              if (!retiring()) decideTakeover(run, takeControl);
-                            }}
-                            screenOpen={screenOpen()}
-                            claim={takeoverClaim()}
-                            onClaimed={() => setTakeoverClaim(false)}
-                            onScreenToggle={() => {
-                              setScreenOpen(!screenOpen());
-                              setTakeoverClaim(false);
-                            }}
-                            onBack={() => {
-                              if (!retiring()) closeChat();
-                            }}
-                            onBot={() => {
-                              const shown = bot();
-                              if (!retiring() && shown !== null) openBotPanel(shown);
-                            }}
-                            retiring={retiring()}
-                            onRetired={() => finishChatRetire(pane.id)}
-                            mobile={isMobile()}
-                          />
-                        </div>
-                      );
-                    }}
-                  </For>
-                  {/* The Chat's Computer panel: the third column a wide
-                      viewport adds beside the roster and the conversation. It
-                      shows the visible Chat's Computer and work, and its
-                      placeholder says what the client does not show yet. */}
-                  <Show when={chatSurface() && isWide()}>
-                    <ComputerPanel
-                      bot={chatState.activeBot}
-                      computer={chatState.activeComputer}
-                      status={chatStatus()}
-                      activity={activity()}
-                    />
-                  </Show>
-                  <Show when={!showChat()}>
-                    <Show
-                      when={needsSetup()}
-                      fallback={
-                        <div class="select-chat">
-                          <h2>{t("select.title")}</h2>
-                        </div>
-                      }
-                    >
-                      <SetupView
-                        account={account()}
-                        providers={shellState.providers}
-                        models={shellState.models}
-                        bots={chatState.bots}
-                        busy={shellState.busy}
-                        error={errorText()}
-                        onProvider={(input) => void connectProvider(input)}
-                        onBot={(name) => void createBot(name)}
-                      />
-                    </Show>
-                  </Show>
-                </Show>
+                <ChatPage
+                  account={account}
+                  showManage={showManage}
+                  libraryView={libraryView}
+                  panes={panes}
+                  leavingChat={leavingChat}
+                  chat={chatState}
+                  setChat={setChatState}
+                  shell={shellState}
+                  chatStatus={chatStatus}
+                  canStop={canStop}
+                  busyChat={busyChat}
+                  activity={activity}
+                  stoppedActivity={stoppedActivity}
+                  shownActivity={shownActivity}
+                  expiredApprovals={expiredApprovals}
+                  waitingOf={waitingOf}
+                  waitingRunOf={waitingRunOf}
+                  errorText={errorText}
+                  focus={focus}
+                  focusMessage={focusMessage}
+                  setFocus={setFocus}
+                  setFocusMessage={setFocusMessage}
+                  screenOpen={screenOpen}
+                  takeoverClaim={takeoverClaim}
+                  setScreenOpen={setScreenOpen}
+                  setTakeoverClaim={setTakeoverClaim}
+                  isMobile={isMobile}
+                  isWide={isWide}
+                  chatSurface={chatSurface}
+                  showChat={showChat}
+                  needsSetup={needsSetup}
+                  sendMessage={sendMessage}
+                  stopRun={stopRun}
+                  decideApproval={decideApproval}
+                  saveCredential={saveCredential}
+                  declineCredential={declineCredential}
+                  allowAllApprovals={allowAllApprovals}
+                  decideTakeover={decideTakeover}
+                  closeChat={closeChat}
+                  openBotPanel={openBotPanel}
+                  finishChatRetire={finishChatRetire}
+                  connectProvider={connectProvider}
+                  createBot={createBot}
+                />
               </main>
               <Show when={searchOpen()}>
                 <SearchDialog

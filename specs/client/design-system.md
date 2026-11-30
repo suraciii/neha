@@ -112,7 +112,7 @@ The panel keeps the shell's surface, border, and type, and it scrolls on its own
 
 The conversation keeps one reading column of at most 720 CSS pixels, centred with growing side gutters. The stream's bubbles and the composer share that column.
 
-The product owns the narrow breakpoint and the Computer panel's breakpoint; the visual breakpoints and shell sizes live in the client ([styles.css](../../ui/src/app/styles.css), [ComputerPanel.css](../../ui/src/components/ComputerPanel.css), [ComputerPanel.tsx](../../ui/src/components/ComputerPanel.tsx)). The setup steps fill the main area on a narrow viewport; the roster and Chat share that viewport after setup.
+The product owns the narrow breakpoint and the Computer panel's breakpoint; the visual breakpoints and shell sizes live in the client ([styles.css](../../ui/src/app/styles.css), [ComputerPanel.css](../../ui/src/pages/chat/ui/ComputerPanel.css), [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx)). The setup steps fill the main area on a narrow viewport; the roster and Chat share that viewport after setup.
 
 On a viewport 900 CSS pixels or narrower, the composition is the reference's iOS app: floating controls over the warm off-white ground instead of a bar. The Chat header floats a Back circle and the Bot's name pill, the composer floats the `+` circle beside the pill field, and the roster is the white raised home surface.
 
@@ -128,27 +128,27 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Roster row | Bot picture, name, time, and one line: the Chat's state or the latest Message's preview | Idle, selected, waiting, working, unread | [Roster.tsx](../../ui/src/components/Roster.tsx) |
 | Search entry | Magnifier, placeholder, field-shaped pill | Closed, open | [Roster.tsx](../../ui/src/components/Roster.tsx) |
 | Account menu | Name, role, Settings, Sign out | Closed, open | [Roster.tsx](../../ui/src/components/Roster.tsx) |
-| Bot details panel | Compact head with Back, Bot picture and name; four quiet tab pills; label-value rows with hairlines | Activity, Computer, Info, Library; working, failed, loading | [BotPanel.tsx](../../ui/src/components/BotPanel.tsx) |
-| Details row | Label, optional explanation, value or control | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/components/BotPanel.tsx) |
+| Bot details panel | Compact head with Back, Bot picture and name; four quiet tab pills; label-value rows with hairlines | Activity, Computer, Info, Library; working, failed, loading | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
+| Details row | Label, optional explanation, value or control | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
 | Settings dialog | Small semibold title, quiet section list with icons, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/components/SettingsDialog.tsx) |
 | Appearance section | Heading, three theme choices with the chosen one marked | System, Light, Dark | [SettingsDialog.tsx](../../ui/src/components/SettingsDialog.tsx) |
-| Chat header | Bot picture and name, Computer kind, online state, state marks, Stop | Online, offline, working, waiting, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
-| Attention pill | Button, waiting label, compact icon | Waiting | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
-| Chat empty | Bot picture, heading, body, prompt chips | No Messages | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
+| Chat header | Bot picture and name, Computer kind, online state, state marks, Stop | Online, offline, working, waiting, failed | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
+| Attention pill | Button, waiting label, compact icon | Waiting | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
+| Chat empty | Bot picture, heading, body, prompt chips | No Messages | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Bot picture | Solid product shape (one of twenty-six), the same pair of eyes, state mark | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/shared/ui/BotAvatar/BotAvatar.tsx) |
-| Message | Grey Bot bubble at the start, ink User bubble at the end, File card, hidden author label | Text, File, failed | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
-| Time group | Centred time above a span of Messages; a five-minute lull or the day's first span opens one, and the day's label carries that span's time | First span of a day, later span | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
-| Activity | Card shell, Bot picture, 14px medium title, state, plan progress or step, tools | Working, failed, stopped, expanded | [ActivityCard.tsx](../../ui/src/components/ActivityCard.tsx) |
-| Computer panel | Compact head, screen frame, centred caption, quiet section labels, hairline rows, current work | Loading, idle, working, waiting, failed | [ComputerPanel.tsx](../../ui/src/components/ComputerPanel.tsx) |
+| Message | Grey Bot bubble at the start, ink User bubble at the end, File card, hidden author label | Text, File, failed | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
+| Time group | Centred time above a span of Messages; a five-minute lull or the day's first span opens one, and the day's label carries that span's time | First span of a day, later span | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
+| Activity | Card shell, Bot picture, 14px medium title, state, plan progress or step, tools | Working, failed, stopped, expanded | [ActivityCard.tsx](../../ui/src/pages/chat/ui/ActivityCard.tsx) |
+| Computer panel | Compact head, screen frame, centred caption, quiet section labels, hairline rows, current work | Loading, idle, working, waiting, failed | [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx) |
 | Search | Query field, narrowings, quiet kind headings, hairline result rows | Loading, empty, no match, failed; full-screen sheet on a narrow viewport | [SearchDialog.tsx](../../ui/src/components/SearchDialog.tsx) |
-| Approval | Card shell, Bot picture, 14px semibold heading, tool, summary, directory, cautions, reason, scope, ink Allow once, quiet Always allow where a lasting rule applies, danger-outlined Deny, place | Waiting, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/components/ApprovalCard.tsx) |
-| Credential request | Card shell, Bot picture, entry title, purpose, entry name, warning, hidden field, Save and Not now | Waiting, saved, declined | [CredentialCard.tsx](../../ui/src/components/CredentialCard.tsx) |
-| Composer | Pill, attach control, field, circular send control, status caption, attachment chip | Empty, attached, disabled, redirect, queued | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
-| Screen | Picture of a Bot's desktop, who holds it, Take control or I'm done, Retry | Starting, live, watching, controlling, failed, closed | [ScreenPanel.tsx](../../ui/src/components/ScreenPanel.tsx) |
-| Takeover Card | Bot's reason, Take control and Not now | Waiting, answered | [TakeoverCard.tsx](../../ui/src/components/TakeoverCard.tsx) |
-| Attachment | File icon, name, size, remove | Attached | [ChatView.tsx](../../ui/src/components/ChatView.tsx) |
-| App Card | Raised card shell around a framed Card document | Loading, ready, failed | [AppCard.tsx](../../ui/src/components/AppCard.tsx) |
-| File card | Download link, name, size, download icon; a 10px row inside the Message bubble, with no shell or answers of its own | Ready, metadata pending | [FileCard.tsx](../../ui/src/components/FileCard.tsx) |
+| Approval | Card shell, Bot picture, 14px semibold heading, tool, summary, directory, cautions, reason, scope, ink Allow once, quiet Always allow where a lasting rule applies, danger-outlined Deny, place | Waiting, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/pages/chat/ui/ApprovalCard.tsx) |
+| Credential request | Card shell, Bot picture, entry title, purpose, entry name, warning, hidden field, Save and Not now | Waiting, saved, declined | [CredentialCard.tsx](../../ui/src/pages/chat/ui/CredentialCard.tsx) |
+| Composer | Pill, attach control, field, circular send control, status caption, attachment chip | Empty, attached, disabled, redirect, queued | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
+| Screen | Picture of a Bot's desktop, who holds it, Take control or I'm done, Retry | Starting, live, watching, controlling, failed, closed | [ScreenPanel.tsx](../../ui/src/pages/chat/ui/ScreenPanel.tsx) |
+| Takeover Card | Bot's reason, Take control and Not now | Waiting, answered | [TakeoverCard.tsx](../../ui/src/pages/chat/ui/TakeoverCard.tsx) |
+| Attachment | File icon, name, size, remove | Attached | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
+| App Card | Raised card shell around a framed Card document | Loading, ready, failed | [AppCard.tsx](../../ui/src/pages/chat/ui/AppCard.tsx) |
+| File card | Download link, name, size, download icon; a 10px row inside the Message bubble, with no shell or answers of its own | Ready, metadata pending | [FileCard.tsx](../../ui/src/pages/chat/ui/FileCard.tsx) |
 | Package page | Back, icon, title, facts, preview image, contents rows | Compatible, incompatible, loading, failed | [PackageDetailView.tsx](../../ui/src/components/PackageDetailView.tsx) |
 | Browse list | Tabs, search, index warning, category groups, entry rows | Loading, empty, no match, index unavailable | [PluginBrowseView.tsx](../../ui/src/components/PluginBrowseView.tsx) |
 
@@ -286,6 +286,6 @@ These patterns state composition; behavior is in [product.md](product.md).
 | Picture | The product's twenty-six shapes and eleven colors, each color 3:1 on the ground (not on a selected fill); the shape and the color come from the name and every picture carries the same eyes. The eyes take `--raised` — the light theme's white or the dark theme's raised near-black — so they keep the 3.2:1 eye floor on every picture color in both themes. | `--bav-c-*` in [styles.css](../../ui/src/app/styles.css) |
 | Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [styles.css](../../ui/src/app/styles.css) |
 | Touch | 40px primary controls; 44px navigation and attachment circles on a phone; 36px compact language switch. | [styles.css](../../ui/src/app/styles.css) |
-| Breakpoints | 900px product boundary; 1280px Computer panel boundary; 1080, 560, and 360px visual breakpoints. | [product.md](product.md), [ComputerPanel.tsx](../../ui/src/components/ComputerPanel.tsx), [styles.css](../../ui/src/app/styles.css) |
+| Breakpoints | 900px product boundary; 1280px Computer panel boundary; 1080, 560, and 360px visual breakpoints. | [product.md](product.md), [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx), [styles.css](../../ui/src/app/styles.css) |
 
 These rules are the contract. The exact values live in [styles.css](../../ui/src/app/styles.css). A change to a value that keeps these rules does not change this page.

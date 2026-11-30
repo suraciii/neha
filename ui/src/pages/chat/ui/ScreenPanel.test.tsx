@@ -5,7 +5,7 @@ import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ScreenCallbacks } from "../lib/screen";
+import type { ScreenCallbacks } from "../model/screen";
 import ScreenPanel from "./ScreenPanel";
 
 const opened = vi.hoisted(() => ({
@@ -18,8 +18,8 @@ const opened = vi.hoisted(() => ({
   callbacks: [] as ScreenCallbacks[],
 }));
 
-vi.mock("../lib/screen", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../lib/screen")>();
+vi.mock("../model/screen", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../model/screen")>();
   return {
     ...actual,
     openScreen: (_target: HTMLElement, _bot: string, callbacks: ScreenCallbacks) => {
@@ -150,7 +150,7 @@ describe("the screen panel's controls", () => {
 
   it("claims as soon as the picture is live after a takeover was accepted", async () => {
     const claimed = vi.fn();
-    const view = render(() => (
+    const _view = render(() => (
       <ScreenPanel bot="b1" onClose={() => {}} claim onClaimed={claimed} />
     ));
     // Nothing is claimed before there is a picture to type on.

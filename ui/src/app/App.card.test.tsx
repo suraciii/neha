@@ -1,8 +1,7 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_CARD_CSP, MAX_CARD_BYTES } from "@/lib/cards";
-import { liveRetained } from "@/pages/chat";
+import { DEFAULT_CARD_CSP, liveRetained, MAX_CARD_BYTES } from "@/pages/chat";
 import type { Card, FileSummary, Message } from "@/shared/api/wire";
 import { setLocale, t } from "@/shared/i18n";
 import { setTheme } from "@/shared/lib/theme";

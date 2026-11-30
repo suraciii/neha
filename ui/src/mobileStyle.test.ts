@@ -73,14 +73,14 @@ function declaration(body: string, property: string): string {
 }
 
 const styles = read("src", "app", "styles.css");
-const chat = read("src", "components", "ChatView.css");
-const chatView = read("src", "components", "ChatView.tsx");
-const approval = read("src", "components", "ApprovalCard.css");
-const activity = read("src", "components", "ActivityCard.css");
+const chat = read("src", "pages", "chat", "ui", "ChatView.css");
+const chatView = read("src", "pages", "chat", "ui", "ChatView.tsx");
+const approval = read("src", "pages", "chat", "ui", "ApprovalCard.css");
+const activity = read("src", "pages", "chat", "ui", "ActivityCard.css");
 const auth = read("src", "pages", "auth", "ui", "AuthView.tsx");
-const panel = read("src", "components", "BotPanel.tsx");
-const screenPanel = read("src", "components", "ScreenPanel.tsx");
-const takeover = read("src", "components", "TakeoverCard.tsx");
+const panel = read("src", "pages", "chat", "ui", "BotPanel.tsx");
+const screenPanel = read("src", "pages", "chat", "ui", "ScreenPanel.tsx");
+const takeover = read("src", "pages", "chat", "ui", "TakeoverCard.tsx");
 
 const PHONE = "(max-width: 900px)";
 const SMALL = "(max-width: 560px)";

@@ -1,12 +1,12 @@
 // The chat page's state: the Chats and their active surface, the Run it
 // follows, the cards that wait for an answer, and the Bot details panel.
 
+import type { StoreSetter } from "solid-js";
 import { indexFiles } from "@/shared/api/files";
 import type {
   Approval,
   Bot,
   Chat,
-  ChatStatus,
   Computer,
   FileSummary,
   McpServer,
@@ -28,7 +28,7 @@ import type { ChatRuns, RunStep } from "./runs";
 
 // The chat slice's store setter, so the helpers below write the page's own state
 // without reaching into the shell.
-export type ChatSetter = (fn: (draft: ChatState) => void | ChatState) => void;
+export type ChatSetter = StoreSetter<ChatState>;
 
 export interface ChatState {
   bots: Bot[];
@@ -129,7 +129,6 @@ export function emptyChatState(): ChatState {
   };
 }
 
-// Writes the fields the caller names, or lets the caller write the store.
 // Writes the composer's draft for one Chat. The page keeps one per Chat, so a
 // Chat the User leaves and returns to shows the text they left in it. An edit
 // is the User's own: the count it moves is what a send that sent nothing reads

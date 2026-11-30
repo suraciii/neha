@@ -14,8 +14,8 @@ vi.mock("@/shared/api/ws", async (importOriginal) => ({
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
 
-vi.mock("@/lib/run", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/run")>();
+vi.mock("@/pages/chat/model/runs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/pages/chat/model/runs")>();
   return {
     ...actual,
     // The one rule: every line is done. The plan the test writes holds two

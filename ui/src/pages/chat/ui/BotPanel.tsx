@@ -20,7 +20,7 @@ import type {
 import { t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
-import { computerKind, computerSharing } from "../lib/computer";
+import { computerKind, computerSharing } from "../model/computer";
 
 // The four sections of the Bot's details, in the order the tabs show them.
 // Activity says what it is doing, Computer where it works and what it may do

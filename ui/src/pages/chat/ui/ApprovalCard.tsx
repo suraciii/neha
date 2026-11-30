@@ -9,7 +9,7 @@ import {
   isLongSummary,
   isWaitingApproval,
   localScope,
-} from "../lib/approvals";
+} from "../model/approvals";
 import "./ApprovalCard.css";
 
 interface ApprovalCardProps {

@@ -3,7 +3,7 @@
 // Not now lets the Run continue. The screen client is stood in.
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { describe, expect, it, vi } from "vitest";
-import type { ScreenCallbacks } from "@/lib/screen";
+import type { ScreenCallbacks } from "@/pages/chat/model/screen";
 import { space } from "@/test/fakeSpace";
 import { drain, element, openChat, record, useView, type View } from "@/test/view";
 
@@ -18,8 +18,8 @@ const screens = vi.hoisted(() => ({
   callbacks: [] as ScreenCallbacks[],
 }));
 
-vi.mock("@/lib/screen", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/screen")>()),
+vi.mock("@/pages/chat/model/screen", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/pages/chat/model/screen")>()),
   openScreen: (_target: HTMLElement, bot: string, callbacks: ScreenCallbacks) => {
     screens.opened.push(bot);
     screens.callbacks.push(callbacks);

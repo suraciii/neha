@@ -44,12 +44,12 @@ function expectTokensOnly(body: string, what: string) {
 }
 
 const styles = read("src", "app", "styles.css");
-const computerCss = read("src", "components", "ComputerPanel.css");
-const computer = read("src", "components", "ComputerPanel.tsx");
-const botPanel = read("src", "components", "BotPanel.tsx");
+const computerCss = read("src", "pages", "chat", "ui", "ComputerPanel.css");
+const computer = read("src", "pages", "chat", "ui", "ComputerPanel.tsx");
+const botPanel = read("src", "pages", "chat", "ui", "BotPanel.tsx");
 const settings = read("src", "components", "SettingsDialog.tsx");
 const search = read("src", "components", "SearchDialog.tsx");
-const appCard = read("src", "components", "AppCard.tsx");
+const appCard = read("src", "pages", "chat", "ui", "AppCard.tsx");
 
 describe("the Chat's Computer panel", () => {
   it("draws a compact head over the screen frame and its caption", () => {

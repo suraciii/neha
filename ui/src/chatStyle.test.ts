@@ -44,10 +44,10 @@ function declaration(body: string, property: string): string {
   return match[1].trim();
 }
 
-const view = read("src", "components", "ChatView.css");
-const component = read("src", "components", "ChatView.tsx");
-const approvals = read("src", "components", "ApprovalCard.css");
-const activity = read("src", "components", "ActivityCard.css");
+const view = read("src", "pages", "chat", "ui", "ChatView.css");
+const component = read("src", "pages", "chat", "ui", "ChatView.tsx");
+const approvals = read("src", "pages", "chat", "ui", "ApprovalCard.css");
+const activity = read("src", "pages", "chat", "ui", "ActivityCard.css");
 
 describe("the Chat conversation surface", () => {
   it("draws every turn as one bubble with no tail and no per-Message border", () => {

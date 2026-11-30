@@ -617,7 +617,7 @@ describe("ChatView", () => {
     ]);
     const [focusMessage, setFocusMessage] = createSignal<string | null>(null);
     const [draft, setDraft] = createSignal("");
-    const [edits, setEdits] = createSignal(0);
+    const [edits, _setEdits] = createSignal(0);
     const scrolled: (string | null)[] = [];
     const hadScroll = Element.prototype.scrollIntoView;
     Element.prototype.scrollIntoView = function scrollIntoView(this: Element) {

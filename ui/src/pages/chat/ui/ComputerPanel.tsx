@@ -3,8 +3,8 @@ import type { Bot, ChatStatus, Computer, RunActivity } from "@/shared/api/wire";
 import { t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
-import { computerKind, computerSharing } from "../lib/computer";
-import { planProgress, runningTool } from "../lib/run";
+import { computerKind, computerSharing } from "../model/computer";
+import { planProgress, runningTool } from "../model/runs";
 import "./ComputerPanel.css";
 
 // The viewport that gives the Chat its third column: the roster and the panel

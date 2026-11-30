@@ -17,7 +17,7 @@ import {
   INITIAL_CARD_HEIGHT,
   loadCardHtml,
   plainJson,
-} from "../lib/cards";
+} from "../model/cards";
 
 interface AppCardProps {
   card: Card;

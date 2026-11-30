@@ -14,8 +14,8 @@ vi.mock("@/shared/api/ws", async (importOriginal) => ({
 
 const opened: string[] = [];
 const closed: string[] = [];
-vi.mock("@/lib/screen", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/screen")>()),
+vi.mock("@/pages/chat/model/screen", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/pages/chat/model/screen")>()),
   openScreen: (_target: HTMLElement, bot: string) => {
     opened.push(bot);
     return {
