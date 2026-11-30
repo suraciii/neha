@@ -45,7 +45,26 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     const { done, total } = plan();
     return total === 0 ? 0 : Math.round((done / total) * 100);
   };
-  const online = () => props.computer?.online === true;
+  // A Desktop states its worker's phase; a Computer without a screen keeps the
+  // online or offline word the record and its channel agree on.
+  const desktopState = (): "asleep" | "starting" | "awake" | null => {
+    const computer = props.computer;
+    if (computer?.screen !== true) return null;
+    if (computer.starting) return "starting";
+    if (computer.asleep) return "asleep";
+    return "awake";
+  };
+  const computerState = (): string => {
+    const state = desktopState();
+    if (state === "starting") return t("computer.state.starting");
+    if (state === "asleep") return t("computer.state.asleep");
+    if (state === "awake") return t("computer.state.awake");
+    return props.computer?.online === true ? t("chat.online") : t("chat.offline");
+  };
+  // Only an awake Desktop reads as online; a sleeping or starting one is a
+  // plain state, not an offline alarm.
+  const computerOnline = (): boolean =>
+    desktopState() === "awake" || (desktopState() === null && props.computer?.online === true);
 
   return (
     <aside class="computer" aria-labelledby="computer-panel-title">
@@ -70,7 +89,11 @@ export default function ComputerPanel(props: ComputerPanelProps) {
         <Icon name="monitor" size="lg" />
         <p class="computer__screen-text">
           {props.computer?.screen === true
-            ? t("computer.panel.screen")
+            ? desktopState() === "asleep"
+              ? t("computer.panel.desktopAsleep")
+              : desktopState() === "starting"
+                ? t("computer.panel.desktopStarting")
+                : t("computer.panel.screen")
             : props.computer?.kind === "hosted"
               ? t("computer.panel.noScreen")
               : t("computer.panel.live")}
@@ -107,8 +130,8 @@ export default function ComputerPanel(props: ComputerPanelProps) {
               <div class="computer__fact">
                 <dt>{t("bot.computer.status")}</dt>
                 <dd>
-                  <span class={online() ? "state-text state-text--online" : "state-text"}>
-                    {online() ? t("chat.online") : t("chat.offline")}
+                  <span class={computerOnline() ? "state-text state-text--online" : "state-text"}>
+                    {computerState()}
                   </span>
                 </dd>
               </div>

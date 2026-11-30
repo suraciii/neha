@@ -32,6 +32,8 @@ export interface SettingsPageProps {
   mobile: Accessor<boolean>;
   onSection: (section: SettingsSection | null) => void;
   onClose: () => void;
+  // Opens one Bot's Chat and Screen from its Desktop row.
+  onOpenDesktop: (bot: string) => void;
   signOut: () => void;
   signOutEverywhere: () => Promise<boolean>;
 }
@@ -76,6 +78,8 @@ export default function SettingsPage(props: SettingsPageProps) {
         onSection={props.onSection}
         onClose={props.onClose}
         onCreate={settings.createComputer}
+        onRename={settings.renameComputer}
+        onOpenDesktop={props.onOpenDesktop}
         onWake={settings.wakeComputer}
         onStop={settings.stopComputer}
         onDelete={settings.deleteComputer}

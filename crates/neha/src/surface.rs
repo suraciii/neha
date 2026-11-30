@@ -170,6 +170,13 @@ pub enum CommandCall {
     ComputerCreate(ComputerCreate),
     /// Changes who may use a Computer.
     ComputerUpdate(ComputerUpdate),
+    /// Renames a Desktop.
+    ComputerRename {
+        /// The Desktop.
+        computer: Id,
+        /// Its new name.
+        name: String,
+    },
     /// Clears a Hosted Computer's Workspace.
     ComputerReset {
         /// The Hosted Computer to reset.

@@ -84,6 +84,7 @@ export default function App() {
     screenOf,
     openSettings,
     closeSettings,
+    leaveSettingsTo,
     openSearch,
     closeSearch,
     openSearchResult,
@@ -264,6 +265,28 @@ export default function App() {
       }
       leaveSession();
     })();
+  }
+
+  // Opens one Bot's Desktop from Settings: its Chat first, then the Screen the
+  // Computer offers. The Chat runtime closes the Screen when the Chat changes,
+  // so the Screen opens after that read lands.
+  async function openDesktop(botId: string): Promise<void> {
+    const bot = chatState.bots.find((known) => known.id === botId);
+    if (!bot) return;
+    await openBotChat(bot, {
+      leaveSettingsTo: (chat) =>
+        leaveSettingsTo({
+          chat: chat.id,
+          view: "chats",
+          settings: false,
+          search: false,
+          section: null,
+          bot: null,
+        }),
+    });
+    if (chatState.activeChat?.bot === bot.id && chatState.activeComputer?.screen === true) {
+      setScreenOpen(true);
+    }
   }
 
   // What a failed management command says, in the User's words.
@@ -498,6 +521,7 @@ export default function App() {
                 mobile={isMobile}
                 onSection={(next) => chooseSettingsSection(next)}
                 onClose={closeSettings}
+                onOpenDesktop={(bot) => void openDesktop(bot)}
                 signOut={signOut}
                 signOutEverywhere={signOutEverywhere}
               />

@@ -1074,6 +1074,11 @@ mod tests {
                     "sharing": "shared",
                 }),
             ),
+            EventKind::ComputerRenamed => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"computer": Id::new(), "name": "Desktop"}),
+            ),
             EventKind::ComputerDeleted => EventDraft::new(
                 kind,
                 Author::User(user),

@@ -1139,9 +1139,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       setPeopleEvents((count) => count + 1);
       return;
     }
-    // Another client changed who may use a Computer: the Settings list and an
-    // open Bot's page both show its sharing.
-    if (event.kind === "neha.computer.updated" || event.kind === "neha.computer.deleted") {
+    // Another client changed a Computer's sharing or name, or deleted it: the
+    // Settings list and an open Bot's page both show it.
+    if (
+      event.kind === "neha.computer.updated" ||
+      event.kind === "neha.computer.renamed" ||
+      event.kind === "neha.computer.deleted"
+    ) {
       void refreshComputers();
       const opened = pageBotId();
       if (opened) void reloadPageBot(opened);
@@ -1897,10 +1901,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // does, so a Chat this page has not read yet still opens by the identifier
   // the Bot carries: the reads answer with the record's own projection. A Chat
   // the Space refuses shows its refusal in the Chat's place.
-  async function openBotChat(bot: Bot) {
+  async function openBotChat(bot: Bot, options: { leaveSettingsTo?: (chat: Chat) => void } = {}) {
     const known = chatState.chats.find((chat) => chat.bot === bot.id);
     setView("chats");
     if (known !== undefined) {
+      options.leaveSettingsTo?.(known);
       // Choosing a Chat is a step of its own: the phone's history gets an entry,
       // so its system Back closes the Chat the way the page's own Back does.
       remember({
@@ -1922,6 +1927,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           chats: [...chatState.chats, chat].sort((left, right) => left.id.localeCompare(right.id)),
         });
       }
+      options.leaveSettingsTo?.(chat);
       remember({
         chat: chat.id,
         view: "chats",

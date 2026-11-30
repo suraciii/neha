@@ -137,6 +137,10 @@ interface SettingsDialogProps {
   onClose: () => void;
   // Creates a Hosted Computer with the name and sharing the User chooses.
   onCreate: (input: { name: string; sharing: Computer["sharing"] }) => Promise<boolean>;
+  // Renames a Desktop.
+  onRename: (computer: string, name: string) => Promise<boolean>;
+  // Opens one Bot's Chat and Screen from its Desktop row.
+  onOpenDesktop: (bot: string) => void;
   // Wakes or stops a managed Desktop.
   onWake: (computer: string) => Promise<boolean>;
   onStop: (computer: string) => Promise<boolean>;
@@ -617,9 +621,9 @@ function sharingOf(computer: Computer): string {
 // without a screen keeps the online/offline word.
 function stateOf(computer: Computer): string {
   if (computer.screen) {
-    if (computer.starting) return t("settings.computers.desktop.starting");
-    if (computer.asleep) return t("settings.computers.desktop.asleep");
-    return t("settings.computers.desktop.awake");
+    if (computer.starting) return t("computer.state.starting");
+    if (computer.asleep) return t("computer.state.asleep");
+    return t("computer.state.awake");
   }
   return computer.online ? t("chat.online") : t("chat.offline");
 }
@@ -1136,6 +1140,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   const [armedReset, setArmedReset] = createSignal<string | null>(null);
   // Deleting a Desktop removes its worker and files, so it asks twice too.
   const [armedDesktopDelete, setArmedDesktopDelete] = createSignal<string | null>(null);
+  // The Desktop whose name the row edits, and the draft it holds.
+  const [renaming, setRenaming] = createSignal<string | null>(null);
+  const [renameDraft, setRenameDraft] = createSignal("");
   // The Hosted Computer the User is naming, and who may use it. It starts
   // exclusive, like the CLI's default, and can be made shared in the list.
   const [computerName, setComputerName] = createSignal("");
@@ -1166,6 +1173,27 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       setComputerName("");
       setComputerSharing("exclusive");
       setNote(t("settings.computers.create.done"));
+    }
+  }
+
+  function beginRename(computer: Computer) {
+    setRenaming(computer.id);
+    setRenameDraft(computer.name);
+  }
+
+  function cancelRename() {
+    setRenaming(null);
+    setRenameDraft("");
+  }
+
+  async function saveRename() {
+    const computer = renaming();
+    const name = renameDraft().trim();
+    if (computer === null || name === "" || props.busy) return;
+    setNote(null);
+    if (await props.onRename(computer, name)) {
+      cancelRename();
+      setNote(t("settings.computers.rename.done"));
     }
   }
 
@@ -1676,7 +1704,33 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                         {(computer) => (
                           <div class="row">
                             <span class="row__text">
-                              <span class="row__name">{computer.name}</span>
+                              <Show
+                                when={renaming() === computer.id}
+                                fallback={<span class="row__name">{computer.name}</span>}
+                              >
+                                <label class="field">
+                                  <span class="field__label">
+                                    {t("settings.computers.rename.name")}
+                                  </span>
+                                  <input
+                                    class="input"
+                                    name="computer_rename"
+                                    maxlength={64}
+                                    value={renameDraft()}
+                                    onInput={(event) => setRenameDraft(event.currentTarget.value)}
+                                    onKeyDown={(event) => {
+                                      if (event.key === "Enter") {
+                                        event.preventDefault();
+                                        void saveRename();
+                                      } else if (event.key === "Escape") {
+                                        event.preventDefault();
+                                        event.stopPropagation();
+                                        cancelRename();
+                                      }
+                                    }}
+                                  />
+                                </label>
+                              </Show>
                               <span class="row__meta">
                                 {kindOf(computer)} · {sharingOf(computer)} · {stateOf(computer)}
                               </span>
@@ -1690,14 +1744,70 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                                 >
                                   <For each={botsOn(computer)}>
                                     {(bot) => (
-                                      <span class="chip">
-                                        {bot.name} · {accessOf(bot, computer)}
-                                      </span>
+                                      <Show
+                                        when={computer.screen}
+                                        fallback={
+                                          <span class="chip">
+                                            {bot.name} · {accessOf(bot, computer)}
+                                          </span>
+                                        }
+                                      >
+                                        <button
+                                          class="chip chip--button"
+                                          type="button"
+                                          disabled={props.busy}
+                                          aria-label={t("settings.computers.openDesktop", {
+                                            name: bot.name,
+                                          })}
+                                          title={t("settings.computers.openDesktop", {
+                                            name: bot.name,
+                                          })}
+                                          onClick={() => props.onOpenDesktop(bot.id)}
+                                        >
+                                          {bot.name} · {accessOf(bot, computer)}
+                                        </button>
+                                      </Show>
                                     )}
                                   </For>
                                 </Show>
                               </span>
                             </span>
+                            {/* A Desktop's owner names it in the row itself. */}
+                            <Show
+                              when={
+                                computer.kind === "hosted" &&
+                                !computer.space &&
+                                renaming() !== computer.id
+                              }
+                            >
+                              <button
+                                class="btn btn--quiet"
+                                type="button"
+                                disabled={props.busy}
+                                onClick={() => beginRename(computer)}
+                              >
+                                <Icon name="edit" size="sm" />
+                                {t("settings.computers.rename")}
+                              </button>
+                            </Show>
+                            <Show when={renaming() === computer.id}>
+                              <button
+                                class="btn btn--quiet"
+                                type="button"
+                                disabled={props.busy}
+                                onClick={cancelRename}
+                              >
+                                {t("common.cancel")}
+                              </button>
+                              <button
+                                class="btn btn--primary"
+                                type="button"
+                                disabled={props.busy || renameDraft().trim() === ""}
+                                onClick={() => void saveRename()}
+                              >
+                                {t("common.save")}
+                              </button>
+                            </Show>
                             {/* An exclusive Computer takes one Bot, so its owner
                             makes it shared before another may use it. */}
                             <Show
@@ -1748,7 +1858,13 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                                 {t("settings.computers.desktop.wake")}
                               </button>
                             </Show>
-                            <Show when={computer.screen && (computer.online || computer.starting)}>
+                            <Show
+                              when={
+                                computer.screen &&
+                                (computer.online || computer.starting) &&
+                                !props.computersCapability.always_on
+                              }
+                            >
                               <button
                                 class="btn btn--quiet"
                                 type="button"

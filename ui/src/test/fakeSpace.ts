@@ -44,7 +44,12 @@ import type {
   VaultUpdate,
 } from "@/shared/api";
 
-type DesktopCapability = { desktops: boolean; limit: number; used: number };
+type DesktopCapability = {
+  desktops: boolean;
+  limit: number;
+  used: number;
+  always_on: boolean;
+};
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
 
@@ -910,7 +915,12 @@ export const space = {
   welcomeBot: true,
   // Whether this Space runs managed Desktops. The fake starts without them so
   // the many Settings tests keep their Computers section.
-  computersCapability: { desktops: false, limit: 3, used: 0 } as DesktopCapability,
+  computersCapability: {
+    desktops: false,
+    limit: 3,
+    used: 0,
+    always_on: false,
+  } as DesktopCapability,
   // The clients signed in as the account, and the one the caller reads through.
   // The session commands answer from the list, and only that id reads current.
   sessions: defaultSessions() as Session[],
@@ -942,6 +952,7 @@ export const space = {
   // The Hosted Computers the Space was asked to create, and the sharing
   // changes it was asked to make.
   computerCreates: [] as { name: string; sharing: Computer["sharing"] }[],
+  computerRenames: [] as { computer: string; name: string }[],
   computerWakes: [] as string[],
   computerStops: [] as string[],
   computerDeletes: [] as string[],
@@ -1012,6 +1023,7 @@ export const space = {
     space.hostedComputer.sharing = "shared";
     space.hostedComputer.space = true;
     space.hostedComputer.screen = true;
+    space.hostedComputer.online = true;
     space.hostedComputer.asleep = false;
     space.hostedComputer.starting = false;
     // A test that created a Computer leaves the first three in place.
@@ -1103,6 +1115,7 @@ export const space = {
     space.revoked = [];
     space.deviceApprovals = [];
     space.computerCreates = [];
+    space.computerRenames = [];
     space.computerWakes = [];
     space.computerStops = [];
     space.computerDeletes = [];
@@ -1120,7 +1133,12 @@ export const space = {
     space.invitations = [];
     space.invitationSeq = 0;
     space.welcomeBot = true;
-    space.computersCapability = { desktops: false, limit: 3, used: 0 };
+    space.computersCapability = {
+      desktops: false,
+      limit: 3,
+      used: 0,
+      always_on: false,
+    };
     space.sessions = defaultSessions();
     space.sessionId = "s2";
     space.loggedOut = null;
@@ -1608,6 +1626,15 @@ export class FakeCommands {
         space.computerUpdates.push(asked);
         known.sharing = asked.sharing;
         emit("neha.computer.updated", { computer: known.id, sharing: known.sharing });
+        return { ...known } as T;
+      }
+      case "computer_rename": {
+        const asked = args as { computer: string; name: string };
+        const known = space.computers.find((entry) => entry.id === asked.computer);
+        if (!known) throw refuseCommand("not_found", "no such Computer");
+        space.computerRenames.push(asked);
+        known.name = asked.name;
+        emit("neha.computer.renamed", { computer: known.id, name: known.name });
         return { ...known } as T;
       }
       case "bot_show": {

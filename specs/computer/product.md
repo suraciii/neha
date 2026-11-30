@@ -80,7 +80,9 @@ A Desktop is a worker-backed Hosted Computer. Every User MAY create one, up to t
 
 A Desktop is asleep, starting, or awake. A run wakes it, and its owner MAY wake or stop it from the Computers list. A Wake holds a Desktop awake without work for ten minutes; the idle period applies after the hold.
 
-A Desktop with a run or a watcher cannot sleep, and a Space that keeps Desktops awake refuses Stop.
+A Desktop with a run or a watcher cannot sleep, and a Space that keeps Desktops awake refuses Stop and offers none.
+
+A Hosted Computer's owner MAY rename it from the Computers list; the Space Computer is not renamed. Choosing a Bot on a Desktop opens that Bot's Chat and Screen; with more than one Bot, the chosen chip decides.
 
 A Hosted Computer with no Bot MAY be deleted. On a Desktop deletion removes its worker and its Workspace; a Hosted Computer with a Bot is not deleted until its owner moves the Bots off it. The Space Computer is never deleted.
 
@@ -91,6 +93,8 @@ A Computer declares whether it has a screen. Only a worker-backed Hosted Compute
 A Chat with a Bot whose Computer declares a screen shows it as a panel. The panel shows the screen live, what the Bot is doing, and who has control. A Chat without one offers no Screen control; its Computer panel says what that Computer does instead, and a Local Computer's screen arrives later.
 
 A Local Computer has one screen, the machine's, and the Bots on it share it; the User who touches its own keyboard or mouse takes control. That screen is not available yet ([Gaps](#gaps)).
+
+A Desktop's panel states Asleep, Setting up, or Awake. Its screen frame says that the Desktop is asleep or starting until the screen opens.
 
 | Action | What happens |
 | --- | --- |
@@ -179,7 +183,6 @@ The Computer record stays. It is shown offline, its Bots stay assigned and wait,
 
 ## Gaps
 
-- Renaming a Desktop is not yet specified.
 - A process-local Hosted Computer has no on-demand stop; it is always awake.
 - Removing the last Bot from a Hosted Computer does not remove its worker or Workspace root.
 - Saving a Workspace and restoring one are not yet specified.

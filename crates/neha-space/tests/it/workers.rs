@@ -259,10 +259,19 @@ async fn worker_owner(
     supervisor: String,
     limits: (u32, u32),
 ) -> (neha_space::Running, Socket) {
+    worker_owner_with(directory, supervisor, limits, false).await
+}
+
+async fn worker_owner_with(
+    directory: &tempfile::TempDir,
+    supervisor: String,
+    limits: (u32, u32),
+    always_on: bool,
+) -> (neha_space::Running, Socket) {
     let config = WorkerConfig::for_test(
         supervisor,
         "supervisor-secret",
-        false,
+        always_on,
         Duration::from_secs(3600),
     )
     .with_desktop_limits(limits.0, limits.1);
@@ -528,7 +537,7 @@ async fn desktops_have_a_lifecycle() {
     let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
     assert_eq!(
         capabilities,
-        json!({"desktops": true, "limit": 3, "used": 0})
+        json!({"desktops": true, "limit": 3, "used": 0, "always_on": false})
     );
     let created = command(
         &mut socket,
@@ -614,6 +623,190 @@ async fn a_desktop_with_a_bot_is_not_deleted() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn capabilities_report_a_space_that_keeps_desktops_awake() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, _calls, _supervisor_task) = fake_supervisor().await;
+    let (running, mut socket) = worker_owner_with(&dir, supervisor, (3, 10), true).await;
+
+    let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
+    assert_eq!(
+        capabilities,
+        json!({
+            "desktops": true,
+            "limit": 3,
+            "used": 0,
+            "always_on": true,
+        })
+    );
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn desktops_can_be_renamed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, _calls, _supervisor_task) = fake_supervisor().await;
+    let (running, mut socket) = worker_owner(&dir, supervisor, (3, 10)).await;
+
+    let created = command(
+        &mut socket,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Work".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    let renamed = command(
+        &mut socket,
+        CommandCall::ComputerRename {
+            computer,
+            name: "  Work 2  ".to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(renamed["name"], "Work 2");
+    let listed = command(&mut socket, CommandCall::ComputerList).await;
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|known| known["id"] == json!(computer) && known["name"] == "Work 2")
+    );
+
+    let error = try_command(
+        &mut socket,
+        CommandCall::ComputerRename {
+            computer,
+            name: "   ".to_owned(),
+        },
+    )
+    .await
+    .expect_err("a Desktop needs a name");
+    assert_eq!(error, ErrorCode::InvalidArgument);
+
+    let error = try_command(
+        &mut socket,
+        CommandCall::ComputerRename {
+            computer,
+            name: "x".repeat(65),
+        },
+    )
+    .await
+    .expect_err("a Desktop name has a length limit");
+    assert_eq!(error, ErrorCode::InvalidArgument);
+    let error = try_command(
+        &mut socket,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "x".repeat(65),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await
+    .expect_err("a Computer name has a length limit");
+    assert_eq!(error, ErrorCode::InvalidArgument);
+
+    // Another User cannot rename a Desktop they do not own.
+    let invitation = command(&mut socket, CommandCall::InvitationCreate).await;
+    let secret = invitation["secret"].as_str().unwrap();
+    let session: Value = reqwest::Client::new()
+        .post(format!("{}/api/join", running.url()))
+        .json(&json!({
+            "secret": secret,
+            "display_name": "Eve",
+            "password": "correct horse battery",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let member_token = session["token"].as_str().unwrap().to_owned();
+    let mut member = open_socket(&running.url(), &member_token).await;
+    let error = try_command(
+        &mut member,
+        CommandCall::ComputerRename {
+            computer,
+            name: "Mine".to_owned(),
+        },
+    )
+    .await
+    .expect_err("another User cannot rename the Desktop");
+    assert_eq!(error, ErrorCode::NotFound);
+    member.close(None).await.unwrap();
+
+    // Only a Hosted Computer is renamed.
+    let owner = running
+        .test_fields()
+        .identity
+        .owner_account()
+        .await
+        .unwrap()
+        .expect("the Space has an Owner")
+        .id;
+    let local = neha_space::ComputerView {
+        id: Id::new(),
+        owner,
+        kind: "local".to_owned(),
+        online: true,
+        workspace: "/local".to_owned(),
+        name: "Laptop".to_owned(),
+        sharing: neha::record::ComputerSharing::Shared,
+        space: false,
+        screen: false,
+        asleep: false,
+        starting: false,
+        supports_grants: true,
+        supports_full_access: true,
+        sandboxed: None,
+    };
+    running
+        .test_fields()
+        .state
+        .lock()
+        .unwrap()
+        .computers
+        .insert(local.id, local.clone());
+    let error = try_command(
+        &mut socket,
+        CommandCall::ComputerRename {
+            computer: local.id,
+            name: "Laptop 2".to_owned(),
+        },
+    )
+    .await
+    .expect_err("a Local Computer is not renamed");
+    assert_eq!(error, ErrorCode::InvalidArgument);
+
+    // A Space Computer has no name of its own to change.
+    let bot = command(
+        &mut socket,
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+        }),
+    )
+    .await;
+    let space: Id = serde_json::from_value(bot["computer"]["id"].clone()).unwrap();
+    let error = try_command(
+        &mut socket,
+        CommandCall::ComputerRename {
+            computer: space,
+            name: "Space".to_owned(),
+        },
+    )
+    .await
+    .expect_err("the Space Computer cannot be renamed");
+    assert_eq!(error, ErrorCode::InvalidArgument);
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn desktop_quota_refuses_the_next_desktop() {
     let dir = tempfile::tempdir().unwrap();
     let (supervisor, _calls, _supervisor_task) = fake_supervisor().await;
@@ -683,7 +876,7 @@ async fn a_process_local_space_has_no_desktops() {
     let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
     assert_eq!(
         capabilities,
-        json!({"desktops": false, "limit": 0, "used": 0})
+        json!({"desktops": false, "limit": 0, "used": 0, "always_on": false})
     );
     let created = command(
         &mut socket,
@@ -697,7 +890,7 @@ async fn a_process_local_space_has_no_desktops() {
     let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
     assert_eq!(
         capabilities,
-        json!({"desktops": false, "limit": 0, "used": 0})
+        json!({"desktops": false, "limit": 0, "used": 0, "always_on": false})
     );
     let error = try_command(&mut socket, CommandCall::ComputerWake { computer })
         .await

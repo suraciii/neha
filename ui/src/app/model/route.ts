@@ -313,6 +313,15 @@ export function createRoute(deps: RouteDeps) {
     setSettingsOpen(false);
   }
 
+  // Leaves Settings for a screen without leaving a step the phone's pending
+  // Back would undo: the Settings entry becomes the target entry.
+  function leaveSettingsTo(next: Screen): void {
+    accountWanted = true;
+    const onStep = isMobile() && onPhoneStep();
+    setSettingsOpen(false);
+    if (onStep) history.replaceState(next, "");
+  }
+
   // Opens the search surface over the client. The control that opened it takes
   // the focus back when the surface closes.
   function openSearch() {
@@ -605,6 +614,7 @@ export function createRoute(deps: RouteDeps) {
     showScreen,
     openSettings,
     closeSettings,
+    leaveSettingsTo,
     openSearch,
     closeSearch,
     openSearchResult,

@@ -76,6 +76,9 @@ pub enum EventKind {
     /// A Computer's owner changed its sharing.
     #[serde(rename = "neha.computer.updated")]
     ComputerUpdated,
+    /// A Desktop's owner renamed it.
+    #[serde(rename = "neha.computer.renamed")]
+    ComputerRenamed,
     /// A Desktop was deleted.
     #[serde(rename = "neha.computer.deleted")]
     ComputerDeleted,
@@ -235,6 +238,7 @@ impl EventKind {
             Self::BotAccessChanged => "neha.bot.access.changed",
             Self::ComputerCreated => "neha.computer.created",
             Self::ComputerUpdated => "neha.computer.updated",
+            Self::ComputerRenamed => "neha.computer.renamed",
             Self::ComputerDeleted => "neha.computer.deleted",
             Self::ChatCreated => "neha.chat.created",
             Self::MessageAdded => "neha.message.added",
@@ -370,6 +374,7 @@ impl EventKind {
             | Self::BotUpdated
             | Self::ComputerCreated
             | Self::ComputerUpdated
+            | Self::ComputerRenamed
             | Self::ComputerDeleted
             | Self::ChatCreated => EventClass::Authority,
         }
@@ -395,6 +400,7 @@ impl FromStr for EventKind {
             "neha.bot.access.changed" => Ok(Self::BotAccessChanged),
             "neha.computer.created" => Ok(Self::ComputerCreated),
             "neha.computer.updated" => Ok(Self::ComputerUpdated),
+            "neha.computer.renamed" => Ok(Self::ComputerRenamed),
             "neha.computer.deleted" => Ok(Self::ComputerDeleted),
             "neha.chat.created" => Ok(Self::ChatCreated),
             "neha.message.added" => Ok(Self::MessageAdded),
@@ -953,6 +959,7 @@ mod tests {
             EventKind::BotAccessChanged,
             EventKind::ComputerCreated,
             EventKind::ComputerUpdated,
+            EventKind::ComputerRenamed,
             EventKind::ComputerDeleted,
             EventKind::ChatCreated,
             EventKind::MessageAdded,
@@ -3673,6 +3680,8 @@ pub enum EventData {
     ComputerCreated(ComputerCreated),
     /// A Computer's owner changed its sharing.
     ComputerUpdated(ComputerUpdated),
+    /// A Desktop's owner renamed it.
+    ComputerRenamed(ComputerRenamed),
     /// A Desktop was deleted.
     ComputerDeleted(ComputerDeleted),
     /// A Chat was created.
@@ -3805,6 +3814,7 @@ impl EventKind {
             }
             Self::ComputerCreated => EventData::ComputerCreated(decode(data)?),
             Self::ComputerUpdated => EventData::ComputerUpdated(decode(data)?),
+            Self::ComputerRenamed => EventData::ComputerRenamed(decode(data)?),
             Self::ComputerDeleted => EventData::ComputerDeleted(decode(data)?),
             Self::ChatCreated => EventData::ChatCreated(decode(data)?),
             Self::MessageAdded => {
@@ -3966,6 +3976,7 @@ impl EventKind {
             | Self::BotAccessChanged
             | Self::ComputerCreated
             | Self::ComputerUpdated
+            | Self::ComputerRenamed
             | Self::ComputerDeleted
             | Self::ChatCreated
             | Self::SkillAdded
@@ -4556,6 +4567,17 @@ pub struct ComputerUpdated {
     pub computer: Id,
     /// Who may use it now.
     pub sharing: ComputerSharing,
+}
+
+/// The data of `neha.computer.renamed`.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ComputerRenamed {
+    /// The Desktop.
+    pub computer: Id,
+    /// Its name for its owner.
+    pub name: String,
 }
 
 /// The data of `neha.computer.deleted`.
