@@ -740,6 +740,9 @@ const en = {
   "settings.catalog.kept": "The last known good catalog is kept.",
 
   "settings.people.hint": "Every signed-in User, and the role each holds.",
+  "settings.people.firstBot": "First Bot",
+  "settings.people.firstBot.hint":
+    "A User who joins a Space with a default Model receives My Bot, with its own Chat. Turn this off to create no Bot on join.",
   "settings.invitations.hint":
     "An invitation admits one new User as a Member. Only the Space Owner and Admins manage invitations.",
   "settings.people.you": "(you)",
@@ -1592,6 +1595,9 @@ const zh: Record<MessageKey, string> = {
   "settings.catalog.kept": "保留上一次可用的目录。",
 
   "settings.people.hint": "这个 Space 的每位成员，以及各自的角色。",
+  "settings.people.firstBot": "First Bot",
+  "settings.people.firstBot.hint":
+    "有默认 Model 的 Space 中，加入的用户会收到 My Bot 及其 Chat。关闭后，加入时不会创建 Bot。",
   "settings.invitations.hint": "邀请会让一位新成员加入。只有 Space 所有者和管理员可以管理邀请。",
   "settings.people.you": "（你）",
   "settings.people.role.owner": "所有者",

@@ -16,7 +16,7 @@ A Space with a Provider offers New Bot in its roster.
 
 A User creates a Bot with a name, and its picture is drawn from that name. The Bot starts on its owner's Space Computer unless the owner names another Computer they own, and its Chat with the owner opens.
 
-A User who joins a Space that has a default Model receives a Bot named My Bot on their Space Computer, with its own Chat. A Space without a default Model can run no Bot yet, so its first-run setup asks for a Provider first.
+A User who joins a Space that has a default Model receives a Bot named My Bot on their Space Computer, with its own Chat, unless the Space turned First Bot off. A Space without a default Model can run no Bot yet, so its first-run setup asks for a Provider first. [Space settings](../space/product.md#settings) covers the switch.
 
 The owner gives the Bot its job and its rules in that Chat, and asks it to remember them.
 

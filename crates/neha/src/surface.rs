@@ -533,6 +533,13 @@ pub enum CommandCall {
         /// The invitation.
         invitation: Id,
     },
+    /// Reads the Space's settings.
+    SpaceSettings,
+    /// Changes the Space's settings. Only the Space Owner or an Admin may.
+    SpaceUpdate {
+        /// Whether a User who joins receives their first Bot.
+        welcome_bot: bool,
+    },
     /// Changes a User's role.
     UserSetRole {
         /// The User.

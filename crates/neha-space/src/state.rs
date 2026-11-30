@@ -1163,6 +1163,9 @@ pub struct State {
     pub models: HashMap<Id, ModelView>,
     /// The Space's default thinking level.
     pub default_thinking: Option<neha::surface::ThinkingLevel>,
+    /// Whether a User who joins without a Bot receives one. `None` is the
+    /// record before the setting existed, which reads as on.
+    pub(crate) welcome_bot_setting: Option<bool>,
     /// The Bots, by identifier.
     pub bots: HashMap<Id, BotView>,
     /// The Computers, by identifier.
@@ -2100,6 +2103,12 @@ impl State {
         self.models.values().find(|model| model.is_default)
     }
 
+    /// Returns whether a User who joins without a Bot receives one.
+    #[must_use]
+    pub fn welcome_bot(&self) -> bool {
+        self.welcome_bot_setting.unwrap_or(true)
+    }
+
     /// Returns a Chat's Messages after a cursor.
     ///
     /// Every Message stays in the array; the one a compaction ends at carries
@@ -2367,6 +2376,21 @@ impl Projection for State {
             // event only says the pending invitation moved. An Admin's clients
             // refresh it, and the projection holds nothing to change.
             EventData::InvitationChanged(_) => {}
+            EventData::SpaceUpdated(data) => {
+                let Author::User(actor) = event.author else {
+                    return Err("a Space setting must be authored by a User".to_owned());
+                };
+                if !self
+                    .users
+                    .get(&actor)
+                    .is_some_and(|user| user.role.administers())
+                {
+                    return Err(
+                        "only the Space Owner or an Admin changes the Space's settings".to_owned(),
+                    );
+                }
+                self.welcome_bot_setting = Some(data.welcome_bot);
+            }
             EventData::UserTransferred(data) => {
                 let Author::User(owner) = event.author else {
                     return Err("a transfer must be authored by a User".to_owned());
@@ -5791,6 +5815,49 @@ mod tests {
     fn apply_recorded(state: &mut State, record: &mut Vec<Event>, event: Event) {
         state.apply(&event).unwrap();
         record.push(event);
+    }
+
+    #[test]
+    fn a_space_setting_takes_an_admins_word() {
+        let owner = Id::new();
+        let member = Id::new();
+        let mut state = State::default();
+        for (id, name, is_admin, seq) in [(owner, "Ada", true, 0), (member, "Eve", false, 1)] {
+            state
+                .apply(&event(
+                    EventKind::UserJoined,
+                    Author::User(id),
+                    serde_json::json!({"display_name": name, "is_admin": is_admin}),
+                    seq,
+                ))
+                .unwrap();
+        }
+
+        // A record that never wrote the setting reads as on.
+        assert!(state.welcome_bot());
+        state
+            .apply(&event(
+                EventKind::SpaceUpdated,
+                Author::User(owner),
+                serde_json::json!({"welcome_bot": false}),
+                2,
+            ))
+            .unwrap();
+        assert!(!state.welcome_bot());
+
+        // A Member's event cannot change it, and the projection keeps the
+        // value the Admin's event wrote.
+        assert!(
+            state
+                .apply(&event(
+                    EventKind::SpaceUpdated,
+                    Author::User(member),
+                    serde_json::json!({"welcome_bot": true}),
+                    3,
+                ))
+                .is_err()
+        );
+        assert!(!state.welcome_bot());
     }
 
     #[test]

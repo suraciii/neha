@@ -432,6 +432,8 @@ The Members section lists the Space's Users and each User's role for every signe
 
 The Space Owner changes a User's role there, and transfers the Space at the foot of the section. A User who is neither the Space Owner nor an Admin reads the list and changes nothing.
 
+The Space Owner or an Admin also sets First Bot there, which decides whether a joining User receives My Bot; it is on by default. [Space settings](../space/product.md#settings) covers the setting.
+
 ### Invitations
 
 The Invitations section lists each pending invitation and when it expires. The Space Owner and Admins create an invitation there and revoke a pending one.

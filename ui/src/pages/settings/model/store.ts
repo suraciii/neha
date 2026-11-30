@@ -20,6 +20,9 @@ export interface SettingsState {
   // still admits a User. A Member reads the Users and no invitation.
   users: User[];
   invitation: Invitation | null;
+  // Whether a User who joins receives My Bot. Every User reads it; only the
+  // Space Owner or an Admin changes it.
+  welcomeBot: boolean;
   // The Account section: the clients signed in as this User.
   sessions: Session[];
   // A management read or write is in flight.
@@ -35,6 +38,7 @@ export function emptySettingsState(): SettingsState {
     vault: [],
     users: [],
     invitation: null,
+    welcomeBot: true,
     sessions: [],
     managing: false,
     manageError: null,

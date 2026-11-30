@@ -46,6 +46,9 @@ pub enum EventKind {
     /// secret: authorized clients refresh the pending invitation from it.
     #[serde(rename = "neha.invitation.changed")]
     InvitationChanged,
+    /// An Admin changed the Space's settings.
+    #[serde(rename = "neha.space.updated")]
+    SpaceUpdated,
     /// The Admin connected a Provider.
     #[serde(rename = "neha.provider.added")]
     ProviderAdded,
@@ -219,6 +222,7 @@ impl EventKind {
             Self::UserUpdated => "neha.user.updated",
             Self::UserTransferred => "neha.user.transferred",
             Self::InvitationChanged => "neha.invitation.changed",
+            Self::SpaceUpdated => "neha.space.updated",
             Self::ProviderAdded => "neha.provider.added",
             Self::ProviderModelsUpdated => "neha.provider.models_updated",
             Self::BotCreated => "neha.bot.created",
@@ -354,6 +358,7 @@ impl EventKind {
             Self::UserJoined
             | Self::UserUpdated
             | Self::UserTransferred
+            | Self::SpaceUpdated
             | Self::ProviderAdded
             | Self::ProviderModelsUpdated
             | Self::BotCreated
@@ -375,6 +380,7 @@ impl FromStr for EventKind {
             "neha.user.updated" => Ok(Self::UserUpdated),
             "neha.user.transferred" => Ok(Self::UserTransferred),
             "neha.invitation.changed" => Ok(Self::InvitationChanged),
+            "neha.space.updated" => Ok(Self::SpaceUpdated),
             "neha.provider.added" => Ok(Self::ProviderAdded),
             "neha.provider.models_updated" => Ok(Self::ProviderModelsUpdated),
             "neha.bot.created" => Ok(Self::BotCreated),
@@ -931,6 +937,7 @@ mod tests {
             EventKind::UserUpdated,
             EventKind::UserTransferred,
             EventKind::InvitationChanged,
+            EventKind::SpaceUpdated,
             EventKind::ProviderAdded,
             EventKind::ProviderModelsUpdated,
             EventKind::BotCreated,
@@ -1011,6 +1018,7 @@ mod tests {
         assert_eq!(EventKind::UserJoined.class(), EventClass::Authority);
         assert_eq!(EventKind::UserUpdated.class(), EventClass::Authority);
         assert_eq!(EventKind::UserTransferred.class(), EventClass::Authority);
+        assert_eq!(EventKind::SpaceUpdated.class(), EventClass::Authority);
         assert_eq!(
             EventKind::InvitationChanged.class(),
             EventClass::Presentation
@@ -3638,6 +3646,8 @@ pub enum EventData {
     UserTransferred(UserTransferred),
     /// An Admin changed the pending invitation.
     InvitationChanged(InvitationChanged),
+    /// An Admin changed the Space's settings.
+    SpaceUpdated(SpaceUpdated),
     /// A Provider was connected.
     ProviderAdded(ProviderAdded),
     /// A Provider's Models were refreshed.
@@ -3772,6 +3782,7 @@ impl EventKind {
             }
             Self::UserTransferred => EventData::UserTransferred(decode(data)?),
             Self::InvitationChanged => EventData::InvitationChanged(decode(data)?),
+            Self::SpaceUpdated => EventData::SpaceUpdated(decode(data)?),
             Self::ProviderAdded => EventData::ProviderAdded(decode(data)?),
             Self::ProviderModelsUpdated => EventData::ProviderModelsUpdated(decode(data)?),
             Self::BotCreated => EventData::BotCreated(decode(data)?),
@@ -3935,6 +3946,7 @@ impl EventKind {
             | Self::UserUpdated
             | Self::UserTransferred
             | Self::InvitationChanged
+            | Self::SpaceUpdated
             | Self::ProviderAdded
             | Self::ProviderModelsUpdated
             | Self::BotCreated
@@ -4182,6 +4194,15 @@ pub struct UserTransferred {
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct InvitationChanged {}
+
+/// The data of `neha.space.updated`.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct SpaceUpdated {
+    /// Whether a User who joins receives their first Bot.
+    pub welcome_bot: bool,
+}
 
 /// The data of `neha.provider.added`.
 #[derive(Clone, Debug, PartialEq, Deserialize, TS)]

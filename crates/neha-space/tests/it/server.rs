@@ -2596,6 +2596,165 @@ async fn a_failed_welcome_leaves_the_join_and_no_workspace() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_space_can_turn_off_the_first_bot() {
+    let (_dir, running, invite) = running().await;
+    let mut owner = admin_socket(&running, &invite).await;
+    command(
+        &mut owner,
+        Id::new(),
+        provider_add("http://127.0.0.1:9/v1".to_owned()),
+    )
+    .await;
+
+    // The setting starts on for a Space that never wrote it.
+    let settings = command(&mut owner, Id::new(), CommandCall::SpaceSettings).await;
+    assert_eq!(settings["welcome_bot"], true);
+    let changed = command(
+        &mut owner,
+        Id::new(),
+        CommandCall::SpaceUpdate { welcome_bot: false },
+    )
+    .await;
+    assert_eq!(changed["welcome_bot"], false);
+    let settings = command(&mut owner, Id::new(), CommandCall::SpaceSettings).await;
+    assert_eq!(settings["welcome_bot"], false);
+
+    // The invitation still admits the Member, but this Space creates no Bot
+    // for the join.
+    let created = command(&mut owner, Id::new(), CommandCall::InvitationCreate).await;
+    let secret = created["secret"].as_str().unwrap();
+    let session = join(
+        &running,
+        &format!("http://x#{secret}"),
+        "Eve",
+        "correct horse battery",
+    )
+    .await;
+    let token = session["token"].as_str().unwrap();
+    let mut member = open_socket(&running, token).await;
+    assert!(
+        command(&mut member, Id::new(), CommandCall::BotList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        command(&mut member, Id::new(), CommandCall::ChatList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Every User reads the setting; only the Owner or an Admin changes it.
+    let settings = command(&mut member, Id::new(), CommandCall::SpaceSettings).await;
+    assert_eq!(settings["welcome_bot"], false);
+    let refused = try_command(
+        &mut member,
+        Id::new(),
+        CommandCall::SpaceUpdate { welcome_bot: true },
+    )
+    .await;
+    assert_eq!(refused.unwrap_err().0, ErrorCode::Forbidden);
+
+    // The Owner turns it back on.
+    command(
+        &mut owner,
+        Id::new(),
+        CommandCall::SpaceUpdate { welcome_bot: true },
+    )
+    .await;
+    let settings = command(&mut owner, Id::new(), CommandCall::SpaceSettings).await;
+    assert_eq!(settings["welcome_bot"], true);
+    // The setting changes what a join creates; a User who already joined keeps
+    // no Bot from the switch going back on.
+    assert!(
+        command(&mut member, Id::new(), CommandCall::BotList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    member.close(None).await.unwrap();
+    owner.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_space_settings_update_replays_its_recorded_result() {
+    let (_dir, running, invite) = running().await;
+    let mut owner = admin_socket(&running, &invite).await;
+    let command_id = Id::new();
+    let update = CommandCall::SpaceUpdate { welcome_bot: false };
+
+    let first = try_command(&mut owner, command_id, update.clone())
+        .await
+        .unwrap();
+    let second = try_command(&mut owner, command_id, update).await.unwrap();
+    // The retry answers the recorded result instead of failing its owner check
+    // or writing a second event.
+    assert_eq!(first.0, second.0);
+    assert_eq!(first.1, second.1);
+    let owner_id = running
+        .test_fields()
+        .identity
+        .owner_account()
+        .await
+        .unwrap()
+        .expect("the Space has an Owner");
+    assert_eq!(first.1["user"], json!(owner_id.id));
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 1_000)
+        .await
+        .unwrap()
+        .events;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::SpaceUpdated)
+            .count(),
+        1
+    );
+
+    owner.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_sees_a_space_settings_change() {
+    let (_dir, running, invite) = running().await;
+    let mut owner = admin_socket(&running, &invite).await;
+    let (_member, member_token) = add_joined_member(&running, "Grace").await;
+    let mut member = open_socket(&running, &member_token).await;
+    // Both sockets start from a snapshot and read the stream live from here on.
+    snapshot_events(&mut owner).await;
+    snapshot_events(&mut member).await;
+
+    command(
+        &mut owner,
+        Id::new(),
+        CommandCall::SpaceUpdate { welcome_bot: false },
+    )
+    .await;
+
+    // A setting is every member's, so a member who did not write it sees the
+    // change and refreshes the Members list.
+    let event = wait_for_event(&mut member, |event| event.kind == EventKind::SpaceUpdated).await;
+    assert_eq!(event.data, json!({"welcome_bot": false}));
+    // The Admin whose command wrote it reads the same event.
+    let event = wait_for_event(&mut owner, |event| event.kind == EventKind::SpaceUpdated).await;
+    assert_eq!(event.data, json!({"welcome_bot": false}));
+
+    member.close(None).await.unwrap();
+    owner.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_chat_round_trip_writes_messages_and_a_run() {
     let (_dir, running, invite) = running().await;
     let mut socket = admin_socket(&running, &invite).await;
