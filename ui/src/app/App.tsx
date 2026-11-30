@@ -35,6 +35,8 @@ import {
   APPROVAL_EXPIRY_MS,
   actionOf,
   actionStatusOf,
+  adoptChatCredentials,
+  answerApproval,
   approvalRequested,
   byApproval,
   byRequest,
@@ -48,13 +50,18 @@ import {
   ended,
   type FrozenChat,
   failActivity,
+  forgetAttention,
+  forgetRunAttention,
+  holdRun,
   isRequestAnswered,
   LIVE_CARD_LIMIT,
   LIVE_CHAT_LIMIT,
   LIVE_MESSAGE_LIMIT,
   liveRetained,
+  markUnread,
   mergeApprovals,
   mergeCredentials,
+  mergeFiles,
   outcomeFrom,
   outcomeOf,
   planEntriesOf,
@@ -63,6 +70,15 @@ import {
   type RunOutcome,
   type RunStep,
   rank,
+  releaseRuns,
+  rememberAttention,
+  rememberRequest,
+  seedRun,
+  setDraft,
+  setPreview,
+  setWait,
+  showApproval,
+  showCredential,
   stepOf,
   stopActivity,
   toolOf,
@@ -227,39 +243,6 @@ export default function App() {
   function updateShell(patch: Partial<ShellState>) {
     setShellState((draft) => {
       Object.assign(draft, patch);
-    });
-  }
-  // Writes the fields the caller names, or lets the caller write the store.
-  // Writes the composer's draft for one Chat. The page keeps one per Chat, so a
-  // Chat the User leaves and returns to shows the text they left in it. An edit
-  // is the User's own: the count it moves is what a send that sent nothing reads
-  // to know the text moved on.
-  function setDraft(chatId: string, text: string, edited = false) {
-    setChatState((draft) => {
-      draft.drafts[chatId] = text;
-      if (edited) draft.draftEdits[chatId] = (draft.draftEdits[chatId] ?? 0) + 1;
-    });
-  }
-  function setPreview(chatId: string, next: Preview) {
-    setChatState((draft) => {
-      const current = draft.previews[chatId];
-      if (current === next) return;
-      if (current && next && "text" in current && "text" in next) {
-        // A Card-only Message has no text to show, so the preview keeps its
-        // card flag: the roster names the app instead of drawing a blank line.
-        const card = next.card === true;
-        if (
-          current.text === next.text &&
-          current.file === next.file &&
-          (current.card === true) === card &&
-          current.at === next.at
-        )
-          return;
-        draft.previews[chatId] = { text: next.text, file: next.file, card, at: next.at };
-        return;
-      }
-      if (current && next && "error" in current && "error" in next) return;
-      draft.previews[chatId] = next;
     });
   }
   const [ready, setReady] = createSignal(false);
@@ -698,24 +681,6 @@ export default function App() {
     });
   }
 
-  // Writes the File index a read answered with, touching only the Files whose
-  // content changed. A whole new record would tell the reader of one File that
-  // every File moved, and a Card that shows one File would load it again — its
-  // frame would be replaced and its app state lost — though nothing changed.
-  function mergeFiles(files: FileSummary[]) {
-    const next = indexFiles(files);
-    setChatState((draft) => {
-      for (const id of Object.keys(draft.files)) {
-        if (!(id in next)) delete draft.files[id];
-      }
-      for (const [id, file] of Object.entries(next)) {
-        const known = draft.files[id];
-        if (known && sameJson(known, file)) continue;
-        draft.files[id] = file;
-      }
-    });
-  }
-
   // The Run moved to a new step, so the card counts the newest one.
   function noteStep(run: string, step: number) {
     setActivity((current) => {
@@ -826,36 +791,6 @@ export default function App() {
     });
   }
 
-  // A Run the page heard about holds its Chat from now on.
-  function holdRun(chat: string, run: string, step: RunStep) {
-    setChatState((draft) => {
-      const runs = draft.runs[chat] ?? { active: {}, last: null };
-      draft.runs[chat] = runs;
-      runs.active[run] = step;
-    });
-  }
-
-  // The Space's word about a Run the page never saw an event for. It fills the
-  // projection in and never moves a Run the record already placed: a snapshot
-  // answer can be older than the events that landed since it was sent.
-  function seedRun(chat: string, run: string, step: RunStep) {
-    setChatState((draft) => {
-      const runs = draft.runs[chat] ?? { active: {}, last: null };
-      draft.runs[chat] = runs;
-      if (runs.active[run] === undefined) runs.active[run] = step;
-    });
-  }
-
-  // Remembers why a Run waits for the User's screen, or forgets the wait once
-  // it is over. Every wait is recorded, so the page reads one rather than
-  // guessing one from a Run's state.
-  function setWait(run: string, waiting: RunWait | null) {
-    setChatState((draft) => {
-      if (waiting === null) delete draft.waits[run];
-      else draft.waits[run] = waiting;
-    });
-  }
-
   // The Bot that owns the Chat a Run belongs to, when the page knows the Chat.
   function botOfChat(chat: string): string | null {
     if (chatState.activeChat?.id === chat && chatState.activeBot) return chatState.activeBot.id;
@@ -865,14 +800,14 @@ export default function App() {
   // A Run that stood aside for a User's screen works again: the wait is over
   // and the Run holds its place in the Chat's projection while it works.
   function resumeScreenWait(run: string) {
-    setWait(run, null);
+    setWait(setChatState, run, null);
     const owner = runChats.get(run) ?? chatState.activeChat?.id ?? null;
     if (owner === null) return;
     if (isFollowing(run)) {
       resumeRun(run);
       return;
     }
-    holdRun(owner, run, "running");
+    holdRun(setChatState, owner, run, "running");
   }
 
   // A Run the record shows working has no wait. A control release can land
@@ -881,21 +816,21 @@ export default function App() {
   // the Run settles what the page kept.
   function settleRacedWait(run: string) {
     if (chatState.waits[run] === undefined) return;
-    setWait(run, null);
+    setWait(setChatState, run, null);
     const owner = runChats.get(run) ?? null;
     if (owner === null) return;
     if (followed?.run === run && followed.step === "waiting") {
       resumeRun(run);
       return;
     }
-    holdRun(owner, run, "running");
+    holdRun(setChatState, owner, run, "running");
   }
 
   // A Run the page heard about ended. The Chat keeps whatever else holds it:
   // a Run still waiting or working outranks one that ended.
   function endRun(chat: string | undefined, run: string, outcome: RunOutcome) {
     if (!chat) return;
-    setWait(run, null);
+    setWait(setChatState, run, null);
     setChatState((draft) => {
       const runs = draft.runs[chat] ?? { active: {}, last: null };
       draft.runs[chat] = runs;
@@ -988,7 +923,7 @@ export default function App() {
     });
     // The Chat works on this Run now, whatever else it holds.
     const chat = chatState.activeChat;
-    if (chat) holdRun(chat.id, run, step);
+    if (chat) holdRun(setChatState, chat.id, run, step);
     // A plan the page already heard about belongs to the card from its first
     // render, so reopening a Run on screen does not flash an empty plan.
     const plan = planOf(run);
@@ -1054,16 +989,6 @@ export default function App() {
     setActivity(null);
   }
 
-  // The Space says a Chat holds no Run and is idle: the page lets go of the Runs
-  // it still holds for it, so a Run that works while the page follows another
-  // does not keep the Chat busy after the Space says the Chat is free.
-  function releaseRuns(chat: string) {
-    setChatState((draft) => {
-      const runs = draft.runs[chat];
-      if (runs) runs.active = {};
-    });
-  }
-
   // The record says this Run ended. Only the Run still followed may settle the
   // Chat: a late answer about an earlier Run must not drop a newer one.
   function finishFollowing(
@@ -1079,7 +1004,7 @@ export default function App() {
     }
     const chat = chatState.activeChat;
     endRun(chat?.id, run, outcome);
-    forgetRunAttention(run);
+    forgetRunAttention(setChatState, run);
     // The plan belongs to the Run and goes with it. A failed card keeps the copy
     // it already showed, so the page reads the map's last word before forgetting
     // the entry.
@@ -1335,15 +1260,15 @@ export default function App() {
         // The Space's answer about a screen wait is the authority for a Chat
         // the page has not read: it names the Run and why it waits, and a Run
         // it no longer says waits keeps none.
-        setWait(run, chat.waiting ?? null);
+        setWait(setChatState, run, chat.waiting ?? null);
         if (chat.status !== "working" && chat.status !== "waiting") continue;
-        seedRun(chat.id, run, chat.status === "waiting" ? "waiting" : "running");
+        seedRun(setChatState, chat.id, run, chat.status === "waiting" ? "waiting" : "running");
         seeded.add(chat.id);
       }
       for (const approval of approvals) {
         if (settledRuns.has(approval.run)) continue;
         noteRun(approval.run, approval.chat);
-        seedRun(approval.chat, approval.run, "waiting");
+        seedRun(setChatState, approval.chat, approval.run, "waiting");
         seeded.add(approval.chat);
       }
       // The Vault read names the entries the Settings section lists and the
@@ -1354,7 +1279,7 @@ export default function App() {
         for (const request of vault.requests) {
           if (settledRuns.has(request.run)) continue;
           noteRun(request.run, request.chat);
-          seedRun(request.chat, request.run, "waiting");
+          seedRun(setChatState, request.chat, request.run, "waiting");
           seeded.add(request.chat);
         }
       }
@@ -1399,7 +1324,7 @@ export default function App() {
         // lands, because the version it was sent with is no longer the page's.
         if (answered.active_run === null && answered.status === "idle") {
           clearFollowed();
-          releaseRuns(answered.id);
+          releaseRuns(setChatState, answered.id);
         }
         updateChat({ activeChat: answered });
         await refreshActive(answered, runGeneration);
@@ -1548,7 +1473,12 @@ export default function App() {
       }
       // A Card-only Message has no text, so the preview names the app instead.
       // The event's own time keeps the row's clock current without a read.
-      setPreview(chat, { text, file: carried !== null, card: card !== null, at: event.at });
+      setPreview(setChatState, chat, {
+        text,
+        file: carried !== null,
+        card: card !== null,
+        at: event.at,
+      });
       // A Bot reply names its Run, which is how the page learns which Chat a
       // Run belongs to: the events that end a Run name no Chat.
       if (run) noteRun(run, chat);
@@ -1559,7 +1489,7 @@ export default function App() {
       if (event.author.kind === "bot" && carried && run && readsChat(chat) && isFollowing(run)) {
         noteFile(run, carried);
       }
-      if (event.author.kind === "bot" && !readsChat(chat)) markUnread(chat);
+      if (event.author.kind === "bot" && !readsChat(chat)) markUnread(setChatState, chat);
     }
     if (event.kind === "neha.chat.compacted") {
       // A compaction moves the boundary Message the Chat marks, and only a read
@@ -1572,7 +1502,7 @@ export default function App() {
     if (event.kind === "neha.run.queued") {
       if (run && chat) {
         noteRun(run, chat);
-        holdRun(chat, run, "queued");
+        holdRun(setChatState, chat, run, "queued");
         // The command result may hold an older place than the record does.
         if (chatState.activeChat?.id === chat && isFollowing(run)) void refreshRunPlace(run);
       }
@@ -1581,8 +1511,8 @@ export default function App() {
     if (event.kind === "neha.run.started") {
       if (!run || !chat) return;
       noteRun(run, chat);
-      setWait(run, null);
-      holdRun(chat, run, "running");
+      setWait(setChatState, run, null);
+      holdRun(setChatState, chat, run, "running");
       if (chatState.activeChat?.id !== chat) return;
       if (isFollowing(run)) {
         advanceRun(run, "running");
@@ -1648,11 +1578,11 @@ export default function App() {
       const approval = approvalRequested(event);
       if (!approval) return;
       noteRun(approval.run, approval.chat);
-      holdRun(approval.chat, approval.run, "waiting");
+      holdRun(setChatState, approval.chat, approval.run, "waiting");
       // Every approval that waits is its own entry, wherever it runs.
-      rememberAttention(approval);
+      rememberAttention(setChatState, approval);
       if (approval.chat !== chatState.activeChat?.id) return;
-      showApproval(approval);
+      showApproval(setChatState, approval);
       // The Run stops here until the User answers, and no longer holds a place.
       if (isFollowing(approval.run)) advanceRun(approval.run, "waiting");
       else if (!followed) followRun(approval.run, "waiting");
@@ -1666,11 +1596,11 @@ export default function App() {
       if (run) {
         const owner = runChats.get(run);
         if (owner) {
-          if (data.allow === true) holdRun(owner, run, "running");
+          if (data.allow === true) holdRun(setChatState, owner, run, "running");
           else endRun(owner, run, { failed: true, stopped: false, error: null });
         }
       }
-      forgetAttention(approval);
+      forgetAttention(setChatState, approval);
       return;
     }
     // A wait ended and its Run works again: a User gave the screen back, or
@@ -1709,8 +1639,8 @@ export default function App() {
         reason === "control"
           ? { reason: "control", text: null, answer, request }
           : { reason: "takeover", text, answer, request };
-      setWait(run, wait);
-      holdRun(owner, run, "waiting");
+      setWait(setChatState, run, wait);
+      holdRun(setChatState, owner, run, "waiting");
       if (chatState.activeChat?.id === owner) {
         const current = chatState.activeChat;
         if (current.active_run !== run) updateChat({ activeChat: { ...current, active_run: run } });
@@ -1743,11 +1673,11 @@ export default function App() {
       const request = vaultRequested(event);
       if (!request) return;
       noteRun(request.run, request.chat);
-      holdRun(request.chat, request.run, "waiting");
+      holdRun(setChatState, request.chat, request.run, "waiting");
       // Every credential request that waits is its own entry, wherever it runs.
-      rememberRequest(request);
+      rememberRequest(setChatState, request);
       if (request.chat !== chatState.activeChat?.id) return;
-      showCredential(request);
+      showCredential(setChatState, request);
       // The Run stops here until the User answers, and no longer holds a place.
       if (isFollowing(request.run)) advanceRun(request.run, "waiting");
       else if (!followed) followRun(request.run, "waiting");
@@ -1800,55 +1730,12 @@ export default function App() {
   const readsChat = (chat: string) =>
     !settingsOpen() && view() === "chats" && chatState.activeChat?.id === chat;
 
-  // A Bot Message that arrived while another Chat was on screen is new activity
-  // for that Chat. Opening it answers the mark.
-  function markUnread(chat: string) {
-    setChatState((draft) => {
-      draft.unread[chat] = true;
-    });
-  }
-
-  // An approval that waits for the User, so the attention list can name it.
-  // Opening its Chat does not clear it: only the User's answer does.
-  function rememberAttention(approval: Approval) {
-    setChatState((draft) => {
-      draft.pending[approval.approval] = approval;
-    });
-  }
-
-  // An approval that was answered no longer needs attention.
-  function forgetAttention(approval: string | null) {
-    if (!approval) return;
-    setChatState((draft) => {
-      delete draft.pending[approval];
-    });
-  }
-
-  // Every approval and credential request one Run waited for ends with it: a
-  // request ends when its run does, so its Card takes no answer.
-  function forgetRunAttention(run: string) {
-    setChatState((draft) => {
-      for (const [id, waiting] of Object.entries(draft.pending)) {
-        if (waiting.run === run) delete draft.pending[id];
-      }
-      draft.approvals = draft.approvals.filter(
-        (card) => card.run !== run || card.decided !== undefined,
-      );
-      draft.credentials = draft.credentials.filter(
-        (card) => card.run !== run || isRequestAnswered(card),
-      );
-      for (const [id, request] of Object.entries(draft.requests)) {
-        if (request.run === run) delete draft.requests[id];
-      }
-    });
-  }
-
   // A Run the page heard about ended: its Chat keeps whatever else holds it,
   // and the approvals it waited for no longer need attention.
   function settleChat(chat: string | undefined, run: string, outcome: RunOutcome) {
     if (!chat) return;
     endRun(chat, run, outcome);
-    forgetRunAttention(run);
+    forgetRunAttention(setChatState, run);
     // A Chat on screen keeps a stopped Run's quiet row even when the page
     // follows the Run that replaced it: a redirect may answer before its
     // predecessor's end arrives, and the end is the only trace of the work.
@@ -1893,27 +1780,10 @@ export default function App() {
     return expired;
   }
 
-  // Puts a new approval card in the Chat, in the order the approvals arrived.
-  function showApproval(approval: Approval) {
-    setChatState((draft) => {
-      if (draft.approvals.some((known) => known.approval === approval.approval)) return;
-      draft.approvals.push(approval);
-      draft.approvals.sort(byApproval);
-    });
-  }
-
-  // Records the User's answer on its card.
-  function answerApproval(approval: string, allow: boolean) {
-    setChatState((draft) => {
-      const known = draft.approvals.find((card) => card.approval === approval);
-      if (known) known.decided = allow;
-    });
-  }
-
   // Applies a decision the page heard about. A granted approval lets the Run
   // work again; a denied one is over for this page, and the record finishes it.
   function applyDecision(approval: string, run: string, allowed: boolean) {
-    answerApproval(approval, allowed);
+    answerApproval(setChatState, approval, allowed);
     if (!isFollowing(run)) return;
     if (allowed) resumeRun(run);
     else clearFollowed();
@@ -2005,36 +1875,10 @@ export default function App() {
     });
   }
 
-  // Takes the Cards of the Chat on screen: what the Space lists for it, answered
-  // ones included, and the ones this page answered after the read was sent.
-  function adoptChatCredentials(requests: VaultRequest[]) {
-    setChatState((draft) => {
-      draft.credentials = mergeCredentials(requests, draft.credentials);
-    });
-  }
-
   // Reads the Vault again after the record says an entry or a request changed.
   async function refreshVault() {
     const list = await readVault();
     if (list) adoptVault(list);
-  }
-
-  // A credential request that waits for the User, so the attention list can
-  // name it. Opening its Chat does not clear it: only the User's answer does.
-  function rememberRequest(request: VaultRequest) {
-    setChatState((draft) => {
-      draft.requests[request.request] = request;
-    });
-  }
-
-  // Puts a new credential request card in the Chat, in the order the requests
-  // arrived.
-  function showCredential(request: VaultRequest) {
-    setChatState((draft) => {
-      if (draft.credentials.some((known) => known.request === request.request)) return;
-      draft.credentials.push(request);
-      draft.credentials.sort(byRequest);
-    });
   }
 
   // Applies an answer this page sent or heard about: the Card keeps the verdict,
@@ -2123,9 +1967,9 @@ export default function App() {
       resumeScreenWait(run);
       return;
     }
-    setWait(run, waiting);
+    setWait(setChatState, run, waiting);
     const owner = runChats.get(run) ?? chatState.activeChat?.id ?? null;
-    if (owner !== null) holdRun(owner, run, "waiting");
+    if (owner !== null) holdRun(setChatState, owner, run, "waiting");
   }
 
   // Answers one takeover request. The answer names the request it answers, so
@@ -3162,7 +3006,7 @@ export default function App() {
         activeBot: bot.bot,
         activeComputer: bot.computer,
       });
-      if (vault) adoptChatCredentials(vault.requests);
+      if (vault) adoptChatCredentials(setChatState, vault.requests);
       // The Cards are mounted now. A focus a link or notification named was set
       // before this Chat's reads answered, so ask for it again while the Cards
       // are here: a Card that was not in the stream at the first ask still
@@ -3176,9 +3020,9 @@ export default function App() {
       // answers it against that Run. A Chat that no longer waits forgets one.
       if (answered.active_run !== null) {
         noteRun(answered.active_run, answered.id);
-        setWait(answered.active_run, answered.waiting ?? null);
+        setWait(setChatState, answered.active_run, answered.waiting ?? null);
       }
-      mergeFiles(files);
+      mergeFiles(setChatState, files);
       await restoreRun(answered, shown, generation);
     } catch (reason) {
       if (isCurrentChat(chat, generation)) updateShell({ error: reason });
@@ -3264,7 +3108,7 @@ export default function App() {
         readChatVault(chat.id),
       ]);
       if (!isCurrentChat(chat, generation)) return;
-      if (vault) adoptChatCredentials(vault.requests);
+      if (vault) adoptChatCredentials(setChatState, vault.requests);
       const shown = withCards(chat.id, messages);
       // A refresh that answers with the same record must not remount its rows:
       // the rows keep their identity, and an open app's frame keeps its state.
@@ -3272,9 +3116,9 @@ export default function App() {
         messages: preserveMessages(chatState.messages, shown),
         approvals: mergeApprovals(approvals, chatState.approvals),
       });
-      mergeFiles(files);
+      mergeFiles(setChatState, files);
       const last = shown.at(-1);
-      if (last) setPreview(chat.id, previewOf(last));
+      if (last) setPreview(setChatState, chat.id, previewOf(last));
       await reconcileRun(chat, shown, generation);
     } catch (reason) {
       if (isCurrentChat(chat, generation)) updateShell({ error: reason });
@@ -3325,7 +3169,7 @@ export default function App() {
     setChatState((draft) => {
       draft.messages.push(optimistic);
     });
-    setPreview(chat.id, previewOf(optimistic));
+    setPreview(setChatState, chat.id, previewOf(optimistic));
     try {
       const result = await commands.command<SendResult>(
         "message_send",
@@ -5332,8 +5176,8 @@ export default function App() {
                             error={error()}
                             draft={chatState.drafts[pane.id] ?? ""}
                             edits={chatState.draftEdits[pane.id] ?? 0}
-                            onDraft={(text) => setDraft(pane.id, text)}
-                            onEdit={(text) => setDraft(pane.id, text, true)}
+                            onDraft={(text) => setDraft(setChatState, pane.id, text)}
+                            onEdit={(text) => setDraft(setChatState, pane.id, text, true)}
                             onSend={(text, file) =>
                               retiring() ? Promise.resolve("failed") : sendMessage(text, file)
                             }
