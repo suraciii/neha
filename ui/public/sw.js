@@ -167,7 +167,10 @@ self.addEventListener("fetch", (event) => {
         const cached = await caches.match("/");
         try {
           const response = await fetch(request);
-          if (url.pathname !== "/desktop.html" && (await isShell(response))) {
+          // The trusted launcher pages are not the Space's shell: caching one
+          // would replace the client a later navigation opens.
+          const trustedPage = url.pathname === "/desktop.html" || url.pathname === "/spaces.html";
+          if (!trustedPage && (await isShell(response))) {
             try {
               await publishShell(response);
               return response;

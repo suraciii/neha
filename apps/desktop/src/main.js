@@ -1,9 +1,10 @@
 // Local-first Neha desktop shell.
 //
-// The shell asks where the Space lives, starts a bundled Space only for the
-// local choice, and then lets the Space's own web client handle sign-in. The
-// launcher is a small page from the same UI build, served by a private
-// protocol; it is the only page with a desktop bridge.
+// The shell keeps several Spaces and shows one at a time. Each Space is its own
+// view, so switching keeps every Space's session and every page keeps reporting
+// the work it waits on through its title. The launcher and the Spaces picker are
+// the only trusted pages; a Space page gets three narrow methods and never the
+// list.
 const {
   app,
   BrowserWindow,
@@ -14,6 +15,7 @@ const {
   protocol,
   session,
   shell,
+  WebContentsView,
 } = require("electron");
 const { spawn, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
@@ -22,7 +24,8 @@ const path = require("node:path");
 const readline = require("node:readline");
 const { pathToFileURL } = require("node:url");
 
-const { normalizeRemoteUrl, probeUrl, settledRemoteUrl } = require("./selection");
+const selection = require("./selection");
+const { parseSpaceTitle } = require("./title");
 const { parseStartupLine } = require("./startup");
 const logs = require("./logs");
 
@@ -31,6 +34,20 @@ const START_TIMEOUT_MS = 20_000;
 const READY_GRACE_MS = 300;
 const UI_SCHEME = "neha";
 const LAUNCHER_URL = `${UI_SCHEME}://ui/desktop.html`;
+const SPACES_URL = `${UI_SCHEME}://ui/spaces.html`;
+const LAUNCHER_KEY = "launcher";
+// How many Spaces keep a live view. Each hidden view holds a session and a
+// WebSocket, so the cap trades the oldest one for memory; a Space beyond the cap
+// reloads from its cookie when it comes back.
+const MAX_RESIDENT = 4;
+// The picker's view is larger than the panel it draws: the page keeps a margin
+// around the panel so its shadow lands inside the view.
+const PICKER_WIDTH = 344;
+const PICKER_HEIGHT = 452;
+// The page keeps this much space around the panel for its shadow, so the panel
+// itself sits on the chip's own corner.
+const PICKER_MARGIN = 12;
+const PICKER_GAP = 6;
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -44,9 +61,20 @@ let localComputer;
 let pairing;
 let loginWatcher;
 let mainWindow;
-let currentOrigin;
+let launcherView;
+let pickerView;
+let localOrigin;
+let localUrl;
+let activeKey = null;
+let pickerOpen = false;
+let pickerAnchor = null;
 let quitting = false;
 let cleanupDone = false;
+
+/** One Space's live view and what the shell knows about it. */
+const spaces = new Map();
+/** The saved list, read once and written back through `writeModel`. */
+let model = selection.emptyModel();
 
 const desktopLog = logs.configure(app);
 
@@ -137,34 +165,38 @@ function spaceEnv(useLocalComputer) {
 
 // ---------------------------------------------------------------- selection ---
 
-function readSelection() {
+function readModel() {
   try {
     const body = JSON.parse(fs.readFileSync(selectionFile(), "utf8"));
-    if (body?.version !== 1) return null;
-    if (body.mode === "local") {
-      return { mode: "local", localComputer: body.localComputer === true };
-    }
-    if (body.mode === "remote") {
-      return { mode: "remote", spaceUrl: normalizeRemoteUrl(body.spaceUrl) };
-    }
-    return null;
-  } catch {
-    return null;
-  }
+    const read = selection.readModel(body);
+    if (read) return read;
+    log("the saved Space list is unreadable; starting with none");
+  } catch {}
+  return selection.emptyModel();
 }
 
-function writeSelection(selection) {
+/** Replaces the saved list and returns what is now saved. */
+function writeModel(next) {
+  model = next;
   fs.mkdirSync(userDataDir(), { recursive: true });
-  fs.writeFileSync(
-    selectionFile(),
-    JSON.stringify({ version: 1, ...selection }, null, 2),
-    { mode: 0o600 },
-  );
+  fs.writeFileSync(selectionFile(), JSON.stringify(selection.serialize(model), null, 2), {
+    mode: 0o600,
+  });
   try { fs.chmodSync(selectionFile(), 0o600); } catch {}
+  return model;
 }
 
-function clearSelection() {
-  try { fs.rmSync(selectionFile(), { force: true }); } catch {}
+/** The Space's own root, with no trailing slash. */
+function spaceRoot(key) {
+  return selection.probeUrl(key).replace(/\/+$/, "");
+}
+
+function labelFor(key) {
+  if (key === selection.LOCAL_KEY) return "This computer";
+  const url = selection.addressOf(model, key);
+  if (url === null) return "";
+  const entry = model.remotes.find((remote) => selection.originKey(remote.url) === key);
+  return selection.spaceLabel(url, entry?.label);
 }
 
 // Old alpha builds created an Admin with a generated password and signed in
@@ -215,7 +247,9 @@ function createWindow() {
     minWidth: 720,
     minHeight: 520,
     backgroundColor: "#f8f7f5",
-    show: false,
+    // The window paints its own ground until the first view is attached; a
+    // window that waited for a page's first paint would never show one.
+    show: true,
     title: "Neha",
     icon: app.isPackaged
       ? path.join(process.resourcesPath, "icon.png")
@@ -230,126 +264,146 @@ function createWindow() {
   });
   installMenu();
 
-  for (const eventName of ["will-navigate", "will-redirect"]) {
-    mainWindow.webContents.on(eventName, (event, url) => {
-      if (!navigationAllowed(url)) {
-        event.preventDefault();
-        log(`blocked ${eventName} to ${logs.redactUrl(url)}`);
-      } else if (eventName === "will-redirect") {
-        // A canonical loopback -> *.localhost redirect is now this window's
-        // origin; keep later same-origin navigation allowed.
-        currentOrigin = new URL(url).origin;
-      }
-    });
-  }
-  for (const eventName of ["did-navigate", "did-navigate-in-page"]) {
-    mainWindow.webContents.on(eventName, (_event, url) => {
-      rememberSettledRemoteUrl(url);
-    });
-  }
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (new URL(url).protocol === "https:") void shell.openExternal(url);
-    return { action: "deny" };
+  mainWindow.on("resize", () => layout());
+  mainWindow.on("closed", () => {
+    mainWindow = null;
   });
-  mainWindow.webContents.on("did-fail-load", (_event, code, description) => {
-    log(`the client failed to load (${code} ${description})`);
-  });
-  mainWindow.once("ready-to-show", () => mainWindow?.show());
   session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => {
     callback(false);
   });
 }
 
-function installMenu() {
-  const template = [
-    ...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),
-    {
-      label: "Neha",
-      submenu: [
-        {
-          label: "Change Space…",
-          accelerator: "CommandOrControl+Shift+K",
-          click: () => void resetToLauncher(),
-        },
-        {
-          label: "Open Logs Folder",
-          click: () => void shell.openPath(path.dirname(logs.logFile(app))),
-        },
-        { type: "separator" },
-        { role: "quit" },
-      ],
+/** A view that runs one page, with the shell's preload and no Node. */
+function createView(url) {
+  const view = new WebContentsView({
+    webPreferences: {
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      preload: path.join(__dirname, "preload.js"),
     },
-    { role: "editMenu" },
-  ];
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  });
+  const contents = view.webContents;
+  contents.setWindowOpenHandler(({ url: opened }) => {
+    if (isExternalHttp(opened)) void shell.openExternal(opened);
+    return { action: "deny" };
+  });
+  // A Space page keeps its own origin: no navigation leaves the Space, except
+  // the narrow loopback-to-canonical `*.localhost` redirect a local Space uses.
+  const spaceKey = url.startsWith(UI_SCHEME) ? null : selection.originKey(url);
+  contents.on("will-navigate", (event, next) => {
+    if (!navigationAllowed(spaceKey, next)) {
+      event.preventDefault();
+      log(`blocked a navigation to ${logs.redactUrl(next)}`);
+    }
+  });
+  contents.on("will-redirect", (event, next) => {
+    if (!navigationAllowed(spaceKey, next)) {
+      event.preventDefault();
+      log(`blocked a redirect to ${logs.redactUrl(next)}`);
+      return;
+    }
+    rememberSettled(spaceKey, next);
+  });
+  return view;
 }
 
-function isLoopbackName(hostname) {
-  return (
-    hostname === "127.0.0.1" ||
-    hostname === "localhost" ||
-    hostname === "[::1]" ||
-    hostname === "::1"
-  );
-}
-
-function canonicalSpaceRedirect(next) {
-  if (!currentOrigin) return false;
-  const current = new URL(currentOrigin);
-  if (!isLoopbackName(current.hostname)) return false;
-  if (current.port !== next.port) return false;
-  return /^neha-[a-f0-9]+\.localhost$/.test(next.hostname);
-}
-
-function navigationAllowed(url) {
+function isExternalHttp(value) {
   try {
-    const next = new URL(url);
-    if (next.protocol === UI_SCHEME && next.hostname === "ui") return true;
-    if (canonicalSpaceRedirect(next)) return true;
-    return currentOrigin !== null && next.origin === currentOrigin;
+    return new URL(value).protocol === "https:";
   } catch {
     return false;
   }
 }
 
-function rememberSettledRemoteUrl(url) {
-  const selection = readSelection();
-  const settled = settledRemoteUrl(selection, currentOrigin, url);
-  if (settled) writeSelection({ mode: "remote", spaceUrl: settled });
+function navigationAllowed(spaceKey, value) {
+  let next;
+  try {
+    next = new URL(value);
+  } catch {
+    return false;
+  }
+  if (next.protocol === UI_SCHEME && next.hostname === "ui") return spaceKey === null;
+  if (spaceKey === null) return false;
+  if (next.origin === spaceKey) return true;
+  return selection.canonicalLocalRedirect(spaceKey, next.href);
 }
 
-async function showUrl(url) {
-  if (!mainWindow) throw new Error("the desktop window is not open");
-  currentOrigin = new URL(url).origin;
-  log(`loading ${logs.redactUrl(url)}`);
-  await mainWindow.loadURL(url);
-  log(`loaded ${logs.redactUrl(url)}`);
-  maybeCapture();
+function rememberSettled(spaceKey, url) {
+  if (spaceKey === null) return;
+  const settled = selection.settledRemoteUrl(model, spaceKey, url);
+  if (!settled) return;
+  const next = selection.withRemote(model, settled);
+  writeModel(next);
+  const view = spaces.get(spaceKey);
+  if (view) view.url = settled;
 }
 
-async function showLauncher() {
+/** Places the active view and the picker at the window's own size. */
+function layout() {
+  if (!mainWindow) return;
+  const [width, height] = mainWindow.getContentSize();
+  const active = activeView();
+  if (active) active.setBounds({ x: 0, y: 0, width, height });
+  if (pickerOpen && pickerView) {
+    const bounds = pickerBounds(width, height);
+    pickerView.setBounds(bounds);
+  }
+}
+
+function pickerBounds(width, height) {
+  const anchor = pickerAnchor;
+  const panelHeight = Math.min(PICKER_HEIGHT, height - 16);
+  // Where the panel's own corner goes, then the view that holds it.
+  const panelX = anchor ? anchor.x - 4 : Math.round((width - 320) / 2);
+  const panelY = anchor ? anchor.y + anchor.height + PICKER_GAP : 56;
+  const x = Math.max(0, Math.min(panelX - PICKER_MARGIN, width - PICKER_WIDTH));
+  const y = Math.max(0, Math.min(panelY - PICKER_MARGIN, height - panelHeight));
+  return { x, y, width: PICKER_WIDTH, height: panelHeight };
+}
+
+function activeView() {
+  if (activeKey === LAUNCHER_KEY) return launcherView ?? null;
+  const entry = spaces.get(activeKey);
+  return entry ? entry.view : null;
+}
+
+/** Shows one view alone, in front of the picker. */
+function attach(view) {
+  if (!mainWindow || !view) return;
+  mainWindow.contentView.addChildView(view);
+  for (const known of allViews()) {
+    if (known !== view) removeView(known);
+  }
+  if (pickerOpen && pickerView) mainWindow.contentView.addChildView(pickerView);
+  layout();
+}
+
+function removeView(view) {
+  if (!mainWindow || !view) return;
+  try {
+    mainWindow.contentView.removeChildView(view);
+  } catch {}
+}
+
+function allViews() {
+  const views = [];
+  if (launcherView) views.push(launcherView);
+  for (const entry of spaces.values()) views.push(entry.view);
+  if (pickerView) views.push(pickerView);
+  return views;
+}
+
+function showLauncher() {
   if (!mainWindow) throw new Error("the desktop window is not open");
-  currentOrigin = null;
+  if (!launcherView) launcherView = createView(LAUNCHER_URL);
+  activeKey = LAUNCHER_KEY;
   log("loading the Space chooser");
-  await mainWindow.loadURL(LAUNCHER_URL);
-  log("loaded the Space chooser");
+  attach(launcherView);
+  void launcherView.webContents.loadURL(LAUNCHER_URL);
+  mainWindow.setTitle("Neha");
+  installMenu();
   maybeCapture();
-}
-
-function maybeCapture() {
-  const target = process.env.NEHA_DESKTOP_CAPTURE;
-  if (!target || !mainWindow) return;
-  setTimeout(async () => {
-    try {
-      const image = await mainWindow.webContents.capturePage();
-      fs.writeFileSync(target, image.toPNG());
-      log(`wrote ${target}`);
-    } catch (error) {
-      log("cannot capture the client:", error.message);
-    } finally {
-      app.quit();
-    }
-  }, 1_500);
 }
 
 // ---------------------------------------------------------------------- space ---
@@ -362,7 +416,7 @@ function startSpace(useLocalComputer) {
       return;
     }
     const ui = uiDir();
-    for (const file of ["index.html", "desktop.html"]) {
+    for (const file of ["index.html", "desktop.html", "spaces.html"]) {
       if (!fs.existsSync(path.join(ui, file))) {
         reject(new Error(`the client build is missing ${file} at ${ui}`));
         return;
@@ -445,6 +499,131 @@ async function stopSpace() {
   const child = server;
   server = undefined;
   if (child) killTree(child);
+}
+
+/** Starts the bundled Local Space once and remembers the page it serves. */
+async function ensureLocalSpace(useLocalComputer) {
+  if (localUrl) return localUrl;
+  log("starting the local Space");
+  const started = await startSpace(useLocalComputer);
+  log(`the Space is ready at ${started.listening}`);
+  const origin = await discoverOrigin(started.listening);
+  log(`the browser origin is ${origin}`);
+  localOrigin = origin;
+  localUrl = started.invite ? (started.browser || started.invite) : `${origin}/`;
+  if (useLocalComputer) watchForLocalLogin(origin, started.listening);
+  return localUrl;
+}
+
+/** Shows the Space `key` names, loading it when no live view holds it. */
+async function showSpace(key) {
+  if (!mainWindow) throw new Error("the desktop window is not open");
+  const address = key === selection.LOCAL_KEY ? null : selection.addressOf(model, key);
+  if (key !== selection.LOCAL_KEY && address === null) {
+    throw new Error("that Space is not in the saved list");
+  }
+  const url = key === selection.LOCAL_KEY ? await ensureLocalSpace(localComputerWanted()) : address;
+  let entry = spaces.get(key);
+  if (!entry) {
+    entry = { view: createView(url ?? key), waiting: 0, lastUsed: 0, url: url ?? key };
+    watchTitle(key, entry);
+    spaces.set(key, entry);
+  }
+  entry.lastUsed = Date.now();
+  activeKey = key;
+  attach(entry.view);
+  if (entry.view.webContents.getURL() !== entry.url) {
+    await entry.view.webContents.loadURL(entry.url);
+  }
+  evictBeyondCap();
+  writeModel({ ...model, last: key });
+  applyWindowTitle();
+  installMenu();
+  pushAttention();
+  maybeCapture();
+}
+
+function localComputerWanted() {
+  return model.local?.localComputer === true;
+}
+
+/** Reads one Space's waiting count off the title it writes. */
+function watchTitle(key, entry) {
+  entry.view.webContents.on("page-title-updated", (event, title) => {
+    event.preventDefault();
+    const parsed = parseSpaceTitle(title);
+    entry.waiting = parsed ? parsed.waiting : 0;
+    if (activeKey === key) applyWindowTitle();
+    pushAttention();
+    refreshPicker();
+  });
+}
+
+function applyWindowTitle() {
+  if (!mainWindow) return;
+  if (activeKey === LAUNCHER_KEY) {
+    mainWindow.setTitle("Neha");
+    return;
+  }
+  const entry = spaces.get(activeKey);
+  const label = labelFor(activeKey);
+  const waiting = entry?.waiting ?? 0;
+  mainWindow.setTitle(
+    label ? `${waiting > 0 ? `(${waiting}) ` : ""}${label} — Neha` : "Neha",
+  );
+}
+
+/** Tells the active Space how much work waits in the others. */
+function pushAttention() {
+  const entry = spaces.get(activeKey);
+  if (!entry || !mainWindow) return;
+  let waiting = 0;
+  for (const [key, other] of spaces) {
+    if (key !== activeKey) waiting += other.waiting;
+  }
+  entry.view.webContents.send("desktop:space-attention", { waiting });
+}
+
+function refreshPicker() {
+  if (!pickerView || pickerView.webContents.isDestroyed()) return;
+  pickerView.webContents.send("desktop:spaces-changed");
+}
+
+/** Drops the least recently used Space beyond the cap, never the active one. */
+function evictBeyondCap() {
+  while (spaces.size > MAX_RESIDENT) {
+    let victim = null;
+    for (const [key, entry] of spaces) {
+      if (key === activeKey) continue;
+      // The bundled Space holds the page its own invitation opened; a reload
+      // would ask again for a link that works once.
+      if (key === selection.LOCAL_KEY) continue;
+      if (!victim || entry.lastUsed < victim.entry.lastUsed) victim = { key, entry };
+    }
+    if (!victim) return;
+    log(`dropping the saved view for ${victim.key}`);
+    spaces.delete(victim.key);
+    victim.entry.view.webContents.close();
+  }
+}
+
+async function spaceEntries() {
+  const waiting = {};
+  const online = {};
+  for (const [key, entry] of spaces) {
+    waiting[key] = entry.waiting;
+    online[key] = true;
+  }
+  return {
+    spaces: selection.spaceEntries(model, {
+      activeKey,
+      waiting,
+      online,
+      localLabel: "This computer",
+      localHost: localOrigin ? new URL(localOrigin).host : "",
+    }),
+    last: model.last,
+  };
 }
 
 // --------------------------------------------------------------- local computer ---
@@ -599,6 +778,13 @@ async function waitForComputerConnected(child, timeoutMs = 10_000) {
   });
 }
 
+/**
+ * The bundled Local Computer serves the Local Space only.
+ *
+ * One Space, one Computer: a saved pairing records the Space it belongs to, and
+ * a daemon that pointed elsewhere would act in a Space this shell is not showing.
+ * A Space the User wants on this machine pairs on its own, from that Space.
+ */
 async function startLocalComputer(spaceUrl, origin, cookie, signal) {
   if (signal.aborted) return;
   if (process.platform === "darwin") {
@@ -610,9 +796,8 @@ async function startLocalComputer(spaceUrl, origin, cookie, signal) {
     try {
       const config = JSON.parse(fs.readFileSync(computerConfigFile(), "utf8"));
       if (config.space_url !== spaceUrl) {
-        config.space_url = spaceUrl;
-        fs.writeFileSync(computerConfigFile(), JSON.stringify(config), { mode: 0o600 });
-        log(`moved the saved Local Computer pairing to ${spaceUrl}`);
+        log("the saved Local Computer pairing belongs to another Space; not starting it here");
+        return;
       }
     } catch (error) {
       log("the saved Local Computer pairing is unreadable; pairing again:", error.message);
@@ -674,58 +859,216 @@ function showLocalStartFailure(error) {
 
 async function openLocalSpace(useLocalComputer) {
   stopLocalComputer();
-  await stopSpace();
-  log("starting the local Space");
-  const started = await startSpace(useLocalComputer);
-  log(`the Space is ready at ${started.listening}`);
-  const origin = await discoverOrigin(started.listening);
-  log(`the browser origin is ${origin}`);
-  await showUrl(started.invite ? (started.browser || started.invite) : `${origin}/`);
-  if (useLocalComputer) watchForLocalLogin(origin, started.listening);
-  log(`opened the local Space at ${origin}`);
+  writeModel(selection.withLocal(model, { localComputer: useLocalComputer }));
+  await showSpace(selection.LOCAL_KEY);
+  log(`opened the local Space at ${localOrigin}`);
 }
 
-async function openRemoteSpace(input, persist = true) {
-  const location = normalizeRemoteUrl(input);
-  const origin = new URL(location).origin;
+async function addRemoteSpace(input) {
+  const location = selection.normalizeRemoteUrl(input);
+  const key = selection.originKey(location);
   // Do not follow a redirect here: the Space may redirect to its browser host
   // (`*.localhost`), which Node cannot resolve on Windows. Chromium resolves it
   // when the window loads the address.
-  const response = await fetch(probeUrl(origin), {
+  const response = await fetch(selection.probeUrl(key), {
     redirect: "manual",
     signal: AbortSignal.timeout(8_000),
   });
   if (!response.ok && !(response.status >= 300 && response.status < 400)) {
     throw new Error(`the Space did not answer (${response.status})`);
   }
-  stopLocalComputer();
-  await stopSpace();
-  if (persist) writeSelection({ mode: "remote", spaceUrl: location });
-  await showUrl(location);
-  log(`opened the remote Space at ${origin}`);
+  writeModel(selection.withRemote(model, location));
+  await showSpace(key);
+  log(`opened the remote Space at ${key}`);
 }
 
-async function resetToLauncher() {
-  stopLocalComputer();
-  await stopSpace();
-  clearSelection();
-  await showLauncher();
+/** The session cookie this browser holds for one Space, if any. */
+async function sessionCookieFor(key) {
+  try {
+    const cookies = await session.defaultSession.cookies.get({ url: key });
+    return cookies.find((cookie) => cookie.name.startsWith("neha_session_")) ?? null;
+  } catch {
+    return null;
+  }
 }
 
-// ----------------------------------------------------------------------- ipc ---
+/**
+ * Signs out of one Space and forgets it here.
+ *
+ * Removing a Space ends this browser's session there rather than leaving it to
+ * expire: the Space's own account screen would otherwise list a client nobody
+ * can find, and a shared machine would keep a door open.
+ */
+async function removeSpace(key) {
+  if (key === selection.LOCAL_KEY) {
+    return { ok: false, message: "the Local Space cannot be removed from this app" };
+  }
+  const cookie = await sessionCookieFor(key);
+  if (cookie) {
+    try {
+      await fetch(`${spaceRoot(key)}/api/logout`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${cookie.value}` },
+        signal: AbortSignal.timeout(5_000),
+      });
+    } catch (error) {
+      log("the Space did not answer the sign-out:", error.message);
+    }
+  }
+  try {
+    const cookies = await session.defaultSession.cookies.get({ url: key });
+    for (const cookie of cookies) await session.defaultSession.cookies.remove(key, cookie.name);
+  } catch (error) {
+    log("could not clear the Space's cookies:", error.message);
+  }
+  const entry = spaces.get(key);
+  if (entry) {
+    spaces.delete(key);
+    entry.view.webContents.close();
+  }
+  writeModel(selection.withoutRemote(model, key));
+  if (activeKey === key) {
+    const next =
+      model.last ?? (model.remotes[0] ? selection.originKey(model.remotes[0].url) : null);
+    if (next) await showSpace(next);
+    else await showLauncher();
+  }
+  applyWindowTitle();
+  pushAttention();
+  refreshPicker();
+  return { ok: true };
+}
+
+function renameSpace(key, label) {
+  if (key === selection.LOCAL_KEY) return { ok: false, message: "the Local Space has no name" };
+  writeModel(selection.rename(model, key, label));
+  if (activeKey === key) applyWindowTitle();
+  refreshPicker();
+  return { ok: true };
+}
+
+async function openSavedSpace() {
+  model = readModel();
+  const key = model.last ?? (model.remotes[0] ? selection.originKey(model.remotes[0].url) : null);
+  if (key === null) {
+    await showLauncher();
+    return;
+  }
+  try {
+    await showSpace(key);
+  } catch (error) {
+    log("the saved Space could not open:", error.message);
+    if (key === selection.LOCAL_KEY) showLocalStartFailure(error);
+    await showLauncher();
+  }
+}
+
+// --------------------------------------------------------------------- picker ---
+
+async function openPicker(anchor) {
+  if (!mainWindow) return;
+  if (!pickerView) {
+    pickerView = createView(SPACES_URL);
+    // The panel floats over the Space's page; everything around it is the page
+    // underneath.
+    pickerView.setBackgroundColor("#00000000");
+    pickerView.webContents.on("did-finish-load", () => refreshPicker());
+  }
+  pickerAnchor = anchor ?? null;
+  pickerOpen = true;
+  const base = activeView() ?? launcherView;
+  if (base) attach(base);
+  else if (mainWindow) mainWindow.contentView.addChildView(pickerView);
+  await pickerView.webContents.loadURL(SPACES_URL);
+  layout();
+  pickerView.webContents.focus();
+}
+
+function closePicker() {
+  if (!pickerOpen) return;
+  pickerOpen = false;
+  pickerAnchor = null;
+  removeView(pickerView);
+  const active = activeView();
+  if (active) active.webContents.focus();
+}
+
+// ----------------------------------------------------------------------- menu ---
+
+function installMenu() {
+  const spaceItems = model.remotes.map((entry) => {
+    const key = selection.originKey(entry.url);
+    const known = spaces.get(key);
+    return {
+      label: `${labelFor(key)}${known?.waiting ? ` (${known.waiting})` : ""}`,
+      type: "radio",
+      checked: activeKey === key,
+      click: () => void showSpace(key).catch((error) => log("cannot open that Space:", error.message)),
+    };
+  });
+  if (model.local) {
+    spaceItems.unshift({
+      label: "This computer",
+      type: "radio",
+      checked: activeKey === selection.LOCAL_KEY,
+      click: () => void openLocalSpace(localComputerWanted()).catch((error) => {
+        showLocalStartFailure(error);
+        void showLauncher();
+      }),
+    });
+  }
+  const template = [
+    ...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),
+    {
+      label: "Neha",
+      submenu: [
+        { label: "Spaces…", accelerator: "CommandOrControl+Shift+K", click: () => void openPicker(null) },
+        ...(spaceItems.length
+          ? [{ type: "separator" }, ...spaceItems]
+          : []),
+        { type: "separator" },
+        { label: "Add a Space…", click: () => void showLauncher() },
+        {
+          label: "Open Logs Folder",
+          click: () => void shell.openPath(path.dirname(logs.logFile(app))),
+        },
+        { type: "separator" },
+        { role: "quit" },
+      ],
+    },
+    { role: "editMenu" },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+// ------------------------------------------------------------------------ ipc ---
+
+/** The Space key a webContents belongs to, or null when it is not one of ours. */
+function keyOf(sender) {
+  for (const [key, entry] of spaces) {
+    if (entry.view.webContents === sender) return key;
+  }
+  return null;
+}
+
+function isTrustedPage(sender) {
+  if (launcherView && launcherView.webContents === sender) return true;
+  if (pickerView && pickerView.webContents === sender) return true;
+  return false;
+}
 
 function registerIpc() {
   ipcMain.handle("desktop:choose-local", async (_event, useLocalComputer) => {
     const enabled = useLocalComputer === true;
     try {
-      writeSelection({ mode: "local", localComputer: enabled });
       await openLocalSpace(enabled);
       return { ok: true };
     } catch (error) {
       log(error?.stack || String(error));
-      clearSelection();
-      await stopLocalComputer();
+      stopLocalComputer();
       await stopSpace();
+      localUrl = null;
+      localOrigin = null;
       await showLauncher();
       showLocalStartFailure(error);
       return { ok: false, message: error?.message || String(error) };
@@ -734,29 +1077,81 @@ function registerIpc() {
 
   ipcMain.handle("desktop:connect-remote", async (_event, url) => {
     try {
-      await openRemoteSpace(String(url));
+      await addRemoteSpace(String(url));
       return { ok: true };
     } catch (error) {
       log(error?.stack || String(error));
       return { ok: false, message: error?.message || String(error) };
     }
   });
+
+  // The trusted pages' list. A Space page never reaches these.
+  ipcMain.handle("desktop:spaces-list", async (event) => {
+    if (!isTrustedPage(event.sender)) return { spaces: [], last: null };
+    return spaceEntries();
+  });
+
+  ipcMain.handle("desktop:spaces-open", async (event, key) => {
+    if (!isTrustedPage(event.sender)) return;
+    closePicker();
+    try {
+      await showSpace(String(key));
+    } catch (error) {
+      log("cannot open that Space:", error.message);
+      await showLauncher();
+    }
+  });
+
+  ipcMain.handle("desktop:spaces-add", async (event, url) => {
+    if (!isTrustedPage(event.sender)) return { ok: false };
+    try {
+      await addRemoteSpace(String(url));
+      closePicker();
+      installMenu();
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, message: error?.message || String(error) };
+    }
+  });
+
+  ipcMain.handle("desktop:spaces-remove", async (event, key) => {
+    if (!isTrustedPage(event.sender)) return { ok: false };
+    const result = await removeSpace(String(key));
+    installMenu();
+    return result;
+  });
+
+  ipcMain.handle("desktop:spaces-rename", async (event, key, label) => {
+    if (!isTrustedPage(event.sender)) return { ok: false };
+    const result = renameSpace(String(key), String(label ?? ""));
+    installMenu();
+    return result;
+  });
+
+  ipcMain.handle("desktop:spaces-close", (event) => {
+    if (!isTrustedPage(event.sender)) return;
+    closePicker();
+  });
+
+  // A Space page's own three methods.
+  ipcMain.handle("desktop:space-open-picker", (event, rect) => {
+    const key = keyOf(event.sender);
+    if (key === null) return;
+    const anchor =
+      rect && Number.isFinite(rect.x) && Number.isFinite(rect.y)
+        ? { x: Math.round(rect.x), y: Math.round(rect.y), height: Math.round(rect.height ?? 0) }
+        : null;
+    void openPicker(anchor);
+  });
+
+  ipcMain.handle("desktop:space-label", (event) => {
+    const key = keyOf(event.sender);
+    if (key === null) return "";
+    return labelFor(key);
+  });
 }
 
 // ------------------------------------------------------------------ lifecycle ---
-
-async function openSavedSpace() {
-  const selection = readSelection();
-  if (selection?.mode === "remote") {
-    await openRemoteSpace(selection.spaceUrl, false);
-    return;
-  }
-  if (selection?.mode === "local") {
-    await openLocalSpace(selection.localComputer === true);
-    return;
-  }
-  await showLauncher();
-}
 
 function fail(error) {
   log(error?.stack || String(error));
@@ -797,6 +1192,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(async () => {
     installUiProtocol();
+    model = readModel();
     createWindow();
     archiveLegacyAutoAdmin();
     registerIpc();
@@ -806,13 +1202,29 @@ if (!app.requestSingleInstanceLock()) {
       log(error?.stack || String(error));
       if (error?.cause) log("cause:", error.cause);
       // A saved Space may be temporarily offline. Keep the choice so the next
-      // launch retries it; only Change Space forgets it.
-      if (readSelection()?.mode === "local") {
-        showLocalStartFailure(error);
-      }
-      await stopLocalComputer();
+      // launch retries it.
+      stopLocalComputer();
       await stopSpace();
       await showLauncher();
     }
   }).catch(fail);
+}
+
+// The capture helper stays for the shell's screenshot check.
+function maybeCapture() {
+  const target = process.env.NEHA_DESKTOP_CAPTURE;
+  if (!target || !mainWindow) return;
+  setTimeout(async () => {
+    try {
+      const shown = activeView();
+      if (!shown) return;
+      const image = await shown.webContents.capturePage();
+      fs.writeFileSync(target, image.toPNG());
+      log(`wrote ${target}`);
+    } catch (error) {
+      log("cannot capture the client:", error.message);
+    } finally {
+      app.quit();
+    }
+  }, 1_500);
 }

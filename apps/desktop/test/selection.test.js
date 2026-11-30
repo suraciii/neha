@@ -1,7 +1,22 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 
-const { normalizeRemoteUrl, probeUrl, settledRemoteUrl } = require("../src/selection");
+const {
+  LOCAL_KEY,
+  addressOf,
+  emptyModel,
+  normalizeRemoteUrl,
+  probeUrl,
+  readModel,
+  rename,
+  serialize,
+  settledRemoteUrl,
+  spaceEntries,
+  spaceLabel,
+  withLocal,
+  withRemote,
+  withoutRemote,
+} = require("../src/selection");
 
 test("accepts an https Space and keeps its path", () => {
   assert.equal(
@@ -27,36 +42,122 @@ test("refuses values that are not URLs", () => {
   assert.throws(() => normalizeRemoteUrl("space.example.com"), /address/);
 });
 
+test("probes a localhost Space through loopback", () => {
+  assert.equal(probeUrl("http://neha-abc.localhost:7337"), "http://127.0.0.1:7337/");
+  assert.equal(probeUrl("https://space.example.com"), "https://space.example.com/");
+});
+
+test("reads a list of Spaces, and keeps one entry per origin", () => {
+  const model = readModel({
+    version: 2,
+    remotes: [
+      { url: "https://acme.example/" },
+      { url: "https://acme.example/invite#secret", label: "Acme" },
+      { url: "https://studio.example/" },
+    ],
+    last: "https://studio.example",
+  });
+  assert.equal(model.remotes.length, 2);
+  assert.equal(model.remotes[0].url, "https://acme.example/invite#secret");
+  assert.equal(model.remotes[0].label, "Acme");
+  assert.equal(model.last, "https://studio.example");
+});
+
+test("migrates the first saved shape", () => {
+  const local = readModel({ version: 1, mode: "local", localComputer: true });
+  assert.deepEqual(local.local, { localComputer: true });
+  assert.equal(local.last, LOCAL_KEY);
+
+  const remote = readModel({ version: 1, mode: "remote", spaceUrl: "https://acme.example/x" });
+  assert.equal(remote.remotes.length, 1);
+  assert.equal(remote.last, "https://acme.example");
+});
+
+test("refuses a body that names no list", () => {
+  assert.equal(readModel({ version: 3 }), null);
+  assert.equal(readModel({ version: 2, remotes: [{ url: "not a url" }] }), null);
+  assert.equal(readModel(null), null);
+});
+
+test("writes back the shape it read", () => {
+  const model = withRemote(withRemote(emptyModel(), "https://acme.example/"), "https://studio.example/");
+  const body = serialize(model);
+  assert.equal(body.version, 2);
+  assert.deepEqual(readModel(body), model);
+});
+
+test("forgets one Space and clears a last choice that named it", () => {
+  const model = withRemote(emptyModel(), "https://acme.example/");
+  assert.equal(model.last, "https://acme.example");
+  const after = withoutRemote(model, "https://acme.example");
+  assert.deepEqual(after.remotes, []);
+  assert.equal(after.last, null);
+  assert.equal(addressOf(after, "https://acme.example"), null);
+});
+
 test("settles a consumed invite against the canonical redirected origin", () => {
-  const selection = {
-    mode: "remote",
-    spaceUrl: "http://127.0.0.1:7337/invite#secret",
-  };
+  const model = withRemote(emptyModel(), "http://127.0.0.1:7337/invite#secret");
   assert.equal(
-    settledRemoteUrl(
-      selection,
-      "http://neha-abc.localhost:7337",
-      "http://neha-abc.localhost:7337/",
-    ),
+    settledRemoteUrl(model, "http://neha-abc.localhost:7337", "http://neha-abc.localhost:7337/"),
     "http://neha-abc.localhost:7337/",
   );
   assert.equal(
-    settledRemoteUrl(
-      selection,
-      "http://neha-abc.localhost:7337",
-      "http://neha-abc.localhost:7337/invite#secret",
-    ),
+    settledRemoteUrl(model, "http://neha-abc.localhost:7337", "http://neha-abc.localhost:7337/invite#secret"),
+    null,
+  );
+  // A page outside every saved Space settles nothing.
+  assert.equal(
+    settledRemoteUrl(model, "https://elsewhere.example", "https://elsewhere.example/"),
     null,
   );
 });
 
-test("probes a localhost Space through loopback", () => {
-  assert.equal(
-    probeUrl("http://neha-abc.localhost:7337"),
-    "http://127.0.0.1:7337/",
+test("settling the invite moves the one entry rather than adding a second", () => {
+  const model = withRemote(emptyModel(), "http://127.0.0.1:7337/invite#secret");
+  const settled = settledRemoteUrl(model, "http://neha-abc.localhost:7337", "http://neha-abc.localhost:7337/");
+  const after = withRemote(model, settled);
+  assert.equal(after.remotes.length, 1);
+  assert.equal(after.remotes[0].url, "http://neha-abc.localhost:7337/");
+  assert.equal(after.last, "http://neha-abc.localhost:7337");
+});
+
+test("a Space shows its own name, and otherwise its host", () => {
+  assert.equal(spaceLabel("https://acme.example/work", "  Acme  "), "Acme");
+  assert.equal(spaceLabel("https://acme.example/work", ""), "acme.example");
+  assert.equal(spaceLabel("https://acme.example:8443/", undefined), "acme.example:8443");
+});
+
+test("renaming changes one Space and an empty name restores its host", () => {
+  const model = withRemote(emptyModel(), "https://acme.example/");
+  const named = rename(model, "https://acme.example", "Acme");
+  assert.equal(named.remotes[0].label, "Acme");
+  const cleared = rename(named, "https://acme.example", "  ");
+  assert.equal(cleared.remotes[0].label, undefined);
+  // The Local Space has no name of its own.
+  assert.deepEqual(rename(withLocal(model, { localComputer: false }), LOCAL_KEY, "Home").local, {
+    localComputer: false,
+  });
+});
+
+test("the list leads with the Local Space, then the remote ones in record order", () => {
+  let model = withRemote(emptyModel(), "https://acme.example/");
+  model = withRemote(model, "https://studio.example/");
+  model = withLocal(model, { localComputer: false });
+  const entries = spaceEntries(model, {
+    activeKey: "https://studio.example",
+    waiting: { [LOCAL_KEY]: 1, "https://acme.example": 3 },
+    localHost: "neha-abc.localhost:7337",
+  });
+  assert.deepEqual(
+    entries.map((entry) => [entry.key, entry.label, entry.waiting, entry.active]),
+    [
+      [LOCAL_KEY, "This computer", 1, false],
+      ["https://acme.example", "acme.example", 3, false],
+      ["https://studio.example", "studio.example", 0, true],
+    ],
   );
-  assert.equal(
-    probeUrl("https://space.example.com"),
-    "https://space.example.com/",
+  assert.deepEqual(
+    entries.map((entry) => entry.kind),
+    ["local", "remote", "remote"],
   );
 });

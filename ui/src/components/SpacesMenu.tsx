@@ -1,0 +1,341 @@
+import { createEffect, createSignal, onSettled, Show } from "solid-js";
+
+import { t } from "../i18n";
+import { launcherBridge, type SpaceEntry, spacesBridge, validSpaceUrl } from "../lib/spaces";
+import Icon from "./Icon";
+import SpaceList from "./SpaceList";
+
+// The picker the desktop shell shows over a Space's chip: every Space the shell
+// remembers, with the two row actions, and the way to add one. It reads and
+// changes the list through `window.nehaSpaces`; a window without that bridge is
+// not the shell's picker, so the page says so and stops.
+export default function SpacesMenu() {
+  const api = spacesBridge();
+  // A computer with no Local Space yet starts one from here, the same way the
+  // launcher does, so a User who saved only Hosted Spaces can still add one.
+  const launcher = launcherBridge();
+
+  const [spaces, setSpaces] = createSignal<SpaceEntry[]>([]);
+  const [loading, setLoading] = createSignal(false);
+  const [listed, setListed] = createSignal(false);
+  const [loadError, setLoadError] = createSignal<string | null>(null);
+
+  // The row whose body is a field or a confirmation, and the Space on its way.
+  const [renaming, setRenaming] = createSignal<string | null>(null);
+  const [removing, setRemoving] = createSignal<string | null>(null);
+  const [busy, setBusy] = createSignal<string | null>(null);
+  const [rowError, setRowError] = createSignal<string | null>(null);
+
+  // Adding a Space: the field folds out from one quiet line at the foot.
+  const [adding, setAdding] = createSignal(false);
+  const [url, setUrl] = createSignal("");
+  const [addError, setAddError] = createSignal<string | null>(null);
+  const [connecting, setConnecting] = createSignal(false);
+  const [startingLocal, setStartingLocal] = createSignal(false);
+
+  let root: HTMLDivElement | undefined;
+  let addButton: HTMLButtonElement | undefined;
+  let closeButton: HTMLButtonElement | undefined;
+  let addInput: HTMLInputElement | undefined;
+
+  function close() {
+    api?.close();
+  }
+
+  async function load() {
+    if (!api) return;
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const answer = await api.list();
+      setSpaces(answer.spaces);
+    } catch {
+      setLoadError(t("spaces.list.failed"));
+    } finally {
+      setListed(true);
+      setLoading(false);
+    }
+  }
+
+  // The picker takes the focus when it opens: the first row, or the Add action
+  // when the list is empty. It keeps that focus afterwards, so a change to the
+  // list does not move the reader.
+  let focused = false;
+  createEffect(
+    () => ({ listed: listed(), count: spaces().length, failed: loadError() !== null }),
+    (state) => {
+      if (focused || !state.listed) return;
+      focused = true;
+      if (state.failed) {
+        closeButton?.focus();
+        return;
+      }
+      const first = root?.querySelector<HTMLButtonElement>(".spacelist__open");
+      (first ?? addButton)?.focus();
+    },
+  );
+
+  // The Add action folds the field out, and the field is where the reader types;
+  // closing it gives the action its press back.
+  createEffect(
+    () => adding(),
+    (open, previous) => {
+      if (open) addInput?.focus();
+      else if (previous) addButton?.focus();
+    },
+  );
+
+  // Escape closes the picker even from a field: a 320px panel leaves no other
+  // way out for a reader without a pointer.
+  onSettled(() => {
+    void load();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      close();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  });
+
+  async function open(entry: SpaceEntry) {
+    if (!api || busy() !== null) return;
+    setBusy(entry.key);
+    setRowError(null);
+    setRenaming(null);
+    setRemoving(null);
+    try {
+      await api.open(entry.key);
+    } catch {
+      setRowError(t("spaces.open.failed"));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function rename(entry: SpaceEntry, label: string) {
+    if (!api) return;
+    if (label === entry.label) {
+      setRenaming(null);
+      return;
+    }
+    setBusy(entry.key);
+    setRowError(null);
+    try {
+      const result = await api.rename(entry.key, label);
+      if (!result.ok) {
+        setRowError(result.message ?? t("spaces.rename.failed"));
+        return;
+      }
+      setSpaces((known) =>
+        known.map((space) => (space.key === entry.key ? { ...space, label } : space)),
+      );
+      setRenaming(null);
+    } catch {
+      setRowError(t("spaces.rename.failed"));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function remove(entry: SpaceEntry) {
+    if (!api) return;
+    setBusy(entry.key);
+    setRowError(null);
+    try {
+      const result = await api.remove(entry.key);
+      if (!result.ok) {
+        setRowError(result.message ?? t("spaces.remove.failed"));
+        return;
+      }
+      setSpaces((known) => known.filter((space) => space.key !== entry.key));
+      setRemoving(null);
+    } catch {
+      setRowError(t("spaces.remove.failed"));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function chooseLocal() {
+    if (!launcher || startingLocal()) return;
+    setStartingLocal(true);
+    setRowError(null);
+    try {
+      const result = await launcher.chooseLocal(false);
+      if (!result.ok) setRowError(result.message ?? t("desktop.error.local"));
+      else await load();
+    } catch {
+      setRowError(t("desktop.error.local"));
+    } finally {
+      setStartingLocal(false);
+    }
+  }
+
+  function startAdd() {
+    setAddError(null);
+    setAdding(true);
+  }
+
+  function cancelAdd() {
+    setUrl("");
+    setAddError(null);
+    setAdding(false);
+  }
+
+  async function add(event: SubmitEvent) {
+    event.preventDefault();
+    if (!api || connecting()) return;
+    const value = url().trim();
+    // A field the page cannot read as an address never reaches the shell: the
+    // error is the field's own line, and nothing is added.
+    if (!validSpaceUrl(value)) {
+      setAddError(t("spaces.add.invalid"));
+      return;
+    }
+    setAddError(null);
+    setConnecting(true);
+    try {
+      const result = await api.add(value);
+      if (!result.ok) {
+        setAddError(result.message ?? t("spaces.add.failed"));
+        return;
+      }
+      setUrl("");
+      setAdding(false);
+      await load();
+    } catch {
+      setAddError(t("spaces.add.failed"));
+    } finally {
+      setConnecting(false);
+    }
+  }
+
+  return (
+    <div class="spaces" ref={root}>
+      <Show when={api} fallback={<p class="spaces__note">{t("desktop.unavailable")}</p>}>
+        <header class="spaces__head">
+          <h1 class="spaces__title">{t("spaces.title")}</h1>
+          <button
+            class="spaces__close"
+            type="button"
+            ref={closeButton}
+            aria-label={t("spaces.close")}
+            title={t("spaces.close")}
+            onClick={close}
+          >
+            <Icon name="x" size="sm" />
+          </button>
+        </header>
+
+        <div class="spaces__body">
+          <Show when={loadError()}>
+            <p class="spaces__error" role="alert">
+              {loadError()}
+            </p>
+          </Show>
+          <Show when={loading()}>
+            <p class="spaces__note">{t("common.loading")}</p>
+          </Show>
+          <Show when={!loading() && spaces().length > 0}>
+            <SpaceList
+              spaces={spaces()}
+              variant="compact"
+              renaming={renaming()}
+              removing={removing()}
+              busy={busy()}
+              onOpen={(entry) => void open(entry)}
+              onStartRename={(entry) => {
+                setRemoving(null);
+                setRenaming(entry.key);
+              }}
+              onCancelRename={() => setRenaming(null)}
+              onRename={(entry, label) => void rename(entry, label)}
+              onStartRemove={(entry) => {
+                setRenaming(null);
+                setRemoving(entry.key);
+              }}
+              onCancelRemove={() => setRemoving(null)}
+              onRemove={(entry) => void remove(entry)}
+            />
+          </Show>
+          <Show when={!loading() && listed() && spaces().length === 0 && loadError() === null}>
+            <p class="spaces__empty">{t("spaces.empty")}</p>
+          </Show>
+          <Show when={launcher && listed() && !spaces().some((space) => space.kind === "local")}>
+            <button
+              class="spaces__local"
+              type="button"
+              disabled={startingLocal()}
+              onClick={() => void chooseLocal()}
+            >
+              <Icon name="monitor" size="md" />
+              <span class="spaces__local-copy">
+                <span class="spaces__local-title">{t("desktop.local.title")}</span>
+                <span class="spaces__local-text">
+                  {startingLocal() ? t("desktop.starting") : t("desktop.thisComputer.text")}
+                </span>
+              </span>
+            </button>
+          </Show>
+          <Show when={rowError()}>
+            <p class="spaces__error" role="alert">
+              {rowError()}
+            </p>
+          </Show>
+        </div>
+
+        <div class="spaces__add">
+          <Show
+            when={adding()}
+            fallback={
+              <button class="spaces__add-button" type="button" ref={addButton} onClick={startAdd}>
+                <Icon name="plus" size="sm" />
+                {t("spaces.add.button")}
+              </button>
+            }
+          >
+            <form class="spaces__add-form" onSubmit={(event) => void add(event)}>
+              <label class="field">
+                <span class="field__label">{t("spaces.add.url")}</span>
+                <input
+                  class="input"
+                  name="space_url"
+                  inputmode="url"
+                  autocomplete="url"
+                  placeholder={t("spaces.add.placeholder")}
+                  value={url()}
+                  ref={addInput}
+                  onInput={(event) => setUrl(event.currentTarget.value)}
+                />
+                <span class="field__hint">{t("desktop.remote.hint")}</span>
+              </label>
+              <div class="spaces__add-actions">
+                <button
+                  class="btn btn--primary"
+                  type="submit"
+                  disabled={connecting() || url().trim() === ""}
+                >
+                  {connecting() ? t("spaces.add.connecting") : t("spaces.add.connect")}
+                </button>
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  disabled={connecting()}
+                  onClick={cancelAdd}
+                >
+                  {t("common.cancel")}
+                </button>
+              </div>
+              <Show when={addError()}>
+                <p class="form__error" role="alert">
+                  {addError()}
+                </p>
+              </Show>
+            </form>
+          </Show>
+        </div>
+      </Show>
+    </div>
+  );
+}

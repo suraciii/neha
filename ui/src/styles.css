@@ -773,6 +773,84 @@ code,
   border: 0;
 }
 
+/* The Space chip takes the brand mark's place in the roster's top line when the
+   desktop shell is there: the current Space's mark, its name, the fold's
+   chevron, and the count of the waits in the other Spaces. The browser client
+   keeps the mark, because it has one Space and nothing to switch to. */
+.spacechip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  height: 34px;
+  padding: 0 var(--sp-2) 0 var(--sp-1);
+  border-radius: var(--r-md);
+  color: var(--ink);
+  text-align: left;
+  transition:
+    background-color 140ms var(--ease-soft),
+    transform 140ms var(--ease-soft);
+}
+
+.spacechip:hover {
+  background: var(--ink-hover-soft);
+}
+
+.spacechip__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-md);
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+.spacechip__caret {
+  flex: none;
+  color: var(--ink-4);
+}
+
+/* The count of the waits in the other Spaces: an ink badge, because the
+   attention state is the ink itself. */
+.spacechip__count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--attention);
+  color: var(--attention-ink);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+/* One Space's mark: a rounded square carrying the first letter of its name, in
+   the ink when the Space is the current one and on the sunken fill when not. */
+.spacemark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--r-sm);
+  background: var(--sunken);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1;
+}
+
+.spacemark--current {
+  background: var(--ink);
+  color: var(--bg);
+}
+
 /* The search entry, between the top line and the list: a field-shaped pill
    that opens the search surface everything the User can read. */
 .roster__search {
@@ -3215,6 +3293,12 @@ textarea.library__script__content {
     width: 34px;
     height: 34px;
   }
+  /* The chip stays the phone's way to switch Spaces: a finger's height, and a
+     long name truncates instead of pushing New Bot off the line. */
+  .spacechip {
+    height: 44px;
+    max-width: calc(100% - 52px);
+  }
   .roster__foot {
     padding: 2px 12px calc(10px + env(safe-area-inset-bottom, 0px));
   }
@@ -3774,7 +3858,7 @@ html[lang="zh-CN"] .library__name h3 {
 
 .desktop__choice {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr);
   gap: 14px;
   align-items: center;
   width: 100%;
@@ -3828,13 +3912,6 @@ html[lang="zh-CN"] .library__name h3 {
   color: var(--ink-3);
   font-size: var(--text-sm);
   line-height: 1.45;
-}
-
-.desktop__choice-action {
-  color: var(--accent);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  white-space: nowrap;
 }
 
 .desktop__consent {
@@ -3941,13 +4018,391 @@ html[lang="zh-CN"] .library__name h3 {
     justify-content: flex-start;
     margin-left: 0;
   }
-  .desktop__choice {
-    grid-template-columns: auto minmax(0, 1fr);
-  }
+}
 
-  .desktop__choice-action {
-    grid-column: 2;
-  }
+/* ---------------------------------------------------------------- spaces --- */
+
+/* The list both trusted pages show: one row per Space, with its mark, its name
+   over the host, and what it wants — the waits it holds, or that it is offline.
+   The picker's compact rows keep the two actions beside the name; the launcher's
+   full rows open alone. */
+.spacelist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.spacelist__row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  border-radius: var(--r-md);
+}
+
+.spacelist__row.is-active {
+  background: var(--accent-soft);
+}
+
+.spacelist__open {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  min-height: 48px;
+  padding: 6px 10px;
+  border-radius: var(--r-md);
+  text-align: left;
+  transition:
+    background-color 140ms var(--ease-soft),
+    transform 140ms var(--ease-soft);
+}
+
+.spacelist__open:hover {
+  background: var(--ink-hover-soft);
+}
+
+.spacelist__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.spacelist__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+  font-size: var(--text-md);
+  font-weight: 500;
+  line-height: 1.25;
+}
+
+/* A Space's host is machine data: it takes the mono face on the functional
+   step, quiet under the name. */
+.spacelist__host {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-4);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.3;
+}
+
+.spacelist__meta {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  margin-left: auto;
+  padding-left: var(--sp-1);
+  font-size: var(--text-sm);
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.spacelist__waiting {
+  color: var(--attention);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.spacelist__offline {
+  color: var(--ink-4);
+}
+
+/* The picker's two row actions: quiet glyph buttons that come out on hover, and
+   for the keyboard when its focus reaches them. */
+.spacelist__actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  padding-right: 6px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms var(--ease-soft);
+}
+
+.spacelist__row:hover .spacelist__actions,
+.spacelist__row:focus-within .spacelist__actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.spacelist__action {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--r-sm);
+  color: var(--ink-3);
+  transition:
+    background-color 140ms var(--ease-soft),
+    color 140ms var(--ease-soft),
+    transform 140ms var(--ease-soft);
+}
+
+.spacelist__action:hover {
+  background: var(--ink-hover-soft);
+  color: var(--ink);
+}
+
+.spacelist__action--danger:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+/* Renaming happens in the row it names: the field takes the row's width, and
+   the two glyph actions stay beside it. */
+.spacelist__rename {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+}
+
+.spacelist__rename-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 var(--sp-2);
+  font-size: var(--text-sm);
+}
+
+/* Removing asks once, in the row it removes, and says what leaving costs. */
+.spacelist__confirm {
+  display: grid;
+  gap: var(--sp-2);
+  flex: 1;
+  margin: 0;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--r-md);
+  background: var(--sunken);
+}
+
+/* The confirmation's legend is the row's sentence, on a control's line. */
+.spacelist__confirm-text {
+  padding: 0;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.spacelist__confirm-actions {
+  display: flex;
+  gap: var(--sp-2);
+}
+
+/* The launcher's list never carries row actions, so each row opens alone. */
+.spacelist--full .spacelist__open {
+  min-height: 52px;
+}
+
+.desktop__card .spacelist {
+  margin-top: var(--sp-3);
+}
+
+.desktop__add {
+  margin-top: var(--sp-3);
+}
+
+.desktop__add-form {
+  margin-top: var(--sp-2);
+}
+
+/* ----------------------------------------------------------- spaces menu --- */
+
+/* The picker's page: a 320px raised panel over the Space it names. The page's
+   own ground is transparent, so the panel's soft shadow falls on the Space; the
+   height follows the content up to the shell's first-frame cap, and the list
+   scrolls inside it. The shell sizes the view; this page owns only the panel. */
+html.spaces-page,
+html.spaces-page body,
+html.spaces-page #root {
+  height: auto;
+  min-height: 0;
+}
+
+html.spaces-page body {
+  /* The shell draws the panel over a Space's page, so the page keeps a margin
+     the panel's shadow can land in and paints nothing of its own. */
+  padding: 12px;
+  background: transparent;
+}
+
+.spaces {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-height: 420px;
+  padding: var(--sp-1);
+  border-radius: var(--r-xl);
+  background: var(--raised);
+  box-shadow: var(--shadow-pop);
+}
+
+.spaces__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex: none;
+  padding: 4px 4px 4px 10px;
+}
+
+.spaces__title {
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.spaces__close {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-sm);
+  color: var(--ink-4);
+  transition:
+    background-color 140ms var(--ease-soft),
+    color 140ms var(--ease-soft),
+    transform 140ms var(--ease-soft);
+}
+
+.spaces__close:hover {
+  background: var(--ink-hover-soft);
+  color: var(--ink);
+}
+
+.spaces__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-height: 0;
+  /* A scroller clips its children's outlines on both axes, so the body keeps a
+     ring's width of padding and takes it back with an equal negative margin. */
+  padding: var(--sp-1);
+  margin: calc(-1 * var(--sp-1));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* The Local Space's way in, shown while this computer has none: the same word
+   and hint the launcher uses. */
+.spaces__local {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 10px;
+  border-radius: var(--r-md);
+  color: var(--ink);
+  text-align: left;
+  transition: background-color 140ms var(--ease-soft);
+}
+
+.spaces__local:hover:not(:disabled) {
+  background: var(--ink-hover-soft);
+}
+
+.spaces__local:disabled {
+  cursor: progress;
+  opacity: 0.7;
+}
+
+.spaces__local > .icon {
+  flex: none;
+  color: var(--ink-3);
+}
+
+.spaces__local-copy {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.spaces__local-title {
+  font-size: var(--text-md);
+  font-weight: 500;
+}
+
+.spaces__local-text {
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
+.spaces__note,
+.spaces__empty {
+  padding: var(--sp-2) 10px;
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.spaces__error {
+  margin: 0 4px;
+  padding: var(--sp-1) 6px;
+  color: var(--danger);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.spaces__add {
+  flex: none;
+  margin-top: var(--sp-1);
+  padding-top: var(--sp-1);
+  border-top: 1px solid var(--line-soft);
+}
+
+.spaces__add-button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 10px;
+  border-radius: var(--r-md);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  text-align: left;
+  transition:
+    background-color 140ms var(--ease-soft),
+    color 140ms var(--ease-soft),
+    transform 140ms var(--ease-soft);
+}
+
+.spaces__add-button:hover {
+  background: var(--ink-hover-soft);
+  color: var(--ink);
+}
+
+.spaces__add-form {
+  display: grid;
+  gap: var(--sp-2);
+  padding: 10px;
+}
+
+.spaces__add-actions {
+  display: flex;
+  gap: var(--sp-2);
+}
+
+.spaces__add-actions .btn {
+  flex: 1;
 }
 
 /* A press reads the same wherever it lands: every control gives one pixel. */

@@ -1,63 +1,179 @@
+// The desktop launcher: the Spaces this computer remembers, the address that
+// adds one, and the one Local Space it can start. The list is the same component
+// the picker uses, so a Space reads the same on both trusted pages.
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setLocale } from "../i18n";
+import type { SpaceEntry } from "../lib/spaces";
 import DesktopLauncher from "./DesktopLauncher";
+
+const local: SpaceEntry = {
+  key: "local",
+  label: "This computer",
+  host: "localhost",
+  kind: "local",
+  active: false,
+  waiting: 0,
+  online: true,
+};
+
+const acme: SpaceEntry = {
+  key: "https://acme.example",
+  label: "Acme",
+  host: "acme.example",
+  kind: "remote",
+  active: false,
+  waiting: 2,
+  online: true,
+};
+
+// The bridges the shell hands a trusted page.
+function bridges(spaces: SpaceEntry[] = []) {
+  const chooseLocal = vi.fn().mockResolvedValue({ ok: true });
+  const connectRemote = vi.fn().mockResolvedValue({ ok: true });
+  const list = vi.fn().mockResolvedValue({ spaces, last: null });
+  const open = vi.fn().mockResolvedValue(undefined);
+  (window as Window).nehaDesktop = { chooseLocal, connectRemote };
+  (window as Window).nehaSpaces = {
+    list,
+    open,
+    add: vi.fn().mockResolvedValue({ ok: true }),
+    remove: vi.fn().mockResolvedValue({ ok: true }),
+    rename: vi.fn().mockResolvedValue({ ok: true }),
+    close: vi.fn(),
+  };
+  return { chooseLocal, connectRemote, list, open };
+}
+
+function field(view: ReturnType<typeof render>): HTMLInputElement {
+  const found = view.container.querySelector<HTMLInputElement>('input[name="space_url"]');
+  if (!found) throw new Error("no Space address field in the launcher");
+  return found;
+}
+
+function button(view: ReturnType<typeof render>, text: string): HTMLButtonElement {
+  const found = Array.from(view.container.querySelectorAll<HTMLButtonElement>("button")).find(
+    (known) => known.textContent?.trim() === text,
+  );
+  if (!found) throw new Error(`no ${text} button in the launcher`);
+  return found;
+}
 
 afterEach(() => {
   cleanup();
   delete (window as { nehaDesktop?: unknown }).nehaDesktop;
+  delete (window as { nehaSpaces?: unknown }).nehaSpaces;
+  flush(() => setLocale("en-US"));
   vi.restoreAllMocks();
-  setLocale("en-US");
 });
 
-function bridge() {
-  const chooseLocal = vi.fn().mockResolvedValue({ ok: true });
-  const connectRemote = vi.fn().mockResolvedValue({ ok: true });
-  (window as { nehaDesktop?: unknown }).nehaDesktop = { chooseLocal, connectRemote };
-  return { chooseLocal, connectRemote };
-}
-
 describe("DesktopLauncher", () => {
-  it("starts a local Space without the local computer by default", async () => {
-    const api = bridge();
+  it("lists the remembered Spaces and opens the one the User chooses", async () => {
+    const shell = bridges([local, acme]);
     const view = render(() => <DesktopLauncher />);
-    fireEvent.click(view.container.querySelector(".desktop__choice")!);
-    await waitFor(() => expect(api.chooseLocal).toHaveBeenCalledWith(false));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".spacelist__open")).toHaveLength(2),
+    );
+
+    const rows = Array.from(view.container.querySelectorAll<HTMLButtonElement>(".spacelist__open"));
+    expect(rows.map((row) => row.querySelector(".spacelist__name")?.textContent)).toEqual([
+      "This computer",
+      "Acme",
+    ]);
+    expect(rows[1]?.querySelector(".spacelist__waiting")?.textContent).toBe("2 waiting");
+
+    flush(() => fireEvent.click(rows[1]!));
+    expect(shell.open).toHaveBeenCalledWith("https://acme.example");
+  });
+
+  it("hides the empty list on a first run and says to add a Space", async () => {
+    bridges();
+    const view = render(() => <DesktopLauncher />);
+    await waitFor(() =>
+      expect(view.container.querySelector(".auth__hint")?.textContent).toBe(
+        "Add the address of a Space you already run.",
+      ),
+    );
+    expect(view.container.querySelector(".spacelist")).toBeNull();
+    expect(view.container.querySelector(".desktop__divider")).toBeNull();
+    // The address field is already out, and This computer sits under it.
+    expect(field(view)).toBeTruthy();
+    expect(view.container.querySelector(".desktop__choice")).toBeTruthy();
+  });
+
+  it("starts a Local Space without the Local Computer by default", async () => {
+    const shell = bridges();
+    const view = render(() => <DesktopLauncher />);
+    await waitFor(() => expect(view.container.querySelector(".desktop__choice")).toBeTruthy());
+
+    flush(() => fireEvent.click(view.container.querySelector(".desktop__choice")!));
+    await waitFor(() => expect(shell.chooseLocal).toHaveBeenCalledWith(false));
   });
 
   it("passes explicit consent for the Local Computer", async () => {
-    const api = bridge();
+    const shell = bridges();
     const view = render(() => <DesktopLauncher />);
-    fireEvent.click(view.container.querySelector(".desktop__consent input")!);
-    flush();
-    fireEvent.click(view.container.querySelector(".desktop__choice")!);
-    await waitFor(() => expect(api.chooseLocal).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(view.container.querySelector(".desktop__consent")).toBeTruthy());
+
+    flush(() => fireEvent.click(view.container.querySelector(".desktop__consent input")!));
+    flush(() => fireEvent.click(view.container.querySelector(".desktop__choice")!));
+    await waitFor(() => expect(shell.chooseLocal).toHaveBeenCalledWith(true));
   });
 
-  it("connects to an existing Space with the entered address", async () => {
-    const api = bridge();
+  it("keeps the Local Computer consent out once a Local Space exists", async () => {
+    bridges([local]);
     const view = render(() => <DesktopLauncher />);
-    fireEvent.input(view.container.querySelector('input[name="space_url"]')!, {
-      target: { value: "https://space.example.com" },
-    });
-    flush();
-    fireEvent.click(view.container.querySelector('button[type="submit"]')!);
     await waitFor(() =>
-      expect(api.connectRemote).toHaveBeenCalledWith("https://space.example.com"),
+      expect(view.container.querySelectorAll(".spacelist__open")).toHaveLength(1),
+    );
+    expect(view.container.querySelector(".desktop__consent")).toBeNull();
+    expect(view.container.querySelector(".desktop__choice")).toBeTruthy();
+  });
+
+  it("connects a Space from an address it can read", async () => {
+    const shell = bridges();
+    const view = render(() => <DesktopLauncher />);
+    await waitFor(() => expect(field(view)).toBeTruthy());
+
+    flush(() => fireEvent.input(field(view), { target: { value: "https://new.example" } }));
+    flush(() => fireEvent.click(button(view, "Connect")));
+    await waitFor(() => expect(shell.connectRemote).toHaveBeenCalledWith("https://new.example"));
+  });
+
+  it("refuses an address the page cannot read without calling the shell", async () => {
+    const shell = bridges();
+    const view = render(() => <DesktopLauncher />);
+    await waitFor(() => expect(field(view)).toBeTruthy());
+
+    flush(() => fireEvent.input(field(view), { target: { value: "space.example" } }));
+    flush(() => fireEvent.click(button(view, "Connect")));
+
+    expect(shell.connectRemote).not.toHaveBeenCalled();
+    expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
+      "Enter a Space address such as https://space.example.com.",
     );
   });
 
   it("reports a refused local start", async () => {
-    const api = bridge();
-    api.chooseLocal.mockResolvedValue({ ok: false });
+    const shell = bridges();
+    shell.chooseLocal.mockResolvedValue({ ok: false });
     const view = render(() => <DesktopLauncher />);
-    fireEvent.click(view.container.querySelector(".desktop__choice")!);
+    await waitFor(() => expect(view.container.querySelector(".desktop__choice")).toBeTruthy());
+
+    flush(() => fireEvent.click(view.container.querySelector(".desktop__choice")!));
     await waitFor(() =>
       expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
         "The local Space could not start. Check the desktop logs.",
       ),
+    );
+  });
+
+  it("sends a browser window to the desktop app", () => {
+    const view = render(() => <DesktopLauncher />);
+    expect(view.container.querySelector(".form__error")?.textContent).toBe(
+      "Open Neha from the desktop app to choose a Space.",
     );
   });
 });

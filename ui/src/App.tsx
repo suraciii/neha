@@ -39,6 +39,7 @@ import {
   type ShortcutMatch,
   shortcutFor,
 } from "./lib/shortcuts";
+import { spacePageBridge } from "./lib/spaces";
 import { watchSystemTheme } from "./lib/theme";
 import { sameVaultBots } from "./lib/vault";
 import { watchViewportHeight } from "./lib/viewport";
@@ -5135,6 +5136,36 @@ export default function App() {
       attentionId(left).localeCompare(attentionId(right)),
     );
   });
+
+  // The window's title names the Space it shows, with the count of what waits
+  // for the User there, in the one shape the desktop shell parses. The count is
+  // the attention list above, not a second copy of it. A Space page's bridge
+  // names the User's own label; the browser client has only the hostname.
+  const [spaceName, setSpaceName] = createSignal<string | null>(null);
+  onSettled(() => {
+    const spaces = spacePageBridge();
+    if (!spaces) return;
+    void spaces
+      .getSpaceLabel()
+      .then((label) => {
+        if (label !== "") setSpaceName(label);
+      })
+      .catch(() => {});
+  });
+  createEffect(
+    () => {
+      const label = spaceName() ?? location.hostname;
+      const waiting = attentionEntries().length;
+      // The title's words, read in the tracked phase so a locale change reaches
+      // the window too.
+      return waiting > 0
+        ? t("title.space.waiting", { count: waiting, label })
+        : t("title.space", { label });
+    },
+    (title) => {
+      document.title = title;
+    },
+  );
 
   // What the Chat on screen is doing, from the merged projection of its Runs.
   // Every mark the Chat shows, and its composer, read this one word: a Run the
