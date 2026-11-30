@@ -1,7 +1,7 @@
 /* @refresh reload */
 import { render } from "@solidjs/web";
 
-import DesktopLauncher from "@/components/DesktopLauncher";
+import DesktopLauncher from "@/pages/desktop";
 import "./styles.css";
 
 const root = document.getElementById("root");

@@ -123,7 +123,7 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Component | Anatomy | States | Source |
 | --- | --- | --- | --- |
 | Auth card | Card, title, fields, error, locale switch | Join, sign in, working, error | [AuthView.tsx](../../ui/src/pages/auth/ui/AuthView.tsx) |
-| Setup | Two-step progress, provider and Bot panels | Step 1/2, working, error | [SetupView.tsx](../../ui/src/components/SetupView.tsx) |
+| Setup | Two-step progress, provider and Bot panels | Step 1/2, working, error | [SetupView.tsx](../../ui/src/pages/setup/ui/SetupPage.tsx) |
 | Roster | Brand mark or the desktop app's Space chip, New Bot, Search entry, Bot rows, Plugins row, language and notification controls, account menu | Empty, selected, waiting, working, unread | [Roster.tsx](../../ui/src/app/ui/Roster.tsx) |
 | Roster row | Bot picture, name, time, and one line: the Chat's state or the latest Message's preview | Idle, selected, waiting, working, unread | [Roster.tsx](../../ui/src/app/ui/Roster.tsx) |
 | Search entry | Magnifier, placeholder, field-shaped pill | Closed, open | [Roster.tsx](../../ui/src/app/ui/Roster.tsx) |
@@ -140,7 +140,7 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Time group | Centred time above a span of Messages; a five-minute lull or the day's first span opens one, and the day's label carries that span's time | First span of a day, later span | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Activity | Card shell, Bot picture, 14px medium title, state, plan progress or step, tools | Working, failed, stopped, expanded | [ActivityCard.tsx](../../ui/src/pages/chat/ui/ActivityCard.tsx) |
 | Computer panel | Compact head, screen frame, centred caption, quiet section labels, hairline rows, current work | Loading, idle, working, waiting, failed | [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx) |
-| Search | Query field, narrowings, quiet kind headings, hairline result rows | Loading, empty, no match, failed; full-screen sheet on a narrow viewport | [SearchDialog.tsx](../../ui/src/components/SearchDialog.tsx) |
+| Search | Query field, narrowings, quiet kind headings, hairline result rows | Loading, empty, no match, failed; full-screen sheet on a narrow viewport | [SearchDialog.tsx](../../ui/src/pages/search/ui/SearchDialog.tsx) |
 | Approval | Card shell, Bot picture, 14px semibold heading, tool, summary, directory, cautions, reason, scope, ink Allow once, quiet Always allow where a lasting rule applies, danger-outlined Deny, place | Waiting, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/pages/chat/ui/ApprovalCard.tsx) |
 | Credential request | Card shell, Bot picture, entry title, purpose, entry name, warning, hidden field, Save and Not now | Waiting, saved, declined | [CredentialCard.tsx](../../ui/src/pages/chat/ui/CredentialCard.tsx) |
 | Composer | Pill, attach control, field, circular send control, status caption, attachment chip | Empty, attached, disabled, redirect, queued | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |

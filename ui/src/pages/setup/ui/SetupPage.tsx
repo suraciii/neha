@@ -12,7 +12,7 @@ interface ProviderInput {
   maxOutput: number;
 }
 
-interface SetupViewProps {
+export interface SetupPageProps {
   account: Account;
   providers: Provider[];
   models: Model[];
@@ -23,7 +23,7 @@ interface SetupViewProps {
   onBot: (name: string) => void;
 }
 
-export default function SetupView(props: SetupViewProps) {
+export default function SetupPage(props: SetupPageProps) {
   const [baseUrl, setBaseUrl] = createSignal("");
   const [apiKey, setApiKey] = createSignal("");
   const [model, setModel] = createSignal("");

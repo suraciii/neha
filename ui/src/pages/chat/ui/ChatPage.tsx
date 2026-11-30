@@ -2,9 +2,9 @@
 // panel a wide viewport adds, and the setup surface a Space without a Bot
 // shows. The app shell renders it inside the signed-in frame and keeps the
 // connection, the route and the effects that decide what it shows.
+import type { JSX } from "@solidjs/web";
 import type { Accessor, Setter } from "solid-js";
 import { For, Show } from "solid-js";
-import SetupView from "@/components/SetupView";
 import type {
   Account,
   Approval,
@@ -24,9 +24,8 @@ import ChatView from "./ChatView";
 import ComputerPanel from "./ComputerPanel";
 
 export interface ChatPageProps {
-  // The signed-in account and the shell values the setup surface reads.
+  // The signed-in account.
   account: Accessor<Account>;
-  shell: { providers: Provider[]; models: Model[]; busy: boolean };
   // The chat page's own state and setter; the page writes through them.
   chat: ChatState;
   setChat: ChatSetter;
@@ -36,6 +35,9 @@ export interface ChatPageProps {
   showChat: Accessor<boolean>;
   chatSurface: Accessor<boolean>;
   needsSetup: Accessor<boolean>;
+  // The setup surface the shell composes while no Chat is open and the Space
+  // needs a Provider or a Bot; the page renders it where the Chat would be.
+  setup: JSX.Element;
   // The mounted ChatViews and the values a leaving view keeps.
   panes: Accessor<ChatPane[]>;
   leavingChat: Accessor<{ id: string; frozen: FrozenChat } | null>;
@@ -72,20 +74,11 @@ export interface ChatPageProps {
   closeChat: () => void;
   openBotPanel: (bot: Bot) => void;
   finishChatRetire: (id: string) => void;
-  connectProvider: (input: {
-    baseUrl: string;
-    apiKey: string;
-    model: string;
-    contextLimit: number;
-    maxOutput: number;
-  }) => Promise<void>;
-  createBot: (name: string, computer?: string) => Promise<string | null>;
 }
 
 export default function ChatPage(props: ChatPageProps) {
   const {
     account,
-    shell,
     chat,
     setChat,
     showManage,
@@ -93,6 +86,7 @@ export default function ChatPage(props: ChatPageProps) {
     showChat,
     chatSurface,
     needsSetup,
+    setup,
     panes,
     leavingChat,
     chatStatus,
@@ -125,8 +119,6 @@ export default function ChatPage(props: ChatPageProps) {
     closeChat,
     openBotPanel,
     finishChatRetire,
-    connectProvider,
-    createBot,
   } = props;
 
   return (
@@ -344,16 +336,7 @@ export default function ChatPage(props: ChatPageProps) {
             </div>
           }
         >
-          <SetupView
-            account={account()}
-            providers={shell.providers}
-            models={shell.models}
-            bots={chat.bots}
-            busy={shell.busy}
-            error={errorText()}
-            onProvider={(input) => void connectProvider(input)}
-            onBot={(name) => void createBot(name)}
-          />
+          {setup}
         </Show>
       </Show>
     </Show>

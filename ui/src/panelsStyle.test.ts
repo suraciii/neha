@@ -48,7 +48,7 @@ const computerCss = read("src", "pages", "chat", "ui", "ComputerPanel.css");
 const computer = read("src", "pages", "chat", "ui", "ComputerPanel.tsx");
 const botPanel = read("src", "pages", "chat", "ui", "BotPanel.tsx");
 const settings = read("src", "pages", "settings", "ui", "SettingsDialog.tsx");
-const search = read("src", "components", "SearchDialog.tsx");
+const search = read("src", "pages", "search", "ui", "SearchDialog.tsx");
 const appCard = read("src", "pages", "chat", "ui", "AppCard.tsx");
 
 describe("the Chat's Computer panel", () => {

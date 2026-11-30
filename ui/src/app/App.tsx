@@ -14,7 +14,6 @@ import { emptyShellState, type ShellState } from "@/app/model/store";
 import Boot from "@/app/ui/Boot";
 import Offline from "@/app/ui/Offline";
 import Roster, { type ShellView } from "@/app/ui/Roster";
-import SearchDialog, { type SearchFilters } from "@/components/SearchDialog";
 import AuthView from "@/pages/auth";
 import {
   APPROVAL_EXPIRY_MS,
@@ -73,6 +72,7 @@ import {
   vaultRequested,
 } from "@/pages/chat";
 import { LibraryPage } from "@/pages/library";
+import { SearchPage } from "@/pages/search";
 import {
   emptySettingsState,
   mergeEntries,
@@ -81,6 +81,7 @@ import {
   type SettingsState,
   sameVaultBots,
 } from "@/pages/settings";
+import { SetupPage } from "@/pages/setup";
 import { ApiError, api } from "@/shared/api/client";
 import { MAX_FILE_BYTES, MAX_FILE_LABEL, mediaTypeFor } from "@/shared/api/files";
 import type {
@@ -3217,18 +3218,6 @@ export default function App() {
     setSearchOpen(false);
   }
 
-  // Runs one search for the surface. The Space groups the matches by kind and
-  // reads only what this account can read.
-  async function runSearch(query: string, filters: SearchFilters): Promise<SearchResults> {
-    const arguments_: Record<string, unknown> = { query };
-    if (filters.bot !== null) arguments_.bot = filters.bot;
-    if (filters.file) arguments_.file = true;
-    if (filters.since !== null) arguments_.since = filters.since;
-    if (filters.older) arguments_.older = true;
-
-    return commands.command<SearchResults>("search", arguments_);
-  }
-
   // Opens one search result at its place. A result whose place this page cannot
   // open leaves the surface on screen rather than dropping the User nowhere.
   function openSearchResult(kind: SearchKind, result: SearchResult): boolean {
@@ -3729,7 +3718,6 @@ export default function App() {
                   leavingChat={leavingChat}
                   chat={chatState}
                   setChat={setChatState}
-                  shell={shellState}
                   chatStatus={chatStatus}
                   canStop={canStop}
                   busyChat={busyChat}
@@ -3753,6 +3741,18 @@ export default function App() {
                   chatSurface={chatSurface}
                   showChat={showChat}
                   needsSetup={needsSetup}
+                  setup={
+                    <SetupPage
+                      account={account()}
+                      providers={shellState.providers}
+                      models={shellState.models}
+                      bots={chatState.bots}
+                      busy={shellState.busy}
+                      error={errorText()}
+                      onProvider={(input) => void connectProvider(input)}
+                      onBot={(name) => void createBot(name)}
+                    />
+                  }
                   sendMessage={sendMessage}
                   stopRun={stopRun}
                   decideApproval={decideApproval}
@@ -3763,19 +3763,16 @@ export default function App() {
                   closeChat={closeChat}
                   openBotPanel={openBotPanel}
                   finishChatRetire={finishChatRetire}
-                  connectProvider={connectProvider}
-                  createBot={createBot}
                 />
               </main>
-              <Show when={searchOpen()}>
-                <SearchDialog
-                  account={account()}
-                  bots={chatState.bots}
-                  onSearch={(query, filters) => runSearch(query, filters)}
-                  onOpen={(kind, result) => openSearchResult(kind, result)}
-                  onClose={() => closeSearch()}
-                />
-              </Show>
+              <SearchPage
+                commands={commands}
+                account={account}
+                bots={() => chatState.bots}
+                open={searchOpen}
+                onOpen={(kind, result) => openSearchResult(kind, result)}
+                onClose={() => closeSearch()}
+              />
               <SettingsPage
                 commands={commands}
                 state={settingsState}
