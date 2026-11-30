@@ -1,0 +1,100 @@
+import { describe, expect, it } from "vitest";
+import type { Approval } from "@/shared/api/wire";
+import { cautionsOf, escapeControls, localScope, parentOf } from "./approvals";
+
+// An approval whose summary is prose for the User, not a tool-prefixed action.
+const shell: Approval = {
+  approval: "a1",
+  run: "r1",
+  bot: "b1",
+  chat: "h1",
+  action: "act1",
+  step: 1,
+  tool: "shell",
+  summary: 'git status  "two words"',
+  reason: "first_use_local",
+  rule: null,
+};
+
+const scopeShell = (prefix: string) => ({ key: "approval.scope.shell", params: { prefix } });
+const scopeFiles = (path: string) => ({ key: "approval.scope.files", params: { path } });
+const scopeRoot = { key: "approval.scope.root", params: {} };
+
+describe("approvals", () => {
+  it("shows the cautions the Space names, and invents none", () => {
+    expect(cautionsOf({ ...shell, cautions: ["not_undoable", "shares_data"] })).toEqual([
+      "not_undoable",
+      "shares_data",
+    ]);
+    // The client never derives a caution from the tool: a record that names
+    // none shows none, whatever the tool.
+    expect(cautionsOf({ ...shell, cautions: [] })).toEqual([]);
+    expect(cautionsOf({ ...shell, tool: "write_file" })).toEqual([]);
+    expect(cautionsOf(shell)).toEqual([]);
+    // A caution written by a later build is dropped rather than shown as an
+    // identifier the reader cannot understand.
+    expect(
+      cautionsOf({
+        ...shell,
+        cautions: ["not_undoable", "changes_everything"],
+      } as unknown as Approval),
+    ).toEqual(["not_undoable"]);
+  });
+
+  it("derives the scope an Always allow would cover, as the Space does", () => {
+    const file = (path: unknown, summary = "write_file: logs/out.txt") => ({
+      ...shell,
+      tool: "write_file",
+      arguments: { path },
+      summary,
+    });
+
+    // The arguments come first; the summary only speaks when they are absent.
+    expect(
+      localScope({ ...shell, arguments: { command: "git status" }, summary: "shell: rm -rf /" }),
+    ).toEqual(scopeShell("git"));
+    expect(localScope(file("cache/tmp.txt"))).toEqual(scopeFiles("cache"));
+    expect(
+      localScope({ ...shell, tool: "write_file", arguments: { path: "out/report.pdf" } }),
+    ).toEqual(scopeFiles("out"));
+    // A summary names the action after its tool; other prose names nothing.
+    expect(
+      localScope({ ...shell, tool: "write_file", summary: "write_file: logs/out.txt" }),
+    ).toEqual(scopeFiles("logs"));
+    expect(localScope({ ...shell, summary: "shell: printf hi" })).toEqual(scopeShell("printf"));
+    expect(
+      localScope({ ...shell, tool: "read_file", summary: "read_file on this Computer" }),
+    ).toBeNull();
+    expect(localScope(shell)).toBeNull();
+    // A bare name sits in the Workspace root, which has its own words.
+    expect(localScope(file("notes.txt"))).toEqual(scopeRoot);
+    expect(localScope(file(""))).toEqual(scopeRoot);
+    expect(localScope(file("/etc/passwd"))).toEqual(scopeFiles("/etc"));
+    // The machine reads the path once, so "." steps and doubled separators go.
+    expect(localScope(file("logs/./a//b.txt"))).toEqual(scopeFiles("logs/a"));
+    // A directory that differs by a trailing space stays its own.
+    expect(localScope(file("logs /a"))).toEqual(scopeFiles("logs "));
+    // The Space derives nothing from a path that is blank or leaves the Workspace.
+    for (const path of ["../x", "logs/../x", "/../x", "   "]) {
+      expect(localScope(file(path))).toBeNull();
+    }
+    expect(localScope(file(42, "write_file:  "))).toBeNull();
+    expect(localScope({ ...shell, tool: "unknown_tool" })).toBeNull();
+    expect(localScope({ ...shell, arguments: { command: "   " }, summary: "shell: " })).toBeNull();
+  });
+
+  it("finds the directory a path sits in", () => {
+    expect(parentOf("notes.txt")).toBe(".");
+    expect(parentOf("logs/deep/a.txt")).toBe("logs/deep");
+    expect(parentOf("/etc/passwd")).toBe("/etc");
+    expect(parentOf("/passwd")).toBe("/");
+  });
+
+  it("shows control characters as escapes and keeps whitespace", () => {
+    expect(escapeControls("printf \u001b[31mred\u001b[0m\rnext")).toBe(
+      "printf \\u{1b}[31mred\\u{1b}[0m\\u{d}next",
+    );
+    expect(escapeControls("a\u202eb.txt")).toBe("a\\u{202e}b.txt");
+    expect(escapeControls("two\tlines\nand more")).toBe("two\tlines\nand more");
+  });
+});

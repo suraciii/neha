@@ -1,0 +1,222 @@
+// The Spaces picker the desktop shell shows over a chip: the list it reads, the
+// row actions it asks before taking, the address it refuses to send, and the
+// keyboard that opens and closes it.
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SpaceEntry } from "@/shared/desktop";
+import { setLocale } from "@/shared/i18n";
+import SpacesMenu from "./SpacesMenu";
+
+const spaces: SpaceEntry[] = [
+  {
+    key: "local",
+    label: "This computer",
+    host: "localhost",
+    kind: "local",
+    active: true,
+    waiting: 0,
+    online: true,
+  },
+  {
+    key: "https://acme.example",
+    label: "Acme",
+    host: "acme.example",
+    kind: "remote",
+    active: false,
+    waiting: 2,
+    online: true,
+  },
+  {
+    key: "https://old.example",
+    label: "Old Space",
+    host: "old.example",
+    kind: "remote",
+    active: false,
+    waiting: 0,
+    online: false,
+  },
+];
+
+// The bridge the shell hands the picker.
+function picker(listed: SpaceEntry[] = spaces) {
+  const api = {
+    list: vi.fn().mockResolvedValue({ spaces: listed, last: null }),
+    open: vi.fn().mockResolvedValue(undefined),
+    add: vi.fn().mockResolvedValue({ ok: true }),
+    remove: vi.fn().mockResolvedValue({ ok: true }),
+    rename: vi.fn().mockResolvedValue({ ok: true }),
+    close: vi.fn(),
+    onChanged: vi.fn(() => () => {}),
+  };
+  (window as Window).nehaSpaces = api;
+  return api;
+}
+
+function rows(view: ReturnType<typeof render>): HTMLButtonElement[] {
+  return Array.from(view.container.querySelectorAll<HTMLButtonElement>(".spacelist__open"));
+}
+
+function action(view: ReturnType<typeof render>, label: string): HTMLButtonElement {
+  const found = view.container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+  if (!found) throw new Error(`no ${label} action in the picker`);
+  return found;
+}
+
+function button(view: ReturnType<typeof render>, text: string): HTMLButtonElement {
+  const found = Array.from(view.container.querySelectorAll<HTMLButtonElement>("button")).find(
+    (known) => known.textContent?.trim() === text,
+  );
+  if (!found) throw new Error(`no ${text} button in the picker`);
+  return found;
+}
+
+afterEach(() => {
+  cleanup();
+  delete (window as { nehaSpaces?: unknown }).nehaSpaces;
+  flush(() => setLocale("en-US"));
+  vi.restoreAllMocks();
+});
+
+describe("the Spaces picker", () => {
+  it("lists every Space and names the current one", async () => {
+    picker();
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+    expect(rows(view).map((row) => row.querySelector(".spacelist__name")?.textContent)).toEqual([
+      "This computer",
+      "Acme",
+      "Old Space",
+    ]);
+    // A saved Space's host is machine data under its name; the waits and the
+    // offline state sit on the right.
+    expect(rows(view)[1]?.querySelector(".spacelist__host")?.textContent).toBe("acme.example");
+    expect(rows(view)[1]?.querySelector(".spacelist__waiting")?.textContent).toBe("2 waiting");
+    expect(rows(view)[2]?.querySelector(".spacelist__offline")?.textContent).toBe("Offline");
+    // The current Space reads as the current one.
+    expect(rows(view)[0]?.getAttribute("aria-current")).toBe("true");
+    // The picker opens on its first row.
+    await waitFor(() => expect(document.activeElement).toBe(rows(view)[0]));
+  });
+
+  it("closes on Escape", async () => {
+    const api = picker();
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    expect(api.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves between rows with the arrow keys and opens the row it lands on", async () => {
+    const api = picker();
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+    flush(() => fireEvent.keyDown(rows(view)[0]!, { key: "ArrowDown" }));
+    expect(document.activeElement).toBe(rows(view)[1]);
+    flush(() => fireEvent.keyDown(rows(view)[1]!, { key: "ArrowDown" }));
+    expect(document.activeElement).toBe(rows(view)[2]);
+    flush(() => fireEvent.keyDown(rows(view)[2]!, { key: "ArrowUp" }));
+    expect(document.activeElement).toBe(rows(view)[1]);
+
+    // The row is a button, so Enter and Space are its own press.
+    flush(() => fireEvent.click(rows(view)[1]!));
+    expect(api.open).toHaveBeenCalledWith("https://acme.example");
+  });
+
+  it("asks before removing a Space, and says it signs this computer out", async () => {
+    const api = picker();
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+    flush(() => fireEvent.click(action(view, "Remove Acme")));
+    // The first press only arms the row: nothing is removed yet.
+    expect(api.remove).not.toHaveBeenCalled();
+    const confirm = view.container.querySelector(".spacelist__confirm");
+    expect(confirm?.querySelector(".spacelist__confirm-title")?.textContent).toBe(
+      "Remove Acme from this app?",
+    );
+    expect(confirm?.querySelector(".spacelist__confirm-text")?.textContent).toBe(
+      "This signs this computer out of the Space.",
+    );
+
+    flush(() => fireEvent.click(button(view, "Remove from this app")));
+    await waitFor(() => expect(api.remove).toHaveBeenCalledWith("https://acme.example"));
+    // The row leaves with the answer.
+    await waitFor(() => expect(rows(view)).toHaveLength(2));
+  });
+
+  it("offers neither Rename nor Remove on the Local Space", async () => {
+    picker();
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+    // The Local Space is this app's own: its row only opens it.
+    const localRow = rows(view)[0]!.parentElement!;
+    expect(localRow.querySelector(".spacelist__actions")).toBeNull();
+    expect(localRow.querySelector('[aria-label="Rename This computer"]')).toBeNull();
+    expect(localRow.querySelector('[aria-label="Remove This computer"]')).toBeNull();
+    // A Hosted Space still carries both actions.
+    expect(rows(view)[1]!.parentElement!.querySelector(".spacelist__actions")).toBeTruthy();
+    expect(action(view, "Rename Acme")).toBeTruthy();
+  });
+
+  it("renames a Space in the row it names", async () => {
+    const api = picker();
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+    flush(() => fireEvent.click(action(view, "Rename Acme")));
+    const field = view.container.querySelector<HTMLInputElement>(".spacelist__rename-input");
+    expect(field?.value).toBe("Acme");
+    expect(document.activeElement).toBe(field);
+
+    flush(() => fireEvent.input(field!, { target: { value: "Acme Studio" } }));
+    flush(() => fireEvent.click(action(view, "Save name")));
+    await waitFor(() =>
+      expect(api.rename).toHaveBeenCalledWith("https://acme.example", "Acme Studio"),
+    );
+    await waitFor(() =>
+      expect(rows(view)[1]?.querySelector(".spacelist__name")?.textContent).toBe("Acme Studio"),
+    );
+  });
+
+  it("does not send an address the page cannot read", async () => {
+    const api = picker();
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+    flush(() => fireEvent.click(button(view, "Add a Space…")));
+    const field = view.container.querySelector<HTMLInputElement>('input[name="space_url"]');
+    expect(field).toBeTruthy();
+    flush(() => fireEvent.input(field!, { target: { value: "not an address" } }));
+    flush(() => fireEvent.click(button(view, "Connect")));
+
+    expect(api.add).not.toHaveBeenCalled();
+    expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
+      "Enter a Space address such as https://space.example.com.",
+    );
+  });
+
+  it("adds a Space from a readable address", async () => {
+    const api = picker();
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+    flush(() => fireEvent.click(button(view, "Add a Space…")));
+    const field = view.container.querySelector<HTMLInputElement>('input[name="space_url"]');
+    flush(() => fireEvent.input(field!, { target: { value: "https://new.example" } }));
+    flush(() => fireEvent.click(button(view, "Connect")));
+
+    await waitFor(() => expect(api.add).toHaveBeenCalledWith("https://new.example"));
+  });
+
+  it("says when the page is not the shell's picker", () => {
+    const view = render(() => <SpacesMenu />);
+    expect(view.container.querySelector(".spaces__note")?.textContent).toBe(
+      "Open Neha from the desktop app to choose a Space.",
+    );
+  });
+});

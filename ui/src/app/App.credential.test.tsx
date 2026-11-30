@@ -1,0 +1,364 @@
+// What a Bot asks the User for in a Chat: a Vault entry's value, typed into a
+// card that hides it and never shows it again.
+import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { describe, expect, it, vi } from "vitest";
+
+import { space } from "@/test/fakeSpace";
+import { button, element, openChat, record, renderApp, useView, type View } from "@/test/view";
+
+vi.mock("@/shared/api/ws", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/api/ws")>()),
+  Commands: (await import("@/test/fakeSpace")).FakeCommands,
+}));
+
+useView();
+
+// The credential request the fake Space holds for the Chat on screen.
+function waitingFor(request = "v1", label = "Site API key") {
+  // A Chat whose newest request waits for the entry.
+  space.messages.push({
+    id: "m1",
+    chat: "h1",
+    author: { kind: "user", id: "u1" },
+    acting: null,
+    text: "read the site",
+    at: "2026-01-01T00:00:00.000Z",
+    seq: "1",
+    run: "r1",
+    file: null,
+  });
+  space.statuses["h1"] = "waiting";
+  space.activeRuns["h1"] = "r1";
+  space.runs["r1"] = { status: "waiting" };
+  space.vaultRequests.push({
+    request,
+    run: "r1",
+    chat: "h1",
+    bot: "b1",
+    kind: "secret",
+    name: "site-api-key",
+    label,
+    purpose: "Sign in to the site.",
+    replace: null,
+    saved: false,
+    declined: false,
+  });
+}
+
+// What the credential card says.
+function card(view: View): string {
+  return element(view, ".credential").textContent ?? "";
+}
+
+// The field the card hides the value in.
+function field(view: View): HTMLInputElement {
+  return element<HTMLInputElement>(view, '.credential input[name="vault_value"]');
+}
+
+describe("App with credential requests", () => {
+  it("shows the request a Bot waits on when the Chat opens", async () => {
+    waitingFor();
+    const view = await openChat();
+
+    // The card names the entry, why the Bot asks, and where the value goes.
+    expect(card(view)).toContain("Site API key");
+    expect(card(view)).toContain("Sign in to the site.");
+    expect(card(view)).toContain("site-api-key");
+    expect(card(view)).toContain("Vault");
+    expect(card(view)).toContain("shell");
+    // The field hides the value and asks the browser to remember nothing.
+    const input = field(view);
+    expect(input.type).toBe("password");
+    expect(input.autocomplete).toBe("off");
+    expect(input.value).toBe("");
+
+    // The Chat waits for the answer. The composer stays live: a Message sent
+    // now redirects the Run instead of being refused.
+    await waitFor(() =>
+      expect(element(view, ".chat__attention-long").textContent).toBe("Waiting for your answer"),
+    );
+    expect(element(view, ".composer__redirect").textContent).toBe(
+      "Sending a Message redirects Scout.",
+    );
+    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
+  });
+
+  it("sends the typed value once and then shows the verdict", async () => {
+    waitingFor();
+    const view = await openChat();
+
+    fireEvent.input(field(view), { target: { value: "s3cret-value" } });
+    flush();
+    // Nothing leaves the page before the User saves.
+    expect(space.vaultSubmits).toHaveLength(0);
+    // The Space has not answered yet, so the page shows what it sent and waits.
+    space.holdVault();
+    fireEvent.click(button(view, "Save"));
+    await waitFor(() => expect(space.vaultSubmits).toHaveLength(1));
+    // The exact request and the value went to the Space, together, and the
+    // field is empty at once: the page keeps no copy to show again.
+    expect(space.vaultSubmits[0]).toEqual({ request: "v1", value: "s3cret-value" });
+    expect(field(view).value).toBe("");
+    await waitFor(() => expect(button(view, "Not now").disabled).toBe(true));
+    space.releaseVault();
+    // The answer came back as the record's own event, and the card says so.
+    await waitFor(() => expect(card(view)).toContain("Saved in your Vault"));
+    // The field is gone, and the value is nowhere on the page.
+    expect(view.container.querySelector(".credential input")).toBeNull();
+    expect(view.container.innerHTML).not.toContain("s3cret-value");
+    // The request no longer waits for the User: the Run answers and works on,
+    // so no row names the request and the header loses its waiting pill.
+    await waitFor(() =>
+      expect(view.container.querySelector(".roster__state")?.textContent).not.toContain(
+        "Waiting on you:",
+      ),
+    );
+    expect(view.container.querySelector(".chat__attention")).toBeNull();
+  });
+
+  it("declines with Not now and shows the verdict", async () => {
+    waitingFor();
+    const view = await openChat();
+    // The Run it holds ends when the User declines, so the Space stops calling
+    // the Chat waiting; the fixture says so the way the record's answer does.
+    space.statuses.h1 = "failed";
+    space.activeRuns.h1 = null;
+
+    fireEvent.click(button(view, "Not now"));
+    await waitFor(() => expect(space.vaultDeclines).toEqual(["v1"]));
+    await waitFor(() => expect(card(view)).toContain("Declined"));
+    expect(space.vaultSubmits).toHaveLength(0);
+    // The Run it held is over, so the Chat keeps its failure. The request no
+    // longer waits: no row names it, and the header loses its waiting pill.
+    await waitFor(() => expect(view.container.querySelector(".chat__state--failed")).toBeTruthy());
+    await waitFor(() => expect(view.container.querySelector(".roster__state--waiting")).toBeNull());
+    expect(view.container.querySelector(".chat__attention")).toBeNull();
+  });
+
+  it("takes a request the record reports live", async () => {
+    const view = await openChat();
+    expect(view.container.querySelector(".credential")).toBeNull();
+
+    record("neha.vault.requested", {
+      request: "v1",
+      run: "r1",
+      chat: "h1",
+      bot: "b1",
+      acting: "u1",
+      step: 1,
+      index: 0,
+      call: "c1",
+      kind: "secret",
+      name: "site-api-key",
+      label: "Site API key",
+      purpose: "Sign in to the site.",
+      replace: null,
+    });
+
+    await waitFor(() => expect(view.container.querySelectorAll(".credential")).toHaveLength(1));
+    expect(card(view)).toContain("Site API key");
+    // The Chat waits on the answer, and the request is one item needing
+    // attention until the User gives it. The composer is live throughout.
+    await waitFor(() =>
+      expect(element(view, ".composer__redirect").textContent).toBe(
+        "Sending a Message redirects Scout.",
+      ),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector(".roster__state")?.textContent).toBe(
+        "Waiting on you: Site API key",
+      ),
+    );
+  });
+
+  it("keeps a saved Card when the User leaves the Chat and opens it again", async () => {
+    waitingFor();
+    space.chats = [space.chat, space.otherChat];
+    const view = await openChat();
+
+    fireEvent.input(field(view), { target: { value: "s3cret-value" } });
+    flush();
+    fireEvent.click(button(view, "Save"));
+    await waitFor(() => expect(card(view)).toContain("Saved in your Vault"));
+    // The answer stays on the record, so a Chat's read can bring it back.
+    expect(space.vaultRequests[0]?.saved).toBe(true);
+
+    // Another Chat takes the screen, and then this one comes back.
+    flush(() => fireEvent.click(element(view, ".roster__row:nth-of-type(2)")));
+    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Quill"));
+    expect(view.container.querySelector(".credential")).toBeNull();
+    flush(() => fireEvent.click(element(view, ".roster__row:nth-of-type(1)")));
+    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Scout"));
+
+    // The verdict is still in the stream, and the value is still nowhere.
+    await waitFor(() => expect(view.container.querySelector('[data-request="v1"]')).toBeTruthy());
+    expect(card(view)).toContain("Saved in your Vault");
+    expect(view.container.querySelector(".credential input")).toBeNull();
+    expect(view.container.innerHTML).not.toContain("s3cret-value");
+    // The answered request is not the reason a row names any more.
+    await waitFor(() =>
+      expect(view.container.querySelector(".roster__state")?.textContent ?? "").not.toContain(
+        "Site API key",
+      ),
+    );
+  });
+
+  it("keeps a declined Card when the User leaves the Chat and opens it again", async () => {
+    waitingFor();
+    space.chats = [space.chat, space.otherChat];
+    const view = await openChat();
+
+    fireEvent.click(button(view, "Not now"));
+    await waitFor(() => expect(card(view)).toContain("Declined"));
+    expect(space.vaultRequests[0]?.declined).toBe(true);
+
+    flush(() => fireEvent.click(element(view, ".roster__row:nth-of-type(2)")));
+    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Quill"));
+    flush(() => fireEvent.click(element(view, ".roster__row:nth-of-type(1)")));
+    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Scout"));
+
+    await waitFor(() => expect(view.container.querySelector('[data-request="v1"]')).toBeTruthy());
+    expect(card(view)).toContain("Declined");
+    expect(view.container.querySelector(".credential input")).toBeNull();
+  });
+
+  it("opens a credential notification at the Card it names", async () => {
+    // The Chat holds two Cards: one still waiting, and one the User answered
+    // before. The notification names the answered one, so that is the Card the
+    // User must land on.
+    waitingFor();
+    space.vaultRequests.push({
+      request: "v2",
+      run: "r2",
+      chat: "h1",
+      bot: "b1",
+      kind: "secret",
+      name: "other-api-key",
+      label: "Other API key",
+      purpose: "Use the other site.",
+      replace: null,
+      saved: true,
+      declined: false,
+    });
+    history.replaceState(null, "", "/?chat=h1&credential=v2");
+    const scrolled: string[] = [];
+    const hadScroll = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function scrollIntoView() {
+      scrolled.push(this.getAttribute("data-request") ?? this.getAttribute("data-approval") ?? "");
+    };
+    try {
+      const view = await openChat();
+      await waitFor(() => expect(view.container.querySelectorAll(".credential")).toHaveLength(2));
+      const waiting = element<HTMLElement>(view, '[data-request="v1"]');
+      const named = element<HTMLElement>(view, '[data-request="v2"]');
+      // The Chat brings the named Card into view and gives it focus, so the
+      // User lands on the answer the notification is about.
+      await waitFor(() => expect(scrolled).toContain("v2"));
+      expect(scrolled).not.toContain("v1");
+      await waitFor(() => expect(document.activeElement).toBe(named));
+      expect(document.activeElement).not.toBe(waiting);
+      expect(named.getAttribute("tabindex")).toBe("-1");
+      // The parameters a notification added leave the URL.
+      expect(location.search).toBe("");
+    } finally {
+      Element.prototype.scrollIntoView = hadScroll;
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("opens a Chat whose credential notification names an unknown Card", async () => {
+    waitingFor();
+    history.replaceState(null, "", "/?chat=h1&credential=answered-long-ago");
+    try {
+      const view = await openChat();
+      // The Chat opens on the request it holds, and the stale id focuses
+      // nothing instead of breaking the open.
+      expect(element(view, ".chat__titles h1").textContent).toBe("Scout");
+      await waitFor(() => expect(view.container.querySelector('[data-request="v1"]')).toBeTruthy());
+      expect(document.activeElement).not.toBe(view.container.querySelector('[data-request="v1"]'));
+      expect(location.search).toBe("");
+    } finally {
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("keeps a notification's Card focused when the Chat reads its Cards again", async () => {
+    // The Chat mounts before its Cards are delivered, the way a real load does:
+    // the focus the URL asked for is set first, and the Cards follow. A second
+    // Card proves the named one is the one that takes focus and the other does
+    // not.
+    waitingFor();
+    space.vaultRequests.push({
+      request: "v2",
+      run: "r2",
+      chat: "h1",
+      bot: "b1",
+      kind: "secret",
+      name: "other-api-key",
+      label: "Other API key",
+      purpose: "Use the other site.",
+      replace: null,
+      saved: true,
+      declined: false,
+    });
+    history.replaceState(null, "", "/?chat=h1&credential=v1");
+    space.holdVaultList();
+    const hadScroll = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function scrollIntoView() {};
+    const vaultReads = () => space.asked.filter((asked) => asked === "vault_list").length;
+    try {
+      const view = renderApp();
+      await waitFor(() => expect(view.container.querySelector(".chat")).toBeTruthy());
+      // The Chat is on screen; the Cards it was asked to show are not delivered.
+      expect(view.container.querySelector("[data-request]")).toBeNull();
+
+      space.releaseVaultList();
+      await waitFor(() => expect(view.container.querySelectorAll(".credential")).toHaveLength(2));
+      const named = element<HTMLElement>(view, '[data-request="v1"]');
+      // The Card that follows takes the focus the URL asked for; the other Card
+      // does not.
+      await waitFor(() => expect(document.activeElement).toBe(named));
+      expect(document.activeElement).not.toBe(view.container.querySelector('[data-request="v2"]'));
+
+      // The record moves on, as it does after a reload resumes from a cursor,
+      // and the Chat reads its Cards again. The Cards did not change, so the
+      // User stays on the named one.
+      const reads = vaultReads();
+      record("neha.message.added", { chat: "h1", message: "m2", text: "next" });
+      await waitFor(() => expect(vaultReads()).toBeGreaterThan(reads));
+      await waitFor(() => expect(view.container.querySelectorAll(".credential")).toHaveLength(2));
+      expect(document.activeElement).toBe(named);
+    } finally {
+      space.releaseVaultList();
+      Element.prototype.scrollIntoView = hadScroll;
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("shows a saved verdict the record reports, even when another client answered", async () => {
+    waitingFor();
+    const view = await openChat();
+    expect(card(view)).toContain("Sign in to the site.");
+
+    // Another client saved the entry, and the record says what became of the
+    // request: the page shows the verdict instead of the form.
+    space.vaultRequests = [];
+    record("neha.vault.saved", {
+      entry: "e1",
+      owner: "u1",
+      kind: "secret",
+      name: "site-api-key",
+      label: "Site API key",
+      hint: "Sign in to the site.",
+      bots: { chosen: ["b1"] },
+      request: "v1",
+      replaced: null,
+    });
+
+    await waitFor(() => expect(card(view)).toContain("Saved in your Vault"));
+    expect(view.container.querySelector(".credential input")).toBeNull();
+    expect(space.vaultSubmits).toHaveLength(0);
+    flush();
+  });
+});

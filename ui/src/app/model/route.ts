@@ -1,0 +1,617 @@
+// The route: which surface the main area shows, the Settings dialog and the
+// search surface, the phone's history steps, the viewport the layout follows,
+// the keyboard shortcuts, the focus each surface owes the next, and the window
+// title. The shell composes it; the route reaches the chat and the session
+// through lazy getters, so the composition root can create route → chat
+// runtime → session in that order.
+import type { Accessor } from "solid-js";
+import { createEffect, createSignal, createTrackedEffect, onCleanup, onSettled } from "solid-js";
+import type { ShellView } from "@/app/ui/Roster";
+import type { ChatState } from "@/pages/chat";
+import { COMPUTER_PANEL_MEDIA } from "@/pages/chat";
+import type { SettingsSection } from "@/pages/settings";
+import type { Bot, Chat, SearchKind, SearchResult } from "@/shared/api/wire";
+import { spacePageBridge } from "@/shared/desktop";
+import { t } from "@/shared/i18n";
+import {
+  closeShortcutLayer,
+  openShortcutLayer,
+  type ShortcutMatch,
+  shortcutFor,
+} from "@/shared/lib/shortcuts";
+import { watchSystemTheme } from "@/shared/lib/theme";
+import { watchViewportHeight } from "@/shared/lib/viewport";
+
+// What one step of a phone's history says the screen showed. A phone shows one
+// surface at a time, so its system Back walks the same steps the page's own Back
+// does: out of a detail, out of a surface, out of a Chat. An entry names the
+// screen rather than only that something is open, so Back and Forward both land
+// on a screen instead of on a guess.
+export interface Screen {
+  chat: string | null;
+  view: ShellView;
+  settings: boolean;
+  search: boolean;
+  section: SettingsSection | null;
+  bot: string | null;
+}
+
+// What the route needs from the chat page and the shell.
+export interface RouteChat {
+  openBotChat(bot: Bot): Promise<void>;
+  selectChat(chat: Chat, focus?: string | null, message?: string | null): Promise<void>;
+  selectPageBot(bot: Bot): Promise<void>;
+  closeBotPage(): void;
+  invalidateBotReads(): void;
+  refreshComputers(): Promise<void>;
+  backToList(): void;
+  waitingBots(): number;
+  pageBotId: Accessor<string | null>;
+  setPageBotId: (id: string | null) => void;
+}
+
+export interface RouteDeps {
+  chat: () => RouteChat;
+  chatState: ChatState;
+  shell: {
+    account: { is_admin: boolean } | null;
+    providers: unknown[];
+  };
+  updateChat: (patch: Partial<ChatState>) => void;
+  updateSettings: (patch: { manageError?: unknown }) => void;
+  ready: () => boolean;
+}
+
+export function createRoute(deps: RouteDeps) {
+  const { chat, chatState, shell: shellState, updateChat, updateSettings, ready } = deps;
+  // A Space with no Provider creates no Bot, so it offers no such action.
+  const canCreateBot = () => shellState.providers.length > 0;
+
+  const [isMobile, setIsMobile] = createSignal(false);
+  // Whether the viewport is wide enough for the Chat's Computer panel, the
+  // third column beside the roster and the conversation. Below it the panel is
+  // absent and the conversation keeps the whole main area.
+  const [isWide, setIsWide] = createSignal(false);
+  // What the main area shows beside the roster: the Chats, a Bot's details, or
+  // one of the two libraries the Plugins row reaches.
+  const [view, setView] = createSignal<ShellView>("chats");
+  // Whether the Settings dialog is open over the client.
+  const [settingsOpen, setSettingsOpen] = createSignal(false);
+  // Whether the search surface is open over the client.
+  const [searchOpen, setSearchOpen] = createSignal(false);
+  // The control that opened the search surface, which takes the focus back
+  // when the surface closes. A chosen result moves the User somewhere else, so
+  // it clears the wish first.
+  let searchReturnFocus: HTMLElement | null = null;
+  // How many times the New Bot shortcut asked the roster for its form. The
+  // roster owns the form's state, so the shortcut only counts requests.
+  const [newBotRequest, setNewBotRequest] = createSignal(0);
+  // The section the dialog shows, or null until the User chooses one. The
+  // choice is remembered for the life of the page.
+  const [settingsSection, setSettingsSection] = createSignal<SettingsSection | null>(null);
+  // The shell raises this counter when a record event changes a library, so
+  // the library page reads the lists it already holds again.
+  const [libraryEvents, setLibraryEvents] = createSignal(0);
+  // The shell raises this counter every time the route opens a library view,
+  // including a repeated selection, so the page reads the list it shows and
+  // clears a refusal from an earlier visit. Both counters keep counting across
+  // sessions: the page's effects compare against the previous value, so a new
+  // page never reads on its first run.
+  const [libraryOpenings, setLibraryOpenings] = createSignal(0);
+  // The shell raises these when the record says the Space's people or a
+  // provider's Models changed, so the settings page reads what it shows.
+  const [peopleEvents, setPeopleEvents] = createSignal(0);
+  const [providerEvents, setProviderEvents] = createSignal(0);
+  let mediaQuery: MediaQueryList | null = null;
+  let onMediaChange: ((event: MediaQueryListEvent) => void) | null = null;
+  let wideQuery: MediaQueryList | null = null;
+  let onWideChange: ((event: MediaQueryListEvent) => void) | null = null;
+  let onPopState: (() => void) | null = null;
+  let onKeydown: ((event: KeyboardEvent) => void) | null = null;
+  let stopViewport: (() => void) | null = null;
+  let stopTheme: (() => void) | null = null;
+
+  function selectView(next: ShellView) {
+    remember({
+      chat: chatState.activeChat?.id ?? null,
+      view: next,
+      settings: false,
+      search: false,
+      section: null,
+      bot: null,
+    });
+    showView(next);
+  }
+
+  // Puts one view on screen. A library view reads what it lists through the
+  // library page, which follows the section the route names.
+  function showView(next: ShellView) {
+    setView(next);
+    if (next === "integrations" || next === "skills") {
+      setLibraryOpenings((count) => count + 1);
+    }
+  }
+
+  function isAdmin(): boolean {
+    return shellState.account?.is_admin === true;
+  }
+
+  // Puts the screen the phone's history entry names on the screen, which is how
+  // a reload lands where the User was: on the Chat, the surface, and what was
+  // open inside it rather than on the list behind them. The restore takes no
+  // step of its own — the entry the browser kept is the one the User was on —
+  // so the stack keeps its length and its Back returns to the screen before.
+  async function restoreScreen() {
+    const shown = screenOf(history.state);
+    // An entry that names a Chat the Space no longer has keeps the rest of its
+    // screen, so a Back never lands on a Chat that cannot open.
+    if (shown.chat !== null && !chatState.chats.some((chat) => chat.id === shown.chat)) {
+      history.replaceState({ ...shown, chat: null }, "");
+    }
+    await showScreen(shown);
+  }
+
+  function screen(): Screen {
+    return {
+      chat: chatState.activeChat?.id ?? null,
+      view: view(),
+      settings: settingsOpen(),
+      search: searchOpen(),
+      section: settingsOpen() ? settingsSection() : null,
+      bot: chat().pageBotId(),
+    };
+  }
+
+  // The screen one history entry names. An entry the client before this one
+  // wrote names only its Chat, so it is read the same way: that Chat, on the
+  // list of Chats. An entry this client did not write at all reads as the list
+  // of Chats rather than as nothing.
+  function screenOf(written: unknown): Screen {
+    const entry = (written ?? {}) as Partial<Omit<Screen, "view">> & { nehaChat?: unknown };
+    const named = typeof entry.chat === "string" ? entry.chat : entry.nehaChat;
+    const view = (entry as { view?: unknown }).view;
+    // A client before this dialog wrote its Settings as a surface of its own.
+    // The same dialog is open over whatever the rest of the entry names.
+    const settings = entry.settings === true || view === "settings";
+    const search = entry.search === true;
+    const bot = typeof entry.bot === "string" ? entry.bot : null;
+    // The Bots view is a Bot's details panel, never a list of Bots: an entry
+    // that names it without a Bot to show (another client's step, or a panel
+    // whose Bot is gone) lands on the Chats the panel was opened from, so the
+    // main area is never left empty.
+    const surface =
+      view === "bots" && bot === null
+        ? "chats"
+        : view === "bots" || view === "integrations" || view === "skills"
+          ? view
+          : "chats";
+    return {
+      chat: typeof named === "string" ? named : null,
+      view: surface,
+      settings,
+      search,
+      section: typeof entry.section === "string" ? (entry.section as SettingsSection) : null,
+      bot,
+    };
+  }
+
+  // Whether two entries name the same screen.
+  function sameScreen(left: Screen, right: Screen): boolean {
+    return (
+      left.chat === right.chat &&
+      left.view === right.view &&
+      left.settings === right.settings &&
+      left.search === right.search &&
+      left.section === right.section &&
+      left.bot === right.bot
+    );
+  }
+
+  // Whether the phone's history holds the step the screen is on, so its system
+  // Back can take the step the page's own Back would. A window narrowed after a
+  // surface opened leaves no step for it, and the trail does the work instead.
+  function onPhoneStep(): boolean {
+    const entry = screenOf(history.state);
+    return (entry.view === "bots" || entry.settings || entry.search) && sameScreen(entry, screen());
+  }
+
+  // Gives the phone's history one entry for the screen. A step the User takes
+  // writes one; restoring a screen from an entry writes none, because the entry
+  // the browser kept is already the one on the stack. Moving between Chats
+  // replaces the entry rather than stacking one per Chat, because the Chats are
+  // one surface. A screen the entry already names writes nothing either.
+  function remember(next: Screen, force = false) {
+    if (!force && !isMobile()) return;
+    const entry = screenOf(history.state);
+    if (sameScreen(entry, next)) return;
+    // Moving between Chats replaces the entry rather than stacking one per Chat:
+    // the Chats are one surface. A dialog or a details panel over the Chat is a
+    // step of its own, so it pushes.
+    const swapping =
+      entry.view === "chats" &&
+      entry.chat !== null &&
+      next.view === "chats" &&
+      !entry.settings &&
+      !next.settings &&
+      !entry.search &&
+      !next.search &&
+      entry.bot === null &&
+      next.bot === null;
+    if (swapping) history.replaceState(next, "");
+    else history.pushState(next, "");
+  }
+
+  // Puts the screen a history entry names on the screen. It takes the steps the
+  // User's own Back and Forward would, so a phone's system Back lands on the
+  // screen it left rather than on an empty shell.
+  async function showScreen(shown: Screen) {
+    if (shown.bot === null) {
+      if (chat().pageBotId() !== null) {
+        chat().closeBotPage();
+      }
+    } else if (shown.bot !== chat().pageBotId()) {
+      const bot = chatState.bots.find((known) => known.id === shown.bot);
+      if (bot) await chat().selectPageBot(bot);
+    }
+    setView(shown.view);
+    // The Settings dialog reads what it connects from when an entry opens it,
+    // the way opening the dialog does.
+    setSettingsOpen(shown.settings);
+    if (shown.settings) setSettingsSection(shown.section);
+    // The search surface is a step of the phone's history too: Back and
+    // Forward land on it the way they land on a dialog.
+    setSearchOpen(shown.search);
+    // The Bot details panel reads the Computers a move would offer, the way
+    // opening it does.
+    if (shown.view === "bots") void chat().refreshComputers();
+    if (shown.chat === null) {
+      if (chatState.activeChat !== null) chat().backToList();
+    } else if (chatState.activeChat?.id !== shown.chat) {
+      const found = chatState.chats.find((known) => known.id === shown.chat);
+      if (found) await chat().selectChat(found);
+    }
+  }
+
+  // The Chat whose header opened the details panel takes the keyboard back
+  // once the panel closes.
+  let chatNameWanted = false;
+
+  // The shell's reset after a session ends: the Chats view and nothing over it.
+  function reset(): void {
+    setView("chats");
+    setSettingsOpen(false);
+    setSettingsSection(null);
+    chat().setPageBotId(null);
+  }
+
+  function openSettings() {
+    if (isMobile()) setSettingsSection(null);
+    setSettingsOpen(true);
+    // The phone's history gets the dialog, so its system Back closes it the way
+    // its Close button does.
+    remember({
+      chat: chatState.activeChat?.id ?? null,
+      view: view(),
+      settings: true,
+      search: false,
+      section: settingsSection(),
+      bot: chat().pageBotId(),
+    });
+  }
+
+  // Closes the Settings dialog and gives focus back to the account menu that
+  // opened it.
+  function closeSettings() {
+    accountWanted = true;
+    // A phone's system Back closes the dialog the same way its Close button
+    // does, so the Close button asks the history for the step back rather than
+    // taking one of its own: the two must land on the same screen.
+    if (isMobile() && onPhoneStep()) {
+      history.back();
+      return;
+    }
+    setSettingsOpen(false);
+  }
+
+  // Opens the search surface over the client. The control that opened it takes
+  // the focus back when the surface closes.
+  function openSearch() {
+    if (searchOpen()) return;
+    searchReturnFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // The phone's history gets the surface as a step of its own, so its system
+    // Back closes it the way its Close control does.
+    if (isMobile()) remember({ ...screen(), search: true });
+    setSearchOpen(true);
+  }
+
+  // Closes the search surface, giving the focus back to the control that
+  // opened it.
+  function closeSearch() {
+    if (!searchOpen()) return;
+    if (isMobile() && onPhoneStep()) {
+      history.back();
+      return;
+    }
+    setSearchOpen(false);
+  }
+
+  // Opens one search result at its place. A result whose place this page cannot
+  // open leaves the surface on screen rather than dropping the User nowhere.
+  function openSearchResult(kind: SearchKind, result: SearchResult): boolean {
+    // A Group opens when the record holds Groups; this client's record does
+    // not, so nothing opens it yet.
+    if (kind === "group") return false;
+    if (view() === "bots") closeBotPanel();
+    // A chosen result moves the User to the place it names; the surface's
+    // opener no longer owns the focus once it closes.
+    searchReturnFocus = null;
+    if (kind === "bot") {
+      const bot = chatState.bots.find((known) => known.id === result.id);
+      if (bot === undefined) return false;
+      void chat().openBotChat(bot);
+
+      return true;
+    }
+    const found = chatState.chats.find((known) => known.id === result.place);
+    if (found === undefined) return false;
+    // Choosing a result consumes the surface's history step: a phone's Back
+    // from the opened place returns to the screen before the search rather
+    // than to a search that no longer holds its words.
+    if (isMobile()) {
+      history.replaceState(
+        { chat: found.id, view: "chats", settings: false, search: false, section: null, bot: null },
+        "",
+      );
+    }
+    void chat().selectChat(found, null, result.message);
+
+    return true;
+  }
+
+  // Runs one shortcut the keyboard layer names. Every shortcut has a visible
+  // effect: the capability its name states.
+  function runShortcut(press: ShortcutMatch) {
+    if (press.id === "search") {
+      openSearch();
+      return;
+    }
+    if (press.id === "new-bot") {
+      // A Space with no Provider creates no Bot, so it offers no such action.
+      if (canCreateBot()) setNewBotRequest((count) => count + 1);
+      return;
+    }
+    if (press.id === "roster-row") {
+      const row = chatState.bots[(press.row ?? 0) - 1];
+      if (row !== undefined) void chat().openBotChat(row);
+      return;
+    }
+    // Alt+↑ and Alt+↓ walk the Chats in the roster's order. No open Chat starts
+    // the walk at the end it moves toward.
+    if (press.id === "previous-chat" || press.id === "next-chat") {
+      const step = press.id === "next-chat" ? 1 : -1;
+      const at = chatState.bots.findIndex((bot) => bot.id === chatState.activeChat?.bot);
+      const start = at === -1 ? (step === 1 ? -1 : chatState.bots.length) : at;
+      const row = chatState.bots[start + step];
+      if (row !== undefined) void chat().openBotChat(row);
+    }
+  }
+
+  // Chooses the section the dialog shows. The dialog is one step of the
+  // phone's history, so a pane is a state of that step rather than a screen of
+  // its own: choosing one rewrites the step, and the phone's Back closes the
+  // sheet from any pane exactly as its Close control does.
+  function chooseSettingsSection(next: SettingsSection | null) {
+    setSettingsSection(next);
+    // The step names the pane this choice shows rather than reading the
+    // signal back: a signal write inside the press lands with the render, and
+    // the history entry must agree with the pane the User chose.
+    if (isMobile()) {
+      history.replaceState(
+        {
+          chat: chatState.activeChat?.id ?? null,
+          view: view(),
+          settings: true,
+          section: next,
+          bot: chat().pageBotId(),
+        },
+        "",
+      );
+    }
+  }
+
+  // Leaves the Bot details panel for the Chat whose header opened it, with the
+  // header's name taking focus back.
+  function closeBotPanel() {
+    // The panel is closing, so a read it asked for belongs to a panel that is
+    // gone: the count moves on, and the answer is dropped when it lands.
+    chat().invalidateBotReads();
+    chatNameWanted = true;
+    // A phone's system Back leaves the panel the same way the panel's Back does.
+    if (isMobile() && onPhoneStep()) {
+      history.back();
+      return;
+    }
+    setView("chats");
+    chat().setPageBotId(null);
+    updateChat({ pageBot: null, pageComputer: null });
+    updateSettings({ manageError: null });
+  }
+
+  // The Settings dialog and the Bot details panel are surfaces the Escape
+  // shortcut closes. Each registers while it covers the client, so one Escape
+  // closes the surface that covers the others; the surface's own close path
+  // gives the focus back.
+  createTrackedEffect(() => {
+    if (!settingsOpen()) return;
+    return openShortcutLayer({ id: "settings", close: () => closeSettings() });
+  });
+  createTrackedEffect(() => {
+    if (view() !== "bots") return;
+    return openShortcutLayer({ id: "bot-panel", close: () => closeBotPanel() });
+  });
+
+  // The Chat whose header opened the panel takes the keyboard again when the
+  // panel closes. The Chat is on screen by the time this effect runs, because a
+  // view change renders before its effects do.
+  createTrackedEffect(() => {
+    if (view() !== "chats" || !chatNameWanted) return;
+    chatNameWanted = false;
+    document.querySelector<HTMLElement>(".chat__name")?.focus();
+  });
+
+  // The account menu takes the keyboard likewise, after the dialog has left the
+  // screen: a phone's system Back closes the dialog the same way its Close
+  // control does, and both owe the same focus.
+  let accountWanted = false;
+  createTrackedEffect(() => {
+    if (settingsOpen() || !accountWanted) return;
+    accountWanted = false;
+    document.querySelector<HTMLElement>(".roster__account")?.focus();
+  });
+
+  // The search surface gives the focus back to the control that opened it once
+  // it has left the screen.
+  createTrackedEffect(() => {
+    if (searchOpen() || searchReturnFocus === null) return;
+    const wanted = searchReturnFocus;
+    searchReturnFocus = null;
+    wanted.focus();
+  });
+
+  // The window's title reads the chat runtime, which the composition root
+  // creates after the route: the shell starts it once the models are built.
+  function start(): void {
+    // The desktop shell names the Space, and a rename reaches the title through
+    // its attention channel.
+    onSettled(() => {
+      const spaces = spacePageBridge();
+      if (!spaces) return;
+      void spaces
+        .getSpaceLabel()
+        .then((label) => {
+          if (label !== "") setSpaceName(label);
+        })
+        .catch(() => {});
+      return spaces.onSpaceAttention((attention) => {
+        if (attention.label !== undefined && attention.label !== "") {
+          setSpaceName(attention.label);
+        }
+      });
+    });
+    createEffect(
+      () => {
+        const label = spaceName() ?? location.hostname;
+        const waiting = chat().waitingBots();
+        return waiting > 0
+          ? t("title.space.waiting", { count: waiting, label })
+          : t("title.space", { label });
+      },
+      (title) => {
+        document.title = title;
+      },
+    );
+  }
+
+  // The window's title names the Space it shows, with the count of the Bots that
+  // wait for the User there, in the one shape the desktop shell parses.
+  const [spaceName, setSpaceName] = createSignal<string | null>(null);
+
+  onSettled(() => {
+    mediaQuery = window.matchMedia("(max-width: 900px)");
+    setIsMobile(mediaQuery.matches);
+    onMediaChange = (event) => {
+      setIsMobile(event.matches);
+      // A Chat chosen while the window was wide still needs its Back entry.
+      if (event.matches && chatState.activeChat) remember(screen(), true);
+    };
+    mediaQuery.addEventListener("change", onMediaChange);
+    // The Chat's Computer panel needs a third column's room. The page renders
+    // it only above the breakpoint, so the conversation keeps its full width
+    // below it.
+    wideQuery = window.matchMedia(COMPUTER_PANEL_MEDIA);
+    setIsWide(wideQuery.matches);
+    onWideChange = (event) => setIsWide(event.matches);
+    wideQuery.addEventListener("change", onWideChange);
+    stopViewport = watchViewportHeight();
+    // A device preference change reaches the open page while System is chosen.
+    stopTheme = watchSystemTheme();
+
+    onKeydown = (event: KeyboardEvent) => {
+      const press = shortcutFor(event);
+      if (press === null) return;
+      if (!ready() || shellState.account === null) return;
+      // A surface that already answered the press owns it.
+      if (event.defaultPrevented) return;
+      if (press.id === "escape") {
+        if (closeShortcutLayer()) event.preventDefault();
+        return;
+      }
+      // A dialog holds the keyboard: Escape closes it, and no other shortcut
+      // reaches the client behind it.
+      if (searchOpen() || settingsOpen()) return;
+      event.preventDefault();
+      runShortcut(press);
+    };
+    document.addEventListener("keydown", onKeydown);
+
+    onPopState = () => {
+      if (!isMobile()) return;
+      // The entry the User landed on names the screen it showed, so a Back or a
+      // Forward restores that screen: out of a detail, out of a surface, out of
+      // a Chat, in that order.
+      void showScreen(screenOf(history.state));
+    };
+    window.addEventListener("popstate", onPopState);
+  });
+
+  onCleanup(() => {
+    if (mediaQuery && onMediaChange) mediaQuery.removeEventListener("change", onMediaChange);
+    if (wideQuery && onWideChange) wideQuery.removeEventListener("change", onWideChange);
+    if (onPopState) window.removeEventListener("popstate", onPopState);
+    if (onKeydown) document.removeEventListener("keydown", onKeydown);
+    if (stopViewport) stopViewport();
+    if (stopTheme) stopTheme();
+  });
+
+  return {
+    isMobile,
+    isWide,
+    view,
+    setView,
+    settingsOpen,
+    setSettingsOpen,
+    searchOpen,
+    setSearchOpen,
+    settingsSection,
+    setSettingsSection,
+    newBotRequest,
+    setNewBotRequest,
+    libraryEvents,
+    setLibraryEvents,
+    libraryOpenings,
+    setLibraryOpenings,
+    peopleEvents,
+    setPeopleEvents,
+    providerEvents,
+    setProviderEvents,
+    selectView,
+    showView,
+    isAdmin,
+    restoreScreen,
+    screen,
+    screenOf,
+    remember,
+    showScreen,
+    openSettings,
+    closeSettings,
+    openSearch,
+    closeSearch,
+    openSearchResult,
+    runShortcut,
+    chooseSettingsSection,
+    closeBotPanel,
+    reset,
+    start,
+  };
+}

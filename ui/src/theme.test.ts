@@ -14,7 +14,7 @@ import {
   resolveTheme,
   THEME_MEDIA_QUERY,
   THEME_STORAGE_KEY,
-} from "./lib/theme";
+} from "@/shared/lib/theme";
 
 const ui = process.cwd();
 
@@ -72,7 +72,7 @@ function contrast(first: string, second: string): number {
   return (high! + 0.05) / (low! + 0.05);
 }
 
-const styles = read("src", "styles.css");
+const styles = read("src", "app", "styles.css");
 const light = colorTokens(tokenBlock(styles, ":root"));
 const dark = colorTokens(tokenBlock(styles, ':root[data-theme="dark"]'));
 
@@ -355,12 +355,10 @@ describe("the theme's palette", () => {
     // below it is a regression, and so is a type-scale token below it: most
     // labels take `--text-sm`, so the token must be checked too, not only the
     // literal declarations that bypass it.
-    const sheets = [
-      styles,
-      ...readdirSync(uiFile("src", "components"))
-        .filter((name) => name.endsWith(".css"))
-        .map((name) => read("src", "components", name)),
-    ];
+    const sheets = readdirSync(uiFile("src"), { recursive: true })
+      .map(String)
+      .filter((name) => name.endsWith(".css"))
+      .map((name) => read("src", name));
     const sizeOf = (value: string): number | null => {
       const px = value.match(/^([0-9.]+)px$/);
       if (px) return Number(px[1]);
@@ -476,7 +474,7 @@ describe("the theme's palette", () => {
     // The eyes take --raised: the light theme's white, the dark theme's raised
     // near-black. They are the one mark every picture carries, so every one of
     // the eleven colours has to keep them legible.
-    const avatar = read("src", "components", "BotAvatar.css");
+    const avatar = read("src", "shared", "ui", "BotAvatar", "BotAvatar.css");
     expect(avatar).toMatch(/--bav-eye:\s*var\(--raised\)/);
     const floors: [string, number][] = [
       ["light", 3.3],
@@ -502,7 +500,7 @@ describe("the theme's palette", () => {
     expect(sheets.length).toBeGreaterThan(0);
     for (const name of sheets) {
       let css = read("src", name);
-      if (name === "styles.css") {
+      if (name === "app/styles.css") {
         css = css
           .replace(/:root \{[\s\S]*?\n\}/, "")
           .replace(/:root\[data-theme="dark"\] \{[\s\S]*?\n\}/, "");

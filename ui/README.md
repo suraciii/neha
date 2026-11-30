@@ -2,6 +2,61 @@
 
 The Solid client the Space serves at its own origin.
 
+## Structure
+
+The client is organized by [Feature-Sliced Design](https://fsd.how)'s minimal
+layers, and only those:
+
+- `src/app/` — the three entry points, the signed-in shell, global styles.
+- `src/pages/` — page surfaces and the state they own; each page exposes one
+  `index.ts`.
+- `src/shared/` — transport, i18n, the UI kit and infrastructure, with no
+  business rule.
+
+`features/`, `entities/` and `widgets/` are deliberately absent: a layer is
+created only when code is reused across pages and has a reason to change of its
+own. Imports run one way, `app → pages → shared`; a page never imports another
+page or `app`, and `shared` imports neither.
+
+`@/` is the alias for `src/`. Import a page through its `index.ts` and a shared
+UI component through its folder (`@/shared/ui/Icon`). Shared modules are
+imported by segment path (`@/shared/api/ws`, `@/shared/lib/theme`): the client
+builds three entries (`app`, `desktop`, `spaces`), so one segment barrel would
+pull unused code into the two smaller ones.
+
+Every surface now lives in its page slice: `pages/chat` (the Chat, its
+runtime, the Bot details panel and the chat rules), `pages/library`,
+`pages/settings` (with its `reach` and `vault` rules), `pages/search`,
+`pages/setup`, `pages/desktop` and `pages/spaces`; the shell's roster and
+notification setting live in `app/ui/`. The transitional `src/components/` and
+`src/lib/` directories are gone; only `src/novnc.d.ts` (an ambient shim for the
+frame buffer client) and the cross-cutting style tests stay at the root.
+
+`pages/chat/model/runtime.ts` is the chat page's runtime: the Conversations, the
+runs the page follows, the record-event fold, the Cards that wait for an answer,
+the Vault reads, the Bot page, rules and memories, and the chat display
+selectors. It also folds Bot access changes: a Bot another User shares opens
+the caller's own Chat (`chat_open`), a non-owner reads the Bot page read-only,
+and only the owner writes who else may use it (`bot_sharing`). The shell creates
+it in `App.tsx` with the stores, the route and the session it owns, and reaches
+the chat only through the object it returns; the page's public API exports that
+factory. `app/model/session.ts` owns the session
+lifecycle: booting the Space, entering the signed-in workspace, leaving it when
+the Space refuses the session, the connection's refusal handler and the effect
+that lands the page on sign-in. `app/model/route.ts` owns the route: the view
+and the surfaces over it, the phone's history steps and restore, the viewport,
+the keyboard shortcuts, the focus each surface owes the next and the window
+title. `App.tsx` is the composition root: it creates route → chat runtime →
+session with the stores it owns and renders the shell over them.
+
+Each page's `index.ts` is its public API: the barrels export only what the
+shell or another surface reads (the page component, its root types and the
+runtime factory), not the slice's model internals. `shared/lib/session.ts`
+holds the session helpers both the shell and the chat runtime need (the record
+cursor and what a refused session looks like), so a page never reads `app/`.
+`src/generated/` keeps its exact path because `just wire-types` compares it byte
+for byte.
+
 ## Develop
 
 Start a Space in one terminal:

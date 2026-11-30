@@ -1,0 +1,52 @@
+// What the client says when a command or a read fails.
+//
+// One function names every failure the client shows, so a surface that reports
+// an error speaks the same words as any other. A failure carrying a copy key
+// carries its own words; the codes below cover the Space's refusals and the
+// network's.
+
+import { ApiError } from "@/shared/api/client";
+import { ProtocolError } from "@/shared/api/ws";
+import { type MessageKey, t } from "@/shared/i18n";
+
+/** Names one failure in the User's words. */
+export function messageFor(reason: unknown): string {
+  if (
+    reason !== null &&
+    typeof reason === "object" &&
+    "key" in reason &&
+    typeof (reason as { key?: unknown }).key === "string"
+  ) {
+    const { key, params } = reason as { key: MessageKey; params?: Record<string, string | number> };
+    return t(key, params);
+  }
+  if (reason instanceof ProtocolError) {
+    if (reason.code === "unauthorized") return t("error.session");
+    if (reason.code === "forbidden") return t("error.permission");
+    if (reason.code === "not_found") return t("error.record");
+    if (reason.code === "invalid_argument") return t("error.invalid");
+    if (
+      reason.code === "closed" ||
+      reason.code === "network" ||
+      reason.code === "timeout" ||
+      reason.code === "hello_timeout"
+    ) {
+      return t("error.unreachable");
+    }
+    return t("error.generic");
+  }
+  if (reason instanceof ApiError) {
+    if (reason.code === "unauthorized") return t("error.session");
+    if (reason.code === "forbidden") return t("error.permission");
+    if (reason.code === "not_found") return t("error.record");
+    if (reason.code === "rate_limited") return t("error.rate");
+    if (reason.code === "invalid_argument" && /password/i.test(reason.message)) {
+      return t("error.password");
+    }
+    if (reason.code === "invalid_argument") return t("error.invalid");
+    return t("error.generic");
+  }
+  if (reason instanceof TypeError) return t("error.unreachable");
+  if (typeof reason === "string") return reason;
+  return t("error.generic");
+}

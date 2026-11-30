@@ -1,0 +1,312 @@
+// The chat page's state: the Chats and their active surface, the Run it
+// follows, the cards that wait for an answer, and the Bot details panel.
+
+import type { StoreSetter } from "solid-js";
+import { indexFiles } from "@/shared/api/files";
+import type {
+  Approval,
+  Bot,
+  Chat,
+  Computer,
+  FileSummary,
+  McpServer,
+  MemoryList,
+  Message,
+  Preview,
+  Rule,
+  RunProgress,
+  RunWait,
+  Skill,
+  User,
+  VaultRequest,
+} from "@/shared/api/wire";
+import { sameJson } from "@/shared/lib/same-json";
+import { byApproval } from "./approvals";
+import { byRequest, isRequestAnswered, mergeCredentials } from "./credentials";
+import { emptyMemories } from "./panels";
+import type { ChatRuns, RunStep } from "./runs";
+
+// The chat slice's store setter, so the helpers below write the page's own state
+// without reaching into the shell.
+export type ChatSetter = StoreSetter<ChatState>;
+
+export interface ChatState {
+  bots: Bot[];
+  chats: Chat[];
+  // The Space's Users: a roster row names the owner of a shared Bot, and the
+  // owner's details page names the Users a Bot may be shared with.
+  users: User[];
+  previews: Record<string, Preview>;
+  activeChat: Chat | null;
+  messages: Message[];
+  files: Record<string, FileSummary>;
+  // The active Chat's approval cards, oldest first: those still waiting and
+  // the ones answered on this page.
+  approvals: Approval[];
+  // The active Chat's credential request cards, oldest first: those still
+  // waiting and the ones answered on this page.
+  credentials: VaultRequest[];
+  activeBot: Bot | null;
+  activeComputer: Computer | null;
+  // A command (upload or send) is in flight; the composer waits for it.
+  submitting: boolean;
+  // The followed Run's stop is on its way to the Space.
+  stopping: boolean;
+  // The followed Run waits; the Chat shows the place it holds.
+  queue: RunProgress | null;
+  // What each Chat is doing, from the Space's projection and the record's
+  // live events. A Chat the record has not touched is idle.
+  runs: Record<string, ChatRuns>;
+  // The Chats that received a Bot Message while another Chat was on screen.
+  unread: Record<string, boolean>;
+  // The composer's draft for each Chat, by Chat. A draft is the client's own
+  // state: the Space record holds no draft, and a File picked in the composer
+  // belongs to none.
+  drafts: Record<string, string>;
+  // How many edits the User made to each Chat's draft. A send that sent nothing
+  // puts its text back only while this count has not moved, so text the User
+  // wrote since is never overwritten.
+  draftEdits: Record<string, number>;
+  // The approvals that still wait for the User, by approval. Each one is its
+  // own entry, so a Chat with two of them needs two answers.
+  pending: Record<string, Approval>;
+  // The credential requests that still wait for the User, by request. Each one
+  // is its own entry, so a Chat with two of them needs two answers.
+  requests: Record<string, VaultRequest>;
+  // The approval whose answer is on its way to the Space.
+  deciding: string | null;
+  // The credential request whose answer is on its way to the Space.
+  answering: string | null;
+  // Why a Run waits for the User's screen, by Run: its screen is held, or it
+  // asked the User to take control. The record names each wait, so the page
+  // can say why a Chat waits without reading it again.
+  waits: Record<string, RunWait>;
+  // The takeover request whose answer is on its way to the Space.
+  takeover: string | null;
+  // The Bot details panel: the Bot on screen, the Computer it works on, the
+  // Computers it may move to, the rules that hold it, the memory it keeps, and
+  // the Users, skills, and MCP servers the panel names.
+  pageBot: Bot | null;
+  pageComputer: Computer | null;
+  computers: Computer[];
+  rules: Rule[];
+  memories: MemoryList;
+  pageUsers: User[];
+  pageSkills: Skill[];
+  pageMcps: McpServer[];
+}
+
+export function emptyChatState(): ChatState {
+  return {
+    bots: [],
+    chats: [],
+    users: [],
+    previews: {},
+    activeChat: null,
+    messages: [],
+    files: {},
+    approvals: [],
+    credentials: [],
+    activeBot: null,
+    activeComputer: null,
+    submitting: false,
+    stopping: false,
+    queue: null,
+    runs: {},
+    unread: {},
+    drafts: {},
+    draftEdits: {},
+    pending: {},
+    requests: {},
+    deciding: null,
+    answering: null,
+    waits: {},
+    takeover: null,
+    pageBot: null,
+    pageComputer: null,
+    computers: [],
+    rules: [],
+    memories: emptyMemories(),
+    pageUsers: [],
+    pageSkills: [],
+    pageMcps: [],
+  };
+}
+
+// Writes the composer's draft for one Chat. The page keeps one per Chat, so a
+// Chat the User leaves and returns to shows the text they left in it. An edit
+// is the User's own: the count it moves is what a send that sent nothing reads
+// to know the text moved on.
+export function setDraft(setChat: ChatSetter, chatId: string, text: string, edited = false) {
+  setChat((draft) => {
+    draft.drafts[chatId] = text;
+    if (edited) draft.draftEdits[chatId] = (draft.draftEdits[chatId] ?? 0) + 1;
+  });
+}
+
+export function setPreview(setChat: ChatSetter, chatId: string, next: Preview) {
+  setChat((draft) => {
+    const current = draft.previews[chatId];
+    if (current === next) return;
+    if (current && next && "text" in current && "text" in next) {
+      // A Card-only Message has no text to show, so the preview keeps its
+      // card flag: the roster names the app instead of drawing a blank line.
+      const card = next.card === true;
+      if (
+        current.text === next.text &&
+        current.file === next.file &&
+        (current.card === true) === card &&
+        current.at === next.at
+      )
+        return;
+      draft.previews[chatId] = { text: next.text, file: next.file, card, at: next.at };
+      return;
+    }
+    if (current && next && "error" in current && "error" in next) return;
+    draft.previews[chatId] = next;
+  });
+}
+
+// Writes the File index a read answered with, touching only the Files whose
+// content changed. A whole new record would tell the reader of one File that
+// every File moved, and a Card that shows one File would load it again — its
+// frame would be replaced and its app state lost — though nothing changed.
+export function mergeFiles(setChat: ChatSetter, files: FileSummary[]) {
+  const next = indexFiles(files);
+  setChat((draft) => {
+    for (const id of Object.keys(draft.files)) {
+      if (!(id in next)) delete draft.files[id];
+    }
+    for (const [id, file] of Object.entries(next)) {
+      const known = draft.files[id];
+      if (known && sameJson(known, file)) continue;
+      draft.files[id] = file;
+    }
+  });
+}
+
+// A Run the page heard about holds its Chat from now on.
+export function holdRun(setChat: ChatSetter, chat: string, run: string, step: RunStep) {
+  setChat((draft) => {
+    const runs = draft.runs[chat] ?? { active: {}, last: null };
+    draft.runs[chat] = runs;
+    runs.active[run] = step;
+  });
+}
+
+// The Space's word about a Run the page never saw an event for. It fills the
+// projection in and never moves a Run the record already placed: a snapshot
+// answer can be older than the events that landed since it was sent.
+export function seedRun(setChat: ChatSetter, chat: string, run: string, step: RunStep) {
+  setChat((draft) => {
+    const runs = draft.runs[chat] ?? { active: {}, last: null };
+    draft.runs[chat] = runs;
+    if (runs.active[run] === undefined) runs.active[run] = step;
+  });
+}
+
+// Remembers why a Run waits for the User's screen, or forgets the wait once
+// it is over. Every wait is recorded, so the page reads one rather than
+// guessing one from a Run's state.
+export function setWait(setChat: ChatSetter, run: string, waiting: RunWait | null) {
+  setChat((draft) => {
+    if (waiting === null) delete draft.waits[run];
+    else draft.waits[run] = waiting;
+  });
+}
+
+// The Space says a Chat holds no Run and is idle: the page lets go of the Runs
+// it still holds for it, so a Run that works while the page follows another
+// does not keep the Chat busy after the Space says the Chat is free.
+export function releaseRuns(setChat: ChatSetter, chat: string) {
+  setChat((draft) => {
+    const runs = draft.runs[chat];
+    if (runs) runs.active = {};
+  });
+}
+
+// A Bot Message that arrived while another Chat was on screen is new activity
+// for that Chat. Opening it answers the mark.
+export function markUnread(setChat: ChatSetter, chat: string) {
+  setChat((draft) => {
+    draft.unread[chat] = true;
+  });
+}
+
+// An approval that waits for the User, so the attention list can name it.
+// Opening its Chat does not clear it: only the User's answer does.
+export function rememberAttention(setChat: ChatSetter, approval: Approval) {
+  setChat((draft) => {
+    draft.pending[approval.approval] = approval;
+  });
+}
+
+// An approval that was answered no longer needs attention.
+export function forgetAttention(setChat: ChatSetter, approval: string | null) {
+  if (!approval) return;
+  setChat((draft) => {
+    delete draft.pending[approval];
+  });
+}
+
+// Every approval and credential request one Run waited for ends with it: a
+// request ends when its run does, so its Card takes no answer.
+export function forgetRunAttention(setChat: ChatSetter, run: string) {
+  setChat((draft) => {
+    for (const [id, waiting] of Object.entries(draft.pending)) {
+      if (waiting.run === run) delete draft.pending[id];
+    }
+    draft.approvals = draft.approvals.filter(
+      (card) => card.run !== run || card.decided !== undefined,
+    );
+    draft.credentials = draft.credentials.filter(
+      (card) => card.run !== run || isRequestAnswered(card),
+    );
+    for (const [id, request] of Object.entries(draft.requests)) {
+      if (request.run === run) delete draft.requests[id];
+    }
+  });
+}
+
+// Puts a new approval card in the Chat, in the order the approvals arrived.
+export function showApproval(setChat: ChatSetter, approval: Approval) {
+  setChat((draft) => {
+    if (draft.approvals.some((known) => known.approval === approval.approval)) return;
+    draft.approvals.push(approval);
+    draft.approvals.sort(byApproval);
+  });
+}
+
+// Records the User's answer on its card.
+export function answerApproval(setChat: ChatSetter, approval: string, allow: boolean) {
+  setChat((draft) => {
+    const known = draft.approvals.find((card) => card.approval === approval);
+    if (known) known.decided = allow;
+  });
+}
+
+// Takes the Cards of the Chat on screen: what the Space lists for it, answered
+// ones included, and the ones this page answered after the read was sent.
+export function adoptChatCredentials(setChat: ChatSetter, requests: VaultRequest[]) {
+  setChat((draft) => {
+    draft.credentials = mergeCredentials(requests, draft.credentials);
+  });
+}
+
+// A credential request that waits for the User, so the attention list can
+// name it. Opening its Chat does not clear it: only the User's answer does.
+export function rememberRequest(setChat: ChatSetter, request: VaultRequest) {
+  setChat((draft) => {
+    draft.requests[request.request] = request;
+  });
+}
+
+// Puts a new credential request card in the Chat, in the order the requests
+// arrived.
+export function showCredential(setChat: ChatSetter, request: VaultRequest) {
+  setChat((draft) => {
+    if (draft.credentials.some((known) => known.request === request.request)) return;
+    draft.credentials.push(request);
+    draft.credentials.sort(byRequest);
+  });
+}

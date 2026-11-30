@@ -2,8 +2,6 @@
 // Tests import `space` to set up and read what happened, and hand
 // `FakeCommands` to the client in place of its WebSocket.
 import { vi } from "vitest";
-
-import type { SubscriptionHandlers } from "../lib/ws";
 import type {
   Account,
   Approval,
@@ -43,7 +41,8 @@ import type {
   VaultEntry,
   VaultRequest,
   VaultUpdate,
-} from "../types";
+} from "@/shared/api/wire";
+import type { SubscriptionHandlers } from "@/shared/api/ws";
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
 
@@ -1401,8 +1400,8 @@ let commandShape: CommandShape | null = null;
 // reads it the way it reads the Space's refusal. The class arrives through the
 // same promise as the decoder rule: a static import would close a module cycle
 // between the fake and the mock that replaces it.
-let protocolError: typeof import("../lib/ws").ProtocolError | null = null;
-const commandShapeReady: Promise<CommandShape> = import("../lib/ws").then((ws) => {
+let protocolError: typeof import("@/shared/api/ws").ProtocolError | null = null;
+const commandShapeReady: Promise<CommandShape> = import("@/shared/api/ws").then((ws) => {
   commandShape = ws.commandPayload;
   protocolError = ws.ProtocolError;
   return ws.commandPayload;

@@ -11,6 +11,11 @@ const backend = browser ? `http://127.0.0.1:${browser.port || "7337"}` : "http:/
 
 export default defineConfig({
   plugins: [solid()],
+  resolve: {
+    // The client is organized by Feature-Sliced Design; `@/` names `src/` so a
+    // slice can be imported without counting directory levels.
+    alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
+  },
   server: {
     host: browser?.hostname,
     port: 5173,

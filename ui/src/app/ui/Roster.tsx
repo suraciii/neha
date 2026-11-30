@@ -1,0 +1,625 @@
+import { createEffect, createSignal, createTrackedEffect, For, onSettled, Show } from "solid-js";
+import { computerLabel } from "@/pages/chat";
+import type {
+  Account,
+  AttentionEntry,
+  Bot,
+  Chat,
+  ChatStatus,
+  Computer,
+  PlanProgress,
+  Preview,
+  User,
+} from "@/shared/api/wire";
+import { spaceInitial, spacePageBridge } from "@/shared/desktop";
+import { t } from "@/shared/i18n";
+import { timeOfDay } from "@/shared/lib/format";
+import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import Avatar from "@/shared/ui/Avatar";
+import BotAvatar, { type BotState } from "@/shared/ui/BotAvatar";
+import Brand from "@/shared/ui/Brand";
+import Icon from "@/shared/ui/Icon";
+import LocaleSwitch from "@/shared/ui/LocaleSwitch";
+import NotificationSetting from "./NotificationSetting";
+
+// What the main area shows beside the roster: the Chats, a Bot's details panel,
+// or one of the two libraries the Plugins row reaches. The Settings dialog is a
+// surface of its own rather than a view the shell selects.
+export type ShellView = "chats" | "bots" | "integrations" | "skills";
+
+// What one roster row says about its Chat, from the record and this page's own
+// memory of it. Waiting comes before Working, and Working before Unread.
+type RowState = "waiting" | "working" | "unread" | null;
+
+interface RosterProps {
+  account: Account;
+  // Every Bot the User owns or may use, in record order.
+  bots: Bot[];
+  // The Space's Users, so a row names the owner of a Bot this User does not
+  // own. A Space can be read by a User who does not read the People list, so an
+  // unknown owner keeps a plain shared mark. A page that hands none in still
+  // draws the shared mark.
+  users?: User[];
+  // The Chats this page knows, one per Bot at most.
+  chats: Chat[];
+  // The Chat on screen, so its row reads as the one open.
+  activeChat: Chat | null;
+  // What each Chat's latest Message says, and when it landed.
+  previews: Record<string, Preview>;
+  // What each Chat is doing right now, from the Space and the record's events.
+  statuses: Record<string, ChatStatus>;
+  // How many entries of each working Chat's plan are done, when the page knows
+  // the plan.
+  progress: Record<string, PlanProgress>;
+  // The Chats that received a Bot Message while another Chat was on screen.
+  unread: Record<string, boolean>;
+  // Every approval and credential request that waits for the User. A row whose
+  // Chat holds one says what waits.
+  attention: AttentionEntry[];
+  // The Plugins row reads as the one open while a library view is on screen.
+  libraryOpen: boolean;
+  // The Computers a new Bot may work on.
+  computers: Computer[];
+  // Whether the Space has a Provider to work with: the client creates no Bot
+  // before one exists.
+  canCreateBot: boolean;
+  // Creates a Bot, and answers what the Space said when it made none.
+  onCreateBot: (name: string, computer?: string) => Promise<string | null>;
+  // Opens the Chat a row's Bot names.
+  onChat: (chat: Chat) => void;
+  // Opens the Chat a Bot names when this page has not read it yet.
+  onStart: (bot: Bot) => void;
+  // Reads the Computers a new Bot may work on, before the form offers them.
+  onNameBot: () => void;
+  // Opens the search surface over the client.
+  onSearch: () => void;
+  // Whether the search surface is open, so the entry reads as the one open.
+  searchOpen: boolean;
+  // How many times the New Bot shortcut asked for the form. The roster owns
+  // the form, so the shortcut only counts requests.
+  newBotRequest: number;
+  onPlugins: () => void;
+  onSettings: () => void;
+  onSignOut: () => void;
+}
+
+// Naming a Bot, in the list it is about to join. The form owns what it is
+// doing: an empty name sends nothing, a refusal is the form's own to say, and a
+// create that is on its way cannot be taken back.
+function NewBotForm(props: {
+  computers: Computer[];
+  onCreate: (name: string, computer?: string) => Promise<string | null>;
+  onCancel: () => void;
+}) {
+  const [name, setName] = createSignal("");
+  // A new Bot works on the owner's Space Computer unless the User gives it one
+  // they already paired.
+  const [computer, setComputer] = createSignal("");
+  const [sending, setSending] = createSignal(false);
+  const [refused, setRefused] = createSignal<string | null>(null);
+  // The Local Computers the User owns, which are the ones a new Bot may be
+  // given. One that is offline is still theirs, so it is offered and explained
+  // rather than left out, and it cannot be chosen while it is.
+  const locals = () => props.computers.filter((known) => known.kind === "local");
+  const blank = () => name().trim() === "";
+
+  async function submit(event: SubmitEvent) {
+    event.preventDefault();
+    if (sending() || blank()) return;
+    const chosen = computer();
+    setSending(true);
+    setRefused(null);
+    const said = await props.onCreate(name().trim(), chosen === "" ? undefined : chosen);
+    // A create the Space answered is done: the Bot is there, so the form closes
+    // over a clean slate whatever the lists went on to say.
+    setSending(false);
+    if (said === null) {
+      setName("");
+      setComputer("");
+      props.onCancel();
+      return;
+    }
+    // A refusal keeps the name the User typed, and says what the Space said, so
+    // the form is the one place to fix it.
+    setRefused(said);
+  }
+
+  return (
+    <form class="roster__form" onSubmit={submit}>
+      <label class="field">
+        <span class="field__label">{t("setup.bot.name")}</span>
+        <input
+          class="input"
+          name="bot_name"
+          type="text"
+          value={name()}
+          placeholder={t("setup.bot.nameHint")}
+          onInput={(event) => setName(event.currentTarget.value)}
+        />
+      </label>
+      <Show when={locals().length > 0}>
+        <label class="field">
+          <span class="field__label">{t("bots.new.computer")}</span>
+          <select
+            class="input"
+            name="bot_computer"
+            value={computer()}
+            onChange={(event) => setComputer(event.currentTarget.value)}
+          >
+            <option value="">{t("computer.space")}</option>
+            <For each={locals()}>
+              {(known) => (
+                <option value={known.id} disabled={!known.online}>
+                  {computerLabel(known)}
+                </option>
+              )}
+            </For>
+          </select>
+        </label>
+        <Show when={locals().some((known) => !known.online)}>
+          <span class="field__hint">{t("bots.new.computer.offline")}</span>
+        </Show>
+      </Show>
+      <div class="roster__form-actions">
+        <button class="btn btn--primary" type="submit" disabled={sending() || blank()}>
+          {t("setup.bot.create")}
+        </button>
+        <button
+          class="btn btn--quiet"
+          type="button"
+          disabled={sending()}
+          onClick={() => props.onCancel()}
+        >
+          {t("common.cancel")}
+        </button>
+      </div>
+      <Show when={refused()}>
+        <p class="roster__form-error" role="alert">
+          {refused()}
+        </p>
+      </Show>
+    </form>
+  );
+}
+
+export default function Roster(props: RosterProps) {
+  // Naming a new Bot, which the + New Bot row holds the action for. The form
+  // replaces the list rather than sitting under it: a list that long scrolls
+  // away from the name being typed.
+  const [naming, setNaming] = createSignal(false);
+  const [menuOpen, setMenuOpen] = createSignal(false);
+
+  // The desktop shell gives a Space page its own name and a count of the waits
+  // in the other Spaces, never the list itself. When that bridge is there the
+  // chip takes the top line's leading position; the browser client's roster
+  // draws no brand, since the Neha mark belongs to the sign-in page.
+  const spaces = spacePageBridge();
+  const [spaceLabel, setSpaceLabel] = createSignal<string | null>(null);
+  const [otherWaiting, setOtherWaiting] = createSignal(0);
+  const [spacesOpen, setSpacesOpen] = createSignal(false);
+  let spaceChip: HTMLButtonElement | undefined;
+  // The label the shell names, or the host until its answer lands.
+  const spaceName = () => spaceLabel() ?? location.hostname;
+
+  onSettled(() => {
+    if (!spaces) return;
+    void spaces
+      .getSpaceLabel()
+      .then((label) => {
+        if (label !== "") setSpaceLabel(label);
+      })
+      .catch(() => {});
+    // The shell tells the page when the waits in the other Spaces change; the
+    // count comes from that one place, so a page does not ask for the list. A
+    // rename reaches the chip the same way: the payload carries the new label.
+    const stopAttention = spaces.onSpaceAttention((attention) => {
+      setOtherWaiting(attention.waiting);
+      if (attention.label !== undefined && attention.label !== "") {
+        setSpaceLabel(attention.label);
+      }
+    });
+    // The chip opens a view of the shell's own. The page cannot see when it
+    // closes, so the word comes back with the window's focus.
+    const closeChip = () => setSpacesOpen(false);
+    window.addEventListener("focus", closeChip);
+    return () => {
+      stopAttention();
+      window.removeEventListener("focus", closeChip);
+    };
+  });
+
+  // The chip names the picker's place on the page in CSS pixels; the shell puts
+  // the picker there.
+  function openSpaces() {
+    if (!spaces) return;
+    const rect = spaceChip?.getBoundingClientRect();
+    if (!rect) return;
+    spaces.openSpaces({ x: rect.x, y: rect.y, width: rect.width, height: rect.height });
+    setSpacesOpen(true);
+  }
+
+  // The role the account holds, in the User's words.
+  const roleLabel = () =>
+    t(
+      props.account.role === "owner"
+        ? "roster.role.owner"
+        : props.account.role === "admin"
+          ? "roster.role.admin"
+          : "roster.role.member",
+    );
+
+  // The Chat this page holds for one Bot. A Bot's Chat exists for as long as
+  // the Bot does, so a Chat the page has not read yet is still named by it.
+  function chatOf(bot: Bot): Chat | null {
+    return (
+      props.chats.find((chat) => chat.bot === bot.id) ??
+      (props.activeChat?.bot === bot.id ? props.activeChat : null)
+    );
+  }
+
+  // The owner of a Bot this User does not own, by the name the Space lists. An
+  // owner the page cannot name keeps a plain shared mark rather than a made-up
+  // name.
+  function ownerOf(bot: Bot): string | null {
+    if (bot.owner === props.account.id) return null;
+    return (
+      (props.users ?? []).find((known) => known.id === bot.owner)?.display_name ??
+      t("roster.shared")
+    );
+  }
+
+  // The one state a row shows, in the precedence the Chat specification sets:
+  // Waiting over Working, and both over Unread. A waiting approval or credential
+  // request in the notification list makes its Chat wait even when the Space's
+  // own projection has not caught up yet.
+  function stateOf(chat: Chat | null, entry: AttentionEntry | undefined): RowState {
+    if (chat === null) return null;
+    if (entry !== undefined || props.statuses[chat.id] === "waiting") return "waiting";
+    if (props.statuses[chat.id] === "working") return "working";
+    return props.unread[chat.id] === true ? "unread" : null;
+  }
+
+  // The state a row says, in the User's words.
+  function stateLabelOf(state: RowState, entry: AttentionEntry | undefined): string | null {
+    if (state === "waiting")
+      return entry ? t("roster.waiting.reason", { reason: entry.detail }) : t("roster.waiting");
+    if (state === "unread") return t("roster.unread");
+    return null;
+  }
+
+  // The working label carries the plan's done count, so the row keeps one mark.
+  function workingLabel(chat: Chat): string {
+    const progress = props.progress[chat.id];
+    return progress
+      ? t("chat.working.plan", { done: progress.done, total: progress.total })
+      : t("chat.working");
+  }
+
+  // What the row says under the Bot's name when no state applies: the latest
+  // Message, or what the Chat would say once it holds one.
+  function previewOf(bot: Bot, chat: Chat | null): string {
+    if (chat === null) return t("roster.start");
+    const recorded = props.previews[chat.id];
+    if (recorded && "text" in recorded) {
+      if (recorded.text) return recorded.text;
+      if (recorded.card) return t("roster.app");
+      return recorded.file ? t("roster.file") : t("roster.startChat", { name: bot.name });
+    }
+    if (recorded && "error" in recorded) return t("roster.openChat");
+    return t("roster.startChat", { name: bot.name });
+  }
+
+  // When the latest Message landed, as the record wrote the time.
+  function timeOf(chat: Chat | null): string | null {
+    if (chat === null) return null;
+    const recorded = props.previews[chat.id];
+    if (!recorded || !("text" in recorded) || recorded.at === undefined) return null;
+    return timeOfDay(recorded.at);
+  }
+
+  function rowStateLabel(chat: Chat | null, entry: AttentionEntry | undefined): string {
+    const state = stateOf(chat, entry);
+    if (state === "working" && chat !== null) return workingLabel(chat);
+    return stateLabelOf(state, entry) ?? "";
+  }
+
+  function open(bot: Bot, chat: Chat | null) {
+    if (chat === null) props.onStart(bot);
+    else props.onChat(chat);
+  }
+
+  function nameBot() {
+    props.onNameBot();
+    setNaming(true);
+  }
+
+  // The New Bot shortcut asks the roster for the form it owns.
+  let requestedNewBot = 0;
+  createTrackedEffect(() => {
+    const request = props.newBotRequest;
+    if (request === requestedNewBot) return;
+    requestedNewBot = request;
+    if (!props.canCreateBot || naming()) return;
+    nameBot();
+  });
+
+  // The account menu is a surface the Escape shortcut closes: it registers
+  // while open, so one Escape closes the menu and gives the focus back to the
+  // button that opened it.
+  createTrackedEffect(() => {
+    if (!menuOpen()) return;
+    return openShortcutLayer({ id: "account-menu", close: () => closeMenu() });
+  });
+
+  function chooseMenu(action: () => void) {
+    setMenuOpen(false);
+    action();
+  }
+
+  // The account menu closes on a press outside it, or on Escape: a menu that
+  // stayed open over the roster would hide the Bots it leads away from. Opening
+  // it puts focus on its first item, Escape gives focus back to the button, and
+  // the arrow keys move between the items.
+  let account: HTMLDivElement | undefined;
+  let accountButton: HTMLButtonElement | undefined;
+  let menu: HTMLDivElement | undefined;
+  createEffect(
+    () => menuOpen(),
+    (open) => {
+      if (open) menu?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+    },
+  );
+  function closeMenu() {
+    setMenuOpen(false);
+    accountButton?.focus();
+  }
+  function onMenuKeydown(event: KeyboardEvent) {
+    const items = [...(menu?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
+    if (items.length === 0) return;
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const next =
+        event.key === "ArrowDown"
+          ? (at + 1) % items.length
+          : (at - 1 + items.length) % items.length;
+      items[next]?.focus();
+    }
+  }
+  onSettled(() => {
+    const dismiss = (event: MouseEvent) => {
+      if (
+        menuOpen() &&
+        account &&
+        event.target instanceof Node &&
+        !account.contains(event.target)
+      ) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", dismiss);
+    return () => {
+      document.removeEventListener("mousedown", dismiss);
+    };
+  });
+
+  return (
+    <aside class="roster" aria-label={t("roster.list")}>
+      <header class="roster__head">
+        <Show when={spaces}>
+          <button
+            class="spacechip"
+            type="button"
+            ref={spaceChip}
+            aria-haspopup="menu"
+            aria-expanded={spacesOpen() ? "true" : "false"}
+            aria-label={t("spaces.chip.aria", {
+              label: spaceName(),
+              count: otherWaiting(),
+            })}
+            onClick={openSpaces}
+          >
+            <span class="spacemark spacemark--current" aria-hidden="true">
+              {spaceInitial(spaceName())}
+            </span>
+            <span class="spacechip__label">{spaceName()}</span>
+            <Icon name="chevron-down" size="sm" class="spacechip__caret" />
+            <Show when={otherWaiting() > 0}>
+              <span class="spacechip__count">{otherWaiting()}</span>
+            </Show>
+          </button>
+        </Show>
+
+        <Show when={props.canCreateBot && !naming()}>
+          <button
+            class="roster__new"
+            type="button"
+            aria-label={t("bots.new")}
+            title={t("bots.new")}
+            aria-keyshortcuts="Meta+Alt+N Control+Alt+N"
+            onClick={nameBot}
+          >
+            <Icon name="plus" size="sm" />
+            <span class="roster__new-label">{t("bots.new")}</span>
+          </button>
+        </Show>
+      </header>
+
+      <button
+        class="roster__search"
+        type="button"
+        aria-haspopup="dialog"
+        aria-expanded={props.searchOpen ? "true" : "false"}
+        aria-keyshortcuts="Meta+K Control+K"
+        onClick={props.onSearch}
+      >
+        <Icon name="search" size="sm" />
+        <span class="roster__search-text">{t("search.open")}</span>
+      </button>
+
+      <nav class="roster__nav" aria-label={t("roster.nav")}>
+        <div class="roster__list">
+          <Show
+            when={!naming()}
+            fallback={
+              <NewBotForm
+                computers={props.computers}
+                onCreate={(name, computer) => props.onCreateBot(name, computer)}
+                onCancel={() => setNaming(false)}
+              />
+            }
+          >
+            <Show
+              when={props.bots.length > 0}
+              fallback={
+                <div class="side-empty">
+                  <p class="side-empty__title">{t("roster.empty.title")}</p>
+                  <p class="side-empty__text">{t("roster.empty.text")}</p>
+                </div>
+              }
+            >
+              <For each={props.bots}>
+                {(bot) => {
+                  const chat = () => chatOf(bot);
+                  const entry = () => {
+                    const known = chat();
+                    return known
+                      ? props.attention.find((candidate) => candidate.chat.id === known.id)
+                      : undefined;
+                  };
+                  const state = () => stateOf(chat(), entry());
+                  const stateLabel = () => rowStateLabel(chat(), entry());
+                  const active = () => chat() !== null && props.activeChat?.id === chat()?.id;
+                  const preview = () => previewOf(bot, chat());
+                  const time = () => timeOf(chat());
+                  const avatarState = (): BotState =>
+                    state() === "waiting"
+                      ? "waiting"
+                      : state() === "working"
+                        ? "working"
+                        : state() === "unread"
+                          ? "unread"
+                          : "idle";
+                  return (
+                    <button
+                      class={`roster__row${active() ? " is-active" : ""}`}
+                      type="button"
+                      aria-current={active() ? "page" : undefined}
+                      onClick={() => open(bot, chat())}
+                    >
+                      <span class="roster__avatar">
+                        <BotAvatar name={bot.name} state={avatarState()} />
+                      </span>
+                      <span class="roster__text">
+                        <span class="roster__top">
+                          <span class="roster__name">{bot.name}</span>
+                          {/* A Bot the reader does not own names its owner, so a
+                              shared Bot is not mistaken for one of theirs. The
+                              badge stands beside the ellipsised name rather
+                              than inside it, so a long name still truncates. */}
+                          <Show when={ownerOf(bot)}>
+                            {(owner) => (
+                              <span
+                                class="roster__badge"
+                                role="img"
+                                title={t("roster.sharedBy", { name: owner() })}
+                                aria-label={t("roster.sharedBy", { name: owner() })}
+                              >
+                                {owner()}
+                              </span>
+                            )}
+                          </Show>
+                          <Show when={time()}>
+                            {(at) => <span class="roster__time">{at()}</span>}
+                          </Show>
+                        </span>
+                        <Show
+                          when={state() !== null}
+                          fallback={<span class="roster__preview">{preview()}</span>}
+                        >
+                          <span class={`roster__state roster__state--${state()}`}>
+                            {stateLabel()}
+                          </span>
+                        </Show>
+                      </span>
+                    </button>
+                  );
+                }}
+              </For>
+            </Show>
+          </Show>
+        </div>
+      </nav>
+
+      <footer class="roster__foot">
+        <div class="roster__utilities">
+          <button
+            class={`roster__plugins${props.libraryOpen ? " is-active" : ""}`}
+            type="button"
+            aria-current={props.libraryOpen ? "page" : undefined}
+            onClick={props.onPlugins}
+          >
+            <Icon name="server" size="sm" />
+            {t("roster.plugins")}
+          </button>
+          <div class="roster__quiet">
+            <LocaleSwitch class="locale-switch--foot" />
+            <NotificationSetting />
+          </div>
+        </div>
+        <div class="roster__account-row">
+          <div class="roster__account-wrap" ref={account}>
+            <button
+              class="roster__account"
+              type="button"
+              ref={accountButton}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen() ? "true" : "false"}
+              aria-label={t("roster.account")}
+              onClick={() => setMenuOpen(!menuOpen())}
+            >
+              <Avatar name={props.account.display_name} small />
+              <span class="roster__who">
+                <span class="roster__who-name">{props.account.display_name}</span>
+                <span class="roster__who-role">{roleLabel()}</span>
+              </span>
+              <Icon name="chevron-up" size="sm" class="roster__account-caret" />
+            </button>
+            <Show when={menuOpen()}>
+              <div
+                class="roster__menu"
+                role="menu"
+                aria-label={t("roster.account")}
+                ref={menu}
+                onKeyDown={onMenuKeydown}
+              >
+                <div class="roster__menu-head">
+                  <span class="roster__menu-name">{props.account.display_name}</span>
+                  <span class="roster__menu-role">{roleLabel()}</span>
+                </div>
+                <button
+                  class="roster__menu-item"
+                  type="button"
+                  role="menuitem"
+                  onClick={() => chooseMenu(props.onSettings)}
+                >
+                  <Icon name="settings" size="sm" />
+                  {t("roster.settings")}
+                </button>
+                <button
+                  class="roster__menu-item"
+                  type="button"
+                  role="menuitem"
+                  onClick={() => chooseMenu(props.onSignOut)}
+                >
+                  <Icon name="arrow-right" size="sm" />
+                  {t("roster.signOut")}
+                </button>
+              </div>
+            </Show>
+          </div>
+        </div>
+      </footer>
+    </aside>
+  );
+}

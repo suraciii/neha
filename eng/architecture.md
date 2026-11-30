@@ -47,7 +47,7 @@ Neha's clients, its Computers, Model providers, and MCP servers talk to the Spac
 
 The command surface carries typed commands and events between the Space and each client, GUI, CLI, or Bot, over one WebSocket; files travel over HTTP. [CLI](../specs/cli/design.md) states the Laws, including versioning and capability negotiation.
 
-The Rust types are the single source of the client's wire types. [`crates/neha-wire`](../crates/neha-wire/src/main.rs) writes them into [`ui/src/generated`](../ui/src/generated), [`ui/src/types.ts`](../ui/src/types.ts) re-exports them under the names the client reads, and `just wire-types` in `just ci` fails when the committed files drift. A wire change starts in Rust; the generated files are not edited by hand.
+The Rust types are the single source of the client's wire types. [`crates/neha-wire`](../crates/neha-wire/src/main.rs) writes them into [`ui/src/generated`](../ui/src/generated), [`ui/src/shared/api/wire.ts`](../ui/src/shared/api/wire.ts) re-exports them under the names the client reads, and `just wire-types` in `just ci` fails when the committed files drift. A wire change starts in Rust; the generated files are not edited by hand.
 
 ### Computer channel
 
@@ -97,6 +97,8 @@ specs/            product contracts
 ```
 
 The Android shell sits outside the core workspace as well. The repository root is a virtual manifest: the root `Cargo.toml` declares the members and the shared settings, and each crate lives under `crates/`. `just ci` covers the core workspace only.
+
+Within `ui/src` the client keeps Feature-Sliced Design's minimal layers, `app/`, `pages/`, and `shared/`, and adds a layer only when code earns one; [ui/README.md](../ui/README.md) states the import rules. The chat page owns its model, its state and the surface it renders, including the approval, Run, Card, Computer and screen rules its components read, and the library page owns the Integrations and Skills surfaces with their lists, commands, browse pages and server sign-in. The shell keeps the connection, the session and the route. The roster shell and the shell's UI live in `app/ui`; each remaining surface owns its page slice (`pages/settings`, `pages/search`, `pages/setup`, `pages/desktop`, `pages/spaces`), and the transitional `components/` and `lib/` directories are gone. The chat page owns its runtime in `pages/chat/model/runtime.ts` (conversations, runs and the following machinery, the record-event fold, waiting cards, vault reads, the Bot page with its owner-only sharing writes and read-only shared reads, rules/memories and the chat display selectors); the app shell creates it with the stores, the route and the session it owns and reaches the chat only through the object it returns. `app/model/session.ts` owns the session lifecycle (boot, enter, leave, the connection's refusal handler) and `app/model/route.ts` owns the route (view and surfaces, phone history and restore, viewport, shortcuts, focus handbacks, window title); `App.tsx` is the composition root that creates route → chat runtime → session and renders the shell over them. Each page's `index.ts` is its public API (the page component, its root types and the runtime factory), and `shared/lib/session.ts` carries the session cursor/refusal helpers both the shell and the chat runtime need, so no page imports `app/`.
 
 ## Adding a crate
 
