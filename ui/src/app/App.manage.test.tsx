@@ -1287,6 +1287,91 @@ describe("App management", () => {
     );
     expect(view.container.textContent).not.toContain("Create Desktop");
     expect(view.container.textContent).not.toContain("Desktops used");
+    expect(view.container.textContent).not.toContain("Desktop quotas");
+  });
+
+  it("lets an Admin set the Space's Desktop quotas", async () => {
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      space_limit: 10,
+      space_used: 0,
+      always_on: false,
+    };
+    const view = await openSettings("Computers");
+
+    await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("Desktop quotas"));
+    expect(anyPanelText(view, "Computers")).toContain("3 per User · 10 per Space");
+    press(view, "Change quotas");
+    await waitFor(() =>
+      expect(view.container.querySelector('[name="desktop_quotas_per_user"]')).toBeTruthy(),
+    );
+    expect(field<HTMLInputElement>(view, "desktop_quotas_per_user").value).toBe("3");
+    expect(field<HTMLInputElement>(view, "desktop_quotas_per_space").value).toBe("10");
+
+    type(view, "desktop_quotas_per_user", "0");
+    await waitFor(() => expect(button(view, "Save").disabled).toBe(true));
+    type(view, "desktop_quotas_per_user", "1");
+    type(view, "desktop_quotas_per_space", "2");
+    await waitFor(() => expect(button(view, "Save").disabled).toBe(false));
+
+    fireEvent.keyDown(field<HTMLInputElement>(view, "desktop_quotas_per_space"), {
+      key: "Enter",
+    });
+    await waitFor(() =>
+      expect(space.spaceQuotasUpdates).toEqual([{ desktops_per_user: 1, desktops_per_space: 2 }]),
+    );
+    await waitFor(() =>
+      expect(anyPanelText(view, "Computers")).toContain("1 per User · 2 per Space"),
+    );
+    await waitFor(() =>
+      expect(element(view, ".dialog__note").textContent).toBe("Desktop quotas saved"),
+    );
+  });
+
+  it("does not show Desktop quotas to a Member", async () => {
+    space.account.is_admin = false;
+    space.account.role = "member";
+    space.users = space.users.map((user) =>
+      user.id === space.account.id ? { ...user, role: "member" } : user,
+    );
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      space_limit: 10,
+      space_used: 0,
+      always_on: false,
+    };
+    const view = await openSettings("Computers");
+
+    await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("0 of 3 Desktops used"));
+    expect(view.container.textContent).not.toContain("Desktop quotas");
+    expect(view.container.textContent).not.toContain("Change quotas");
+  });
+
+  it("reads Desktop quotas again when another Admin changes them", async () => {
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      space_limit: 10,
+      space_used: 0,
+      always_on: false,
+    };
+    const view = await openSettings("Computers");
+    await waitFor(() =>
+      expect(anyPanelText(view, "Computers")).toContain("3 per User · 10 per Space"),
+    );
+
+    space.computersCapability.limit = 1;
+    space.computersCapability.space_limit = 2;
+    record("neha.space.quotas_updated", { desktops_per_user: 1, desktops_per_space: 2 });
+
+    await waitFor(() =>
+      expect(anyPanelText(view, "Computers")).toContain("1 per User · 2 per Space"),
+    );
   });
 
   it("wakes, stops, and deletes an empty Desktop", async () => {
@@ -1305,6 +1390,8 @@ describe("App management", () => {
       desktops: true,
       limit: 3,
       used: 0,
+      space_limit: 10,
+      space_used: 0,
       always_on: false,
     };
     const view = await openSettings("Computers");
@@ -1345,6 +1432,8 @@ describe("App management", () => {
       desktops: true,
       limit: 3,
       used: 0,
+      space_limit: 10,
+      space_used: 0,
       always_on: false,
     };
     const view = await openSettings("Computers");
@@ -1370,6 +1459,8 @@ describe("App management", () => {
       desktops: true,
       limit: 3,
       used: 0,
+      space_limit: 10,
+      space_used: 0,
       always_on: true,
     };
     const view = await openSettings("Computers");
@@ -1394,6 +1485,8 @@ describe("App management", () => {
       desktops: true,
       limit: 3,
       used: 0,
+      space_limit: 10,
+      space_used: 0,
       always_on: false,
     };
     const view = await openSettings("Computers");
@@ -1436,6 +1529,8 @@ describe("App management", () => {
       desktops: true,
       limit: 3,
       used: 0,
+      space_limit: 10,
+      space_used: 0,
       always_on: false,
     };
     const view = await openSettings("Computers");
@@ -1463,6 +1558,8 @@ describe("App management", () => {
       desktops: true,
       limit: 3,
       used: 0,
+      space_limit: 10,
+      space_used: 0,
       always_on: false,
     };
     const view = await openSettings("Computers");

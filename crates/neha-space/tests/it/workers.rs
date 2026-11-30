@@ -298,6 +298,27 @@ async fn worker_owner_with(
     (running, socket)
 }
 
+/// Adds a Member through the Space's invitation and returns its socket.
+async fn join_member(running: &neha_space::Running, owner: &mut Socket, name: &str) -> Socket {
+    let invitation = command(owner, CommandCall::InvitationCreate).await;
+    let secret = invitation["secret"].as_str().unwrap();
+    let session: Value = reqwest::Client::new()
+        .post(format!("{}/api/join", running.url()))
+        .json(&json!({
+            "secret": secret,
+            "display_name": name,
+            "password": "correct horse battery",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = session["token"].as_str().unwrap().to_owned();
+    open_socket(&running.url(), &token).await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worker_is_created_and_started_on_demand() {
     let dir = tempfile::tempdir().unwrap();
@@ -537,7 +558,14 @@ async fn desktops_have_a_lifecycle() {
     let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
     assert_eq!(
         capabilities,
-        json!({"desktops": true, "limit": 3, "used": 0, "always_on": false})
+        json!({
+            "desktops": true,
+            "limit": 3,
+            "used": 0,
+            "space_limit": 10,
+            "space_used": 0,
+            "always_on": false,
+        })
     );
     let created = command(
         &mut socket,
@@ -635,9 +663,179 @@ async fn capabilities_report_a_space_that_keeps_desktops_awake() {
             "desktops": true,
             "limit": 3,
             "used": 0,
+            "space_limit": 10,
+            "space_used": 0,
             "always_on": true,
         })
     );
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn desktop_quotas_are_a_space_setting() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, _calls, _supervisor_task) = fake_supervisor().await;
+    let (running, mut socket) = worker_owner(&dir, supervisor, (3, 10)).await;
+
+    let updated = command(
+        &mut socket,
+        CommandCall::SpaceQuotasUpdate {
+            desktops_per_user: 1,
+            desktops_per_space: 2,
+        },
+    )
+    .await;
+    assert_eq!(updated["desktops_per_user"], 1);
+    assert_eq!(updated["desktops_per_space"], 2);
+
+    let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
+    assert_eq!(
+        capabilities,
+        json!({
+            "desktops": true,
+            "limit": 1,
+            "used": 0,
+            "space_limit": 2,
+            "space_used": 0,
+            "always_on": false,
+        })
+    );
+
+    command(
+        &mut socket,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "One".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
+    assert_eq!(capabilities["used"], 1);
+    assert_eq!(capabilities["space_used"], 1);
+
+    let error = try_command(
+        &mut socket,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Two".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await
+    .expect_err("the per-User quota refuses another Desktop");
+    assert_eq!(error, ErrorCode::Quota);
+    let error = try_command(
+        &mut socket,
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: Some(BotComputer::Hosted),
+            thinking: None,
+            model: None,
+        }),
+    )
+    .await
+    .expect_err("a Hosted Bot's Desktop keeps the same quota");
+    assert_eq!(error, ErrorCode::Quota);
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_admin_changes_desktop_quotas() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, _calls, _supervisor_task) = fake_supervisor().await;
+    let (running, mut socket) = worker_owner(&dir, supervisor, (3, 10)).await;
+
+    let invitation = command(&mut socket, CommandCall::InvitationCreate).await;
+    let secret = invitation["secret"].as_str().unwrap();
+    let session: Value = reqwest::Client::new()
+        .post(format!("{}/api/join", running.url()))
+        .json(&json!({
+            "secret": secret,
+            "display_name": "Eve",
+            "password": "correct horse battery",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let member_token = session["token"].as_str().unwrap().to_owned();
+    let mut member = open_socket(&running.url(), &member_token).await;
+    let error = try_command(
+        &mut member,
+        CommandCall::SpaceQuotasUpdate {
+            desktops_per_user: 1,
+            desktops_per_space: 2,
+        },
+    )
+    .await
+    .expect_err("a Member cannot change the Space's quotas");
+    assert_eq!(error, ErrorCode::Forbidden);
+    member.close(None).await.unwrap();
+
+    for (desktops_per_user, desktops_per_space) in [(0, 2), (3, 2)] {
+        let error = try_command(
+            &mut socket,
+            CommandCall::SpaceQuotasUpdate {
+                desktops_per_user,
+                desktops_per_space,
+            },
+        )
+        .await
+        .expect_err("the quotas must be positive and ordered");
+        assert_eq!(error, ErrorCode::InvalidArgument);
+    }
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn desktop_space_quota_counts_every_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, _calls, _supervisor_task) = fake_supervisor().await;
+    let (running, mut socket) = worker_owner(&dir, supervisor, (3, 10)).await;
+    command(
+        &mut socket,
+        CommandCall::SpaceQuotasUpdate {
+            desktops_per_user: 1,
+            desktops_per_space: 1,
+        },
+    )
+    .await;
+    command(
+        &mut socket,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "One".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+
+    let mut member = join_member(&running, &mut socket, "Eve").await;
+    let error = try_command(
+        &mut member,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Two".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await
+    .expect_err("the per-Space quota counts another User's Desktop");
+    assert_eq!(error, ErrorCode::Quota);
+
+    let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
+    assert_eq!(capabilities["limit"], 1);
+    assert_eq!(capabilities["space_limit"], 1);
+    assert_eq!(capabilities["used"], 1);
+    assert_eq!(capabilities["space_used"], 1);
+    let capabilities = command(&mut member, CommandCall::ComputerCapabilities).await;
+    assert_eq!(capabilities["limit"], 1);
+    assert_eq!(capabilities["space_limit"], 1);
+    assert_eq!(capabilities["used"], 0);
+    assert_eq!(capabilities["space_used"], 1);
+    member.close(None).await.unwrap();
 
     running.shutdown().await;
 }
@@ -876,7 +1074,14 @@ async fn a_process_local_space_has_no_desktops() {
     let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
     assert_eq!(
         capabilities,
-        json!({"desktops": false, "limit": 0, "used": 0, "always_on": false})
+        json!({
+            "desktops": false,
+            "limit": 0,
+            "used": 0,
+            "space_limit": 0,
+            "space_used": 0,
+            "always_on": false,
+        })
     );
     let created = command(
         &mut socket,
@@ -890,8 +1095,29 @@ async fn a_process_local_space_has_no_desktops() {
     let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
     assert_eq!(
         capabilities,
-        json!({"desktops": false, "limit": 0, "used": 0, "always_on": false})
+        json!({
+            "desktops": false,
+            "limit": 0,
+            "used": 0,
+            "space_limit": 0,
+            "space_used": 0,
+            "always_on": false,
+        })
     );
+    // An Admin may record quotas, but a Space without workers has no Desktop
+    // that could use them.
+    let updated = command(
+        &mut socket,
+        CommandCall::SpaceQuotasUpdate {
+            desktops_per_user: 2,
+            desktops_per_space: 4,
+        },
+    )
+    .await;
+    assert_eq!(updated["desktops_per_space"], 4);
+    let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
+    assert_eq!(capabilities["space_limit"], 0);
+    assert_eq!(capabilities["space_used"], 0);
     let error = try_command(&mut socket, CommandCall::ComputerWake { computer })
         .await
         .expect_err("a process-local Space has no worker to wake");

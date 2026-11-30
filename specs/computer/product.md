@@ -76,7 +76,11 @@ A run that already started keeps the Computer it started on; [design](design.md#
 
 ## Desktops
 
-A Desktop is a worker-backed Hosted Computer. Every User MAY create one, up to the Space's per-User and per-Space quotas, which the operator sets. A process-local Hosted Computer is not a Desktop.
+A Desktop is a worker-backed Hosted Computer. Every User MAY create one, up to the Space's per-User and per-Space quotas. The Space Owner or an Admin sets the quotas; until then the operator's defaults apply.
+
+Every path that creates a Desktop enforces the effective quotas. Every User reads the per-User quota their Computers list shows; only the Space Owner or an Admin changes them. A process-local Hosted Computer is not a Desktop.
+
+A Space without workers MAY record quotas, but it has no Desktop for them to govern.
 
 A Desktop is asleep, starting, or awake. A run wakes it, and its owner MAY wake or stop it from the Computers list. A Wake holds a Desktop awake without work for ten minutes; the idle period applies after the hold.
 

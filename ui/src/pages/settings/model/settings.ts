@@ -133,12 +133,13 @@ export function createSettings(deps: SettingsDeps) {
 
   async function refreshPeople(): Promise<void> {
     try {
-      const [users, space] = await Promise.all([
+      const [users, space, capabilities] = await Promise.all([
         commands.command<User[]>("user_list"),
         commands.command<{ welcome_bot: boolean }>("space_settings"),
+        commands.command<DesktopCapability>("computer_capabilities"),
       ]);
       adoptUsers(users);
-      patch({ welcomeBot: space.welcome_bot });
+      patch({ welcomeBot: space.welcome_bot, computersCapability: capabilities });
       // The account's own role may have just changed, so the invitation read
       // follows the role the Users list gave.
       if (account()?.is_admin) {
@@ -429,6 +430,22 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
+  async function setDesktopQuotas(perUser: number, perSpace: number): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("space_quotas_update", {
+        desktops_per_user: perUser,
+        desktops_per_space: perSpace,
+      });
+      await refreshDesktopCapability();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
   async function stopComputer(computer: string): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
@@ -588,6 +605,7 @@ export function createSettings(deps: SettingsDeps) {
     loadSettings,
     createComputer,
     renameComputer,
+    setDesktopQuotas,
     wakeComputer,
     stopComputer,
     deleteComputer,

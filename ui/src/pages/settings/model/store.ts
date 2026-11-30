@@ -15,6 +15,8 @@ export interface DesktopCapability {
   desktops: boolean;
   limit: number;
   used: number;
+  space_limit: number;
+  space_used: number;
   always_on: boolean;
 }
 
@@ -49,7 +51,14 @@ export function emptySettingsState(): SettingsState {
     users: [],
     invitation: null,
     welcomeBot: true,
-    computersCapability: { desktops: false, limit: 0, used: 0, always_on: false },
+    computersCapability: {
+      desktops: false,
+      limit: 0,
+      used: 0,
+      space_limit: 0,
+      space_used: 0,
+      always_on: false,
+    },
     sessions: [],
     managing: false,
     manageError: null,

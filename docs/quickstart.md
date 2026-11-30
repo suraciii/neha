@@ -241,7 +241,7 @@ For a Bot on a Local Computer, the Computer tab shows the folders the Bot may wr
 
 Settings shows the Space's Providers and Models, the catalog's state, and the Computers you added or created with each one's name, kind, sharing, and whether it is online. The built-in Space Computer is not listed there: it needs no setup or management.
 
-On a Space that runs managed Desktops ([container](container.md)), create one there, choosing its name and whether it is shared or exclusive, and rename it or open a Bot's Chat and Screen from its row. A Local Space creates Hosted Computers with `neha computer create` or `neha bot create --computer hosted`. Set the Space's default Model there.
+On a Space that runs managed Desktops ([container](container.md)), create one there, choosing its name and whether it is shared or exclusive, and rename it or open a Bot's Chat and Screen from its row. An Admin also sets the per-User and per-Space Desktop quotas there. A Local Space creates Hosted Computers with `neha computer create` or `neha bot create --computer hosted`. Set the Space's default Model there.
 
 A Hosted Computer you created offers a reset in that list; it asks for confirmation first, and it clears every Bot's directory in the Computer's Workspace. A Bot moves on the details panel's Computer tab.
 

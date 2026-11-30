@@ -231,7 +231,7 @@ A Local Computer is online while its daemon holds the channel to the Space. A pr
 
 A worker-backed Hosted Computer wakes when it has queued work and stops after an idle period. The operator chooses the idle period and whether a Computer stays awake; [Run a Space in containers](container.md#hosted-computers) covers the settings. A run already in flight when the worker stops is recorded as failed or unknown, as for any Computer whose channel goes away.
 
-On a worker-backed deployment, a Desktop may be renamed, woken, or stopped from the browser client's Computers list, and an empty Desktop may be deleted there. Choosing a Bot's chip on a Desktop opens that Bot's Chat and Screen. A Desktop with a Bot is refused until its Bots move off, and the Space Computer is never deleted. The operator sets `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE`; [Run a Space in containers](container.md#hosted-computers) covers the settings.
+On a worker-backed deployment, a Desktop may be renamed, woken, or stopped from the browser client's Computers list, and an empty Desktop may be deleted there. Choosing a Bot's chip on a Desktop opens that Bot's Chat and Screen. A Desktop with a Bot is refused until its Bots move off, and the Space Computer is never deleted. The operator sets `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` as defaults; an Admin may override both quotas in Settings → Computers. [Run a Space in containers](container.md#hosted-computers) covers the settings.
 
 The Space and the daemon must come from the same release. The channel speaks version 9, and the Space refuses a daemon whose channel version does not match. A daemon left on an older release connects and is refused; restart it with the `neha computer run` of this release.
 

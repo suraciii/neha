@@ -139,6 +139,8 @@ interface SettingsDialogProps {
   onCreate: (input: { name: string; sharing: Computer["sharing"] }) => Promise<boolean>;
   // Renames a Desktop.
   onRename: (computer: string, name: string) => Promise<boolean>;
+  // Changes the Space's Desktop quotas; only the Space Owner or an Admin may.
+  onSetDesktopQuotas: (perUser: number, perSpace: number) => Promise<boolean>;
   // Opens one Bot's Chat and Screen from its Desktop row.
   onOpenDesktop: (bot: string) => void;
   // Wakes or stops a managed Desktop.
@@ -1143,6 +1145,11 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // The Desktop whose name the row edits, and the draft it holds.
   const [renaming, setRenaming] = createSignal<string | null>(null);
   const [renameDraft, setRenameDraft] = createSignal("");
+  // The Desktop quotas an Admin is changing. Values stay text until Save, so
+  // an empty field is not read as a zero.
+  const [editingQuotas, setEditingQuotas] = createSignal(false);
+  const [quotaUserDraft, setQuotaUserDraft] = createSignal("1");
+  const [quotaSpaceDraft, setQuotaSpaceDraft] = createSignal("1");
   // The Hosted Computer the User is naming, and who may use it. It starts
   // exclusive, like the CLI's default, and can be made shared in the list.
   const [computerName, setComputerName] = createSignal("");
@@ -1194,6 +1201,50 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     if (await props.onRename(computer, name)) {
       cancelRename();
       setNote(t("settings.computers.rename.done"));
+    }
+  }
+
+  function beginQuotas() {
+    setQuotaUserDraft(String(props.computersCapability.limit));
+    setQuotaSpaceDraft(String(props.computersCapability.space_limit));
+    setEditingQuotas(true);
+  }
+
+  function cancelQuotas() {
+    setEditingQuotas(false);
+  }
+
+  const quotasValid = () => {
+    const perUser = Number(quotaUserDraft());
+    const perSpace = Number(quotaSpaceDraft());
+    return (
+      Number.isInteger(perUser) &&
+      Number.isInteger(perSpace) &&
+      perUser >= 1 &&
+      perSpace >= 1 &&
+      perUser <= perSpace
+    );
+  };
+
+  async function saveQuotas() {
+    if (!quotasValid() || props.busy) return;
+    const perUser = Number(quotaUserDraft());
+    const perSpace = Number(quotaSpaceDraft());
+    setNote(null);
+    if (await props.onSetDesktopQuotas(perUser, perSpace)) {
+      setEditingQuotas(false);
+      setNote(t("settings.computers.quotas.done"));
+    }
+  }
+
+  function onQuotaKey(event: KeyboardEvent) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (quotasValid()) void saveQuotas();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelQuotas();
     }
   }
 
@@ -1999,6 +2050,76 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                       </Show>
                       <span class="field__hint">{t("settings.computers.create.hint")}</span>
                     </form>
+                  </Show>
+
+                  <Show when={props.computersCapability.desktops && administers()}>
+                    <div class="panel__form">
+                      <h3 class="panel__subtitle">{t("settings.computers.quotas.title")}</h3>
+                      <Show
+                        when={editingQuotas()}
+                        fallback={
+                          <>
+                            <p class="panel__note">
+                              {t("settings.computers.quotas.summary", {
+                                per_user: props.computersCapability.limit,
+                                per_space: props.computersCapability.space_limit,
+                              })}
+                            </p>
+                            <div class="panel__foot panel__foot--end">
+                              <button class="btn" type="button" onClick={beginQuotas}>
+                                {t("settings.computers.quotas.change")}
+                              </button>
+                            </div>
+                          </>
+                        }
+                      >
+                        <div class="field-row">
+                          <label class="field">
+                            <span class="field__label">
+                              {t("settings.computers.quotas.perUser")}
+                            </span>
+                            <input
+                              class="input"
+                              type="number"
+                              min={1}
+                              step={1}
+                              name="desktop_quotas_per_user"
+                              value={quotaUserDraft()}
+                              onInput={(event) => setQuotaUserDraft(event.currentTarget.value)}
+                              onKeyDown={onQuotaKey}
+                            />
+                          </label>
+                          <label class="field">
+                            <span class="field__label">
+                              {t("settings.computers.quotas.perSpace")}
+                            </span>
+                            <input
+                              class="input"
+                              type="number"
+                              min={1}
+                              step={1}
+                              name="desktop_quotas_per_space"
+                              value={quotaSpaceDraft()}
+                              onInput={(event) => setQuotaSpaceDraft(event.currentTarget.value)}
+                              onKeyDown={onQuotaKey}
+                            />
+                          </label>
+                        </div>
+                        <div class="panel__foot panel__foot--end">
+                          <button class="btn" type="button" onClick={cancelQuotas}>
+                            {t("common.cancel")}
+                          </button>
+                          <button
+                            class="btn btn--primary"
+                            type="button"
+                            disabled={props.busy || !quotasValid()}
+                            onClick={() => void saveQuotas()}
+                          >
+                            {t("common.save")}
+                          </button>
+                        </div>
+                      </Show>
+                    </div>
                   </Show>
 
                   <form

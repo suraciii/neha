@@ -124,6 +124,8 @@ A worker-backed Hosted Computer has a screen and a browser of its own; [screen](
 
 On this deployment a Hosted Computer is a Desktop. The browser client's Computers list creates one up to the quota, wakes or stops it, and deletes one that holds no Bot. [Computer](computer.md#while-the-machine-is-offline) covers the controls.
 
+The env values above are defaults. An Admin can override the per-User and per-Space quotas in Settings → Computers; the effective values govern every creation path.
+
 ## Worker egress
 
 `NEHA_WORKER_EGRESS` chooses the worker's Docker network:
