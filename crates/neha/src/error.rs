@@ -37,11 +37,13 @@ pub enum ErrorCode {
     Internal,
     /// The Space or a dependency is temporarily unavailable.
     Unavailable,
+    /// The request would exceed a limit the Space sets.
+    Quota,
 }
 
 impl ErrorCode {
     /// Every code the command surface can return.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::InvalidArgument,
         Self::Unauthorized,
         Self::Forbidden,
@@ -54,6 +56,7 @@ impl ErrorCode {
         Self::Cancelled,
         Self::Internal,
         Self::Unavailable,
+        Self::Quota,
     ];
 
     /// Returns the wire slug.
@@ -72,6 +75,7 @@ impl ErrorCode {
             Self::Cancelled => "cancelled",
             Self::Internal => "internal",
             Self::Unavailable => "unavailable",
+            Self::Quota => "quota",
         }
     }
 }
@@ -86,7 +90,7 @@ impl fmt::Display for ErrorCode {
 mod tests {
     use super::ErrorCode;
 
-    const GOLDEN: [&str; 12] = [
+    const GOLDEN: [&str; 13] = [
         "invalid_argument",
         "unauthorized",
         "forbidden",
@@ -99,6 +103,7 @@ mod tests {
         "cancelled",
         "internal",
         "unavailable",
+        "quota",
     ];
 
     #[test]

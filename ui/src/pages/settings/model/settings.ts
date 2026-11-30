@@ -23,7 +23,7 @@ import type {
   VaultUpdateResult,
 } from "@/shared/api";
 import { type Commands, ProtocolError } from "@/shared/api";
-import type { SettingsState } from "./store";
+import type { DesktopCapability, SettingsState } from "./store";
 
 // What the Settings dialog lists: the Providers, the Models, the Computers, the
 // Vault, the People, the Devices, the catalog, the reader's own account, or the
@@ -80,17 +80,24 @@ export function createSettings(deps: SettingsDeps) {
   async function loadSettings() {
     patch({ managing: true, manageError: null });
     try {
-      const [vendors, catalog, computers, users, space] = await Promise.all([
+      const [vendors, catalog, computers, users, space, capabilities] = await Promise.all([
         commands.command<CatalogVendor[]>("catalog_list"),
         commands.command<CatalogStatus>("catalog_status"),
         commands.command<Computer[]>("computer_list"),
         commands.command<User[]>("user_list"),
         commands.command<{ welcome_bot: boolean }>("space_settings"),
+        commands.command<DesktopCapability>("computer_capabilities"),
       ]);
       // The directory decides whether this account still administers the
       // Space; an invitation read belongs to the Space Owner and the Admins.
       adoptUsers(users);
-      patch({ vendors, catalog, welcomeBot: space.welcome_bot, managing: false });
+      patch({
+        vendors,
+        catalog,
+        welcomeBot: space.welcome_bot,
+        computersCapability: capabilities,
+        managing: false,
+      });
       setComputers(computers);
       // The Vault read is the section's own: the rest of the surface never
       // waits for it, and the Vault fills in when the answer lands.
@@ -342,6 +349,17 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
+  // A create or delete changes the quota; a failed read keeps the last answer,
+  // because the command itself already succeeded.
+  async function refreshDesktopCapability(): Promise<void> {
+    try {
+      const capabilities = await commands.command<DesktopCapability>("computer_capabilities");
+      patch({ computersCapability: capabilities });
+    } catch {
+      // The list still shows; the next settings read tries again.
+    }
+  }
+
   async function changePassword(current: string, next: string): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
@@ -376,6 +394,47 @@ export function createSettings(deps: SettingsDeps) {
     try {
       await commands.command<Computer>("computer_create", input);
       await refreshComputers();
+      await refreshDesktopCapability();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function wakeComputer(computer: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command<{ computer: Computer }>("computer_wake", { computer });
+      await refreshComputers();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function stopComputer(computer: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command<{ computer: Computer }>("computer_stop", { computer });
+      await refreshComputers();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function deleteComputer(computer: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("computer_delete", { computer });
+      await refreshComputers();
+      await refreshDesktopCapability();
       patch({ managing: false });
       return true;
     } catch (reason) {
@@ -515,6 +574,9 @@ export function createSettings(deps: SettingsDeps) {
   return {
     loadSettings,
     createComputer,
+    wakeComputer,
+    stopComputer,
+    deleteComputer,
     shareComputer,
     resetComputer,
     addComputer,

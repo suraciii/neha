@@ -10,6 +10,13 @@ import type {
   VaultEntry,
 } from "@/shared/api";
 
+/** Whether this Space runs managed Desktops, and how many it allows. */
+export interface DesktopCapability {
+  desktops: boolean;
+  limit: number;
+  used: number;
+}
+
 export interface SettingsState {
   // The Settings surface: every vendor the catalog knows, the cache state, and
   // the Vault entries the signed-in User holds.
@@ -23,6 +30,8 @@ export interface SettingsState {
   // Whether a User who joins receives My Bot. Every User reads it; only the
   // Space Owner or an Admin changes it.
   welcomeBot: boolean;
+  // Whether this Space runs managed Desktops and how many the caller may hold.
+  computersCapability: DesktopCapability;
   // The Account section: the clients signed in as this User.
   sessions: Session[];
   // A management read or write is in flight.
@@ -39,6 +48,7 @@ export function emptySettingsState(): SettingsState {
     users: [],
     invitation: null,
     welcomeBot: true,
+    computersCapability: { desktops: false, limit: 0, used: 0 },
     sessions: [],
     managing: false,
     manageError: null,

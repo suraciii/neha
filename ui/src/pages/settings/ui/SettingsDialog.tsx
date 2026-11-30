@@ -26,6 +26,7 @@ import { setTheme, type ThemePreference, themePreference } from "@/shared/lib/th
 import Icon from "@/shared/ui/Icon";
 import { reachesOnlyLocally } from "../model/reach";
 import type { SettingsSection } from "../model/settings";
+import type { DesktopCapability } from "../model/store";
 import { sameVaultBots } from "../model/vault";
 // What each section is called in the User's words, and the glyph its row shows.
 export const SETTINGS_SECTIONS: { section: SettingsSection; icon: string }[] = [
@@ -114,6 +115,8 @@ interface SettingsDialogProps {
   // Whether a User who joins receives My Bot. Every User reads it; only the
   // Space Owner and the Admins change it.
   welcomeBot: boolean;
+  // Whether this Space runs managed Desktops and how many the caller may hold.
+  computersCapability: DesktopCapability;
   // The clients signed in as this User, which the Account section lists.
   sessions: Session[];
   // The signed-in User's Vault entries. A value is never part of one.
@@ -134,6 +137,11 @@ interface SettingsDialogProps {
   onClose: () => void;
   // Creates a Hosted Computer with the name and sharing the User chooses.
   onCreate: (input: { name: string; sharing: Computer["sharing"] }) => Promise<boolean>;
+  // Wakes or stops a managed Desktop.
+  onWake: (computer: string) => Promise<boolean>;
+  onStop: (computer: string) => Promise<boolean>;
+  // Deletes an empty Desktop, once its owner confirms it.
+  onDelete: (computer: string) => Promise<boolean>;
   // Makes an exclusive Hosted Computer shared, so another Bot may use it.
   onShare: (computer: string) => Promise<boolean>;
   // Clears a Hosted Computer's Workspace, once the Admin confirms it.
@@ -603,6 +611,17 @@ function sharingOf(computer: Computer): string {
   return computer.sharing === "exclusive"
     ? t("computer.sharing.exclusive")
     : t("computer.sharing.shared");
+}
+
+// What a Computer is doing now: a Desktop has a worker phase, and a Computer
+// without a screen keeps the online/offline word.
+function stateOf(computer: Computer): string {
+  if (computer.screen) {
+    if (computer.starting) return t("settings.computers.desktop.starting");
+    if (computer.asleep) return t("settings.computers.desktop.asleep");
+    return t("settings.computers.desktop.awake");
+  }
+  return computer.online ? t("chat.online") : t("chat.offline");
 }
 
 // One level of a Model's thinking mapping in the editor: whether the Model
@@ -1115,6 +1134,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // The Computer whose reset the Admin armed with a first press. Clearing a
   // Workspace deletes its files, so it asks twice wherever it is asked from.
   const [armedReset, setArmedReset] = createSignal<string | null>(null);
+  // Deleting a Desktop removes its worker and files, so it asks twice too.
+  const [armedDesktopDelete, setArmedDesktopDelete] = createSignal<string | null>(null);
   // The Hosted Computer the User is naming, and who may use it. It starts
   // exclusive, like the CLI's default, and can be made shared in the list.
   const [computerName, setComputerName] = createSignal("");
@@ -1185,6 +1206,19 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     }
     setArmedReset(null);
     if (await props.onReset(computer)) setNote(t("settings.computers.reset.done"));
+  }
+
+  async function deleteDesktop(computer: string) {
+    if (props.busy) return;
+    if (armedDesktopDelete() !== computer) {
+      setArmedDesktopDelete(computer);
+      return;
+    }
+    setArmedDesktopDelete(null);
+    setNote(null);
+    if (await props.onDelete(computer)) {
+      setNote(t("settings.computers.desktop.delete.done"));
+    }
   }
 
   // Ends another client's session. Signing in again brings it back, so the row
@@ -1627,7 +1661,13 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                     fallback={
                       <div class="side-empty">
                         <p class="side-empty__title">{t("settings.computers.empty.title")}</p>
-                        <p class="side-empty__text">{t("settings.computers.empty.text")}</p>
+                        <p class="side-empty__text">
+                          {t(
+                            props.computersCapability.desktops
+                              ? "settings.computers.empty.text"
+                              : "settings.computers.empty.pair",
+                          )}
+                        </p>
                       </div>
                     }
                   >
@@ -1638,8 +1678,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                             <span class="row__text">
                               <span class="row__name">{computer.name}</span>
                               <span class="row__meta">
-                                {kindOf(computer)} · {sharingOf(computer)} ·{" "}
-                                {computer.online ? t("chat.online") : t("chat.offline")}
+                                {kindOf(computer)} · {sharingOf(computer)} · {stateOf(computer)}
                               </span>
                               <span class="row__meta mono">{computer.workspace}</span>
                               <span class="chips">
@@ -1697,6 +1736,60 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                                 </span>
                               </Show>
                             </Show>
+                            {/* A Desktop wakes and sleeps explicitly; a Computer
+                            without a screen has no worker to wake. */}
+                            <Show when={computer.screen && computer.asleep}>
+                              <button
+                                class="btn btn--quiet"
+                                type="button"
+                                disabled={props.busy}
+                                onClick={() => void props.onWake(computer.id)}
+                              >
+                                {t("settings.computers.desktop.wake")}
+                              </button>
+                            </Show>
+                            <Show when={computer.screen && (computer.online || computer.starting)}>
+                              <button
+                                class="btn btn--quiet"
+                                type="button"
+                                disabled={props.busy}
+                                onClick={() => void props.onStop(computer.id)}
+                              >
+                                {t("settings.computers.desktop.stop")}
+                              </button>
+                            </Show>
+                            {/* Deleting is allowed only for a Hosted Computer
+                            with no Bot; the server checks the same rule. */}
+                            <Show
+                              when={
+                                computer.kind === "hosted" &&
+                                !computer.space &&
+                                botsOn(computer).length === 0
+                              }
+                            >
+                              <button
+                                class={`btn ${
+                                  armedDesktopDelete() === computer.id
+                                    ? "btn--danger"
+                                    : "btn--quiet"
+                                }`}
+                                type="button"
+                                disabled={props.busy}
+                                onClick={() => void deleteDesktop(computer.id)}
+                              >
+                                <Icon name="trash" size="sm" />
+                                {armedDesktopDelete() === computer.id
+                                  ? t("settings.computers.desktop.delete.armed", {
+                                      name: computer.name,
+                                    })
+                                  : t("settings.computers.desktop.delete")}
+                              </button>
+                              <Show when={armedDesktopDelete() === computer.id}>
+                                <span class="field__hint">
+                                  {t("settings.computers.desktop.delete.hint")}
+                                </span>
+                              </Show>
+                            </Show>
                             {/* A reset clears a Hosted Workspace's files, and only a
                             Hosted Computer can be reset. */}
                             <Show when={computer.kind === "hosted"}>
@@ -1721,53 +1814,76 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                     <p class="panel__note">{t("bot.computer.reset.hint")}</p>
                   </Show>
 
-                  <form
-                    class="panel__form"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      void createComputer();
-                    }}
+                  <Show
+                    when={props.computersCapability.desktops}
+                    fallback={
+                      <p class="panel__note">{t("settings.computers.desktop.unavailable")}</p>
+                    }
                   >
-                    <div class="field-row">
-                      <label class="field">
-                        <span class="field__label">{t("settings.computers.create.name")}</span>
-                        <input
-                          class="input"
-                          name="computer_name"
-                          maxlength={64}
-                          value={computerName()}
-                          onInput={(event) => setComputerName(event.currentTarget.value)}
-                        />
-                      </label>
-                      <label class="field">
-                        <span class="field__label">{t("settings.computers.create.sharing")}</span>
-                        <select
-                          class="input"
-                          name="computer_sharing"
-                          value={computerSharing()}
-                          onChange={(event) =>
-                            setComputerSharing(event.currentTarget.value as Computer["sharing"])
+                    <form
+                      class="panel__form"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void createComputer();
+                      }}
+                    >
+                      <h3 class="panel__subtitle">{t("settings.computers.desktop.create")}</h3>
+                      <div class="field-row">
+                        <label class="field">
+                          <span class="field__label">{t("settings.computers.create.name")}</span>
+                          <input
+                            class="input"
+                            name="computer_name"
+                            maxlength={64}
+                            value={computerName()}
+                            onInput={(event) => setComputerName(event.currentTarget.value)}
+                          />
+                        </label>
+                        <label class="field">
+                          <span class="field__label">{t("settings.computers.create.sharing")}</span>
+                          <select
+                            class="input"
+                            name="computer_sharing"
+                            value={computerSharing()}
+                            onChange={(event) =>
+                              setComputerSharing(event.currentTarget.value as Computer["sharing"])
+                            }
+                          >
+                            <option value="shared">{t("computer.sharing.shared")}</option>
+                            <option value="exclusive">{t("computer.sharing.exclusive")}</option>
+                          </select>
+                        </label>
+                      </div>
+                      <div class="panel__foot panel__foot--end">
+                        <button
+                          class="btn btn--primary"
+                          type="submit"
+                          disabled={
+                            props.busy ||
+                            computerName().trim() === "" ||
+                            props.computersCapability.used >= props.computersCapability.limit
                           }
                         >
-                          <option value="shared">{t("computer.sharing.shared")}</option>
-                          <option value="exclusive">{t("computer.sharing.exclusive")}</option>
-                        </select>
-                      </label>
-                    </div>
-                    <div class="panel__foot panel__foot--end">
-                      <button
-                        class="btn btn--primary"
-                        type="submit"
-                        disabled={props.busy || computerName().trim() === ""}
+                          {props.busy
+                            ? t("settings.computers.create.creating")
+                            : t("settings.computers.create.action")}
+                          <Icon name="arrow-right" size="sm" />
+                        </button>
+                      </div>
+                      <span class="field__hint">
+                        {t("settings.computers.desktop.quota", {
+                          used: props.computersCapability.used,
+                          limit: props.computersCapability.limit,
+                        })}
+                      </span>
+                      <Show
+                        when={props.computersCapability.used >= props.computersCapability.limit}
                       >
-                        {props.busy
-                          ? t("settings.computers.create.creating")
-                          : t("settings.computers.create.action")}
-                        <Icon name="arrow-right" size="sm" />
-                      </button>
-                    </div>
-                    <span class="field__hint">{t("settings.computers.create.hint")}</span>
-                  </form>
+                        <span class="field__hint">{t("settings.computers.desktop.full")}</span>
+                      </Show>
+                      <span class="field__hint">{t("settings.computers.create.hint")}</span>
+                    </form>
+                  </Show>
 
                   <form
                     class="panel__form"

@@ -241,6 +241,11 @@ pub fn startup_failure(error: &neha_space::ServerError) -> (&'static str, &'stat
             "public_url",
             "the configured public origin is invalid".to_owned(),
         ),
+        ServerError::Worker(_) => (
+            "worker",
+            "worker_runtime",
+            "the worker runtime cannot be built".to_owned(),
+        ),
         ServerError::HomeLock(neha_space::HomeLockError::Busy) => (
             "home",
             "home_lock",

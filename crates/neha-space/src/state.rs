@@ -481,6 +481,12 @@ pub struct ComputerView {
     /// access a machine declares.
     #[serde(default)]
     pub screen: bool,
+    /// Whether a worker-backed Desktop is asleep.
+    #[serde(default)]
+    pub asleep: bool,
+    /// Whether a worker-backed Desktop is starting.
+    #[serde(default)]
+    pub starting: bool,
     /// Whether its owner may grant it folders and name a run's directory.
     ///
     /// A real Computer declares this in its channel greeting; the projection
@@ -2671,6 +2677,10 @@ impl Projection for State {
                         // The record does not know how this Space runs Hosted
                         // Computers; the view overlays the capability.
                         screen: false,
+                        // The record does not know the worker's runtime phase
+                        // either; the view overlays it.
+                        asleep: false,
+                        starting: false,
                         // A Local Computer declares what it serves at its
                         // handshake; a Hosted Computer serves neither grants
                         // nor full access.
@@ -2710,6 +2720,21 @@ impl Projection for State {
                     .get_mut(&data.computer)
                     .ok_or("an updated Computer must exist")?;
                 computer.sharing = data.sharing;
+            }
+            EventData::ComputerDeleted(data) => {
+                let computer = self
+                    .computers
+                    .get(&data.computer)
+                    .ok_or("a deleted Computer must exist")?;
+                if !matches!(event.author, Author::User(author) if author == computer.owner) {
+                    return Err("a Computer deletion comes from its owner".to_owned());
+                }
+                if self.bots.values().any(|bot| bot.computer == data.computer) {
+                    return Err("a Computer with Bots cannot be deleted".to_owned());
+                }
+                self.computers.remove(&data.computer);
+                self.computer_order
+                    .retain(|computer| *computer != data.computer);
             }
             EventData::ChatCreated(data) => {
                 // A Chat belongs to its User: the Bot must exist, the Chat's

@@ -301,7 +301,10 @@ class Handler(BaseHTTPRequestHandler):
                 computer = parts[2]
                 if not UUID.match(computer):
                     raise ValueError("computer is not an identifier")
-                container = worker_id(computer)
+                container = find_worker(computer)
+                if container is None:
+                    self.reply(404)
+                    return
                 docker(
                     "DELETE",
                     f"/containers/{urllib.parse.quote(container, safe='')}?force=1",

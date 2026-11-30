@@ -45,6 +45,7 @@ fn main() {
         neha::record::ComputerCreated,
         neha::record::ComputerSharing,
         neha::record::ComputerUpdated,
+        neha::record::ComputerDeleted,
         neha::record::Event,
         neha::record::EventKind,
         neha::record::FileAdded,

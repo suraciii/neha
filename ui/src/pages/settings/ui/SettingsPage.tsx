@@ -66,6 +66,7 @@ export default function SettingsPage(props: SettingsPageProps) {
         users={props.state.users}
         invitation={props.state.invitation}
         welcomeBot={props.state.welcomeBot}
+        computersCapability={props.state.computersCapability}
         sessions={props.state.sessions}
         vault={props.state.vault}
         section={section()}
@@ -75,6 +76,9 @@ export default function SettingsPage(props: SettingsPageProps) {
         onSection={props.onSection}
         onClose={props.onClose}
         onCreate={settings.createComputer}
+        onWake={settings.wakeComputer}
+        onStop={settings.stopComputer}
+        onDelete={settings.deleteComputer}
         onShare={settings.shareComputer}
         onReset={settings.resetComputer}
         onAdd={settings.addComputer}

@@ -173,6 +173,18 @@ computer: string, } } | { "name": "computer_revoke", "args": {
 /**
  * The Local Computer to revoke.
  */
+computer: string, } } | { "name": "computer_capabilities" } | { "name": "computer_wake", "args": { 
+/**
+ * The Desktop.
+ */
+computer: string, } } | { "name": "computer_stop", "args": { 
+/**
+ * The Desktop.
+ */
+computer: string, } } | { "name": "computer_delete", "args": { 
+/**
+ * The Desktop.
+ */
 computer: string, } } | { "name": "device_approve", "args": { 
 /**
  * The device code the CLI showed.

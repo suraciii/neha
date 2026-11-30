@@ -1,10 +1,13 @@
 """Unit tests for the worker Supervisor's request construction."""
 
+import http.client
 import os
 import shutil
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("NEHA_SUPERVISOR_TOKEN", "test")
 import supervisor  # noqa: E402
@@ -137,6 +140,63 @@ class WorkerRequestTests(unittest.TestCase):
         self.assertEqual(supervisor.memory_bytes("512m"), 512 * 1024**2)
         self.assertEqual(supervisor.memory_bytes("1g"), 1024**3)
         self.assertEqual(supervisor.memory_bytes("1024"), 1024)
+
+
+class DeleteWorkerTests(unittest.TestCase):
+    computer = "01a22192-5fb4-705f-b0c8-9cf53048763a"
+
+    def setUp(self) -> None:
+        self.server = supervisor.ThreadingHTTPServer(
+            ("127.0.0.1", 0), supervisor.Handler
+        )
+        self.server.daemon_threads = True
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+    def delete(self) -> int:
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", self.server.server_address[1], timeout=5
+        )
+        try:
+            connection.request(
+                "DELETE",
+                f"/v1/workers/{self.computer}",
+                headers={"Authorization": "Bearer test"},
+            )
+            response = connection.getresponse()
+            response.read()
+            return response.status
+        finally:
+            connection.close()
+
+    def test_delete_of_a_missing_worker_answers_404(self) -> None:
+        # Docker answers 404 for a container that does not exist; the Space
+        # treats that as the Desktop already being gone, so the Supervisor must
+        # pass 404 through instead of turning it into a 502.
+        with mock.patch.object(supervisor, "docker") as docker:
+            docker.side_effect = supervisor.DockerError(
+                "Docker GET /containers/neha-worker-x/json: HTTP 404 not found"
+            )
+            self.assertEqual(self.delete(), 404)
+            docker.assert_called_once()
+
+    def test_delete_of_an_existing_worker_removes_the_container(self) -> None:
+        calls: list[tuple[str, str]] = []
+
+        def fake_docker(
+            method: str, path: str, payload: dict | None = None
+        ) -> dict | None:
+            calls.append((method, path))
+            return {"Id": "container"} if method == "GET" else None
+
+        with mock.patch.object(supervisor, "docker", side_effect=fake_docker):
+            self.assertEqual(self.delete(), 204)
+        self.assertEqual([method for method, _ in calls], ["GET", "DELETE"])
 
 
 if __name__ == "__main__":

@@ -44,6 +44,8 @@ import type {
   VaultUpdate,
 } from "@/shared/api";
 
+type DesktopCapability = { desktops: boolean; limit: number; used: number };
+
 const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
 
 // The Users the Space lists, in the order they joined: the Owner, an Admin, and
@@ -184,6 +186,8 @@ const computer = {
   // A Local Computer declares no screen; the fake Space's Hosted Computer
   // below does, because the panel's screen and takeover tests open it.
   screen: false,
+  asleep: false,
+  starting: false,
   supports_grants: true,
   supports_full_access: true,
   // The daemon fences this machine's commands, and it has said so. A test may
@@ -201,6 +205,8 @@ const otherComputer = {
   sharing: "shared" as Computer["sharing"],
   space: false,
   screen: false,
+  asleep: false,
+  starting: false,
   supports_grants: true,
   supports_full_access: true,
   sandboxed: true as boolean | null,
@@ -218,6 +224,8 @@ const hostedComputer = {
   space: true,
   // The screen panel's tests need a Computer the Chat offers a screen for.
   screen: true,
+  asleep: false,
+  starting: false,
   supports_grants: false,
   supports_full_access: false,
   sandboxed: true,
@@ -900,6 +908,9 @@ export const space = {
   invitationSeq: 0,
   // Whether a joining User receives My Bot, like `space_settings` answers.
   welcomeBot: true,
+  // Whether this Space runs managed Desktops. The fake starts without them so
+  // the many Settings tests keep their Computers section.
+  computersCapability: { desktops: false, limit: 3, used: 0 } as DesktopCapability,
   // The clients signed in as the account, and the one the caller reads through.
   // The session commands answer from the list, and only that id reads current.
   sessions: defaultSessions() as Session[],
@@ -931,6 +942,9 @@ export const space = {
   // The Hosted Computers the Space was asked to create, and the sharing
   // changes it was asked to make.
   computerCreates: [] as { name: string; sharing: Computer["sharing"] }[],
+  computerWakes: [] as string[],
+  computerStops: [] as string[],
+  computerDeletes: [] as string[],
   computerUpdates: [] as { computer: string; sharing: Computer["sharing"] }[],
   // The rules the Space was asked to add and to remove.
   ruleAdds: [] as unknown[],
@@ -974,6 +988,8 @@ export const space = {
     space.computer.workspace = "/w";
     space.computer.id = "p1";
     space.computer.screen = false;
+    space.computer.asleep = false;
+    space.computer.starting = false;
     space.otherComputer.kind = "local";
     space.otherComputer.online = false;
     space.otherComputer.name = "Laptop";
@@ -982,6 +998,8 @@ export const space = {
     space.otherComputer.workspace = "/other";
     space.otherComputer.id = "p9";
     space.otherComputer.screen = false;
+    space.otherComputer.asleep = false;
+    space.otherComputer.starting = false;
     space.computer.supports_grants = true;
     space.computer.supports_full_access = true;
     space.otherComputer.supports_grants = true;
@@ -994,6 +1012,8 @@ export const space = {
     space.hostedComputer.sharing = "shared";
     space.hostedComputer.space = true;
     space.hostedComputer.screen = true;
+    space.hostedComputer.asleep = false;
+    space.hostedComputer.starting = false;
     // A test that created a Computer leaves the first three in place.
     space.computers = computers;
     space.bot.name = "Scout";
@@ -1083,6 +1103,9 @@ export const space = {
     space.revoked = [];
     space.deviceApprovals = [];
     space.computerCreates = [];
+    space.computerWakes = [];
+    space.computerStops = [];
+    space.computerDeletes = [];
     space.computerUpdates = [];
     space.ruleAdds = [];
     space.ruleRemoves = [];
@@ -1097,6 +1120,7 @@ export const space = {
     space.invitations = [];
     space.invitationSeq = 0;
     space.welcomeBot = true;
+    space.computersCapability = { desktops: false, limit: 3, used: 0 };
     space.sessions = defaultSessions();
     space.sessionId = "s2";
     space.loggedOut = null;
@@ -1502,6 +1526,46 @@ export class FakeCommands {
       }
       case "computer_list":
         return space.computers.map((known) => ({ ...known })) as T;
+      case "computer_capabilities": {
+        const used = space.computers.filter(
+          (known) => known.owner === space.account.id && known.kind === "hosted" && !known.space,
+        ).length;
+        return { ...space.computersCapability, used } as T;
+      }
+      case "computer_wake": {
+        const asked = args as { computer: string };
+        if (!space.computersCapability.desktops) {
+          throw refuseCommand("invalid_argument", "this Space does not run managed Desktops");
+        }
+        const known = space.computers.find((entry) => entry.id === asked.computer);
+        if (!known) throw refuseCommand("not_found", "no such Computer");
+        space.computerWakes.push(asked.computer);
+        known.asleep = false;
+        known.starting = true;
+        known.online = false;
+        return { computer: { ...known } } as T;
+      }
+      case "computer_stop": {
+        const asked = args as { computer: string };
+        if (!space.computersCapability.desktops) {
+          throw refuseCommand("invalid_argument", "this Space does not run managed Desktops");
+        }
+        const known = space.computers.find((entry) => entry.id === asked.computer);
+        if (!known) throw refuseCommand("not_found", "no such Computer");
+        space.computerStops.push(asked.computer);
+        known.asleep = true;
+        known.starting = false;
+        known.online = false;
+        return { computer: { ...known } } as T;
+      }
+      case "computer_delete": {
+        const asked = args as { computer: string };
+        const known = space.computers.find((entry) => entry.id === asked.computer);
+        if (!known) throw refuseCommand("not_found", "no such Computer");
+        space.computerDeletes.push(asked.computer);
+        space.computers = space.computers.filter((entry) => entry.id !== asked.computer);
+        return { computer: asked.computer } as T;
+      }
       case "computer_create": {
         // A Space names the Hosted Computer it now holds and writes it to the
         // record, so the page hears about its own write.
@@ -1513,12 +1577,14 @@ export class FakeCommands {
           id: `p${space.computers.length + 10}`,
           owner: "u1",
           kind: "hosted",
-          online: true,
+          online: !space.computersCapability.desktops,
           workspace: `/hosted/${asked.name}`,
           name: asked.name,
           sharing: asked.sharing,
           space: false,
           screen: true,
+          asleep: space.computersCapability.desktops,
+          starting: false,
           supports_grants: false,
           supports_full_access: false,
           sandboxed: true,

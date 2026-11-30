@@ -257,7 +257,7 @@ pub struct SpaceServer {
     /// Provisioned worker containers, for the metrics gauge.
     pub(crate) workers_running: AtomicU64,
     /// Worker provisioning, when this Space runs Hosted Computers in containers.
-    worker_config: Option<crate::workers::WorkerConfig>,
+    pub(crate) worker_runtime: Option<Arc<crate::workers::WorkerRuntime>>,
     pub(crate) runs: Arc<RunQueue>,
     uploads: Mutex<std::collections::HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
     ui: Option<PathBuf>,
@@ -494,6 +494,12 @@ impl SpaceServer {
         let (events, _) = broadcast::channel(256);
         let (revocations, _) = broadcast::channel(64);
         let (stopping, _) = broadcast::channel(1);
+        let worker_runtime = match worker_config {
+            Some(config) => {
+                Some(crate::workers::WorkerRuntime::new(config).map_err(ServerError::Worker)?)
+            }
+            None => None,
+        };
 
         Ok(Self {
             home,
@@ -513,7 +519,7 @@ impl SpaceServer {
             revocations,
             stopping,
             tool_timeout,
-            links: if worker_config.is_some() {
+            links: if worker_runtime.is_some() {
                 ComputerLinks::with_hosted_workers()
             } else {
                 ComputerLinks::new()
@@ -536,7 +542,7 @@ impl SpaceServer {
             ws_clients: AtomicU64::new(0),
             live_sockets: AtomicU64::new(0),
             workers_running: AtomicU64::new(0),
-            worker_config,
+            worker_runtime,
             runs: Arc::new(RunQueue::new()),
             uploads: Mutex::new(std::collections::HashMap::new()),
             ui,
@@ -1139,9 +1145,9 @@ async fn start_prepared(
     // spawn, and the task's catch-up covers the window before its subscription.
     let push_task = crate::push::spawn(Arc::clone(&server), push_cursor);
     let worker_task = server
-        .worker_config
+        .worker_runtime
         .clone()
-        .map(|config| crate::workers::spawn(Arc::clone(&server), config));
+        .map(|runtime| crate::workers::spawn(Arc::clone(&server), runtime));
     server.runs.wake_all(&server);
     let invite_base = server
         .public_url
@@ -1168,7 +1174,7 @@ async fn start_prepared(
         addr = %addr,
         public_origin = server.public_url.as_deref().unwrap_or(""),
         storage_kind = storage_kind(&server.storage),
-        worker_mode = server.worker_config.is_some(),
+        worker_mode = server.worker_runtime.is_some(),
         ui = ui_enabled,
         "the Space is serving"
     );
@@ -2874,7 +2880,8 @@ impl SpaceServer {
             approvals: &self.approvals,
             computer_assignments: &self.computer_assignments,
             provider_writes: &self.provider_writes,
-            workers: self.worker_config.is_some(),
+            workers: self.worker_runtime.is_some(),
+            worker: self.worker_runtime.as_deref(),
             library: &self.library,
             roles: &self.roles,
             runs: &self.runs,
@@ -3117,7 +3124,7 @@ async fn diagnostics(
             "uptime_seconds": crate::metrics::uptime_seconds(),
             "address": if server.public_url.is_some() { "public" } else { "loopback" },
             "storage": storage,
-            "workers": server.worker_config.is_some(),
+            "workers": server.worker_runtime.is_some(),
             "catalog_refresh_hours": server.catalog.refresh_hours(),
         },
         "counts": counts,
@@ -7596,6 +7603,10 @@ impl ApiError {
         .with_cause("unavailable")
     }
 
+    pub(crate) fn quota(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::TOO_MANY_REQUESTS, ErrorCode::Quota, message)
+    }
+
     pub(crate) fn internal(_message: impl Into<String>) -> Self {
         // The message can carry a remote response body or a path; the request
         // middleware records the one 5xx event instead.
@@ -7915,6 +7926,9 @@ pub enum ServerError {
     /// The public URL for a Space behind a trusted TLS proxy is invalid.
     #[error("public URL error: {0}")]
     PublicUrl(String),
+    /// The worker runtime cannot be built.
+    #[error("worker runtime error: {0}")]
+    Worker(String),
     /// The trusted proxy list cannot be used.
     #[error("trusted proxy error: {0}")]
     TrustedProxies(String),
@@ -8025,7 +8039,7 @@ pub mod test_support {
                 approvals: &server.approvals,
                 computer_assignments: &server.computer_assignments,
                 provider_writes: &server.provider_writes,
-                workers: server.worker_config.is_some(),
+                workers: server.worker_runtime.is_some(),
                 runs: &server.runs,
                 events: &server.events,
                 catalog: &server.catalog,
