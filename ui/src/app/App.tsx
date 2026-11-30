@@ -11,6 +11,7 @@ import {
   untrack,
 } from "solid-js";
 import { readCursor, refusedSession, saveCursor } from "@/app/model/connection";
+import { emptyShellState, type ShellState } from "@/app/model/store";
 import Boot from "@/app/ui/Boot";
 import Offline from "@/app/ui/Offline";
 import BotPanel from "@/components/BotPanel";
@@ -40,7 +41,9 @@ import {
   CHAT_HANDOFF_MS,
   type ChatPane,
   type ChatRuns,
+  type ChatState,
   EXPIRY_TICK_MS,
+  emptyChatState,
   emptyMemories,
   ended,
   type FrozenChat,
@@ -66,6 +69,7 @@ import {
   uploadFailure,
   vaultRequested,
 } from "@/pages/chat";
+import { emptySettingsState, type SettingsState } from "@/pages/settings";
 import { ApiError, api } from "@/shared/api/client";
 import { indexFiles, MAX_FILE_BYTES, MAX_FILE_LABEL, mediaTypeFor } from "@/shared/api/files";
 import type {
@@ -129,6 +133,7 @@ import type {
 } from "@/shared/api/wire";
 import { Commands, ProtocolError } from "@/shared/api/ws";
 import { spacePageBridge } from "@/shared/desktop";
+
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { sameJson } from "@/shared/lib/same-json";
@@ -169,139 +174,8 @@ interface Screen {
 // agreed to. A client that names an older one cannot widen a Bot's access.
 const FULL_ACCESS_CONSENT = 1;
 
-interface State {
-  account: Account | null;
-  providers: Provider[];
-  models: Model[];
-  bots: Bot[];
-  chats: Chat[];
-  previews: Record<string, Preview>;
-  activeChat: Chat | null;
-  messages: Message[];
-  files: Record<string, FileSummary>;
-  // The active Chat's approval cards, oldest first: those still waiting and
-  // the ones answered on this page.
-  approvals: Approval[];
-  // The active Chat's credential request cards, oldest first: those still
-  // waiting and the ones answered on this page.
-  credentials: VaultRequest[];
-  activeBot: Bot | null;
-  activeComputer: Computer | null;
-  // A command (upload or send) is in flight; the composer waits for it.
-  submitting: boolean;
-  // The followed Run's stop is on its way to the Space.
-  stopping: boolean;
-  // The followed Run waits; the Chat shows the place it holds.
-  queue: RunProgress | null;
-  // What each Chat is doing, from the Space's projection and the record's
-  // live events. A Chat the record has not touched is idle.
-  runs: Record<string, ChatRuns>;
-  // The Chats that received a Bot Message while another Chat was on screen.
-  unread: Record<string, boolean>;
-  // The composer's draft for each Chat, by Chat. A draft is the client's own
-  // state: the Space record holds no draft, and a File picked in the composer
-  // belongs to none.
-  drafts: Record<string, string>;
-  // How many edits the User made to each Chat's draft. A send that sent nothing
-  // puts its text back only while this count has not moved, so text the User
-  // wrote since is never overwritten.
-  draftEdits: Record<string, number>;
-  // The approvals that still wait for the User, by approval. Each one is its
-  // own entry, so a Chat with two of them needs two answers.
-  pending: Record<string, Approval>;
-  // The credential requests that still wait for the User, by request. Each one
-  // is its own entry, so a Chat with two of them needs two answers.
-  requests: Record<string, VaultRequest>;
-  // The approval whose answer is on its way to the Space.
-  deciding: string | null;
-  // The credential request whose answer is on its way to the Space.
-  answering: string | null;
-  // Why a Run waits for the User's screen, by Run: its screen is held, or it
-  // asked the User to take control. The record names each wait, so the page
-  // can say why a Chat waits without reading it again.
-  waits: Record<string, RunWait>;
-  // The takeover request whose answer is on its way to the Space.
-  takeover: string | null;
-  busy: boolean;
-  error: unknown | null;
-  // The Bot details panel: the Bot on screen, the Computer it works on, the
-  // Computers it may move to, the rules that hold it, the memory it keeps, and
-  // the Users, skills, and MCP servers the panel names.
-  pageBot: Bot | null;
-  pageComputer: Computer | null;
-  computers: Computer[];
-  rules: Rule[];
-  memories: MemoryList;
-  pageUsers: User[];
-  pageSkills: Skill[];
-  pageMcps: McpServer[];
-  // The Settings surface: every vendor the catalog knows, the cache state, and
-  // the Vault entries the signed-in User holds.
-  vendors: CatalogVendor[];
-  catalog: CatalogStatus | null;
-  vault: VaultEntry[];
-  // The People section: every User who signed in, and the one invitation that
-  // still admits a User. A Member reads the Users and no invitation.
-  users: User[];
-  invitation: Invitation | null;
-  // The Account section: the clients signed in as this User.
-  sessions: Session[];
-  // A management read or write is in flight.
-  managing: boolean;
-  // What the last failed management command said.
-  manageError: unknown | null;
-}
-
 // The state a page starts from. Each page builds its own, so the containers one
 // page writes never belong to another.
-function emptyState(): State {
-  return {
-    account: null,
-    providers: [],
-    models: [],
-    bots: [],
-    chats: [],
-    previews: {},
-    activeChat: null,
-    messages: [],
-    files: {},
-    approvals: [],
-    credentials: [],
-    activeBot: null,
-    activeComputer: null,
-    submitting: false,
-    stopping: false,
-    queue: null,
-    runs: {},
-    unread: {},
-    drafts: {},
-    draftEdits: {},
-    pending: {},
-    requests: {},
-    deciding: null,
-    answering: null,
-    waits: {},
-    takeover: null,
-    busy: false,
-    error: null,
-    pageBot: null,
-    pageComputer: null,
-    computers: [],
-    rules: [],
-    memories: emptyMemories(),
-    pageUsers: [],
-    pageSkills: [],
-    pageMcps: [],
-    vendors: [],
-    catalog: null,
-    vault: [],
-    users: [],
-    invitation: null,
-    sessions: [],
-    managing: false,
-    manageError: null,
-  };
-}
 
 // How often the page asks what became of a started browser sign-in, and how
 // long it keeps asking: the Space forgets a sign-in after five minutes.
@@ -335,26 +209,39 @@ function isLibraryEvent(kind: string): boolean {
 }
 
 export default function App() {
-  const [state, setState] = createStore<State>(emptyState());
-  // Writes the fields the caller names, or lets the caller write the store.
-  function update(patch: Partial<State> | ((draft: State) => void)) {
-    setState((draft) => {
-      if (typeof patch === "function") patch(draft);
-      else Object.assign(draft, patch);
+  const [chatState, setChatState] = createStore<ChatState>(emptyChatState());
+  const [settingsState, setSettingsState] = createStore<SettingsState>(emptySettingsState());
+  const [shellState, setShellState] = createStore<ShellState>(emptyShellState());
+  // Writes one slice's fields. Solid 2's store setter takes an updater, so a
+  // patch is assigned into the draft; the page slice owns the shape.
+  function updateChat(patch: Partial<ChatState>) {
+    setChatState((draft) => {
+      Object.assign(draft, patch);
     });
   }
+  function updateSettings(patch: Partial<SettingsState>) {
+    setSettingsState((draft) => {
+      Object.assign(draft, patch);
+    });
+  }
+  function updateShell(patch: Partial<ShellState>) {
+    setShellState((draft) => {
+      Object.assign(draft, patch);
+    });
+  }
+  // Writes the fields the caller names, or lets the caller write the store.
   // Writes the composer's draft for one Chat. The page keeps one per Chat, so a
   // Chat the User leaves and returns to shows the text they left in it. An edit
   // is the User's own: the count it moves is what a send that sent nothing reads
   // to know the text moved on.
   function setDraft(chatId: string, text: string, edited = false) {
-    setState((draft) => {
+    setChatState((draft) => {
       draft.drafts[chatId] = text;
       if (edited) draft.draftEdits[chatId] = (draft.draftEdits[chatId] ?? 0) + 1;
     });
   }
   function setPreview(chatId: string, next: Preview) {
-    setState((draft) => {
+    setChatState((draft) => {
       const current = draft.previews[chatId];
       if (current === next) return;
       if (current && next && "text" in current && "text" in next) {
@@ -444,7 +331,7 @@ export default function App() {
   // moved to another Computer, closes the panel rather than showing a desktop
   // the Bot no longer works on.
   createEffect(
-    () => `${state.activeChat?.id ?? ""}/${state.activeComputer?.id ?? ""}`,
+    () => `${chatState.activeChat?.id ?? ""}/${chatState.activeComputer?.id ?? ""}`,
     () => {
       setScreenOpen(false);
       setTakeoverClaim(false);
@@ -608,29 +495,29 @@ export default function App() {
   // exactly what it showed a moment ago.
   function leavingValues(): FrozenChat {
     return {
-      bot: state.activeBot,
-      computer: state.activeComputer,
-      messages: [...state.messages],
+      bot: chatState.activeBot,
+      computer: chatState.activeComputer,
+      messages: [...chatState.messages],
       // The same File index object: replacing its identity would tell every
       // Card's own effect that its File changed, and a Card would reset the
       // state it is closing.
-      files: state.files,
-      approvals: [...state.approvals],
-      credentials: [...state.credentials],
-      submitting: state.submitting,
-      stopping: state.stopping,
+      files: chatState.files,
+      approvals: [...chatState.approvals],
+      credentials: [...chatState.credentials],
+      submitting: chatState.submitting,
+      stopping: chatState.stopping,
       status: chatStatus(),
-      queue: state.queue,
+      queue: chatState.queue,
       busy: busyChat(),
       canStop: canStop(),
       activity: shownActivity(),
       stopped: stoppedActivity(),
-      deciding: state.deciding,
-      answering: state.answering,
+      deciding: chatState.deciding,
+      answering: chatState.answering,
       expired: expiredApprovals(),
       waiting: waitingOf(),
       waitingRun: waitingRunOf(),
-      takeoverPending: state.takeover !== null,
+      takeoverPending: chatState.takeover !== null,
       error: errorText(),
     };
   }
@@ -684,13 +571,13 @@ export default function App() {
   // Chat with no app card has nothing to keep, so the switch is immediate.
   function handOffChat(next: string | null) {
     const known = panes();
-    const current = state.activeChat;
+    const current = chatState.activeChat;
     if (current !== null && current.id === next) {
       // Re-opening the Chat already on screen changes no view.
       if (!known.some((pane) => pane.id === next)) setPanes([...known, { id: next }]);
       return;
     }
-    const frozen = current !== null && hasApp(state.messages) ? leavingValues() : null;
+    const frozen = current !== null && hasApp(chatState.messages) ? leavingValues() : null;
     const target = next === null ? undefined : known.find((pane) => pane.id === next);
     const left = current === null ? undefined : known.find((pane) => pane.id === current.id);
     const stale = leavingChat();
@@ -817,7 +704,7 @@ export default function App() {
   // frame would be replaced and its app state lost — though nothing changed.
   function mergeFiles(files: FileSummary[]) {
     const next = indexFiles(files);
-    setState((draft) => {
+    setChatState((draft) => {
       for (const id of Object.keys(draft.files)) {
         if (!(id in next)) delete draft.files[id];
       }
@@ -941,7 +828,7 @@ export default function App() {
 
   // A Run the page heard about holds its Chat from now on.
   function holdRun(chat: string, run: string, step: RunStep) {
-    setState((draft) => {
+    setChatState((draft) => {
       const runs = draft.runs[chat] ?? { active: {}, last: null };
       draft.runs[chat] = runs;
       runs.active[run] = step;
@@ -952,7 +839,7 @@ export default function App() {
   // projection in and never moves a Run the record already placed: a snapshot
   // answer can be older than the events that landed since it was sent.
   function seedRun(chat: string, run: string, step: RunStep) {
-    setState((draft) => {
+    setChatState((draft) => {
       const runs = draft.runs[chat] ?? { active: {}, last: null };
       draft.runs[chat] = runs;
       if (runs.active[run] === undefined) runs.active[run] = step;
@@ -963,7 +850,7 @@ export default function App() {
   // it is over. Every wait is recorded, so the page reads one rather than
   // guessing one from a Run's state.
   function setWait(run: string, waiting: RunWait | null) {
-    setState((draft) => {
+    setChatState((draft) => {
       if (waiting === null) delete draft.waits[run];
       else draft.waits[run] = waiting;
     });
@@ -971,15 +858,15 @@ export default function App() {
 
   // The Bot that owns the Chat a Run belongs to, when the page knows the Chat.
   function botOfChat(chat: string): string | null {
-    if (state.activeChat?.id === chat && state.activeBot) return state.activeBot.id;
-    return state.chats.find((known) => known.id === chat)?.bot ?? null;
+    if (chatState.activeChat?.id === chat && chatState.activeBot) return chatState.activeBot.id;
+    return chatState.chats.find((known) => known.id === chat)?.bot ?? null;
   }
 
   // A Run that stood aside for a User's screen works again: the wait is over
   // and the Run holds its place in the Chat's projection while it works.
   function resumeScreenWait(run: string) {
     setWait(run, null);
-    const owner = runChats.get(run) ?? state.activeChat?.id ?? null;
+    const owner = runChats.get(run) ?? chatState.activeChat?.id ?? null;
     if (owner === null) return;
     if (isFollowing(run)) {
       resumeRun(run);
@@ -993,7 +880,7 @@ export default function App() {
   // resumes the Run without writing another wait event; the next word about
   // the Run settles what the page kept.
   function settleRacedWait(run: string) {
-    if (state.waits[run] === undefined) return;
+    if (chatState.waits[run] === undefined) return;
     setWait(run, null);
     const owner = runChats.get(run) ?? null;
     if (owner === null) return;
@@ -1009,7 +896,7 @@ export default function App() {
   function endRun(chat: string | undefined, run: string, outcome: RunOutcome) {
     if (!chat) return;
     setWait(run, null);
-    setState((draft) => {
+    setChatState((draft) => {
       const runs = draft.runs[chat] ?? { active: {}, last: null };
       draft.runs[chat] = runs;
       delete runs.active[run];
@@ -1019,7 +906,7 @@ export default function App() {
     // is read once more before the page decides the Chat has nothing left. The
     // write above is staged, not committed, so the page reads the projection
     // with this Run already taken out of it.
-    const held = Object.keys(state.runs[chat]?.active ?? {}).some((id) => id !== run);
+    const held = Object.keys(chatState.runs[chat]?.active ?? {}).some((id) => id !== run);
     if (seeded.has(chat) && !held) {
       seeded.delete(chat);
       queueCalibrate();
@@ -1030,7 +917,7 @@ export default function App() {
   // has heard of any. A Run that waits for an approval outranks one that works,
   // and a Run that works outranks the latest one that ended.
   function projectRuns(chatId: string): ChatStatus | null {
-    const runs = state.runs[chatId];
+    const runs = chatState.runs[chatId];
     if (!runs) return null;
     const active = Object.values(runs.active);
     if (active.includes("waiting")) return "waiting";
@@ -1048,7 +935,7 @@ export default function App() {
 
   // Whether the Chat on screen still belongs to this piece of work.
   function isCurrentChat(chat: Chat, generation: number): boolean {
-    return generation === runGeneration && state.activeChat?.id === chat.id;
+    return generation === runGeneration && chatState.activeChat?.id === chat.id;
   }
 
   // The newest User request in a Chat. A Bot reply names its Run too, so only a
@@ -1096,11 +983,11 @@ export default function App() {
     if (settledRuns.has(run)) return;
     expectRun(run);
     followed = { run, step };
-    update((draft) => {
+    setChatState((draft) => {
       draft.queue = step === "queued" ? { status: "queued", position } : null;
     });
     // The Chat works on this Run now, whatever else it holds.
-    const chat = state.activeChat;
+    const chat = chatState.activeChat;
     if (chat) holdRun(chat.id, run, step);
     // A plan the page already heard about belongs to the card from its first
     // render, so reopening a Run on screen does not flash an empty plan.
@@ -1123,7 +1010,7 @@ export default function App() {
     if (current.run !== run || rank(current.step) > rank(step)) return;
     if (current.step === step) {
       // The same wait, a better place.
-      if (step === "queued") update({ queue: { status: "queued", position } });
+      if (step === "queued") updateChat({ queue: { status: "queued", position } });
       return;
     }
     followRun(run, step, position);
@@ -1140,7 +1027,7 @@ export default function App() {
     followed = null;
     expectRun(null);
     setActivity(null);
-    update({ queue: null });
+    updateChat({ queue: null });
   }
 
   // The Run the page expects to follow changed. Every change counts, so a read
@@ -1163,7 +1050,7 @@ export default function App() {
     if (!named || expectedRun === named) return;
     expectRun(named);
     followed = null;
-    update({ queue: null });
+    updateChat({ queue: null });
     setActivity(null);
   }
 
@@ -1171,7 +1058,7 @@ export default function App() {
   // it still holds for it, so a Run that works while the page follows another
   // does not keep the Chat busy after the Space says the Chat is free.
   function releaseRuns(chat: string) {
-    setState((draft) => {
+    setChatState((draft) => {
       const runs = draft.runs[chat];
       if (runs) runs.active = {};
     });
@@ -1190,7 +1077,7 @@ export default function App() {
       // The Run the page expected is over, so it expects none.
       expectRun(null);
     }
-    const chat = state.activeChat;
+    const chat = chatState.activeChat;
     endRun(chat?.id, run, outcome);
     forgetRunAttention(run);
     // The plan belongs to the Run and goes with it. A failed card keeps the copy
@@ -1199,7 +1086,7 @@ export default function App() {
     const plan = planOf(run);
     forgetPlan(run);
     if (!wasFollowing) return;
-    update({ queue: null });
+    updateChat({ queue: null });
     const current = activity();
     // A failed Run keeps one line in the stream, with its reason behind it; a
     // stopped Run keeps a quiet line that says so; a Run that answered leaves
@@ -1288,7 +1175,7 @@ export default function App() {
     onMediaChange = (event) => {
       setIsMobile(event.matches);
       // A Chat chosen while the window was wide still needs its Back entry.
-      if (event.matches && state.activeChat) remember(screen(), true);
+      if (event.matches && chatState.activeChat) remember(screen(), true);
     };
     mediaQuery.addEventListener("change", onMediaChange);
     // The Chat's Computer panel needs a third column's room. The page renders
@@ -1305,7 +1192,7 @@ export default function App() {
     onKeydown = (event: KeyboardEvent) => {
       const press = shortcutFor(event);
       if (press === null) return;
-      if (!ready() || state.account === null) return;
+      if (!ready() || shellState.account === null) return;
       // A surface that already answered the press owns it.
       if (event.defaultPrevented) return;
       if (press.id === "escape") {
@@ -1396,13 +1283,13 @@ export default function App() {
             handleRecordEvent(event);
           },
           onCursor: saveCursor,
-          onError: (reason) => update({ error: reason }),
+          onError: (reason) => updateShell({ error: reason }),
         },
         { cursor: readCursor() },
       );
     } catch (reason) {
       following = false;
-      update({ error: reason });
+      updateShell({ error: reason });
     }
   }
 
@@ -1424,7 +1311,7 @@ export default function App() {
         // A read that failed leaves the replayed events as the answer.
         return;
       }
-      update({ chats: [...chats].sort((left, right) => left.id.localeCompare(right.id)) });
+      updateChat({ chats: [...chats].sort((left, right) => left.id.localeCompare(right.id)) });
       let approvals: Approval[];
       try {
         // One read names every approval that waits for this User, in every
@@ -1433,7 +1320,7 @@ export default function App() {
       } catch {
         // Without the Space's word the page keeps what its events tell it.
         approvals = [];
-        if (state.activeChat) await refreshActive(state.activeChat, runGeneration);
+        if (chatState.activeChat) await refreshActive(chatState.activeChat, runGeneration);
         return;
       }
       // The Space's word about each Chat becomes part of the page's own
@@ -1471,7 +1358,7 @@ export default function App() {
           seeded.add(request.chat);
         }
       }
-      setState((draft) => {
+      setChatState((draft) => {
         // The Space's answer is the authority: an approval it no longer lists
         // is answered, wherever the page last heard about it.
         for (const [id] of Object.entries(draft.pending)) {
@@ -1484,7 +1371,7 @@ export default function App() {
         // The Space's answer is the authority: a request it no longer lists is
         // answered. What landed while the reads ran is replayed over it, so an
         // ask the page already showed stays shown.
-        setState((draft) => {
+        setChatState((draft) => {
           const waiting = new Set(vault.requests.map((request) => request.request));
           for (const [id] of Object.entries(draft.requests)) {
             if (!waiting.has(id)) delete draft.requests[id];
@@ -1496,8 +1383,8 @@ export default function App() {
       // and the page follows the Run the Space names for it — the one that
       // works, not the one that queued behind it. The write is staged while the
       // answer is read back, so the answer itself is what answers.
-      const answered = state.activeChat
-        ? { ...state.activeChat, ...chats.find((chat) => chat.id === state.activeChat?.id) }
+      const answered = chatState.activeChat
+        ? { ...chatState.activeChat, ...chats.find((chat) => chat.id === chatState.activeChat?.id) }
         : null;
       if (answered) {
         // The Space's word is the authority: when it names a Run other than the
@@ -1514,7 +1401,7 @@ export default function App() {
           clearFollowed();
           releaseRuns(answered.id);
         }
-        update({ activeChat: answered });
+        updateChat({ activeChat: answered });
         await refreshActive(answered, runGeneration);
       }
     } finally {
@@ -1599,8 +1486,8 @@ export default function App() {
       // it shows the new name without waiting for a read.
       const name = typeof data.name === "string" ? data.name : null;
       const bot = typeof data.bot === "string" ? data.bot : null;
-      if (bot !== null && name !== null && state.activeBot?.id === bot) {
-        update({ activeBot: { ...state.activeBot, name } });
+      if (bot !== null && name !== null && chatState.activeBot?.id === bot) {
+        updateChat({ activeBot: { ...chatState.activeBot, name } });
       }
       return;
     }
@@ -1640,8 +1527,8 @@ export default function App() {
       // so no read of it is on its way that could answer without this Message,
       // and a copy no read retires would hold memory forever. A Message or Card
       // the view already holds needs no copy either.
-      const shown = chat === state.activeChat?.id;
-      const known = shown ? state.messages.find((message) => message.id === id) : undefined;
+      const shown = chat === chatState.activeChat?.id;
+      const known = shown ? chatState.messages.find((message) => message.id === id) : undefined;
       if (shown && card && id && !known?.card) keepLiveCard(id, chat, card);
       // The read that follows may predate the record's write of this Message,
       // so the live event keeps the whole Message, not only its Card.
@@ -1679,7 +1566,7 @@ export default function App() {
       // of the record answers with the new mark; the summary the event carries
       // is the Model's, never the stream's. The open Chat reads its record
       // again, and a read that lands after the reader moved on is dropped.
-      if (chat && state.activeChat?.id === chat) queueRefresh();
+      if (chat && chatState.activeChat?.id === chat) queueRefresh();
       return;
     }
     if (event.kind === "neha.run.queued") {
@@ -1687,7 +1574,7 @@ export default function App() {
         noteRun(run, chat);
         holdRun(chat, run, "queued");
         // The command result may hold an older place than the record does.
-        if (state.activeChat?.id === chat && isFollowing(run)) void refreshRunPlace(run);
+        if (chatState.activeChat?.id === chat && isFollowing(run)) void refreshRunPlace(run);
       }
       return;
     }
@@ -1696,7 +1583,7 @@ export default function App() {
       noteRun(run, chat);
       setWait(run, null);
       holdRun(chat, run, "running");
-      if (state.activeChat?.id !== chat) return;
+      if (chatState.activeChat?.id !== chat) return;
       if (isFollowing(run)) {
         advanceRun(run, "running");
       } else if (followed) {
@@ -1754,7 +1641,7 @@ export default function App() {
       forgetPlan(run);
       // A Run of this Bot ahead of ours may have ended and left a better place.
       if (followed?.step === "queued") void refreshRunPlace(followed.run);
-      else if (run === newestRequestRun(state.messages)) queueRefresh();
+      else if (run === newestRequestRun(chatState.messages)) queueRefresh();
       return;
     }
     if (event.kind === "neha.approval.requested") {
@@ -1764,7 +1651,7 @@ export default function App() {
       holdRun(approval.chat, approval.run, "waiting");
       // Every approval that waits is its own entry, wherever it runs.
       rememberAttention(approval);
-      if (approval.chat !== state.activeChat?.id) return;
+      if (approval.chat !== chatState.activeChat?.id) return;
       showApproval(approval);
       // The Run stops here until the User answers, and no longer holds a place.
       if (isFollowing(approval.run)) advanceRun(approval.run, "waiting");
@@ -1801,7 +1688,8 @@ export default function App() {
       if (!run) return;
       // The wait names no Chat, so only a Run the page already places, or the
       // Run it follows, has a Chat to show the wait in.
-      const owner = runChats.get(run) ?? (isFollowing(run) ? (state.activeChat?.id ?? null) : null);
+      const owner =
+        runChats.get(run) ?? (isFollowing(run) ? (chatState.activeChat?.id ?? null) : null);
       if (owner === null) return;
       noteRun(run, owner);
       const reason =
@@ -1823,9 +1711,9 @@ export default function App() {
           : { reason: "takeover", text, answer, request };
       setWait(run, wait);
       holdRun(owner, run, "waiting");
-      if (state.activeChat?.id === owner) {
-        const current = state.activeChat;
-        if (current.active_run !== run) update({ activeChat: { ...current, active_run: run } });
+      if (chatState.activeChat?.id === owner) {
+        const current = chatState.activeChat;
+        if (current.active_run !== run) updateChat({ activeChat: { ...current, active_run: run } });
         // A followed Run that stands aside moves to its wait; a page that
         // followed nothing starts following the Run that stopped.
         if (followed?.run === run) advanceRun(run, "waiting");
@@ -1841,7 +1729,7 @@ export default function App() {
       const action = typeof data.action === "string" ? data.action : "";
       const bot = typeof data.bot === "string" ? data.bot : null;
       if (action === "released" || action === "expired" || action === "moved") {
-        for (const [waitingRun, wait] of Object.entries(state.waits)) {
+        for (const [waitingRun, wait] of Object.entries(chatState.waits)) {
           if (wait.reason !== "control") continue;
           const owner = runChats.get(waitingRun) ?? null;
           if (owner === null || (bot !== null && botOfChat(owner) !== bot)) continue;
@@ -1858,7 +1746,7 @@ export default function App() {
       holdRun(request.chat, request.run, "waiting");
       // Every credential request that waits is its own entry, wherever it runs.
       rememberRequest(request);
-      if (request.chat !== state.activeChat?.id) return;
+      if (request.chat !== chatState.activeChat?.id) return;
       showCredential(request);
       // The Run stops here until the User answers, and no longer holds a place.
       if (isFollowing(request.run)) advanceRun(request.run, "waiting");
@@ -1902,7 +1790,7 @@ export default function App() {
       if (settingsOpen()) void refreshVault();
       return;
     }
-    if (chat && state.activeChat?.id === chat) {
+    if (chat && chatState.activeChat?.id === chat) {
       queueRefresh();
     }
   }
@@ -1910,12 +1798,12 @@ export default function App() {
   // A Chat the User is reading. A management surface leaves the Chat open, but
   // the User is not reading it there, so its new activity is still new.
   const readsChat = (chat: string) =>
-    !settingsOpen() && view() === "chats" && state.activeChat?.id === chat;
+    !settingsOpen() && view() === "chats" && chatState.activeChat?.id === chat;
 
   // A Bot Message that arrived while another Chat was on screen is new activity
   // for that Chat. Opening it answers the mark.
   function markUnread(chat: string) {
-    setState((draft) => {
+    setChatState((draft) => {
       draft.unread[chat] = true;
     });
   }
@@ -1923,7 +1811,7 @@ export default function App() {
   // An approval that waits for the User, so the attention list can name it.
   // Opening its Chat does not clear it: only the User's answer does.
   function rememberAttention(approval: Approval) {
-    setState((draft) => {
+    setChatState((draft) => {
       draft.pending[approval.approval] = approval;
     });
   }
@@ -1931,7 +1819,7 @@ export default function App() {
   // An approval that was answered no longer needs attention.
   function forgetAttention(approval: string | null) {
     if (!approval) return;
-    setState((draft) => {
+    setChatState((draft) => {
       delete draft.pending[approval];
     });
   }
@@ -1939,7 +1827,7 @@ export default function App() {
   // Every approval and credential request one Run waited for ends with it: a
   // request ends when its run does, so its Card takes no answer.
   function forgetRunAttention(run: string) {
-    setState((draft) => {
+    setChatState((draft) => {
       for (const [id, waiting] of Object.entries(draft.pending)) {
         if (waiting.run === run) delete draft.pending[id];
       }
@@ -1964,7 +1852,7 @@ export default function App() {
     // A Chat on screen keeps a stopped Run's quiet row even when the page
     // follows the Run that replaced it: a redirect may answer before its
     // predecessor's end arrives, and the end is the only trace of the work.
-    if (state.activeChat?.id !== chat) return;
+    if (chatState.activeChat?.id !== chat) return;
     if (outcome.stopped) {
       setStoppedActivity(stopActivity(activity(), run, planOf(run)));
       return;
@@ -1982,7 +1870,7 @@ export default function App() {
   // compute phase reads the cards within tracking; the effect phase keeps the
   // plain identifiers and the clock.
   createEffect(
-    () => state.approvals.map((card) => card.approval),
+    () => chatState.approvals.map((card) => card.approval),
     (ids) => {
       const shown = new Set(ids);
       for (const id of ids) if (!approvalSeen.has(id)) approvalSeen.set(id, Date.now());
@@ -1997,7 +1885,7 @@ export default function App() {
   function expiredApprovals(): Record<string, boolean> {
     const now = expiryClock();
     const expired: Record<string, boolean> = {};
-    for (const card of state.approvals) {
+    for (const card of chatState.approvals) {
       if (!isWaitingApproval(card)) continue;
       const seen = approvalSeen.get(card.approval);
       if (seen !== undefined && now - seen >= APPROVAL_EXPIRY_MS) expired[card.approval] = true;
@@ -2007,7 +1895,7 @@ export default function App() {
 
   // Puts a new approval card in the Chat, in the order the approvals arrived.
   function showApproval(approval: Approval) {
-    setState((draft) => {
+    setChatState((draft) => {
       if (draft.approvals.some((known) => known.approval === approval.approval)) return;
       draft.approvals.push(approval);
       draft.approvals.sort(byApproval);
@@ -2016,7 +1904,7 @@ export default function App() {
 
   // Records the User's answer on its card.
   function answerApproval(approval: string, allow: boolean) {
-    setState((draft) => {
+    setChatState((draft) => {
       const known = draft.approvals.find((card) => card.approval === approval);
       if (known) known.decided = allow;
     });
@@ -2033,9 +1921,10 @@ export default function App() {
 
   // Answers one approval. The card waits for the Space and keeps the verdict.
   async function decideApproval(approval: Approval, allow: boolean, lasting: boolean) {
-    if (state.deciding) return;
+    if (chatState.deciding) return;
     const generation = runGeneration;
-    update({ deciding: approval.approval, error: null });
+    updateChat({ deciding: approval.approval });
+    updateShell({ error: null });
     try {
       const decision = await commands.command<Decision>("approval_decide", {
         approval: approval.approval,
@@ -2045,9 +1934,9 @@ export default function App() {
       if (generation !== runGeneration) return;
       applyDecision(decision.approval, decision.run, decision.status === "allowed");
     } catch (reason) {
-      if (generation === runGeneration) update({ error: reason });
+      if (generation === runGeneration) updateShell({ error: reason });
     } finally {
-      if (generation === runGeneration) update({ deciding: null });
+      if (generation === runGeneration) updateChat({ deciding: null });
     }
   }
 
@@ -2056,11 +1945,12 @@ export default function App() {
   // through its own command.
   async function stopRun() {
     const run = followed?.run;
-    if (!run || state.stopping) return;
+    if (!run || chatState.stopping) return;
     const step = followedStep();
     if (step !== "running" && step !== "waiting") return;
     const generation = runGeneration;
-    update({ stopping: true, error: null });
+    updateChat({ stopping: true });
+    updateShell({ error: null });
     try {
       await commands.command<RunStopResult>("run_stop", { run });
       if (generation !== runGeneration || settledRuns.has(run)) return;
@@ -2070,11 +1960,11 @@ export default function App() {
       queueRefresh();
     } catch (reason) {
       if (generation === runGeneration) {
-        update({ error: reason });
+        updateShell({ error: reason });
         queueRefresh();
       }
     } finally {
-      if (generation === runGeneration) update({ stopping: false });
+      if (generation === runGeneration) updateChat({ stopping: false });
     }
   }
 
@@ -2107,8 +1997,10 @@ export default function App() {
     const waiting = list.requests.filter(
       (request) => !isRequestAnswered(request) && !answeredRequests.has(request.request),
     );
-    setState((draft) => {
+    setSettingsState((draft) => {
       draft.vault = mergeEntries(list.entries, draft.vault);
+    });
+    setChatState((draft) => {
       for (const request of waiting) draft.requests[request.request] = { ...request };
     });
   }
@@ -2116,7 +2008,7 @@ export default function App() {
   // Takes the Cards of the Chat on screen: what the Space lists for it, answered
   // ones included, and the ones this page answered after the read was sent.
   function adoptChatCredentials(requests: VaultRequest[]) {
-    setState((draft) => {
+    setChatState((draft) => {
       draft.credentials = mergeCredentials(requests, draft.credentials);
     });
   }
@@ -2130,7 +2022,7 @@ export default function App() {
   // A credential request that waits for the User, so the attention list can
   // name it. Opening its Chat does not clear it: only the User's answer does.
   function rememberRequest(request: VaultRequest) {
-    setState((draft) => {
+    setChatState((draft) => {
       draft.requests[request.request] = request;
     });
   }
@@ -2138,7 +2030,7 @@ export default function App() {
   // Puts a new credential request card in the Chat, in the order the requests
   // arrived.
   function showCredential(request: VaultRequest) {
-    setState((draft) => {
+    setChatState((draft) => {
       if (draft.credentials.some((known) => known.request === request.request)) return;
       draft.credentials.push(request);
       draft.credentials.sort(byRequest);
@@ -2152,9 +2044,9 @@ export default function App() {
     answer: "saved" | "declined",
     run?: string | null,
   ) {
-    const known = state.requests[request];
+    const known = chatState.requests[request];
     answeredRequests.add(request);
-    setState((draft) => {
+    setChatState((draft) => {
       delete draft.requests[request];
       const card = draft.credentials.find((candidate) => candidate.request === request);
       if (!card) return;
@@ -2177,9 +2069,10 @@ export default function App() {
   // Answers one credential request with the value the User typed. The value
   // leaves with the command and is never kept on this page.
   async function saveCredential(request: VaultRequest, value: string) {
-    if (state.answering) return;
+    if (chatState.answering) return;
     const generation = runGeneration;
-    update({ answering: request.request, error: null });
+    updateChat({ answering: request.request });
+    updateShell({ error: null });
     try {
       const answer = await commands.command<VaultSubmitResult>("vault_submit", {
         request: request.request,
@@ -2189,17 +2082,18 @@ export default function App() {
       applyCredentialAnswer(answer.request, "saved", answer.run);
       void refreshVault();
     } catch (reason) {
-      if (generation === runGeneration) update({ error: reason });
+      if (generation === runGeneration) updateShell({ error: reason });
     } finally {
-      if (generation === runGeneration) update({ answering: null });
+      if (generation === runGeneration) updateChat({ answering: null });
     }
   }
 
   // Declines one credential request, so its Run ends.
   async function declineCredential(request: VaultRequest) {
-    if (state.answering) return;
+    if (chatState.answering) return;
     const generation = runGeneration;
-    update({ answering: request.request, error: null });
+    updateChat({ answering: request.request });
+    updateShell({ error: null });
     try {
       const answer = await commands.command<VaultDeclineResult>("vault_decline", {
         request: request.request,
@@ -2207,9 +2101,9 @@ export default function App() {
       if (generation !== runGeneration) return;
       applyCredentialAnswer(answer.request, "declined", answer.run);
     } catch (reason) {
-      if (generation === runGeneration) update({ error: reason });
+      if (generation === runGeneration) updateShell({ error: reason });
     } finally {
-      if (generation === runGeneration) update({ answering: null });
+      if (generation === runGeneration) updateChat({ answering: null });
     }
   }
 
@@ -2230,7 +2124,7 @@ export default function App() {
       return;
     }
     setWait(run, waiting);
-    const owner = runChats.get(run) ?? state.activeChat?.id ?? null;
+    const owner = runChats.get(run) ?? chatState.activeChat?.id ?? null;
     if (owner !== null) holdRun(owner, run, "waiting");
   }
 
@@ -2239,17 +2133,18 @@ export default function App() {
   // Bot's screen and claims it once its picture is live, so the User can start
   // on it; the Run resumes when the screen is given back.
   async function decideTakeover(run: string, takeControl: boolean) {
-    if (state.takeover) return;
-    const request = state.waits[run]?.request ?? null;
+    if (chatState.takeover) return;
+    const request = chatState.waits[run]?.request ?? null;
     if (!request) {
       // A record written before a request had an identity cannot be answered
       // from this page; reloading the Chat reads a request it can name.
-      update({ error: new Error(t("chat.takeover.stale")) });
+      updateShell({ error: new Error(t("chat.takeover.stale")) });
       return;
     }
     const generation = runGeneration;
-    const chat = state.activeChat;
-    update({ takeover: run, error: null });
+    const chat = chatState.activeChat;
+    updateChat({ takeover: run });
+    updateShell({ error: null });
     try {
       const decision = await commands.command<TakeoverDecision>("takeover_decide", {
         run,
@@ -2261,15 +2156,15 @@ export default function App() {
       // Claim the screen only for the answer the User pressed on a request
       // that is still taking control.
       if (takeControl && decision.status === "taking_control") {
-        if (chat && state.activeChat?.id === chat.id) {
+        if (chat && chatState.activeChat?.id === chat.id) {
           setTakeoverClaim(true);
           setScreenOpen(true);
         }
       }
     } catch (reason) {
-      if (generation === runGeneration) update({ error: reason });
+      if (generation === runGeneration) updateShell({ error: reason });
     } finally {
-      if (generation === runGeneration) update({ takeover: null });
+      if (generation === runGeneration) updateChat({ takeover: null });
     }
   }
 
@@ -2296,7 +2191,7 @@ export default function App() {
     }
     refreshTimer = window.setTimeout(() => {
       refreshTimer = null;
-      const chat = state.activeChat;
+      const chat = chatState.activeChat;
       const refresh = chat ? refreshActive(chat, runGeneration) : Promise.resolve();
       void refresh.finally(() => {
         if (refreshAgain) {
@@ -2324,7 +2219,7 @@ export default function App() {
   // rather than skipping it.
   function selectView(next: ShellView) {
     remember({
-      chat: state.activeChat?.id ?? null,
+      chat: chatState.activeChat?.id ?? null,
       view: next,
       settings: false,
       search: false,
@@ -2335,7 +2230,7 @@ export default function App() {
   }
 
   function isAdmin(): boolean {
-    return state.account?.is_admin === true;
+    return shellState.account?.is_admin === true;
   }
 
   function beginLibraryWork() {
@@ -2473,7 +2368,7 @@ export default function App() {
       // see the server and skill lists the read replaced.
       reads.push(
         commands.command<Bot[]>("bot_list").then((listed) => {
-          update({
+          updateChat({
             bots: listed
               .map((bot) => ({ ...bot }))
               .sort((left, right) => left.id.localeCompare(right.id)),
@@ -2989,7 +2884,7 @@ export default function App() {
   }
 
   async function enter(account: Account) {
-    update({ account });
+    updateShell({ account });
     setReady(true);
     void startFollowing();
     await loadWorkspace();
@@ -3037,7 +2932,7 @@ export default function App() {
   // the page read as this account. A session the Space refused lands the page
   // here too: a refused session cannot be resumed.
   function leaveSession(): void {
-    if (state.account === null) return;
+    if (shellState.account === null) return;
     // The surfaces unmount with the session; their Escape registrations must
     // not outlive them.
     forgetShortcutLayers();
@@ -3046,7 +2941,9 @@ export default function App() {
     pageGen += 1;
     runGeneration += 1;
     followed = null;
-    update(emptyState());
+    updateChat(emptyChatState());
+    updateSettings(emptySettingsState());
+    updateShell(emptyShellState());
     setView("chats");
     setSettingsOpen(false);
     setSettingsSection(null);
@@ -3062,7 +2959,7 @@ export default function App() {
   // A command or subscription error that says the session is gone lands the
   // page on sign-in, whichever surface asked.
   createEffect(
-    () => [state.manageError, state.error] as const,
+    () => [settingsState.manageError, shellState.error] as const,
     ([manageError, error]) => {
       if (refusedSession(manageError) || refusedSession(error)) leaveSession();
     },
@@ -3078,15 +2975,15 @@ export default function App() {
     setPackageDetail(null);
     // An entry that names a Chat the Space no longer has keeps the rest of its
     // screen, so a Back never lands on a Chat that cannot open.
-    if (shown.chat !== null && !state.chats.some((chat) => chat.id === shown.chat)) {
+    if (shown.chat !== null && !chatState.chats.some((chat) => chat.id === shown.chat)) {
       history.replaceState({ ...shown, chat: null }, "");
     }
     await showScreen(shown);
   }
 
   async function loadWorkspace() {
-    update({ busy: true });
-    update({ error: null });
+    updateShell({ busy: true });
+    updateShell({ error: null });
     try {
       const [providers, models, bots, chats] = await Promise.all([
         commands.command<Provider[]>("provider_list"),
@@ -3094,9 +2991,8 @@ export default function App() {
         commands.command<Bot[]>("bot_list"),
         commands.command<Chat[]>("chat_list"),
       ]);
-      update({
-        providers,
-        models,
+      updateShell({ providers, models });
+      updateChat({
         bots: [...bots].sort((left, right) => left.id.localeCompare(right.id)),
         chats: [...chats].sort((left, right) => left.id.localeCompare(right.id)),
       });
@@ -3109,8 +3005,8 @@ export default function App() {
       if (requested || requestedApproval || requestedMessage || requestedCredential) {
         history.replaceState(history.state, "", `${location.pathname}${location.hash}`);
       }
-      const active = state.activeChat
-        ? chats.find((chat) => chat.id === state.activeChat?.id)
+      const active = chatState.activeChat
+        ? chats.find((chat) => chat.id === chatState.activeChat?.id)
         : undefined;
       // A refresh reads the Chat that is open again, and a wide window opens the
       // newest Chat. What a phone reloads into is its history entry's screen,
@@ -3140,19 +3036,19 @@ export default function App() {
         await selectChat(target, requestedApproval ?? requestedCredential, requestedMessage);
       }
     } catch (reason) {
-      update({ error: reason });
+      updateShell({ error: reason });
     } finally {
-      update({ busy: false });
+      updateShell({ busy: false });
     }
   }
 
   async function loadPreviews(chats: Chat[]) {
     const generation = ++previewLoad;
     if (chats.length === 0) {
-      if (generation === previewLoad) update({ previews: {} });
+      if (generation === previewLoad) updateChat({ previews: {} });
       return;
     }
-    const before = new Map(chats.map((chat) => [chat.id, state.previews[chat.id]]));
+    const before = new Map(chats.map((chat) => [chat.id, chatState.previews[chat.id]]));
     const previews: Record<string, Preview> = {};
     for (const chat of chats) {
       try {
@@ -3164,7 +3060,7 @@ export default function App() {
       }
     }
     if (generation !== previewLoad) return;
-    setState((draft) => {
+    setChatState((draft) => {
       for (const chat of chats) {
         // A live event may have written a newer preview while this read ran.
         const next = previews[chat.id];
@@ -3180,7 +3076,7 @@ export default function App() {
   // the Bot carries: the reads answer with the record's own projection. A Chat
   // the Space refuses shows its refusal in the Chat's place.
   async function openBotChat(bot: Bot) {
-    const known = state.chats.find((chat) => chat.bot === bot.id);
+    const known = chatState.chats.find((chat) => chat.bot === bot.id);
     const chat: Chat = known ?? {
       id: bot.chat,
       owner: bot.owner,
@@ -3203,14 +3099,14 @@ export default function App() {
     await selectChat(chat);
     // The read named the Chat, so the roster holds it from now on and the row
     // stops offering to start it.
-    const opened = state.activeChat;
+    const opened = chatState.activeChat;
     if (
       opened !== null &&
       opened.id === chat.id &&
-      !state.chats.some((held) => held.id === opened.id)
+      !chatState.chats.some((held) => held.id === opened.id)
     ) {
-      update({
-        chats: [...state.chats, opened].sort((left, right) => left.id.localeCompare(right.id)),
+      updateChat({
+        chats: [...chatState.chats, opened].sort((left, right) => left.id.localeCompare(right.id)),
       });
     }
   }
@@ -3224,8 +3120,8 @@ export default function App() {
     setStoppedActivity(null);
     // The reader left the Chat that was open: no read of it is on its way, so
     // what the page kept live for it retires before the new Chat's read lands.
-    if (state.activeChat) forgetLiveChat(state.activeChat.id);
-    update({
+    if (chatState.activeChat) forgetLiveChat(chatState.activeChat.id);
+    updateChat({
       activeChat: chat,
       messages: [],
       files: {},
@@ -3237,12 +3133,12 @@ export default function App() {
       queue: null,
       deciding: null,
       answering: null,
-      error: null,
     });
+    updateShell({ error: null });
     setFocus(focus ?? null);
     setFocusMessage(message ?? null);
     // Opening a Chat answers its new activity.
-    setState((draft) => {
+    setChatState((draft) => {
       draft.unread[chat.id] = false;
     });
     try {
@@ -3259,10 +3155,10 @@ export default function App() {
       // the header, the badge and the composer all read the same projection.
       const answered: Chat = bot.chat ? { ...chat, ...bot.chat } : chat;
       const shown = withCards(chat.id, messages);
-      update({
+      updateChat({
         activeChat: answered,
         messages: shown,
-        approvals: mergeApprovals(approvals, state.approvals),
+        approvals: mergeApprovals(approvals, chatState.approvals),
         activeBot: bot.bot,
         activeComputer: bot.computer,
       });
@@ -3285,7 +3181,7 @@ export default function App() {
       mergeFiles(files);
       await restoreRun(answered, shown, generation);
     } catch (reason) {
-      if (isCurrentChat(chat, generation)) update({ error: reason });
+      if (isCurrentChat(chat, generation)) updateShell({ error: reason });
     }
   }
 
@@ -3372,16 +3268,16 @@ export default function App() {
       const shown = withCards(chat.id, messages);
       // A refresh that answers with the same record must not remount its rows:
       // the rows keep their identity, and an open app's frame keeps its state.
-      update({
-        messages: preserveMessages(state.messages, shown),
-        approvals: mergeApprovals(approvals, state.approvals),
+      updateChat({
+        messages: preserveMessages(chatState.messages, shown),
+        approvals: mergeApprovals(approvals, chatState.approvals),
       });
       mergeFiles(files);
       const last = shown.at(-1);
       if (last) setPreview(chat.id, previewOf(last));
       await reconcileRun(chat, shown, generation);
     } catch (reason) {
-      if (isCurrentChat(chat, generation)) update({ error: reason });
+      if (isCurrentChat(chat, generation)) updateShell({ error: reason });
     }
   }
 
@@ -3390,13 +3286,14 @@ export default function App() {
   // Message left are all definite: nothing was sent. A lost acknowledgement is
   // not, so the draft stays where the User left it.
   async function sendMessage(text: string, file: File | null): Promise<SendOutcome> {
-    const chat = state.activeChat;
-    const bot = state.activeBot;
-    if (!chat || !bot || state.submitting) return "failed";
+    const chat = chatState.activeChat;
+    const bot = chatState.activeBot;
+    if (!chat || !bot || chatState.submitting) return "failed";
     if (!text && !file) return "failed";
     const generation = runGeneration;
 
-    update({ submitting: true, error: null });
+    updateChat({ submitting: true });
+    updateShell({ error: null });
     let uploaded: FileSummary | null = null;
     if (file) {
       uploaded = await upload(chat, file, generation);
@@ -3405,11 +3302,11 @@ export default function App() {
       // the reader left takes its text back.
       if (!isCurrentChat(chat, generation)) return "failed";
       if (!uploaded) {
-        update({ submitting: false });
+        updateChat({ submitting: false });
         return "failed";
       }
       const saved = uploaded;
-      setState((draft) => {
+      setChatState((draft) => {
         draft.files[saved.id] = saved;
       });
     }
@@ -3417,7 +3314,7 @@ export default function App() {
     const optimistic: Message = {
       id: `optimistic-${Date.now()}`,
       chat: chat.id,
-      author: { kind: "user", id: state.account?.id ?? "" },
+      author: { kind: "user", id: shellState.account?.id ?? "" },
       acting: null,
       text,
       at: new Date().toISOString(),
@@ -3425,7 +3322,7 @@ export default function App() {
       run: null,
       file: uploaded?.id ?? null,
     };
-    setState((draft) => {
+    setChatState((draft) => {
       draft.messages.push(optimistic);
     });
     setPreview(chat.id, previewOf(optimistic));
@@ -3454,12 +3351,12 @@ export default function App() {
       // refusal: the command may have reached the Space, so the draft stays where
       // the User left it, and the refresh is what tells them what happened.
       if (isCurrentChat(chat, generation)) {
-        update({ error: reason });
+        updateShell({ error: reason });
         await refreshActive(chat, generation);
       }
       return lostAcknowledgement(reason) ? "unknown" : "failed";
     } finally {
-      if (isCurrentChat(chat, generation)) update({ submitting: false });
+      if (isCurrentChat(chat, generation)) updateChat({ submitting: false });
     }
 
     return "sent";
@@ -3480,14 +3377,14 @@ export default function App() {
       params: { name: file.name, limit: MAX_FILE_LABEL },
     });
     if (file.size > MAX_FILE_BYTES) {
-      update({ error: tooLarge() });
+      updateShell({ error: tooLarge() });
       return null;
     }
     try {
       return await api.uploadFile(chat.id, file, file.name, mediaTypeFor(file));
     } catch (reason) {
       if (!isCurrentChat(chat, generation)) return null;
-      update({
+      updateShell({
         error:
           reason instanceof ApiError && reason.status === 413 ? tooLarge() : uploadFailure(reason),
       });
@@ -3502,7 +3399,7 @@ export default function App() {
     contextLimit: number;
     maxOutput: number;
   }) {
-    update({ busy: true, error: null });
+    updateShell({ busy: true, error: null });
     try {
       await commands.command<unknown>("provider_add", {
         protocol: "chat_completions",
@@ -3522,11 +3419,11 @@ export default function App() {
         commands.command<Provider[]>("provider_list"),
         commands.command<Model[]>("model_list"),
       ]);
-      update({ providers, models });
+      updateShell({ providers, models });
     } catch (reason) {
-      update({ error: reason });
+      updateShell({ error: reason });
     } finally {
-      update({ busy: false });
+      updateShell({ busy: false });
     }
   }
 
@@ -3540,8 +3437,8 @@ export default function App() {
   async function createBot(name: string, computer?: string): Promise<string | null> {
     // A Space with no Provider has no Model for a Bot to work with, so the
     // client makes none.
-    if (state.providers.length === 0) return t("bots.new.noProvider");
-    update({ busy: true, error: null });
+    if (shellState.providers.length === 0) return t("bots.new.noProvider");
+    updateShell({ busy: true, error: null });
     let created: BotCreateResult;
     try {
       created = await commands.command<BotCreateResult>("bot_create", {
@@ -3550,7 +3447,7 @@ export default function App() {
       });
     } catch (reason) {
       // The Space never confirmed the Bot, so the form may ask again.
-      update({ busy: false, error: reason });
+      updateShell({ busy: false, error: reason });
       return messageFor(reason);
     }
     // The answer names the Chat by identity: the Space had not projected it
@@ -3561,10 +3458,9 @@ export default function App() {
     // The Bot is there from here on, and the create's own answer carries it and
     // its Chat, so the page reads them from the answer rather than from the
     // lists: a list that cannot be read leaves the Bot on the screen.
-    update({
-      bots: [...state.bots, created.bot].sort((left, right) => left.id.localeCompare(right.id)),
-      chats: [...state.chats, opened].sort((left, right) => left.id.localeCompare(right.id)),
-      busy: false,
+    updateChat({
+      bots: [...chatState.bots, created.bot].sort((left, right) => left.id.localeCompare(right.id)),
+      chats: [...chatState.chats, opened].sort((left, right) => left.id.localeCompare(right.id)),
     });
     await loadPreviews([opened]);
     // The Chat the Space opened with the Bot is the one that opens, the way the
@@ -3595,8 +3491,8 @@ export default function App() {
     followed = null;
     setActivity(null);
     setStoppedActivity(null);
-    if (state.activeChat) forgetLiveChat(state.activeChat.id);
-    update({
+    if (chatState.activeChat) forgetLiveChat(chatState.activeChat.id);
+    updateChat({
       activeChat: null,
       messages: [],
       files: {},
@@ -3608,14 +3504,14 @@ export default function App() {
       queue: null,
       deciding: null,
       answering: null,
-      error: null,
     });
+    updateShell({ error: null });
   }
 
   // The screen the User is on, as one history entry.
   function screen(): Screen {
     return {
-      chat: state.activeChat?.id ?? null,
+      chat: chatState.activeChat?.id ?? null,
       view: view(),
       settings: settingsOpen(),
       search: searchOpen(),
@@ -3711,16 +3607,15 @@ export default function App() {
       if (pageBotId() !== null) {
         pageGen += 1;
         setPageBotId(null);
-        update({
+        updateChat({
           pageBot: null,
           pageComputer: null,
           rules: [],
           memories: emptyMemories(),
-          manageError: null,
         });
       }
     } else if (shown.bot !== pageBotId()) {
-      const bot = state.bots.find((known) => known.id === shown.bot);
+      const bot = chatState.bots.find((known) => known.id === shown.bot);
       if (bot) await selectPageBot(bot);
     }
     // A library view reads the list it shows, the way opening it from the
@@ -3741,9 +3636,9 @@ export default function App() {
     // opening it does.
     if (shown.view === "bots") void refreshComputers();
     if (shown.chat === null) {
-      if (state.activeChat !== null) backToList();
-    } else if (state.activeChat?.id !== shown.chat) {
-      const chat = state.chats.find((known) => known.id === shown.chat);
+      if (chatState.activeChat !== null) backToList();
+    } else if (chatState.activeChat?.id !== shown.chat) {
+      const chat = chatState.chats.find((known) => known.id === shown.chat);
       if (chat) await selectChat(chat);
     }
   }
@@ -3760,17 +3655,17 @@ export default function App() {
   async function refreshBots() {
     try {
       const bots = await commands.command<Bot[]>("bot_list");
-      update({ bots: [...bots].sort((left, right) => left.id.localeCompare(right.id)) });
+      updateChat({ bots: [...bots].sort((left, right) => left.id.localeCompare(right.id)) });
       // Another client may have moved the Bot whose Chat is open: the Chat's
       // Computer follows the Bot, so its screen panel ends instead of showing
       // the desktop the Bot left. The panel closes on the Computer's id, so a
       // Computer this page has not read yet still ends the old watch.
-      const open = state.activeChat?.bot ?? null;
+      const open = chatState.activeChat?.bot ?? null;
       const moved = open === null ? null : (bots.find((bot) => bot.id === open) ?? null);
-      if (moved !== null && moved.computer !== state.activeComputer?.id) {
+      if (moved !== null && moved.computer !== chatState.activeComputer?.id) {
         setScreenOpen(false);
-        const computer = state.computers.find((known) => known.id === moved.computer) ?? null;
-        if (computer !== null) update({ activeComputer: computer });
+        const computer = chatState.computers.find((known) => known.id === moved.computer) ?? null;
+        if (computer !== null) updateChat({ activeComputer: computer });
       }
     } catch {
       // A failed read keeps the list the page already shows.
@@ -3782,13 +3677,11 @@ export default function App() {
   async function selectPageBot(bot: Bot) {
     pageGen += 1;
     setPageBotId(bot.id);
-    update({
+    updateChat({
       pageBot: null,
       pageComputer: null,
       rules: [],
       memories: emptyMemories(),
-      manageError: null,
-      managing: true,
     });
     await reloadPageBot(bot.id);
   }
@@ -3799,7 +3692,7 @@ export default function App() {
   function showMemories(read: number, memories: MemoryList) {
     if (read <= memoryShown) return;
     memoryShown = read;
-    update({ memories });
+    updateChat({ memories });
   }
 
   // Everything one Bot's page shows, read together so the Bot, its Computer,
@@ -3839,28 +3732,31 @@ export default function App() {
   // opened another Bot is dropped.
   async function reloadPageBot(id: string) {
     const gen = pageGen;
-    update({ managing: true });
+    updateSettings({ managing: true });
     try {
       const { page, memoryRead, memories } = await readBotPage(id);
       if (gen !== pageGen) return;
-      update({ ...page, managing: false });
+      const { models, ...botPage } = page;
+      updateChat(botPage);
+      updateShell({ models });
+      updateSettings({ managing: false });
       showMemories(memoryRead, memories);
       // A memory change that landed while this read was on its way is newer
       // than its answer, so the page reads memory once more.
       if (memoryStale) void refreshMemories();
     } catch (reason) {
       if (gen !== pageGen) return;
-      update({ manageError: reason, managing: false });
+      updateSettings({ manageError: reason, managing: false });
     }
   }
 
   // Sends one Bot change and reads the Bot again, so the page shows what the
   // Space holds. It answers whether the Space accepted the change.
   async function updateBot(patch: Record<string, unknown>): Promise<boolean> {
-    const id = state.pageBot?.id;
+    const id = chatState.pageBot?.id;
     if (!id) return false;
     const gen = pageGen;
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       await commands.command("bot_update", { bot: id, ...patch });
       // A write that lands after the User opened another Bot is dropped: the
@@ -3870,14 +3766,17 @@ export default function App() {
       if (gen !== pageGen) return false;
       const { page, memoryRead, memories } = await readBotPage(id);
       if (gen !== pageGen) return false;
-      update({ ...page, managing: false });
+      const { models, ...botPage } = page;
+      updateChat(botPage);
+      updateShell({ models });
+      updateSettings({ managing: false });
       showMemories(memoryRead, memories);
       if (memoryStale) void refreshMemories();
       await refreshBots();
       return true;
     } catch (reason) {
       if (gen !== pageGen) return false;
-      update({ manageError: reason, managing: false });
+      updateSettings({ manageError: reason, managing: false });
       return false;
     }
   }
@@ -3892,11 +3791,11 @@ export default function App() {
   // level leaves the choice alone.
   async function saveBotModel(model: string | null, thinking: ThinkingLevel | null) {
     const patch: Record<string, unknown> = {};
-    if (model !== (state.pageBot?.model ?? null)) {
+    if (model !== (chatState.pageBot?.model ?? null)) {
       if (model === null) patch.reset_model = true;
       else patch.model = model;
     }
-    if (thinking !== (state.pageBot?.thinking ?? null)) {
+    if (thinking !== (chatState.pageBot?.thinking ?? null)) {
       if (thinking === null) patch.reset_thinking = true;
       else patch.thinking = thinking;
     }
@@ -3922,22 +3821,25 @@ export default function App() {
   }
 
   async function moveBotTo(computer: string) {
-    const id = state.pageBot?.id;
+    const id = chatState.pageBot?.id;
     if (!id) return;
     const gen = pageGen;
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       await commands.command("bot_move", { bot: id, computer });
       if (gen !== pageGen) return;
       const { page, memoryRead, memories } = await readBotPage(id);
       if (gen !== pageGen) return;
-      update({ ...page, managing: false });
+      const { models, ...botPage } = page;
+      updateChat(botPage);
+      updateShell({ models });
+      updateSettings({ managing: false });
       showMemories(memoryRead, memories);
       if (memoryStale) void refreshMemories();
       await refreshBots();
     } catch (reason) {
       if (gen !== pageGen) return;
-      update({ manageError: reason, managing: false });
+      updateSettings({ manageError: reason, managing: false });
     }
   }
 
@@ -3945,15 +3847,15 @@ export default function App() {
     // The Bot on screen names its Computer, which is the one the reset clears.
     // Reading it from the page's own Bot keeps the reset on the Computer the
     // User asked about, whichever Bot they have opened since.
-    const computer = state.pageBot?.computer;
+    const computer = chatState.pageBot?.computer;
     if (!computer) return;
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       await commands.command("computer_reset", { computer });
       await refreshComputers();
-      update({ managing: false });
+      updateSettings({ managing: false });
     } catch (reason) {
-      update({ manageError: reason, managing: false });
+      updateSettings({ manageError: reason, managing: false });
     }
   }
 
@@ -3962,7 +3864,7 @@ export default function App() {
   async function refreshComputers() {
     try {
       const computers = await commands.command<Computer[]>("computer_list");
-      update({ computers });
+      updateChat({ computers });
     } catch {
       // A failed read keeps the Computers the page already shows.
     }
@@ -3971,14 +3873,14 @@ export default function App() {
   // Clears a Hosted Computer's Workspace from the Computers list, which is
   // where an Admin finds one before they know which Bot works on it.
   async function resetComputer(computer: string): Promise<boolean> {
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       await commands.command("computer_reset", { computer });
       await refreshComputers();
-      update({ managing: false });
+      updateSettings({ managing: false });
       return true;
     } catch (reason) {
-      update({ manageError: reason, managing: false });
+      updateSettings({ manageError: reason, managing: false });
       return false;
     }
   }
@@ -3989,14 +3891,14 @@ export default function App() {
     name: string;
     sharing: Computer["sharing"];
   }): Promise<boolean> {
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       await commands.command<Computer>("computer_create", input);
       await refreshComputers();
-      update({ managing: false });
+      updateSettings({ managing: false });
       return true;
     } catch (reason) {
-      update({ manageError: reason, managing: false });
+      updateSettings({ manageError: reason, managing: false });
       return false;
     }
   }
@@ -4004,17 +3906,17 @@ export default function App() {
   // Makes an exclusive Hosted Computer shared, so another of its owner's Bots
   // may use it.
   async function shareComputer(computer: string): Promise<boolean> {
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       await commands.command<Computer>("computer_update", {
         computer,
         sharing: "shared",
       });
       await refreshComputers();
-      update({ managing: false });
+      updateSettings({ managing: false });
       return true;
     } catch (reason) {
-      update({ manageError: reason, managing: false });
+      updateSettings({ manageError: reason, managing: false });
       return false;
     }
   }
@@ -4023,27 +3925,27 @@ export default function App() {
   // entered on any signed-in client; the machine keeps polling until this
   // answer records its Computer.
   async function addComputer(code: string): Promise<boolean> {
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       await commands.command<Computer>("computer_add", { code });
       await refreshComputers();
-      update({ managing: false });
+      updateSettings({ managing: false });
       return true;
     } catch (reason) {
-      update({ manageError: reason, managing: false });
+      updateSettings({ manageError: reason, managing: false });
       return false;
     }
   }
 
   // Approves a terminal's device code, signing it in as this account.
   async function approveDevice(code: string): Promise<boolean> {
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       await commands.command("device_approve", { code });
-      update({ managing: false });
+      updateSettings({ managing: false });
       return true;
     } catch (reason) {
-      update({ manageError: reason, managing: false });
+      updateSettings({ manageError: reason, managing: false });
       return false;
     }
   }
@@ -4052,14 +3954,14 @@ export default function App() {
   // Revokes a Local Computer's credential. The machine's daemon stops on its
   // next answer, and the record stays listed offline until it pairs again.
   async function revokeComputer(computer: string): Promise<boolean> {
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       await commands.command("computer_revoke", { computer });
       await refreshComputers();
-      update({ managing: false });
+      updateSettings({ managing: false });
       return true;
     } catch (reason) {
-      update({ manageError: reason, managing: false });
+      updateSettings({ manageError: reason, managing: false });
       return false;
     }
   }
@@ -4067,14 +3969,14 @@ export default function App() {
   // Removes one Vault entry the reader owns. The value is never read: the entry
   // leaves the list and the Space discards what it sealed.
   async function removeVaultEntry(entry: string): Promise<boolean> {
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       await commands.command("vault_remove", { entry });
       await refreshVault();
-      update({ managing: false });
+      updateSettings({ managing: false });
       return true;
     } catch (reason) {
-      update({ manageError: reason, managing: false });
+      updateSettings({ manageError: reason, managing: false });
       return false;
     }
   }
@@ -4083,14 +3985,14 @@ export default function App() {
   // User changed travel; the Space keeps the rest. The entry list is read again
   // so the row shows what the record holds.
   async function updateVaultEntry(input: VaultUpdate): Promise<boolean> {
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       await commands.command<VaultUpdateResult>("vault_update", input);
       await refreshVault();
-      update({ managing: false });
+      updateSettings({ managing: false });
       return true;
     } catch (reason) {
-      update({ manageError: reason, managing: false });
+      updateSettings({ manageError: reason, managing: false });
       return false;
     }
   }
@@ -4098,14 +4000,14 @@ export default function App() {
   // Replaces one Vault entry's value. The value leaves with the command and is
   // never kept on this page, read back, or shown again.
   async function replaceVaultValue(entry: string, value: string): Promise<boolean> {
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       await commands.command<VaultReplaceResult>("vault_replace", { entry, value });
       await refreshVault();
-      update({ managing: false });
+      updateSettings({ managing: false });
       return true;
     } catch (reason) {
-      update({ manageError: reason, managing: false });
+      updateSettings({ manageError: reason, managing: false });
       return false;
     }
   }
@@ -4116,7 +4018,7 @@ export default function App() {
     // The phone's history gets the panel as a step of its own, so its system
     // Back returns to the Chat the way the panel's own Back does.
     remember({
-      chat: state.activeChat?.id ?? null,
+      chat: chatState.activeChat?.id ?? null,
       view: "bots",
       settings: false,
       search: false,
@@ -4130,13 +4032,13 @@ export default function App() {
   // Reads one Bot's rules again, so a change shows without a page reload. A
   // read that lands after the User opened another Bot is dropped.
   async function refreshRules() {
-    const id = state.pageBot?.id;
+    const id = chatState.pageBot?.id;
     if (!id) return;
     const gen = pageGen;
     try {
       const rules = await commands.command<Rule[]>("rule_list", { bot: id });
       if (gen !== pageGen) return;
-      update({ rules });
+      updateChat({ rules });
     } catch {
       // A failed read keeps the rules the page already shows.
     }
@@ -4152,16 +4054,17 @@ export default function App() {
     args: Record<string, unknown>,
   ) {
     const gen = pageGen;
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       await commands.command(name, args);
       if (gen !== pageGen) return;
       const rules = await commands.command<Rule[]>("rule_list", { bot: id });
       if (gen !== pageGen) return;
-      update({ rules, managing: false });
+      updateChat({ rules });
+      updateSettings({ managing: false });
     } catch (reason) {
       if (gen !== pageGen) return;
-      update({ manageError: reason, managing: false });
+      updateSettings({ manageError: reason, managing: false });
     }
   }
 
@@ -4171,13 +4074,13 @@ export default function App() {
     command_prefix: string | null;
     path_prefix: string | null;
   }) {
-    const id = state.pageBot?.id;
+    const id = chatState.pageBot?.id;
     if (!id) return;
     await writeRule(id, "rule_add", { bot: id, ...rule });
   }
 
   async function removeRule(rule: string) {
-    const id = state.pageBot?.id;
+    const id = chatState.pageBot?.id;
     if (!id) return;
     await writeRule(id, "rule_remove", { rule });
   }
@@ -4225,10 +4128,10 @@ export default function App() {
   // opened another Bot is dropped: the entry it would clear belongs to a Bot
   // the User is no longer reading.
   async function removeMemory(memory: string) {
-    const id = state.pageBot?.id;
+    const id = chatState.pageBot?.id;
     if (!id) return;
     const gen = pageGen;
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       await commands.command("memory_remove", { bot: id, memory });
       if (gen !== pageGen) return;
@@ -4238,10 +4141,10 @@ export default function App() {
       const memories = await commands.command<MemoryList>("memory_list", { bot: id });
       if (gen !== pageGen) return;
       showMemories(read, memories);
-      update({ managing: false });
+      updateSettings({ managing: false });
     } catch (reason) {
       if (gen !== pageGen) return;
-      update({ manageError: reason, managing: false });
+      updateSettings({ manageError: reason, managing: false });
     }
   }
 
@@ -4249,7 +4152,7 @@ export default function App() {
   // surface connects from and shows, and the People section's Users and pending
   // invitation.
   async function loadSettings() {
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       const [vendors, catalog, computers, users] = await Promise.all([
         commands.command<CatalogVendor[]>("catalog_list"),
@@ -4260,23 +4163,24 @@ export default function App() {
       // The directory decides whether this account still administers the
       // Space; an invitation read belongs to the Space Owner and the Admins.
       adoptUsers(users);
-      update({ vendors, catalog, computers, managing: false });
+      updateSettings({ vendors, catalog, managing: false });
+      updateChat({ computers });
       // The Vault read is the section's own: the rest of the surface never
       // waits for it, and the Vault fills in when the answer lands.
       void refreshVault();
-      if (state.account?.is_admin) {
+      if (shellState.account?.is_admin) {
         try {
           const invitations = await commands.command<Invitation[]>("invitation_list");
-          update({ invitation: invitations[0] ?? null });
+          updateSettings({ invitation: invitations[0] ?? null });
         } catch {
           // A role that changed between the two reads leaves no invitation to
           // show; the directory answer above still stands.
         }
       } else {
-        update({ invitation: null });
+        updateSettings({ invitation: null });
       }
     } catch (reason) {
-      update({ manageError: reason, managing: false });
+      updateSettings({ manageError: reason, managing: false });
     }
   }
 
@@ -4284,10 +4188,10 @@ export default function App() {
   // takes its own role from the same answer, because the Space Owner may have
   // changed it while this client was open.
   function adoptUsers(users: User[]): void {
-    const me = state.account;
+    const me = shellState.account;
     const self = me ? users.find((known) => known.id === me.id) : undefined;
     if (me && self && (me.role !== self.role || me.is_admin !== (self.role !== "member"))) {
-      update({
+      updateShell({
         account: {
           ...me,
           role: self.role,
@@ -4295,7 +4199,7 @@ export default function App() {
         },
       });
     }
-    update({ users });
+    updateSettings({ users });
   }
 
   // Reads the People the Settings surface shows again, after the record says
@@ -4306,11 +4210,11 @@ export default function App() {
       adoptUsers(users);
       // The account's own role may have just changed, so the invitation read
       // follows the role the Users list gave.
-      if (state.account?.is_admin) {
+      if (shellState.account?.is_admin) {
         const invitations = await commands.command<Invitation[]>("invitation_list");
-        update({ invitation: invitations[0] ?? null });
+        updateSettings({ invitation: invitations[0] ?? null });
       } else {
-        update({ invitation: null });
+        updateSettings({ invitation: null });
       }
     } catch {
       // A failed read keeps the list the page already shows.
@@ -4322,11 +4226,11 @@ export default function App() {
   async function refreshSessions(): Promise<void> {
     try {
       const sessions = await commands.command<Session[]>("session_list");
-      update({ sessions });
+      updateSettings({ sessions });
     } catch (reason) {
       // A failed read keeps the list the page already shows. A refused session
       // leaves the workspace through the page's own check.
-      update({ manageError: reason });
+      updateSettings({ manageError: reason });
     }
   }
 
@@ -4337,7 +4241,7 @@ export default function App() {
         commands.command<Provider[]>("provider_list"),
         commands.command<Model[]>("model_list"),
       ]);
-      update({ providers, models });
+      updateShell({ providers, models });
     } catch {
       // A failed read keeps the lists the page already shows.
     }
@@ -4350,7 +4254,7 @@ export default function App() {
     protocol: string | null;
     thinking: ThinkingLevel | null;
   }): Promise<boolean> {
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       const args: Record<string, unknown> = { vendor: input.vendor, api_key: input.apiKey };
       if (input.baseUrl) args.base_url = input.baseUrl;
@@ -4358,36 +4262,36 @@ export default function App() {
       if (input.thinking) args.thinking = input.thinking;
       await commands.command<unknown>("provider_connect", args);
       await refreshProviders();
-      update({ managing: false });
+      updateSettings({ managing: false });
       return true;
     } catch (reason) {
-      update({ manageError: reason, managing: false });
+      updateSettings({ manageError: reason, managing: false });
       return false;
     }
   }
 
   async function refreshProviderModels(provider: string): Promise<boolean> {
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       await commands.command("provider_refresh", { provider });
       await refreshProviders();
-      update({ managing: false });
+      updateSettings({ managing: false });
       return true;
     } catch (reason) {
-      update({ manageError: reason, managing: false });
+      updateSettings({ manageError: reason, managing: false });
       return false;
     }
   }
 
   async function makeDefaultModel(model: string): Promise<boolean> {
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       await commands.command("model_default", { model });
       await refreshProviders();
-      update({ managing: false });
+      updateSettings({ managing: false });
       return true;
     } catch (reason) {
-      update({ manageError: reason, managing: false });
+      updateSettings({ manageError: reason, managing: false });
       return false;
     }
   }
@@ -4399,7 +4303,7 @@ export default function App() {
     model: string,
     levels: { level: ThinkingLevel; api: string | null }[] | null,
   ): Promise<boolean> {
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       const args: Record<string, unknown> = { model };
       if (levels !== null) {
@@ -4409,22 +4313,22 @@ export default function App() {
       }
       await commands.command("model_thinking_set", args);
       await refreshProviders();
-      update({ managing: false });
+      updateSettings({ managing: false });
       return true;
     } catch (reason) {
-      update({ manageError: reason, managing: false });
+      updateSettings({ manageError: reason, managing: false });
       return false;
     }
   }
 
   async function refreshCatalog(): Promise<boolean> {
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       const answer = await commands.command<CatalogRefreshResult>("catalog_refresh");
-      update({ catalog: answer.status, managing: false });
+      updateSettings({ catalog: answer.status, managing: false });
       return true;
     } catch (reason) {
-      update({ manageError: reason, managing: false });
+      updateSettings({ manageError: reason, managing: false });
       return false;
     }
   }
@@ -4444,25 +4348,25 @@ export default function App() {
   // Makes an invitation and answers it once, so its panel can show the link and
   // its QR code. The Space keeps only a hash of the secret afterwards.
   async function createInvitation(): Promise<CreatedInvitation | null> {
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       const answer = await commands.command<CreatedInvitation>("invitation_create");
-      update({ invitation: answer.invitation, managing: false });
+      updateSettings({ invitation: answer.invitation, managing: false });
       return answer;
     } catch (reason) {
-      update({ manageError: peopleRefusal(reason, "invitation"), managing: false });
+      updateSettings({ manageError: peopleRefusal(reason, "invitation"), managing: false });
       return null;
     }
   }
 
   async function revokeInvitation(invitation: string): Promise<boolean> {
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       await commands.command("invitation_revoke", { invitation });
-      update({ invitation: null, managing: false });
+      updateSettings({ invitation: null, managing: false });
       return true;
     } catch (reason) {
-      update({ manageError: peopleRefusal(reason, "invitation"), managing: false });
+      updateSettings({ manageError: peopleRefusal(reason, "invitation"), managing: false });
       return false;
     }
   }
@@ -4470,17 +4374,17 @@ export default function App() {
   // Changes another User's role. The answer carries the Users in their new
   // order, so the list moves with the Space's word.
   async function setUserRole(user: string, role: "admin" | "member"): Promise<boolean> {
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       const answer = await commands.command<{ user: string; users: User[] }>("user_set_role", {
         user,
         role,
       });
       adoptUsers(answer.users);
-      update({ managing: false });
+      updateSettings({ managing: false });
       return true;
     } catch (reason) {
-      update({ manageError: peopleRefusal(reason, "role"), managing: false });
+      updateSettings({ manageError: peopleRefusal(reason, "role"), managing: false });
       return false;
     }
   }
@@ -4488,30 +4392,30 @@ export default function App() {
   // Gives the Space to another User. The outgoing Owner becomes an Admin, so
   // the answer's Users also move the signed-in account's own role.
   async function transferSpace(user: string): Promise<boolean> {
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       const answer = await commands.command<{ user: string; users: User[] }>("user_transfer", {
         user,
       });
       adoptUsers(answer.users);
-      update({ managing: false });
+      updateSettings({ managing: false });
       return true;
     } catch (reason) {
-      update({ manageError: peopleRefusal(reason, "role"), managing: false });
+      updateSettings({ manageError: peopleRefusal(reason, "role"), managing: false });
       return false;
     }
   }
 
   // Ends one of the account's other sessions, then reads the list again.
   async function revokeSession(session: string): Promise<boolean> {
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       await commands.command("session_revoke", { session });
       await refreshSessions();
-      update({ managing: false });
+      updateSettings({ managing: false });
       return true;
     } catch (reason) {
-      update({ manageError: reason, managing: false });
+      updateSettings({ manageError: reason, managing: false });
       return false;
     }
   }
@@ -4521,12 +4425,12 @@ export default function App() {
   // answers 401, which still signs the page out; a Space that cannot be reached
   // leaves the page signed in and says why, instead of pretending it is out.
   async function signOutEverywhere(): Promise<boolean> {
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       await api.logout(true);
     } catch (reason) {
       if (!(reason instanceof ApiError) || reason.status !== 401) {
-        update({ manageError: reason, managing: false });
+        updateSettings({ manageError: reason, managing: false });
         return false;
       }
     }
@@ -4536,14 +4440,14 @@ export default function App() {
 
   // Leaves this client signed out, keeping the account's other sessions.
   function signOut(): void {
-    if (state.account === null) return;
-    update({ managing: true, manageError: null });
+    if (shellState.account === null) return;
+    updateSettings({ managing: true, manageError: null });
     void (async () => {
       try {
         await api.logout(false);
       } catch (reason) {
         if (!(reason instanceof ApiError) || reason.status !== 401) {
-          update({ manageError: reason, managing: false });
+          updateSettings({ manageError: reason, managing: false });
           return;
         }
       }
@@ -4554,14 +4458,14 @@ export default function App() {
   // Changes the password, which the Space applies to every future sign-in and
   // answers with the other sessions it ended, so the Account list reads again.
   async function changePassword(current: string, next: string): Promise<boolean> {
-    update({ managing: true, manageError: null });
+    updateSettings({ managing: true, manageError: null });
     try {
       await commands.command("password_change", { current, new: next });
       await refreshSessions();
-      update({ managing: false });
+      updateSettings({ managing: false });
       return true;
     } catch (reason) {
-      update({ manageError: reason, managing: false });
+      updateSettings({ manageError: reason, managing: false });
       return false;
     }
   }
@@ -4588,11 +4492,11 @@ export default function App() {
   function openSettings() {
     if (isMobile()) setSettingsSection(null);
     setSettingsOpen(true);
-    update({ manageError: null });
+    updateSettings({ manageError: null });
     // The phone's history gets the dialog, so its system Back closes it the way
     // its Close button does.
     remember({
-      chat: state.activeChat?.id ?? null,
+      chat: chatState.activeChat?.id ?? null,
       view: view(),
       settings: true,
       search: false,
@@ -4662,13 +4566,13 @@ export default function App() {
     // opener no longer owns the focus once it closes.
     searchReturnFocus = null;
     if (kind === "bot") {
-      const bot = state.bots.find((known) => known.id === result.id);
+      const bot = chatState.bots.find((known) => known.id === result.id);
       if (bot === undefined) return false;
       void openBotChat(bot);
 
       return true;
     }
-    const chat = state.chats.find((known) => known.id === result.place);
+    const chat = chatState.chats.find((known) => known.id === result.place);
     if (chat === undefined) return false;
     // Choosing a result consumes the surface's history step: a phone's Back
     // from the opened place returns to the screen before the search rather
@@ -4697,7 +4601,7 @@ export default function App() {
       return;
     }
     if (press.id === "roster-row") {
-      const row = state.bots[(press.row ?? 0) - 1];
+      const row = chatState.bots[(press.row ?? 0) - 1];
       if (row !== undefined) void openBotChat(row);
       return;
     }
@@ -4705,9 +4609,9 @@ export default function App() {
     // the walk at the end it moves toward.
     if (press.id === "previous-chat" || press.id === "next-chat") {
       const step = press.id === "next-chat" ? 1 : -1;
-      const at = state.bots.findIndex((bot) => bot.id === state.activeChat?.bot);
-      const start = at === -1 ? (step === 1 ? -1 : state.bots.length) : at;
-      const row = state.bots[start + step];
+      const at = chatState.bots.findIndex((bot) => bot.id === chatState.activeChat?.bot);
+      const start = at === -1 ? (step === 1 ? -1 : chatState.bots.length) : at;
+      const row = chatState.bots[start + step];
       if (row !== undefined) void openBotChat(row);
     }
   }
@@ -4724,7 +4628,7 @@ export default function App() {
     if (isMobile()) {
       history.replaceState(
         {
-          chat: state.activeChat?.id ?? null,
+          chat: chatState.activeChat?.id ?? null,
           view: view(),
           settings: true,
           section: next,
@@ -4749,7 +4653,8 @@ export default function App() {
     }
     setView("chats");
     setPageBotId(null);
-    update({ pageBot: null, pageComputer: null, manageError: null });
+    updateChat({ pageBot: null, pageComputer: null });
+    updateSettings({ manageError: null });
   }
 
   // The Settings dialog and the Bot details panel are surfaces the Escape
@@ -4793,14 +4698,16 @@ export default function App() {
     wanted.focus();
   });
 
-  const errorText = () => (state.error ? messageFor(state.error) : null);
+  const errorText = () => (shellState.error ? messageFor(shellState.error) : null);
   // What a failed management command says, in the User's words.
-  const manageErrorText = () => (state.manageError ? messageFor(state.manageError) : null);
-  const needsSetup = () => state.providers.length === 0 || state.chats.length === 0;
+  const manageErrorText = () =>
+    settingsState.manageError ? messageFor(settingsState.manageError) : null;
+  const needsSetup = () => shellState.providers.length === 0 || chatState.chats.length === 0;
   // A Space with no Provider has no Model to work with, and the client creates
   // no Bot before one exists.
-  const canCreateBot = () => state.providers.length > 0;
-  const showChat = () => state.activeChat !== null && !needsSetup() && state.bots.length > 0;
+  const canCreateBot = () => shellState.providers.length > 0;
+  const showChat = () =>
+    chatState.activeChat !== null && !needsSetup() && chatState.bots.length > 0;
   // A Bot's details panel fills the main area once it has something to show, so
   // a narrow viewport shows one surface at a time with a Back action.
   const showManage = () => view() === "bots";
@@ -4824,9 +4731,9 @@ export default function App() {
   // main area instead, so the Chat is not the surface there.
   const chatSurface = () => showChat() && !showManage() && !libraryView();
   const viewAccount = () => ({
-    id: state.account?.id ?? "",
-    displayName: state.account?.display_name ?? "",
-    isAdmin: state.account?.is_admin === true,
+    id: shellState.account?.id ?? "",
+    displayName: shellState.account?.display_name ?? "",
+    isAdmin: shellState.account?.is_admin === true,
   });
   // The shell's classes: the detail and setup surfaces main's layout gives the
   // main area, plus the library shell a narrow viewport fills with the view and
@@ -4842,10 +4749,10 @@ export default function App() {
   // What each Chat is doing, for the roster row that names it.
   const chatStates = createMemo<Record<string, ChatStatus>>(() => {
     const states: Record<string, ChatStatus> = {};
-    for (const chat of state.chats) {
+    for (const chat of chatState.chats) {
       // The Chat on screen carries the Bot's own word about it, which is newer
       // than the list's, so its mark reads the same as its header.
-      const shown = state.activeChat?.id === chat.id ? state.activeChat : chat;
+      const shown = chatState.activeChat?.id === chat.id ? chatState.activeChat : chat;
       states[chat.id] = statusOf(shown);
     }
     return states;
@@ -4858,8 +4765,8 @@ export default function App() {
   const chatProgress = createMemo<Record<string, PlanProgress>>(() => {
     const known = plans();
     const progress: Record<string, PlanProgress> = {};
-    for (const chat of state.chats) {
-      const runs = state.runs[chat.id];
+    for (const chat of chatState.chats) {
+      const runs = chatState.runs[chat.id];
       if (!runs) continue;
       const working = Object.keys(runs.active).find((run) => runs.active[run] === "running");
       if (working === undefined) continue;
@@ -4886,32 +4793,32 @@ export default function App() {
   // User is reading stays listed until its answer is sent; a takeover leaves
   // when it is answered or the claim takes the screen.
   const attentionEntries = createMemo<AttentionEntry[]>(() => {
-    const approvals: AttentionEntry[] = Object.values(state.pending)
+    const approvals: AttentionEntry[] = Object.values(chatState.pending)
       .sort((left, right) => left.approval.localeCompare(right.approval))
       .flatMap((approval): AttentionEntry[] => {
-        const chat = state.chats.find((known) => known.id === approval.chat);
+        const chat = chatState.chats.find((known) => known.id === approval.chat);
         if (!chat) return [];
         return [
           {
             kind: "approval",
             approval,
             chat,
-            botName: state.bots.find((bot) => bot.id === chat.bot)?.name ?? "Bot",
+            botName: chatState.bots.find((bot) => bot.id === chat.bot)?.name ?? "Bot",
             detail: `${approval.tool} · ${approval.summary}`,
           },
         ];
       });
-    const requests: AttentionEntry[] = Object.values(state.requests)
+    const requests: AttentionEntry[] = Object.values(chatState.requests)
       .filter((request) => !isRequestAnswered(request))
       .flatMap((request): AttentionEntry[] => {
-        const chat = state.chats.find((known) => known.id === request.chat);
+        const chat = chatState.chats.find((known) => known.id === request.chat);
         if (!chat) return [];
         return [
           {
             kind: "credential",
             request,
             chat,
-            botName: state.bots.find((bot) => bot.id === chat.bot)?.name ?? "Bot",
+            botName: chatState.bots.find((bot) => bot.id === chat.bot)?.name ?? "Bot",
             detail: request.label,
           },
         ];
@@ -4920,11 +4827,11 @@ export default function App() {
     // answer: the roster names it by the request's identity, so it leaves only
     // when the User answers or the claim takes the screen. A claim turns the
     // wait into a wait for control, which is no request to answer.
-    const takeovers: AttentionEntry[] = Object.entries(state.waits)
+    const takeovers: AttentionEntry[] = Object.entries(chatState.waits)
       .filter(([, wait]) => wait.reason === "takeover" && wait.answer !== "not_now")
       .sort(([left], [right]) => left.localeCompare(right))
       .flatMap(([run, wait]) => {
-        const chat = state.chats.find((known) => known.id === runChats.get(run));
+        const chat = chatState.chats.find((known) => known.id === runChats.get(run));
         if (!chat) return [];
         return [
           {
@@ -4932,7 +4839,7 @@ export default function App() {
             run,
             wait,
             chat,
-            botName: state.bots.find((bot) => bot.id === chat.bot)?.name ?? "Bot",
+            botName: chatState.bots.find((bot) => bot.id === chat.bot)?.name ?? "Bot",
             detail: t("attention.takeover.detail"),
           },
         ];
@@ -4996,14 +4903,15 @@ export default function App() {
   // What the Chat on screen is doing, from the merged projection of its Runs.
   // Every mark the Chat shows, and its composer, read this one word: a Run the
   // page does not follow still shows in the Chat.
-  const chatStatus = (): ChatStatus => (state.activeChat ? statusOf(state.activeChat) : "idle");
+  const chatStatus = (): ChatStatus =>
+    chatState.activeChat ? statusOf(chatState.activeChat) : "idle";
   const holdsChat = (status: ChatStatus) => status === "working" || status === "waiting";
   // The Run the Chat on screen waits for its screen in: the one the Space names
   // as the Chat's, and whose wait the record named.
-  const waitingRunOf = (): string | null => state.activeChat?.active_run ?? null;
+  const waitingRunOf = (): string | null => chatState.activeChat?.active_run ?? null;
   const waitingOf = (): RunWait | null => {
     const run = waitingRunOf();
-    return run === null ? null : (state.waits[run] ?? null);
+    return run === null ? null : (chatState.waits[run] ?? null);
   };
 
   // What the activity card shows: the followed Run's activity while it works,
@@ -5014,8 +4922,8 @@ export default function App() {
   const followedStep = () => {
     const run = followed?.run;
     if (!run) return null;
-    const chat = state.activeChat?.id ?? runChats.get(run);
-    return (chat !== undefined ? state.runs[chat]?.active[run] : undefined) ?? null;
+    const chat = chatState.activeChat?.id ?? runChats.get(run);
+    return (chat !== undefined ? chatState.runs[chat]?.active[run] : undefined) ?? null;
   };
   const shownActivity = () => {
     // Read first, so the render follows the Run's activity whichever way the
@@ -5027,7 +4935,7 @@ export default function App() {
 
   // The Chat on screen works or waits for an approval: a Message sent now
   // redirects that Run instead of waiting for it.
-  const busyChat = () => holdsChat(chatStatus()) || state.queue !== null;
+  const busyChat = () => holdsChat(chatStatus()) || chatState.queue !== null;
 
   // A Run can be stopped while it works or waits. A queued Run has done nothing
   // to stop, and a Run that ended has nothing left; neither shows a Stop.
@@ -5035,7 +4943,7 @@ export default function App() {
     // Read a signal first: the followed Run lives outside one, so a control
     // that only read it would never hear the Run arrive. The Chat's projection
     // and the live card move whenever the follow does.
-    const runs = state.activeChat ? state.runs[state.activeChat.id] : undefined;
+    const runs = chatState.activeChat ? chatState.runs[chatState.activeChat.id] : undefined;
     const live = activity();
     const step = followedStep();
     return !!runs && !!live && (step === "running" || step === "waiting");
@@ -5045,7 +4953,7 @@ export default function App() {
     <Show when={ready()} fallback={<Boot />}>
       <Show when={!offline()} fallback={<Offline onRetry={() => void boot()} />}>
         <Show
-          when={state.account}
+          when={shellState.account}
           fallback={
             <AuthView
               mode={authMode()}
@@ -5058,16 +4966,16 @@ export default function App() {
             <div class={shellClass()}>
               <Roster
                 account={account()}
-                bots={state.bots}
-                chats={state.chats}
-                activeChat={state.activeChat}
-                previews={state.previews}
+                bots={chatState.bots}
+                chats={chatState.chats}
+                activeChat={chatState.activeChat}
+                previews={chatState.previews}
                 statuses={chatStates()}
                 progress={chatProgress()}
-                unread={state.unread}
+                unread={chatState.unread}
                 attention={attentionEntries()}
                 libraryOpen={libraryView()}
-                computers={state.computers}
+                computers={chatState.computers}
                 canCreateBot={canCreateBot()}
                 onCreateBot={(name, computer) => createBot(name, computer)}
                 onChat={(chat) => {
@@ -5165,7 +5073,7 @@ export default function App() {
                               fallback={
                                 <IntegrationsView
                                   account={viewAccount()}
-                                  bots={state.bots}
+                                  bots={chatState.bots}
                                   servers={integrations()}
                                   packages={packages()}
                                   busy={libraryBusy()}
@@ -5227,7 +5135,7 @@ export default function App() {
                 <Show when={view() === "skills"}>
                   <SkillsView
                     account={viewAccount()}
-                    bots={state.bots}
+                    bots={chatState.bots}
                     skills={skills()}
                     packages={packages()}
                     busy={libraryBusy()}
@@ -5241,20 +5149,24 @@ export default function App() {
                 <Show when={showManage()}>
                   <BotPanel
                     account={account()}
-                    bot={state.pageBot}
-                    computer={state.pageComputer}
-                    computers={state.computers}
-                    models={state.models}
-                    rules={state.rules}
-                    memories={state.memories}
-                    users={state.pageUsers}
-                    skills={state.pageSkills}
-                    mcps={state.pageMcps}
-                    status={state.activeChat?.bot === state.pageBot?.id ? chatStatus() : "idle"}
-                    activity={
-                      state.activeChat?.bot === state.pageBot?.id ? (activity() ?? null) : null
+                    bot={chatState.pageBot}
+                    computer={chatState.pageComputer}
+                    computers={chatState.computers}
+                    models={shellState.models}
+                    rules={chatState.rules}
+                    memories={chatState.memories}
+                    users={chatState.pageUsers}
+                    skills={chatState.pageSkills}
+                    mcps={chatState.pageMcps}
+                    status={
+                      chatState.activeChat?.bot === chatState.pageBot?.id ? chatStatus() : "idle"
                     }
-                    busy={state.managing}
+                    activity={
+                      chatState.activeChat?.bot === chatState.pageBot?.id
+                        ? (activity() ?? null)
+                        : null
+                    }
+                    busy={settingsState.managing}
                     error={manageErrorText()}
                     onClose={closeBotPanel}
                     onRename={(name) => renameBot(name)}
@@ -5292,35 +5204,35 @@ export default function App() {
                         };
                       };
                       const bot = shown(
-                        () => state.activeBot,
+                        () => chatState.activeBot,
                         (values) => values.bot,
                       );
                       const computer = shown(
-                        () => state.activeComputer,
+                        () => chatState.activeComputer,
                         (values) => values.computer,
                       );
                       const messages = shown(
-                        () => state.messages,
+                        () => chatState.messages,
                         (values) => values.messages,
                       );
                       const files = shown(
-                        () => state.files,
+                        () => chatState.files,
                         (values) => values.files,
                       );
                       const approvals = shown(
-                        () => state.approvals,
+                        () => chatState.approvals,
                         (values) => values.approvals,
                       );
                       const credentials = shown(
-                        () => state.credentials,
+                        () => chatState.credentials,
                         (values) => values.credentials,
                       );
                       const submitting = shown(
-                        () => state.submitting,
+                        () => chatState.submitting,
                         (values) => values.submitting,
                       );
                       const stopping = shown(
-                        () => state.stopping,
+                        () => chatState.stopping,
                         (values) => values.stopping,
                       );
                       const stoppable = shown(
@@ -5332,7 +5244,7 @@ export default function App() {
                         (values) => values.status,
                       );
                       const queue = shown(
-                        () => state.queue,
+                        () => chatState.queue,
                         (values) => values.queue,
                       );
                       const busy = shown(
@@ -5348,11 +5260,11 @@ export default function App() {
                         (values) => values.stopped,
                       );
                       const deciding = shown(
-                        () => state.deciding,
+                        () => chatState.deciding,
                         (values) => values.deciding,
                       );
                       const answering = shown(
-                        () => state.answering,
+                        () => chatState.answering,
                         (values) => values.answering,
                       );
                       const expired = shown(
@@ -5368,7 +5280,7 @@ export default function App() {
                         (values) => values.waitingRun,
                       );
                       const takeoverPending = shown(
-                        () => state.takeover !== null,
+                        () => chatState.takeover !== null,
                         (values) => values.takeoverPending,
                       );
                       const error = shown(
@@ -5418,8 +5330,8 @@ export default function App() {
                             deciding={deciding()}
                             answering={answering()}
                             error={error()}
-                            draft={state.drafts[pane.id] ?? ""}
-                            edits={state.draftEdits[pane.id] ?? 0}
+                            draft={chatState.drafts[pane.id] ?? ""}
+                            edits={chatState.draftEdits[pane.id] ?? 0}
                             onDraft={(text) => setDraft(pane.id, text)}
                             onEdit={(text) => setDraft(pane.id, text, true)}
                             onSend={(text, file) =>
@@ -5471,8 +5383,8 @@ export default function App() {
                       placeholder says what the client does not show yet. */}
                   <Show when={chatSurface() && isWide()}>
                     <ComputerPanel
-                      bot={state.activeBot}
-                      computer={state.activeComputer}
+                      bot={chatState.activeBot}
+                      computer={chatState.activeComputer}
                       status={chatStatus()}
                       activity={activity()}
                     />
@@ -5488,10 +5400,10 @@ export default function App() {
                     >
                       <SetupView
                         account={account()}
-                        providers={state.providers}
-                        models={state.models}
-                        bots={state.bots}
-                        busy={state.busy}
+                        providers={shellState.providers}
+                        models={shellState.models}
+                        bots={chatState.bots}
+                        busy={shellState.busy}
                         error={errorText()}
                         onProvider={(input) => void connectProvider(input)}
                         onBot={(name) => void createBot(name)}
@@ -5503,7 +5415,7 @@ export default function App() {
               <Show when={searchOpen()}>
                 <SearchDialog
                   account={account()}
-                  bots={state.bots}
+                  bots={chatState.bots}
                   onSearch={(query, filters) => runSearch(query, filters)}
                   onOpen={(kind, result) => openSearchResult(kind, result)}
                   onClose={() => closeSearch()}
@@ -5512,19 +5424,19 @@ export default function App() {
               <Show when={settingsOpen()}>
                 <SettingsDialog
                   account={account()}
-                  providers={state.providers}
-                  models={state.models}
-                  computers={state.computers}
-                  bots={state.bots}
-                  vendors={state.vendors}
-                  catalog={state.catalog}
-                  users={state.users}
-                  invitation={state.invitation}
-                  sessions={state.sessions}
-                  vault={state.vault}
+                  providers={shellState.providers}
+                  models={shellState.models}
+                  computers={chatState.computers}
+                  bots={chatState.bots}
+                  vendors={settingsState.vendors}
+                  catalog={settingsState.catalog}
+                  users={settingsState.users}
+                  invitation={settingsState.invitation}
+                  sessions={settingsState.sessions}
+                  vault={settingsState.vault}
                   section={settingsSection()}
                   mobile={isMobile()}
-                  busy={state.managing}
+                  busy={settingsState.managing}
                   error={manageErrorText()}
                   onSection={(next) => chooseSettingsSection(next)}
                   onClose={closeSettings}

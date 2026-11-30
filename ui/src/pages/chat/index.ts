@@ -7,4 +7,5 @@ export * from "./model/panels";
 export * from "./model/panes";
 export * from "./model/reads";
 export * from "./model/runs";
+export * from "./model/store";
 export * from "./model/uploads";
