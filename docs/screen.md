@@ -1,6 +1,10 @@
 # Watch and control a Bot's screen
 
-A Bot on a Hosted Computer has a screen of its own: a desktop and a browser, with that Bot's own browser profile. The Chat shows that screen in a panel, so you can see what the Bot is doing and take over when it needs you.
+A Bot on a worker-backed Hosted Computer has a screen of its own: a desktop and a browser, with that Bot's own browser profile. The Chat shows that screen in a panel, so you can see what the Bot is doing and take over when it needs you.
+
+A Chat whose Computer has no screen offers no **Screen** control. Its Computer panel says a Hosted Computer without a display runs commands and files only, and that a Local Computer's screen arrives later.
+
+A Hosted Computer the Space runs inside its own process has no screen: it has no container to run a desktop in.
 
 ## Watch
 
@@ -36,9 +40,8 @@ The Bot then sees a JPEG of its desktop, kept with the action that took it. Its 
 
 ## What the panel does not do yet
 
-- A Local Computer has no screen; its own machine picture comes with the work on a real desktop.
+- A Local Computer has no screen yet: its machine will declare one, and its own keyboard and mouse taking control comes with that work.
 - A screen shows one display; multiple displays are not specified.
-- A Hosted Computer the Space runs inside its own process has no screen: it has no container to run a desktop in.
 - Typing Chinese or another composed script into a controlled screen is not available yet: the panel sends the keys a keyboard would send, and an input method's composed text does not reach the desktop. Ask the Bot to type such text with its own screen tool.
 - Nothing carries the clipboard between your machine and a screen.
 - The Computer is the security boundary. Bots on one Computer share its machine user, so a Bot's shell and another Bot on the same Computer can reach the desktop. The screen card governs the screen actions the record shows, not the machine user's reach.

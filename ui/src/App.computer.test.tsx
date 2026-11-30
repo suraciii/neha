@@ -132,6 +132,19 @@ describe("the Chat's Computer panel", () => {
     expect(fact(local, "Workspace")).toBeNull();
   });
 
+  it("says a Hosted Computer without a screen runs commands and files only", async () => {
+    desktop();
+    space.bot.computer = "p5";
+    space.hostedComputer.screen = false;
+    const view = await openChat();
+    expect(element(view, ".computer__screen").textContent).toContain(
+      "This Computer has no screen.",
+    );
+    expect(element(view, ".computer__note").textContent).toBe("It runs commands and files only.");
+    // The Chat offers no Screen control for a Computer without one.
+    expect(view.container.querySelector(".chat__screen")).toBeNull();
+  });
+
   it("shows an offline Computer as offline", async () => {
     desktop();
     space.computer.online = false;

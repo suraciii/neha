@@ -182,6 +182,9 @@ const computer = {
   name: "Workstation",
   sharing: "shared" as Computer["sharing"],
   space: false,
+  // A Local Computer declares no screen; the fake Space's Hosted Computer
+  // below does, because the panel's screen and takeover tests open it.
+  screen: false,
   supports_grants: true,
   supports_full_access: true,
   // The daemon fences this machine's commands, and it has said so. A test may
@@ -198,6 +201,7 @@ const otherComputer = {
   name: "Laptop",
   sharing: "shared" as Computer["sharing"],
   space: false,
+  screen: false,
   supports_grants: true,
   supports_full_access: true,
   sandboxed: true as boolean | null,
@@ -213,6 +217,8 @@ const hostedComputer = {
   name: "Space Computer",
   sharing: "shared" as Computer["sharing"],
   space: true,
+  // The screen panel's tests need a Computer the Chat offers a screen for.
+  screen: true,
   supports_grants: false,
   supports_full_access: false,
   sandboxed: true,
@@ -966,6 +972,7 @@ export const space = {
     space.computer.space = false;
     space.computer.workspace = "/w";
     space.computer.id = "p1";
+    space.computer.screen = false;
     space.otherComputer.kind = "local";
     space.otherComputer.online = false;
     space.otherComputer.name = "Laptop";
@@ -973,6 +980,7 @@ export const space = {
     space.otherComputer.space = false;
     space.otherComputer.workspace = "/other";
     space.otherComputer.id = "p9";
+    space.otherComputer.screen = false;
     space.computer.supports_grants = true;
     space.computer.supports_full_access = true;
     space.otherComputer.supports_grants = true;
@@ -984,6 +992,7 @@ export const space = {
     space.hostedComputer.name = "Space Computer";
     space.hostedComputer.sharing = "shared";
     space.hostedComputer.space = true;
+    space.hostedComputer.screen = true;
     // A test that created a Computer leaves the first three in place.
     space.computers = computers;
     space.bot.name = "Scout";
@@ -1507,6 +1516,7 @@ export class FakeCommands {
           name: asked.name,
           sharing: asked.sharing,
           space: false,
+          screen: true,
           supports_grants: false,
           supports_full_access: false,
           sandboxed: true,

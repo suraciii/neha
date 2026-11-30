@@ -49,7 +49,7 @@ export interface ScreenCallbacks {
   // Space states it, so a reload or a reconnect learns the control it kept.
   onControl: (controlled: boolean) => void;
   // The Space refused the screen, or ended it with a reason.
-  onError: (message: string) => void;
+  onError: (message: string, code?: string) => void;
 }
 
 // The clients a test stands in; the browser uses the real ones.
@@ -136,7 +136,9 @@ const defaultViewer: ScreenViewerFactory = (target, channel) =>
   new RFB(target, channel as object, { shared: true }) as unknown as ScreenViewer;
 
 // One text frame from the Space, when it belongs to the control protocol.
-function spaceReply(text: string): { controlled: boolean } | { error: string } | null {
+function spaceReply(
+  text: string,
+): { controlled: boolean } | { error: string; code?: string } | null {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -148,7 +150,13 @@ function spaceReply(text: string): { controlled: boolean } | { error: string } |
   if (frame.type === "control" && typeof frame.controlled === "boolean") {
     return { controlled: frame.controlled };
   }
-  if (typeof frame.error === "string") return { error: frame.error };
+  if (typeof frame.error === "string") {
+    // The Space names a stable reason for the errors a client words itself;
+    // an older Space sends the message alone.
+    return typeof frame.code === "string"
+      ? { error: frame.error, code: frame.code }
+      : { error: frame.error };
+  }
   return null;
 }
 
@@ -178,7 +186,7 @@ export function openScreen(
       if (closed) return;
       const reply = spaceReply(text);
       if (!reply) return;
-      if ("error" in reply) callbacks.onError(reply.error);
+      if ("error" in reply) callbacks.onError(reply.error, reply.code);
       else callbacks.onControl(reply.controlled);
     });
     viewer = create(target, transport.channel);

@@ -5,6 +5,27 @@ import { attachInput } from "../lib/input";
 import { openScreen, type Screen, type ScreenState } from "../lib/screen";
 import Icon from "./Icon";
 
+// The Space's stable error codes, in the reader's language. An error without
+// one, or with a code this client does not know, keeps the Space's message.
+function errorText(message: string, code?: string): string {
+  switch (code) {
+    case "no_screen":
+      return t("screen.error.noScreen");
+    case "offline":
+      return t("screen.error.offline");
+    case "moved":
+      return t("screen.error.moved");
+    case "not_taking_work":
+      return t("screen.error.notTakingWork");
+    case "taken":
+      return t("screen.error.taken");
+    case "not_started":
+      return t("screen.note.failed");
+    default:
+      return message;
+  }
+}
+
 interface ScreenPanelProps {
   // The Bot whose screen this panel shows.
   bot: string;
@@ -119,8 +140,8 @@ export default function ScreenPanel(props: ScreenPanelProps) {
             props.onClaimed?.();
           }
         },
-        onError: (message) => {
-          setError(message);
+        onError: (message, code) => {
+          setError(errorText(message, code));
           setClaiming(false);
           setReleasing(false);
           autoClaim = "done";

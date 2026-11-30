@@ -471,6 +471,16 @@ pub struct ComputerView {
     pub sharing: ComputerSharing,
     /// Whether it is its owner's Space Computer.
     pub space: bool,
+    /// Whether the Chat offers this Computer's screen.
+    ///
+    /// Only a worker-backed Hosted Computer has one: a Computer the Space runs
+    /// in its own process has no display, and a Local Computer has no screen
+    /// yet. A machine will declare its screen at its greeting, as it declares
+    /// the access capabilities its runtime serves. The projection leaves this
+    /// false; the view overlays this Space's deployment, as it overlays the
+    /// access a machine declares.
+    #[serde(default)]
+    pub screen: bool,
     /// Whether its owner may grant it folders and name a run's directory.
     ///
     /// A real Computer declares this in its channel greeting; the projection
@@ -2634,6 +2644,9 @@ impl Projection for State {
                         name,
                         sharing,
                         space: data.space,
+                        // The record does not know how this Space runs Hosted
+                        // Computers; the view overlays the capability.
+                        screen: false,
                         // A Local Computer declares what it serves at its
                         // handshake; a Hosted Computer serves neither grants
                         // nor full access.

@@ -4170,13 +4170,51 @@ async fn screen(
                 // before the move (and ends with it) or reads the new
                 // assignment here.
                 let _assignment = server.computer_assignments.lock().await;
-                let current = {
+                let (current, kind) = {
                     let state = server.state.lock().expect("the state is not poisoned");
-                    state.bots.get(&bot).map(|bot| bot.computer)
+                    (
+                        state.bots.get(&bot).map(|bot| bot.computer),
+                        state
+                            .computers
+                            .get(&computer)
+                            .map(|computer| computer.kind.clone()),
+                    )
                 };
-                if current != Some(computer) {
+                // The refusals are decided under the assignment lock, but the
+                // frames are written after it is dropped: a viewer that stopped
+                // reading must not hold a Bot's move or a new watch behind it.
+                let refusal = if current != Some(computer) {
+                    Some(
+                        serde_json::json!({
+                            "error": "the Bot moved",
+                            "code": "moved",
+                        })
+                        .to_string(),
+                    )
+                } else if kind.as_deref() == Some("hosted") && !server.links.hosted_workers() {
+                    // A process-local Hosted Computer has no channel that
+                    // could carry a screen: waiting out the attach limit
+                    // cannot produce a picture, and a viewer told it was
+                    // offline would be told the wrong reason. This asks
+                    // whether the channel can exist, not whether the Chat
+                    // offers the screen (the view's `screen` is that separate,
+                    // user-visible capability). A Local Computer is not
+                    // refused here: its channel answers for its own screen,
+                    // so a future desktop capability needs no change to this
+                    // route.
+                    Some(
+                        serde_json::json!({
+                            "error": "this Computer has no screen",
+                            "code": "no_screen",
+                        })
+                        .to_string(),
+                    )
+                } else {
+                    None
+                };
+                if let Some(text) = refusal {
+                    drop(_assignment);
                     let (mut sink, _) = socket.split();
-                    let text = serde_json::json!({ "error": "the Bot moved" }).to_string();
                     let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
                     return;
                 }
@@ -4216,7 +4254,25 @@ async fn serve_viewer(
     // so the Space waits for its channel rather than refusing the watch.
     let Some(link) = wait_for_link(&server, computer, SCREEN_ATTACH_LIMIT, &mut cancelled).await
     else {
-        let text = serde_json::json!({ "error": "the Computer is offline" }).to_string();
+        // The wait ends on a timeout, a stop, or a move that cancelled the
+        // session. Only the Bot's assignment says which reason the viewer
+        // gets: a Bot that left is not an offline Computer.
+        let moved = {
+            let state = server.state.lock().expect("the state is not poisoned");
+            state.bots.get(&bot).map(|bot| bot.computer) != Some(computer)
+        };
+        let text = if moved {
+            serde_json::json!({
+                "error": "the Bot moved",
+                "code": "moved",
+            })
+        } else {
+            serde_json::json!({
+                "error": "the Computer is offline",
+                "code": "offline",
+            })
+        }
+        .to_string();
         let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
         end_session(&server, &session).await;
         return;
@@ -4231,7 +4287,11 @@ async fn serve_viewer(
             state.bots.get(&bot).map(|bot| bot.computer)
         };
         if current != Some(computer) || *cancelled.borrow() {
-            let text = serde_json::json!({ "error": "the Bot moved" }).to_string();
+            let text = serde_json::json!({
+                "error": "the Bot moved",
+                "code": "moved",
+            })
+            .to_string();
             let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
             end_session(&server, &session).await;
             return;
@@ -4240,8 +4300,11 @@ async fn serve_viewer(
             session: session.clone(),
             bot: bot.to_string(),
         }) {
-            let text =
-                serde_json::json!({ "error": "the Computer is not taking new work" }).to_string();
+            let text = serde_json::json!({
+                "error": "the Computer is not taking new work",
+                "code": "not_taking_work",
+            })
+            .to_string();
             let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
             end_session(&server, &session).await;
             return;
@@ -4313,7 +4376,8 @@ async fn serve_viewer(
                                 server.screens.control_target(&session)
                             else {
                                 let text = serde_json::json!({
-                                    "error": crate::screens::ControlRefusal::Taken.to_string()
+                                    "error": crate::screens::ControlRefusal::Taken.to_string(),
+                                    "code": "taken",
                                 })
                                 .to_string();
                                 let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
@@ -4337,7 +4401,8 @@ async fn serve_viewer(
                                 Ok(intent) => intent,
                                 Err(refusal) => {
                                     drop(ordering);
-                                    refuse_viewer(&mut sink, &refusal.to_string()).await;
+                                    refuse_viewer(&mut sink, &refusal.to_string(), Some("taken"))
+                                        .await;
                                     continue;
                                 }
                             };
@@ -4368,6 +4433,7 @@ async fn serve_viewer(
                                         refuse_viewer(
                                             &mut sink,
                                             "the screen's control could not be recorded",
+                                            None,
                                         )
                                         .await;
                                         continue;
@@ -4409,6 +4475,7 @@ async fn serve_viewer(
                                         refuse_viewer(
                                             &mut sink,
                                             "the screen's control could not be recorded",
+                                            None,
                                         )
                                         .await;
                                         continue;
@@ -4491,6 +4558,7 @@ async fn serve_viewer(
                                             refuse_viewer(
                                                 &mut sink,
                                                 "the screen's control could not be recorded",
+                                                None,
                                             )
                                             .await;
                                             continue;
@@ -4667,12 +4735,34 @@ async fn serve_viewer(
                 }
             }
             () = &mut deadline, if attaching => {
-                let text = serde_json::json!({ "error": "the screen did not start" }).to_string();
+                let text = serde_json::json!({
+                    "error": "the screen did not start",
+                    "code": "not_started",
+                })
+                .to_string();
                 let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
                 break;
             }
             _ = link_closed.changed() => break,
-            _ = cancelled.changed() => break,
+            _ = cancelled.changed() => {
+                // A move ends the session by cancelling it. Tell a viewer
+                // that was already watching why, instead of dropping its
+                // connection without a word. The `Moved` event and this
+                // cancellation race, so either path sends the same frame.
+                let moved = {
+                    let state = server.state.lock().expect("the state is not poisoned");
+                    state.bots.get(&bot).map(|bot| bot.computer) != Some(computer)
+                };
+                if moved {
+                    let text = serde_json::json!({
+                        "error": "the Bot moved",
+                        "code": "moved",
+                    })
+                    .to_string();
+                    let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
+                }
+                break;
+            }
             event = to_viewer.recv() => match event {
                 Some(crate::screens::ScreenEvent::Bytes(bytes)) => {
                     attaching = false;
@@ -4682,6 +4772,15 @@ async fn serve_viewer(
                 }
                 Some(crate::screens::ScreenEvent::Failed(reason)) => {
                     let text = serde_json::json!({ "error": reason }).to_string();
+                    let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
+                    break;
+                }
+                Some(crate::screens::ScreenEvent::Moved) => {
+                    let text = serde_json::json!({
+                        "error": "the Bot moved",
+                        "code": "moved",
+                    })
+                    .to_string();
                     let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
                     break;
                 }
@@ -5234,8 +5333,12 @@ async fn write_viewer(
 async fn refuse_viewer(
     sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
     reason: &str,
+    code: Option<&str>,
 ) {
-    let text = serde_json::json!({ "error": reason }).to_string();
+    let text = match code {
+        Some(code) => serde_json::json!({ "error": reason, "code": code }).to_string(),
+        None => serde_json::json!({ "error": reason }).to_string(),
+    };
     let _ = write_viewer(sink, Message::Text(text.into())).await;
 }
 

@@ -38,6 +38,7 @@ const computer: Computer = {
   name: "Studio Laptop",
   sharing: "exclusive",
   space: false,
+  screen: false,
   supports_grants: true,
   supports_full_access: false,
 };
@@ -88,6 +89,7 @@ const secondUse: Approval = {
 };
 
 interface Overrides {
+  computer?: Computer | null;
   messages?: Message[];
   approvals?: Approval[];
   expired?: Record<string, boolean>;
@@ -113,7 +115,7 @@ function view(overrides: Overrides = {}) {
   const base = {
     account,
     bot,
-    computer,
+    computer: overrides.computer === undefined ? computer : overrides.computer,
     messages: overrides.messages ?? [],
     files: {},
     approvals: overrides.approvals ?? [],
@@ -181,6 +183,15 @@ afterEach(() => {
 });
 
 describe("ChatView", () => {
+  it("offers the Screen control only for a Computer that declares a screen", () => {
+    // A Hosted Computer the Space runs in its own process has no display.
+    const without = view({ computer: { ...computer, kind: "hosted", screen: false } });
+    expect(without.container.querySelector(".chat__screen")).toBeNull();
+
+    const withScreen = view({ computer: { ...computer, kind: "hosted", screen: true } });
+    expect(element(withScreen.container, ".chat__screen")).toBeTruthy();
+  });
+
   it("sends on Enter and keeps Shift+Enter for a new line", async () => {
     const sent: string[] = [];
     const screen = view({
