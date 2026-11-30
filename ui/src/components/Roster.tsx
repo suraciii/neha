@@ -17,7 +17,6 @@ import type {
 } from "../types";
 import Avatar from "./Avatar";
 import BotAvatar, { type BotState } from "./BotAvatar";
-import Brand from "./Brand";
 import Icon from "./Icon";
 import LocaleSwitch from "./LocaleSwitch";
 import NotificationSetting from "./NotificationSetting";
@@ -186,8 +185,8 @@ export default function Roster(props: RosterProps) {
 
   // The desktop shell gives a Space page its own name and a count of the waits
   // in the other Spaces, never the list itself. When that bridge is there the
-  // chip replaces the brand mark; the browser client keeps the mark, because it
-  // has one Space and nothing to switch to.
+  // chip takes the top line's leading position; the browser client's roster
+  // draws no brand, since the Neha mark belongs to the sign-in page.
   const spaces = spacePageBridge();
   const [spaceLabel, setSpaceLabel] = createSignal<string | null>(null);
   const [otherWaiting, setOtherWaiting] = createSignal(0);
@@ -390,7 +389,7 @@ export default function Roster(props: RosterProps) {
   return (
     <aside class="roster" aria-label={t("roster.list")}>
       <header class="roster__head">
-        <Show when={spaces} fallback={<Brand compact />}>
+        <Show when={spaces}>
           <button
             class="spacechip"
             type="button"
@@ -413,6 +412,7 @@ export default function Roster(props: RosterProps) {
             </Show>
           </button>
         </Show>
+
         <Show when={props.canCreateBot && !naming()}>
           <button
             class="roster__new"

@@ -152,7 +152,12 @@ const SHAPE_ART: Record<BotShape, string> = {
 // The Bot's picture. It takes the Bot's name and its state, and it draws the
 // shape, the colour, the eyes and the state mark the design calls for. The
 // eyes are the same pair for every Bot: their angle and the way they sit on
-// the left of the shape are the family signature.
+// the left of the shape are the family signature. The pair follows the
+// reference chart's blue avatar in the 32-unit box: two thick rounded
+// capsules, the left leaning "/" and the right "\", tops converging toward
+// the centre. The pair measures a 12.95 x 9.44 outline and 44.5 square units
+// of geometry (the chart's painted white measures ~47.7 with antialiasing),
+// against the earlier thin pair's 11.36 x 7.0 and 22.95.
 export default function BotAvatar(props: BotAvatarProps) {
   const state = () => props.state ?? "idle";
   const size = () => props.size ?? "md";
@@ -176,11 +181,11 @@ export default function BotAvatar(props: BotAvatarProps) {
         <g class="bav__eyes">
           <path
             class="bav__eye bav__eye--left"
-            d="M7.01 13.83L6.11 15.06L5.46 16.11L5.06 16.95L4.92 17.6L5.04 18.05L5.21 18.39L5.43 18.61L5.71 18.73L6.05 18.73L6.47 18.5L6.98 18.05L7.57 17.37L8.25 16.47L8.81 15.71L9.26 15.09L9.6 14.61L9.83 14.28L9.97 13.91L10.02 13.52L9.99 13.09L9.88 12.64L9.71 12.3L9.49 12.08L9.21 11.97L8.87 11.97L8.39 12.28L7.77 12.9Z"
+            d="M6.87 18.08L9.86 13.7C10.92 12.16 8.61 10.58 7.55 12.12L4.56 16.5C3.5 18.04 5.81 19.62 6.87 18.08Z"
           />
           <path
             class="bav__eye bav__eye--right"
-            d="M13.15 13.99L13.04 14.45L13.06 15.12L13.23 16.02L13.54 17.15L13.99 18.5L14.47 19.54L14.98 20.28L15.52 20.7L16.08 20.81L16.53 20.78L16.87 20.61L17.09 20.3L17.21 19.85L17.15 19.15L16.92 18.19L16.53 16.98L15.97 15.52L15.43 14.42L14.92 13.68L14.45 13.32L13.99 13.32L13.63 13.43L13.35 13.66Z"
+            d="M12.57 14.79L14.3 19.91C14.95 21.8 17.79 20.84 17.15 18.95L15.42 13.83C14.77 11.94 11.93 12.9 12.57 14.79Z"
           />
         </g>
       </svg>

@@ -114,6 +114,17 @@ function rowNames(view: View): (string | undefined)[] {
 }
 
 describe("App roster", () => {
+  it("holds the New Bot action at the right without a brand mark", async () => {
+    // The reference's roster top line is its window controls and the `+`; the
+    // brand mark belongs to the sign-in page, not to the signed-in roster.
+    const view = await openChat();
+    const head = element(view, ".roster__head");
+    expect(head.querySelector(".brand")).toBeNull();
+    const newBot = element<HTMLButtonElement>(view, ".roster__head .roster__new");
+    expect(newBot.getAttribute("aria-label")).toBe("New Bot");
+    expect(newBot.getAttribute("aria-keyshortcuts")).toBe("Meta+Alt+N Control+Alt+N");
+  });
+
   it("lists every Bot in record order, with its picture and its latest Message", async () => {
     space.chats = [space.chat, space.otherChat];
     space.otherMessages.push({

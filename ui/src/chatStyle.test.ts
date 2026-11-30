@@ -23,6 +23,20 @@ function rule(css: string, selector: string): string {
   return css.slice(open + 1, close);
 }
 
+// The body of the first rule that names a selector and sets a property. A
+// selector may share its rule with another, and a file may state the same
+// selector twice (the base rule and a media override), so the property picks
+// the rule meant.
+function ruleWith(css: string, selector: string, property: string): string {
+  for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const selectors = match[1] ?? "";
+    const body = match[2] ?? "";
+    if (!selectors.includes(selector)) continue;
+    if (new RegExp(`(?:^|;|\\s)${property}:`).test(body)) return body;
+  }
+  throw new Error(`no ${selector} rule with ${property}`);
+}
+
 // The declarations of one rule inside a media query.
 function media(css: string, query: string, selector: string): string {
   const start = css.indexOf(`@media ${query} {`);
@@ -52,7 +66,7 @@ const activity = read("src", "components", "ActivityCard.css");
 describe("the Chat conversation surface", () => {
   it("draws every turn as one bubble with no tail and no per-Message border", () => {
     const bubble = rule(view, ".chat__bubble");
-    expect(declaration(bubble, "max-width")).toBe("64%");
+    expect(declaration(bubble, "max-width")).toBe("79%");
     expect(declaration(bubble, "padding")).toBe("10px 14px");
     expect(declaration(bubble, "border-radius")).toBe("var(--r-bubble)");
     expect(declaration(bubble, "background")).toBe("var(--sunken)");
@@ -71,11 +85,12 @@ describe("the Chat conversation surface", () => {
       view.indexOf("}", view.indexOf(".chat-row,")) + 1,
     );
     expect(row).toContain("width: min(100%, var(--chat-read));");
-    // The bubble's 64% of the 720px column sits inside the brief's 62–65%.
+    // The reference's 300px bubble in a 380px column is about 79% of the
+    // reading column.
     const bubble = declaration(rule(view, ".chat__bubble"), "max-width");
     const share = Number.parseInt(bubble, 10);
-    expect(share).toBeGreaterThanOrEqual(62);
-    expect(share).toBeLessThanOrEqual(65);
+    expect(share).toBeGreaterThanOrEqual(77);
+    expect(share).toBeLessThanOrEqual(81);
     // A phone widens the bubble against the narrow column; the spec states it.
     expect(declaration(media(view, "(max-width: 560px)", ".chat__bubble"), "max-width")).toBe(
       "86%",
@@ -112,7 +127,7 @@ describe("the Chat conversation surface", () => {
   it("states a span's time once, centred and quiet", () => {
     const group = rule(view, ".chat__day,\n.chat__time");
     expect(declaration(group, "justify-content")).toBe("center");
-    expect(declaration(group, "color")).toBe("var(--ink-4)");
+    expect(declaration(group, "color")).toBe("var(--ink-time)");
     expect(declaration(group, "font-size")).toBe("var(--text-sm)");
     // The visible stream has no author row: the author is for assistive tech.
     expect(component).not.toMatch(/class="chat__author[^-]/);
@@ -120,12 +135,42 @@ describe("the Chat conversation surface", () => {
     expect(declaration(rule(view, ".chat__author-sr"), "clip")).toBe("rect(0 0 0 0)");
   });
 
-  it("keeps one compact header line over the stream", () => {
+  it("keeps one quiet header line over the stream", () => {
     const head = rule(view, ".chat__head");
     expect(declaration(head, "min-height")).toBe("52px");
+    // The reference draws no rule between the header and the stream, and no
+    // second line under the name: the Computer lives in the panels.
+    expect(head).not.toMatch(/(?:^|;)\s*border(?:-(?:top|bottom))?:/);
+    expect(component).not.toContain("chat__sub");
     const title = rule(view, ".chat__titles h1");
     expect(declaration(title, "font-size")).toBe("var(--text-md)");
     expect(declaration(title, "font-weight")).toBe("500");
+    // The screen toggle is a quiet 32px icon-only control in the wide header;
+    // the phone band restores its pill and word.
+    const toggle = rule(view, ".chat__screen");
+    expect(declaration(toggle, "width")).toBe("32px");
+    expect(declaration(toggle, "height")).toBe("32px");
+    // A quiet glyph button: no edge, no fill until it is hovered or open.
+    expect(declaration(toggle, "border")).toBe("0");
+    expect(declaration(toggle, "background")).toBe("transparent");
+    expect(declaration(rule(view, ".chat__screen-long"), "display")).toBe("none");
+  });
+
+  it("spaces a turn by who wrote it, and holds the cards apart", () => {
+    // The reference puts consecutive same-author bubbles 4px apart and opens
+    // about 16px where the author changes. The stream's own gap is gone, so
+    // the rows carry the spacing and the cards keep the author-change beat.
+    expect(declaration(rule(view, ".chat__stream"), "gap")).toBe("0");
+    expect(declaration(ruleWith(view, ".chat-row", "margin-top"), "margin-top")).toBe("16px");
+    const same = view.slice(
+      view.indexOf(".chat-row--bot + .chat-row--bot,"),
+      view.indexOf("}", view.indexOf(".chat-row--bot + .chat-row--bot,")) + 1,
+    );
+    expect(same).toContain("margin-top: 4px;");
+    expect(same).toContain(".chat-row--user + .chat-row--user");
+    expect(view).toContain(".chat__stream > :first-child {\n  margin-top: 0;");
+    expect(component).toContain("chat-row--bot");
+    expect(component).toContain("chat-row--user");
   });
 
   it("draws the composer as one pill with a circular ink send control", () => {

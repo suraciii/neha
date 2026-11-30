@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiError, api } from "./lib/api";
 import { MAX_FILE_BYTES } from "./lib/files";
 import { space } from "./test/fakeSpace";
-import { drain, element, openChat, record, renderApp, useView } from "./test/view";
+import { drain, element, openBotPanel, openChat, record, renderApp, useView } from "./test/view";
 import type { FileSummary, Message } from "./types";
 
 vi.mock("./lib/ws", async (importOriginal) => ({
@@ -783,20 +783,25 @@ describe("App with Files", () => {
 });
 
 describe("App with Computers", () => {
-  it("names a Local Computer in the Chat header, in the reader's language", async () => {
+  it("names a Local Computer in the Bot's details panel, in the reader's language", async () => {
     const view = await openChat();
 
-    expect(element(view, ".chat__sub").textContent).toContain("Local Computer");
+    // The Chat header is one quiet identity line now; the Computer facts live
+    // in the Bot's details panel and the Computer panel.
+    expect(view.container.querySelector(".chat__sub")).toBeNull();
+    await openBotPanel(view);
+    expect(element(view, ".bot-panel .page__sub").textContent).toContain("Local Computer");
     flush(() => fireEvent.click(element(view, ".locale-switch")));
-    expect(element(view, ".chat__sub").textContent).toContain("Local Computer");
+    expect(element(view, ".bot-panel .page__sub").textContent).toContain("Local Computer");
   });
 
-  it("names a Hosted Computer in the Chat header", async () => {
+  it("names a Hosted Computer in the Bot's details panel", async () => {
     space.computer.kind = "hosted";
     const view = await openChat();
 
-    const header = element(view, ".chat__sub").textContent ?? "";
-    expect(header).toContain("Hosted Computer");
-    expect(header).not.toContain("Local Computer");
+    await openBotPanel(view);
+    const sub = element(view, ".bot-panel .page__sub").textContent ?? "";
+    expect(sub).toContain("Hosted Computer");
+    expect(sub).not.toContain("Local Computer");
   });
 });

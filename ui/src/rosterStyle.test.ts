@@ -50,6 +50,17 @@ const styles = read("src", "styles.css");
 const avatar = read("src", "components", "BotAvatar.css");
 
 describe("the roster", () => {
+  it("holds the New Bot action at the right without a brand mark", () => {
+    // The reference's roster top line is the `+` action at the right; the brand
+    // mark belongs to the sign-in page. The action keeps its name and keys.
+    const head = rule(styles, ".roster__head");
+    expect(declaration(head, "justify-content")).toBe("flex-end");
+    // The desktop app's Space chip takes the line's leading position while the
+    // browser keeps the `+` at the right.
+    expect(declaration(rule(styles, ".spacechip"), "margin-right")).toBe("auto");
+    expect(styles).not.toContain(".roster__head .brand__mark");
+  });
+
   it("draws a Bot row as two lines with the reference's compact height", () => {
     const row = rule(styles, ".roster__row");
     expect(declaration(row, "min-height")).toBe("48px");

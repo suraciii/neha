@@ -247,7 +247,7 @@ function createWindow() {
     height: 800,
     minWidth: 720,
     minHeight: 520,
-    backgroundColor: "#f8f7f5",
+    backgroundColor: "#ffffff",
     // The window paints its own ground until the first view is attached; a
     // window that waited for a page's first paint would never show one.
     show: true,
