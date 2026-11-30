@@ -112,7 +112,7 @@ Each line gives one Computer's id, name, kind, sharing, online state, and worksp
 <computer-id>  Computer        local   shared  offline
 ```
 
-A Space Computer appears in the list after the Space has created it, which happens the first time a Bot needs one.
+Every User owns a built-in Space Computer. It appears in this list once the Space has created it, which happens the first time a Bot needs one; the browser client's Settings, Computers section does not list it.
 
 Put your Local Computer's id from the list above in `COMPUTER_ID`, and create a Bot on it:
 

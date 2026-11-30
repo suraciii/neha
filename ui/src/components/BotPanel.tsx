@@ -843,7 +843,7 @@ export default function BotPanel(props: BotPanelProps) {
                           </span>
                         </Show>
                       </Row>
-                      <Show when={hosted()}>
+                      <Show when={hosted() && !props.computer?.space}>
                         <Row label={t("bot.computer.reset")} note={t("bot.computer.reset.hint")}>
                           <button
                             class={`btn ${draft().armedReset ? "btn--danger" : "btn--quiet"}`}

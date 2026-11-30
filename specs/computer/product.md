@@ -19,7 +19,7 @@ Owned by computer. A Computer depends on [Space](../space/product.md) to be reac
 | Local | The User, on a machine they control | The machine's own files, logins, and software |
 | Hosted | Neha, on the Space's own machine | An isolated environment Neha sets up, with files of its own, a terminal, and a browser |
 
-A User owns each Hosted Computer they create or receive. The Space Computer is the Hosted Computer every User receives by default.
+A User owns each Hosted Computer they create or receive. The Space Computer is the Hosted Computer every User receives by default: it needs no creation step, it is shared and cannot become exclusive, and the browser client offers no reset or sharing step for it.
 
 A Bot's loop and record live in its Space; its actions run on its Computer.
 
@@ -177,3 +177,4 @@ The Computer record stays. It is shown offline, its Bots stay assigned and wait,
 - A screen shows one display. Multiple displays are not specified.
 - The Computer is the security boundary. Bots on one Computer share its machine user, files, processes, and display access; a Bot's screen is separate for attention and control, not for security.
 - Revoking a Hosted Computer's credential is not yet specified.
+- Whether the Space refuses a reset of the Space Computer is not decided; the browser client offers none, and the CLI still resets a Hosted Computer.
