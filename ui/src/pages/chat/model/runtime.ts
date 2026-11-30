@@ -1,15 +1,5 @@
 import type { Accessor, Setter, StoreSetter } from "solid-js";
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  createStore,
-  createTrackedEffect,
-  onCleanup,
-  onSettled,
-  Show,
-  untrack,
-} from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import { ApiError, api } from "@/shared/api/client";
 import { MAX_FILE_BYTES, MAX_FILE_LABEL, mediaTypeFor } from "@/shared/api/files";
 import type {
@@ -20,16 +10,11 @@ import type {
   BotCreateResult,
   BotResult,
   Card,
-  CatalogRefreshResult,
-  CatalogStatus,
-  CatalogVendor,
   Chat,
   ChatStatus,
   Computer,
-  CreatedInvitation,
   Decision,
   FileSummary,
-  Invitation,
   McpServer,
   MemoryList,
   Message,
@@ -45,12 +30,8 @@ import type {
   RunStopResult,
   RunView,
   RunWait,
-  SearchKind,
-  SearchResult,
-  SearchResults,
   SendOutcome,
   SendResult,
-  Session,
   Skill,
   TakeoverDecision,
   ThinkingLevel,
@@ -59,23 +40,13 @@ import type {
   VaultDeclineResult,
   VaultEntry,
   VaultList,
-  VaultReplaceResult,
   VaultRequest,
   VaultSubmitResult,
-  VaultUpdate,
-  VaultUpdateResult,
 } from "@/shared/api/wire";
 import { type Commands, ProtocolError } from "@/shared/api/ws";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { readCursor, saveCursor } from "@/shared/lib/session";
-import {
-  closeShortcutLayer,
-  forgetShortcutLayers,
-  openShortcutLayer,
-  type ShortcutMatch,
-  shortcutFor,
-} from "@/shared/lib/shortcuts";
 import {
   APPROVAL_EXPIRY_MS,
   approvalRequested,

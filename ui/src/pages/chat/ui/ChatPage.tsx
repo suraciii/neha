@@ -10,8 +10,6 @@ import type {
   Approval,
   Bot,
   ChatStatus,
-  Model,
-  Provider,
   RunActivity,
   RunWait,
   SendOutcome,

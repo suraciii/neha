@@ -123,7 +123,7 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Component | Anatomy | States | Source |
 | --- | --- | --- | --- |
 | Auth card | Card, title, fields, error, locale switch | Join, sign in, working, error | [AuthView.tsx](../../ui/src/pages/auth/ui/AuthView.tsx) |
-| Setup | Two-step progress, provider and Bot panels | Step 1/2, working, error | [SetupView.tsx](../../ui/src/pages/setup/ui/SetupPage.tsx) |
+| Setup | Two-step progress, provider and Bot panels | Step 1/2, working, error | [SetupPage.tsx](../../ui/src/pages/setup/ui/SetupPage.tsx) |
 | Roster | Brand mark or the desktop app's Space chip, New Bot, Search entry, Bot rows, Plugins row, language and notification controls, account menu | Empty, selected, waiting, working, unread | [Roster.tsx](../../ui/src/app/ui/Roster.tsx) |
 | Roster row | Bot picture, name, time, and one line: the Chat's state or the latest Message's preview | Idle, selected, waiting, working, unread | [Roster.tsx](../../ui/src/app/ui/Roster.tsx) |
 | Search entry | Magnifier, placeholder, field-shaped pill | Closed, open | [Roster.tsx](../../ui/src/app/ui/Roster.tsx) |

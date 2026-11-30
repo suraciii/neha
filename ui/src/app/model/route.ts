@@ -89,7 +89,6 @@ export function createRoute(deps: RouteDeps) {
   // The section the dialog shows, or null until the User chooses one. The
   // choice is remembered for the life of the page.
   const [settingsSection, setSettingsSection] = createSignal<SettingsSection | null>(null);
-  // The Bot whose details panel is open, so a read that lands late can tell.
   // The shell raises this counter when a record event changes a library, so
   // the library page reads the lists it already holds again.
   const [libraryEvents, setLibraryEvents] = createSignal(0);

@@ -1,20 +1,10 @@
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  createStore,
-  createTrackedEffect,
-  onCleanup,
-  onSettled,
-  Show,
-  untrack,
-} from "solid-js";
+import { createStore, onCleanup, onSettled, Show } from "solid-js";
 import { createRoute } from "@/app/model/route";
-import { type AuthMode, createSession } from "@/app/model/session";
+import { createSession } from "@/app/model/session";
 import { emptyShellState, type ShellState } from "@/app/model/store";
 import Boot from "@/app/ui/Boot";
 import Offline from "@/app/ui/Offline";
-import Roster, { type ShellView } from "@/app/ui/Roster";
+import Roster from "@/app/ui/Roster";
 import AuthView from "@/pages/auth";
 import {
   BotPanel,
@@ -22,7 +12,6 @@ import {
   type ChatState,
   createChatRuntime,
   emptyChatState,
-  ended,
 } from "@/pages/chat";
 import { LibraryPage } from "@/pages/library";
 import { SearchPage } from "@/pages/search";
@@ -30,99 +19,12 @@ import {
   emptySettingsState,
   mergeEntries,
   SettingsPage,
-  type SettingsSection,
   type SettingsState,
 } from "@/pages/settings";
 import { SetupPage } from "@/pages/setup";
 import { ApiError, api } from "@/shared/api/client";
-import { MAX_FILE_BYTES, MAX_FILE_LABEL, mediaTypeFor } from "@/shared/api/files";
-import type {
-  Account,
-  Approval,
-  AttentionEntry,
-  Bot,
-  BotCreateResult,
-  BotResult,
-  Card,
-  CatalogRefreshResult,
-  CatalogStatus,
-  CatalogVendor,
-  Chat,
-  ChatStatus,
-  Computer,
-  CreatedInvitation,
-  Decision,
-  FileSummary,
-  Invitation,
-  McpServer,
-  MemoryList,
-  Message,
-  Model,
-  PlanEntry,
-  PlanProgress,
-  PlanRead,
-  Preview,
-  Provider,
-  RecordEvent,
-  Rule,
-  RunActivity,
-  RunStopResult,
-  RunView,
-  RunWait,
-  SearchKind,
-  SearchResult,
-  SearchResults,
-  SendOutcome,
-  SendResult,
-  Session,
-  Skill,
-  TakeoverDecision,
-  ThinkingLevel,
-  ToolAction,
-  User,
-  VaultDeclineResult,
-  VaultEntry,
-  VaultList,
-  VaultReplaceResult,
-  VaultRequest,
-  VaultSubmitResult,
-  VaultUpdate,
-  VaultUpdateResult,
-} from "@/shared/api/wire";
-import { Commands, ProtocolError } from "@/shared/api/ws";
-import { spacePageBridge } from "@/shared/desktop";
-import { t } from "@/shared/i18n";
+import { Commands } from "@/shared/api/ws";
 import { messageFor } from "@/shared/lib/errors";
-import { readCursor, refusedSession, saveCursor } from "@/shared/lib/session";
-import {
-  closeShortcutLayer,
-  forgetShortcutLayers,
-  openShortcutLayer,
-  type ShortcutMatch,
-  shortcutFor,
-} from "@/shared/lib/shortcuts";
-import { watchSystemTheme } from "@/shared/lib/theme";
-import { watchViewportHeight } from "@/shared/lib/viewport";
-
-// What one step of a phone's history says the screen showed. A phone shows one
-// surface at a time, so its system Back walks the same steps the page's own Back
-// does: out of a detail, out of a surface, out of a Chat. An entry names the
-// screen rather than only that something is open, so Back and Forward both land
-// on a screen instead of on a guess.
-interface Screen {
-  // The Chat on screen, or null when no Chat is.
-  chat: string | null;
-  // The surface the main area shows beside the roster.
-  view: ShellView;
-  // Whether the Settings dialog is open over the client.
-  settings: boolean;
-  // Whether the search surface is open over the client.
-  search: boolean;
-  // The Settings section open in the dialog, or null for its list.
-  section: SettingsSection | null;
-  // The Bot whose details panel is open, or null for the Chat behind it.
-  bot: string | null;
-}
 
 export default function App() {
   const [chatState, setChatState] = createStore<ChatState>(emptyChatState());
@@ -169,18 +71,14 @@ export default function App() {
     view,
     setView,
     settingsOpen,
-    setSettingsOpen,
     searchOpen,
-    setSearchOpen,
     settingsSection,
-    setSettingsSection,
     newBotRequest,
     libraryEvents,
     libraryOpenings,
     peopleEvents,
     providerEvents,
     selectView,
-    showView,
     isAdmin,
     restoreScreen,
     remember,
@@ -190,7 +88,6 @@ export default function App() {
     openSearch,
     closeSearch,
     openSearchResult,
-    runShortcut,
     chooseSettingsSection,
     closeBotPanel,
   } = route;
@@ -368,18 +265,6 @@ export default function App() {
       leaveSession();
     })();
   }
-
-  // Changes the password, which the Space applies to every future sign-in and
-  // answers with the other sessions it ended, so the Account list reads again.
-  // The Chat header's name asks for the focus back once the Bot panel closes.
-  // The Chat remounts as the panel leaves, so the focus is placed after the
-  // render that puts the Chat back rather than while it is still gone.
-  const chatNameWanted = false;
-
-  // Opens the Settings dialog, reading what it lists before it appears. The
-  // dialog remembers the section the User chose last, so reopening it lands
-  // where they left it. A narrow sheet opens on its list instead: the list is
-  // the way into every section, and a pane's Back expects the list behind it.
 
   // What a failed management command says, in the User's words.
   const manageErrorText = () =>

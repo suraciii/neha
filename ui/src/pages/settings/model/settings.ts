@@ -18,7 +18,6 @@ import type {
   Session,
   ThinkingLevel,
   User,
-  VaultEntry,
   VaultReplaceResult,
   VaultUpdate,
   VaultUpdateResult,
