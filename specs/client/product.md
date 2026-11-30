@@ -131,6 +131,8 @@ A new build of the client takes effect the next time the client opens.
 
 A new Space has no Provider and no Bot. The main area then shows two steps.
 
+A User who joins a Space that already has a default Model receives My Bot, and the client opens its Chat on a wide viewport. The two steps belong to a User who has no Chat yet.
+
 The shell remains during first run. On a viewport 900 CSS pixels or narrower, the steps fill the main area.
 
 1. An Admin connects an OpenAI-compatible Provider with a base URL, an API key, and one Model name. The API key is never displayed again.

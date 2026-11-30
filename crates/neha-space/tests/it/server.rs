@@ -2439,6 +2439,163 @@ async fn admin_socket(running: &Running, invite: &str) -> Socket {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_member_joining_a_space_with_a_model_receives_my_bot() {
+    let (_dir, running, invite) = running().await;
+    let mut owner = admin_socket(&running, &invite).await;
+    // A recorded Provider with a default Model is what lets this Space run a
+    // Bot; the address is never contacted.
+    command(
+        &mut owner,
+        Id::new(),
+        provider_add("http://127.0.0.1:9/v1".to_owned()),
+    )
+    .await;
+    let created = command(&mut owner, Id::new(), CommandCall::InvitationCreate).await;
+    let secret = created["secret"].as_str().unwrap();
+
+    let session = join(
+        &running,
+        &format!("http://x#{secret}"),
+        "Eve",
+        "correct horse battery",
+    )
+    .await;
+    let member: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let token = session["token"].as_str().unwrap();
+    let mut socket = open_socket(&running, token).await;
+
+    // The join left the Member one Bot, named for the first-run experience the
+    // client would otherwise show.
+    let bots = command(&mut socket, Id::new(), CommandCall::BotList).await;
+    let bots = bots.as_array().unwrap();
+    assert_eq!(bots.len(), 1);
+    let bot = &bots[0];
+    assert_eq!(bot["name"], "My Bot");
+    assert_eq!(bot["owner"], json!(member));
+    assert_eq!(bot["access"], json!({"kind": "owner_only"}));
+
+    // Its Chat belongs to the Member.
+    let chat: Id = serde_json::from_value(bot["chat"].clone()).unwrap();
+    let chats = command(&mut socket, Id::new(), CommandCall::ChatList).await;
+    let chats = chats.as_array().unwrap();
+    assert_eq!(chats.len(), 1);
+    assert_eq!(chats[0]["id"], json!(chat));
+    assert_eq!(chats[0]["owner"], json!(member));
+    assert_eq!(chats[0]["bot"], bot["id"]);
+
+    // It starts on the Member's own Space Computer, not the Owner's.
+    let computer: Id = serde_json::from_value(bot["computer"].clone()).unwrap();
+    let computers = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+    let computer = computers
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["id"] == json!(computer))
+        .expect("the Bot's Computer is listed");
+    assert_eq!(computer["owner"], json!(member));
+    assert_eq!(computer["kind"], "hosted");
+    assert_eq!(computer["name"], "Space Computer");
+    assert_eq!(computer["space"], true);
+
+    socket.close(None).await.unwrap();
+    owner.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_joining_a_space_without_a_model_receives_no_bot() {
+    let (_dir, running, invite) = running().await;
+    let mut owner = admin_socket(&running, &invite).await;
+    let created = command(&mut owner, Id::new(), CommandCall::InvitationCreate).await;
+    let secret = created["secret"].as_str().unwrap();
+    let session = join(
+        &running,
+        &format!("http://x#{secret}"),
+        "Eve",
+        "correct horse battery",
+    )
+    .await;
+    let token = session["token"].as_str().unwrap();
+    let mut socket = open_socket(&running, token).await;
+
+    // Without a default Model the Space cannot run a Bot, so the join leaves
+    // the first-run setup to ask for a Provider instead.
+    assert!(
+        command(&mut socket, Id::new(), CommandCall::BotList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        command(&mut socket, Id::new(), CommandCall::ChatList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    // The Owner's first join has no default Model either, so it created none.
+    assert!(
+        command(&mut owner, Id::new(), CommandCall::BotList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    socket.close(None).await.unwrap();
+    owner.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_welcome_leaves_the_join_and_no_workspace() {
+    let (_dir, running, invite) = running().await;
+    let mut owner = admin_socket(&running, &invite).await;
+    command(
+        &mut owner,
+        Id::new(),
+        provider_add("http://127.0.0.1:9/v1".to_owned()),
+    )
+    .await;
+    let created = command(&mut owner, Id::new(), CommandCall::InvitationCreate).await;
+    let secret = created["secret"].as_str().unwrap();
+
+    // The record refuses the welcome's append. The join that already landed
+    // must stand, and the Workspace the welcome made must not outlive it.
+    running
+        .test_fields()
+        .store
+        .refuse_next_append_matching_for_test("welcome:");
+    let session = join(
+        &running,
+        &format!("http://x#{secret}"),
+        "Eve",
+        "correct horse battery",
+    )
+    .await;
+    let token = session["token"].as_str().expect("the join still signs in");
+    let mut socket = open_socket(&running, token).await;
+    assert!(
+        command(&mut socket, Id::new(), CommandCall::BotList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let workspaces = running.test_fields().home.root().join("workspaces");
+    assert_eq!(
+        std::fs::read_dir(&workspaces).unwrap().count(),
+        0,
+        "the refused welcome leaves no Workspace"
+    );
+
+    socket.close(None).await.unwrap();
+    owner.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_chat_round_trip_writes_messages_and_a_run() {
     let (_dir, running, invite) = running().await;
     let mut socket = admin_socket(&running, &invite).await;

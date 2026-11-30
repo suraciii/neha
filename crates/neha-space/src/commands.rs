@@ -11163,6 +11163,100 @@ async fn bot_create(
     })
 }
 
+/// Gives a User who joins a Space that can run a Bot their first Bot.
+///
+/// A Space with no default Model can run no Bot yet: its first-run setup asks
+/// for a Provider first, so a join creates nothing.
+pub async fn welcome_bot(
+    context: &CommandContext<'_>,
+    account: &Account,
+) -> Result<Option<Outcome>, ApiError> {
+    // The assignment lock is the one every Bot create and Computer assignment
+    // takes, so a join that races the Member's first command cannot make a
+    // second Space Computer or Bot.
+    let _assignment = context.computer_assignments.lock().await;
+    {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if state.default_model().is_none() {
+            return Ok(None);
+        }
+        // A second welcome for the same account must not add a second Bot: a
+        // User who already has one is already welcomed.
+        if state.bots.values().any(|bot| bot.owner == account.id) {
+            return Ok(None);
+        }
+    }
+
+    let bot = Id::new();
+    let chat = Id::new();
+    let name = "My Bot".to_owned();
+    let (computer, created_computer) = ensure_space_computer(context, account)?;
+    let workspace = created_computer
+        .as_ref()
+        .map(|_| std::path::PathBuf::from(&computer.workspace));
+    let mut drafts = Vec::new();
+    if let Some(draft) = created_computer {
+        drafts.push(draft);
+    }
+    drafts.push(EventDraft::new(
+        EventKind::BotCreated,
+        Author::User(account.id),
+        json!({"bot": bot, "owner": account.id, "name": name, "computer": computer.id, "chat": chat, "thinking": null, "model": null}),
+    ));
+    drafts.push(EventDraft::new(
+        EventKind::ChatCreated,
+        Author::User(account.id),
+        json!({"chat": chat, "owner": account.id, "bot": bot}),
+    ));
+    let result = json!({
+        "bot": {
+            "id": bot,
+            "owner": account.id,
+            "access": {"kind": "owner_only"},
+            "name": name,
+            "computer": computer.id,
+            "chat": chat,
+            "viewer_chat": chat,
+            "full_access": false,
+            "grants": Vec::<String>::new(),
+            "thinking": null,
+            "model": null,
+        },
+        "computer": viewed_computer(&computer, context.links),
+        "chat": {"id": chat, "owner": account.id, "bot": bot},
+        "user": account.id,
+    });
+    let appended = match append(
+        context.store,
+        context.state,
+        Id::new(),
+        format!("welcome:{}", account.id),
+        drafts,
+        Some(result.clone()),
+        None,
+    )
+    .await
+    {
+        Ok(appended) => appended,
+        Err(error) => {
+            if let Some(workspace) = &workspace {
+                let _ = std::fs::remove_dir_all(workspace);
+            }
+            return Err(error);
+        }
+    };
+
+    Ok(Some(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: None,
+        events: appended.events,
+    }))
+}
+
 /// Moves a Bot to another Computer its owner owns.
 ///
 /// A move only writes the record: the Bot keeps its Chat, Messages, memory,
