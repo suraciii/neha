@@ -803,9 +803,11 @@ const en = {
   "settings.account.password.done":
     "Password changed. Other clients were signed out, and this one stays signed in.",
 
-  "settings.computers.hint": "Every Computer you own, Local and Hosted.",
-  "settings.computers.empty.title": "No Computer yet",
-  "settings.computers.empty.text": "Create a Hosted Computer for your Bots.",
+  "settings.computers.hint": "The Computers you added or created.",
+  "settings.computers.space":
+    "Every User has a built-in Space Computer that Bots run on by default. It needs no setup and has no controls here.",
+  "settings.computers.empty.title": "No Computer added yet",
+  "settings.computers.empty.text": "Create a Hosted Computer when a Bot needs its own.",
   "settings.computers.bots.none": "No Bot works here",
   "settings.computers.reset.done": "Workspace cleared",
   "settings.computers.create.name": "Name",
@@ -1647,9 +1649,11 @@ const zh: Record<MessageKey, string> = {
   "settings.account.password.mismatch": "两次输入的新密码不同。",
   "settings.account.password.done": "密码已修改。其他客户端已结束，这个客户端保持登录。",
 
-  "settings.computers.hint": "你拥有的全部 Computer，包括 Local 和 Hosted。",
-  "settings.computers.empty.title": "还没有 Computer",
-  "settings.computers.empty.text": "为你的 Bot 创建 Hosted Computer。",
+  "settings.computers.hint": "你添加或创建的 Computer。",
+  "settings.computers.space":
+    "每位用户都有一个内置的 Space Computer，Bot 默认运行在上面。这里不需要设置，没有管理入口。",
+  "settings.computers.empty.title": "还没有添加 Computer",
+  "settings.computers.empty.text": "有 Bot 需要自己的 Computer 时，创建一个 Hosted Computer。",
   "settings.computers.bots.none": "没有 Bot 在这里工作",
   "settings.computers.reset.done": "Workspace 已清空",
   "settings.computers.create.name": "名称",

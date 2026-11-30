@@ -1079,6 +1079,10 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   const active = (): SettingsSection | null =>
     props.section === null ? (props.mobile ? null : "providers") : shown();
 
+  // The Computers the browser client lists here: every User has one built-in
+  // Space Computer, which has no control in this list.
+  const managed = createMemo(() => props.computers.filter((computer) => !computer.space));
+
   // The dialog holds the keyboard while it is open, and opening it puts focus
   // on Close, so a keyboard reader can leave the way they arrived.
   let panel: HTMLDivElement | undefined;
@@ -1617,8 +1621,11 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 <section class="settings-section">
                   <h2 class="settings-section__title">{t("settings.section.computers")}</h2>
                   <p class="panel__note">{t("settings.computers.hint")}</p>
+                  {/* Every User has a built-in Space Computer, so the list says
+                      why it is absent rather than leaving a reader to wonder. */}
+                  <p class="panel__note">{t("settings.computers.space")}</p>
                   <Show
-                    when={props.computers.length > 0}
+                    when={managed().length > 0}
                     fallback={
                       <div class="side-empty">
                         <p class="side-empty__title">{t("settings.computers.empty.title")}</p>
@@ -1627,7 +1634,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                     }
                   >
                     <div class="rows">
-                      <For each={props.computers}>
+                      <For each={managed()}>
                         {(computer) => (
                           <div class="row">
                             <span class="row__text">
@@ -1638,9 +1645,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                               </span>
                               <span class="row__meta mono">{computer.workspace}</span>
                               <span class="chips">
-                                <Show when={computer.space}>
-                                  <span class="chip chip--default">{t("computer.space")}</span>
-                                </Show>
                                 <Show
                                   when={botsOn(computer).length > 0}
                                   fallback={

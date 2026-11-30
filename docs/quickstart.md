@@ -226,7 +226,9 @@ The signed-in client shows your Bots in one roster. The field at the top of the 
 
 Settings → Appearance offers System, Light, and Dark for this browser. System follows the device's light or dark setting and follows it when it changes; Light and Dark pin the client. The choice applies at once, applies before the client paints when it opens again, and stays in the browser without changing the record.
 
-The roster offers New Bot. Name the Bot there and pick its Computer: the choice lists the Computers you own, and one that is offline cannot be picked. Leave the choice on its default and the Bot starts on its Space Computer. The client opens the new Bot's Chat when it is made, and a roster with no Bot offers the same action. The CLI makes one the same way:
+The roster offers New Bot. Name the Bot there and pick its Computer: the choice defaults to your built-in Space Computer and lists the Local Computers you paired; one that is offline cannot be picked.
+
+The client opens the new Bot's Chat when it is made, and a roster with no Bot offers the same action. The CLI makes one the same way:
 
 ```bash
 target/debug/neha bot create "Scout Two"
@@ -237,9 +239,11 @@ The panel shows the Bot's name, its picture drawn from that name, its Computer w
 
 For a Bot on a Local Computer, the Computer tab shows the folders the Bot may write and whether it has full access. Grant a folder there, or turn full access on: the panel states the risk and asks you to confirm before anything changes. The Library tab lists the Bot's Ask and Allow rules, and you can add and remove them there.
 
-Settings shows the Space's Providers and Models, the catalog's state, and every Computer you own with its name, kind, sharing, and whether it is online. Create a Hosted Computer there, choosing its name and whether it is shared or exclusive, and make an exclusive one shared. Set the Space's default Model there.
+Settings shows the Space's Providers and Models, the catalog's state, and the Computers you added or created with each one's name, kind, sharing, and whether it is online. The built-in Space Computer is not listed there: it needs no setup or management.
 
-A Hosted Computer offers a reset in that list; it asks for confirmation first, and it clears every Bot's directory in the Computer's Workspace. A Bot moves on the details panel's Computer tab.
+Create a Hosted Computer there, choosing its name and whether it is shared or exclusive, and make an exclusive one shared. Set the Space's default Model there.
+
+A Hosted Computer you created offers a reset in that list; it asks for confirmation first, and it clears every Bot's directory in the Computer's Workspace. A Bot moves on the details panel's Computer tab.
 
 The CLI does the same work. Read the ids from the lists, then rename a Bot and set the default Model:
 

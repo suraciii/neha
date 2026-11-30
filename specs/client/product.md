@@ -308,7 +308,7 @@ A row states its label and its value, or the control that changes it; some rows 
 | Tab | What it shows |
 | --- | --- |
 | Activity | The Run the Bot's Chat holds now: its state, its Computer, its Plan and how far it has come, the Plan's entries, the tools it used, and why a Run failed |
-| Computer | Where the Bot works: the Computer's name, kind, sharing, status, and the Workspace when the Space knows it, the folders it MAY write, full access, moving the Bot, and resetting a Hosted Workspace |
+| Computer | Where the Bot works: the Computer's name, kind, sharing, status, and the Workspace when the Space knows it, the folders it MAY write, full access, moving the Bot, and resetting the Workspace of a Hosted Computer the User created |
 | Info | Who the Bot is: its name and picture, its owner, its Model and thinking level with the Model's limits, who MAY use it, and the skills and MCP servers it has enabled |
 | Library | What the Bot holds: its Ask and Allow rules and its memory entries |
 
@@ -440,7 +440,9 @@ A User who is neither the Space Owner nor an Admin sees no Invitations section.
 
 ## Computers
 
-The Computers section lists every Computer the User owns, Local and Hosted, with its name, kind, sharing, and whether it is online. Each Computer says what a Bot's shell runs as on it, and one that has not answered the Space yet says it waits. [Computer](../computer/product.md) owns what a Computer is.
+The browser client lists the Computers the User added or created: Local Computers and Hosted Computers. It does not list the built-in Space Computer and offers no control for it: every User has one, Bots run on it by default, and it needs no setup. [Computer](../computer/product.md) owns what a Computer is.
+
+Each listed Computer shows its name, kind, sharing, and whether it is online. A Computer also says what a Bot's shell runs as on it, and one that has not answered the Space yet says it waits.
 
 The product names five Computer states: Offline, Asleep, Awake, Setting up, and Take control. Neha reaches Offline and Online (the product's Awake), waits as Setting up until a Computer answers, and offers Take control and I'm done on a live screen. Asleep needs a sleep capability Neha does not have, so the client never shows it.
 

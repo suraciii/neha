@@ -162,6 +162,8 @@ describe("App bots", () => {
     const view = await openBotsList();
     await openNewBot(view, "");
     const select = await computers(view);
+    // With no choice the Bot runs on the Space Computer.
+    expect(select.options[0]?.textContent).toBe("Space Computer");
     flush(() => fireEvent.change(select, { target: { value: space.computer.id } }));
     flush();
     type(view, "bot_name", "Nova");
