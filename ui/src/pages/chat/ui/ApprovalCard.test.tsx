@@ -33,11 +33,12 @@ const byRule: Approval = {
   lasting_scope: null,
 };
 
-function card(approval: Approval, pending = false) {
+function card(approval: Approval, pending = false, canLasting?: boolean) {
   return render(() => (
     <ApprovalCard
       approval={approval}
       botName="Scout"
+      canLasting={canLasting}
       pending={pending}
       onDecide={() => undefined}
     />
@@ -224,6 +225,32 @@ describe("ApprovalCard", () => {
     expect(buttons(with_.container).map((button) => button.textContent)).toEqual([
       "Allow once",
       "Always allow",
+      "Deny",
+    ]);
+  });
+
+  it("offers a shared User no lasting folder grant", () => {
+    // A grant widens the owner's machine access for later runs, so only the
+    // owner may answer Always allow; the acting User allows this action once.
+    const grant: Approval = {
+      ...byRule,
+      reason: "grant",
+      lasting_scope: { grant: { folder: "/data/shared" } },
+    };
+    const owner = card(grant, false, true);
+    expect(element(owner.container, ".approval__scope").textContent).toBe(
+      "Always allow covers: writes under /data/shared",
+    );
+    expect(buttons(owner.container).map((button) => button.textContent)).toEqual([
+      "Allow once",
+      "Always allow",
+      "Deny",
+    ]);
+
+    const shared = card(grant, false, false);
+    expect(shared.container.querySelector(".approval__scope")).toBeNull();
+    expect(buttons(shared.container).map((button) => button.textContent)).toEqual([
+      "Allow once",
       "Deny",
     ]);
   });

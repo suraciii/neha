@@ -184,7 +184,9 @@ describe("App with a Chat the Space already knows", () => {
     // A Run that works needs no answer, whatever its Computer is doing.
     expect(view.container.querySelector(".attention")).toBeNull();
     expect(badges(view)).toEqual(["Working"]);
-    expect(element(view, ".chat__sub").textContent).toContain("Offline");
+    // The header carries the Bot's identity alone; the Computer's state lives
+    // in the Bot's details panel and the Computer panel.
+    expect(view.container.querySelector(".chat__sub")).toBeNull();
   });
 
   it("leaves a failed Run out of the attention list", async () => {

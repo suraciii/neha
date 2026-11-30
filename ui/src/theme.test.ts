@@ -26,6 +26,11 @@ function read(...parts: string[]): string {
   return readFileSync(uiFile(...parts), "utf8");
 }
 
+// The desktop shell's sources sit beside the UI, not under it.
+function readDesktop(...parts: string[]): string {
+  return readFileSync(resolve(ui, "..", "apps", "desktop", ...parts), "utf8");
+}
+
 // The custom properties one block of styles.css declares.
 function tokenBlock(css: string, selector: string): Record<string, string> {
   const start = css.indexOf(`${selector} {`);
@@ -87,6 +92,10 @@ const TEXT_PAIRS: [string, string][] = [
   ["--ink-4", "--bg"],
   ["--ink-4", "--raised"],
   ["--ink-4", "--sunken"],
+  // The quiet time and day label: the lightest grey that keeps the text floor
+  // on the Chat ground, lighter than quaternary ink.
+  ["--ink-time", "--bg"],
+  ["--ink-time", "--ground"],
   ["--accent", "--bg"],
   ["--accent", "--raised"],
   ["--accent", "--accent-soft"],
@@ -110,7 +119,7 @@ const TEXT_PAIRS: [string, string][] = [
   ["--ink-3", "--accent-soft"],
   ["--ink-4", "--accent-soft"],
   ["--accent-2", "--accent-soft"],
-  // The quiet surfaces the warm palette adds: the sidebar, the sunken field,
+  // The quiet surfaces the light palette adds: the sidebar, the sunken field,
   // and the accent's wash all carry the same text roles.
   ["--ink-3", "--sidebar"],
   ["--ink-4", "--sidebar"],
@@ -162,6 +171,7 @@ const NEUTRAL_TOKENS = [
   "--ink-2",
   "--ink-3",
   "--ink-4",
+  "--ink-time",
   "--line",
   "--line-soft",
   "--line-strong",
@@ -248,44 +258,49 @@ describe("the theme's palette", () => {
     }
   });
 
-  it("paints the product's measured warm off-white ground and derives the light surfaces from it", () => {
-    // The product app's Theme.Grok window background is #f8f7f5 (Android
-    // `color/appBackground`), not the neutral white the design article's
-    // mockups draw. The raised surfaces stay white; the sunken, sidebar,
-    // selected, and line roles are the same warm off-white family, so the
-    // chrome reads as one palette rather than a white ground with warm patches.
-    // The dark ground keeps the product's #0a0a0a.
-    const LIGHT_MEASURED: [string, string][] = [
-      ["--ground", "#f8f7f5"],
-      ["--bg", "#f8f7f5"],
+  it("paints the reference's white ground and derives the light surfaces as neutral greys", () => {
+    // The reference app's light surface is white: the ground, raised, and
+    // quiet surfaces are neutral grey steps around it, not a warm off-white
+    // family. The Android app's warm window background (`#f8f7f5`,
+    // `Theme.Grok` / `color/appBackground`) is the phone app's own surface and
+    // is not the web client's ground. The dark ground keeps the product's
+    // near-black values.
+    const LIGHT_REFERENCE: [string, string][] = [
+      ["--ground", "#ffffff"],
+      ["--bg", "#ffffff"],
       ["--raised", "#ffffff"],
-      ["--sunken", "#ece9e2"],
-      ["--sidebar", "#f3f1ec"],
-      ["--line", "#e8e5df"],
-      ["--line-soft", "#efede8"],
-      ["--line-strong", "#d5d2cb"],
-      ["--control-line", "#8b8880"],
-      ["--accent-soft", "#e5e1d9"],
-      ["--accent-line", "#d5d2cb"],
-      ["--accent-wash", "#f1efea"],
-      ["--attention-soft", "#eae6de"],
-      ["--attention-line", "#d2cec6"],
-      ["--attention-ink", "#f8f7f5"],
+      ["--sunken", "#ebebeb"],
+      ["--sidebar", "#f7f7f7"],
+      ["--line", "#e8e8e8"],
+      ["--line-soft", "#efefef"],
+      ["--line-strong", "#d4d4d4"],
+      ["--control-line", "#8a8a8a"],
+      ["--accent-soft", "#e1e1e1"],
+      ["--accent-line", "#d4d4d4"],
+      ["--accent-wash", "#f2f2f2"],
+      ["--attention-soft", "#e8e8e8"],
+      ["--attention-line", "#cfcfcf"],
+      ["--attention-ink", "#ffffff"],
     ];
-    for (const [token, value] of LIGHT_MEASURED) {
+    for (const [token, value] of LIGHT_REFERENCE) {
       expect(light[token], `light: ${token}`).toBe(value);
     }
+    // The ground is exactly white: a tinted near-white cannot land unnoticed.
+    expect(light["--ground"]).toBe("#ffffff");
+    expect(light["--bg"]).toBe("#ffffff");
+    // The quiet time is the reference's lighter grey, at the AA floor.
+    expect(light["--ink-time"]).toBe("#767676");
     expect(dark["--ground"]).toBe("#0a0a0a");
     expect(dark["--bg"]).toBe("#0d0d0d");
     // The address-bar colour the client's module and the pre-paint script
-    // write is the same measured ground (asserted again below).
-    expect(LIGHT_THEME_COLOR).toBe("#f8f7f5");
+    // write is the same white ground (asserted again below).
+    expect(LIGHT_THEME_COLOR).toBe("#ffffff");
   });
 
-  it("keeps the installed client's launch colours on the measured ground", () => {
-    // Three places carry the launch colour before the client paints: the HTML
-    // documents, the pre-paint script's runtime meta, and the manifest.
-    // A stale static meta flashes the old white on every launch.
+  it("keeps the installed client's launch colours on the white ground", () => {
+    // The launch colour shows before the client paints: the HTML documents,
+    // the pre-paint script's runtime meta, the manifest, and the desktop
+    // shell's window. A stale value flashes the old cream on every launch.
     const manifest = JSON.parse(read("public", "manifest.webmanifest")) as {
       background_color: string;
       theme_color: string;
@@ -297,10 +312,13 @@ describe("the theme's palette", () => {
       expect(html, `${page} carries the launch colour`).toContain(
         `<meta name="theme-color" content="${LIGHT_THEME_COLOR}" />`,
       );
+      const launch = LIGHT_THEME_COLOR.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       expect(html, `${page} carries no other theme-color`).not.toMatch(
-        /name="theme-color" content="(?!#f8f7f5")/,
+        new RegExp(`name="theme-color" content="(?!${launch}")`),
       );
     }
+    // The desktop shell paints its window before the page does.
+    expect(readDesktop("src", "main.js")).toContain(`backgroundColor: "${LIGHT_THEME_COLOR}"`);
   });
 
   it("draws the live screen badge in the ground on the accent", () => {
@@ -380,14 +398,14 @@ describe("the theme's palette", () => {
     }
   });
 
-  it("keeps the light chrome one warm-neutral family and the dark chrome neutral", () => {
-    // The light ground is warm off-white, so every light chrome role steps the
-    // channels down red > green > blue by a small amount; a neutral channel
-    // order is fine too (the ink and the white raised surface). The bound keeps
-    // the tint below what the old Neha paper/forest palette spent: the sage
-    // ground (#e9eae3) and the forest accent (#1d4a3b) both put green above
-    // red, so they cannot land here. The dark chrome keeps the neutral product
-    // ground, so its channels still match within the two antialiasing levels.
+  it("keeps the light chrome white-neutral and the dark chrome neutral", () => {
+    // The light ground is white, so every light chrome role is a neutral grey:
+    // its three channels match within the one level browser antialiasing can
+    // add. A warm tint has to spread the channels further than that (the old
+    // cream ground #f8f7f5 spends 3, the warm sidebar #f3f1ec spends 2), so no
+    // surface, line, or text role can turn the chrome cream again. The dark
+    // chrome keeps the product's neutral near-black ground, so its channels
+    // match within the two antialiasing levels.
     const NEUTRAL = [
       ...NEUTRAL_TOKENS,
       "--ink-hover",
@@ -396,29 +414,21 @@ describe("the theme's palette", () => {
       "--shadow-pop",
       "--dialog-shadow",
     ];
-    for (const token of NEUTRAL) {
-      const value = light[token];
-      expect(value, `light: ${token} is a colour`).toBeTruthy();
-      const levels = colourLevels(value!);
-      expect(levels.length, `light: ${token} spells a colour`).toBeGreaterThan(0);
-      for (const [red, green, blue] of levels) {
-        expect(red, `light: ${token} keeps the warm direction (${value})`).toBeGreaterThanOrEqual(
-          green,
-        );
-        expect(green, `light: ${token} keeps the warm direction (${value})`).toBeGreaterThanOrEqual(
-          blue,
-        );
-        expect(red - blue, `light: ${token} stays a warm neutral (${value})`).toBeLessThanOrEqual(
-          14,
-        );
-      }
-    }
-    for (const token of NEUTRAL) {
-      const value = dark[token];
-      expect(value, `dark: ${token} is a colour`).toBeTruthy();
-      for (const [red, green, blue] of colourLevels(value!)) {
-        const spread = Math.max(red, green, blue) - Math.min(red, green, blue);
-        expect(spread, `dark: ${token} is neutral (${value})`).toBeLessThanOrEqual(2);
+    // The white ground holds every hue out of the chrome; the dark roles keep
+    // their product ground. Both exist for every light chrome role.
+    expect(light["--ground"]).toBe("#ffffff");
+    for (const [name, palette] of palettes) {
+      for (const token of NEUTRAL) {
+        const value = palette[token];
+        expect(value, `${name}: ${token} is a colour`).toBeTruthy();
+        const levels = colourLevels(value!);
+        expect(levels.length, `${name}: ${token} spells a colour`).toBeGreaterThan(0);
+        for (const [red, green, blue] of levels) {
+          const spread = Math.max(red, green, blue) - Math.min(red, green, blue);
+          expect(spread, `${name}: ${token} is neutral (${value})`).toBeLessThanOrEqual(
+            name === "light" ? 1 : 2,
+          );
+        }
       }
     }
   });
@@ -426,9 +436,9 @@ describe("the theme's palette", () => {
   it("keeps saturated colour for the picture and the semantic marks only", () => {
     // A Bot's picture and the danger/success marks are the only chromatic
     // values: the accent, the attention state, every surface, and every line
-    // are warm neutral in the light theme and neutral in the dark one. A new
-    // warm token cannot land without failing here, and neither can the old
-    // palette: its paper ground and forest accent are listed as forbidden.
+    // are neutral in both themes. A tinted token cannot land without failing
+    // here, and neither can the old palette: its paper ground and forest accent
+    // are listed as forbidden.
     const CHROMATIC = new Set([
       ...PICTURE_COLORS,
       "--danger",
@@ -454,7 +464,7 @@ describe("the theme's palette", () => {
           expect(
             spread,
             `${name}: ${token} keeps the chrome neutral (${value})`,
-          ).toBeLessThanOrEqual(name === "light" ? 14 : 2);
+          ).toBeLessThanOrEqual(name === "light" ? 1 : 2);
         }
       }
     }

@@ -50,6 +50,17 @@ const styles = read("src", "app", "styles.css");
 const avatar = read("src", "shared", "ui", "BotAvatar", "BotAvatar.css");
 
 describe("the roster", () => {
+  it("holds the New Bot action at the right without a brand mark", () => {
+    // The reference's roster top line is the `+` action at the right; the brand
+    // mark belongs to the sign-in page. The action keeps its name and keys.
+    const head = rule(styles, ".roster__head");
+    expect(declaration(head, "justify-content")).toBe("flex-end");
+    // The desktop app's Space chip takes the line's leading position while the
+    // browser keeps the `+` at the right.
+    expect(declaration(rule(styles, ".spacechip"), "margin-right")).toBe("auto");
+    expect(styles).not.toContain(".roster__head .brand__mark");
+  });
+
   it("draws a Bot row as two lines with the reference's compact height", () => {
     const row = rule(styles, ".roster__row");
     expect(declaration(row, "min-height")).toBe("48px");
@@ -92,6 +103,17 @@ describe("the roster", () => {
     const preview = rule(styles, ".roster__preview");
     expect(declaration(preview, "color")).toBe("var(--ink-3)");
     expect(declaration(sharedRule(styles, ".roster__preview"), "font-size")).toBe("var(--text-sm)");
+  });
+
+  it("names a shared Bot's owner beside its name without widening the row", () => {
+    // A Bot the reader does not own carries its owner's name as a badge. The
+    // badge takes no room the name could use, and elides on its own.
+    const badge = rule(styles, ".roster__badge");
+    expect(declaration(badge, "flex")).toBe("none");
+    expect(declaration(badge, "max-width")).toBe("45%");
+    expect(declaration(badge, "overflow")).toBe("hidden");
+    expect(declaration(badge, "text-overflow")).toBe("ellipsis");
+    expect(declaration(badge, "white-space")).toBe("nowrap");
   });
 
   it("draws the search entry as a field pill", () => {

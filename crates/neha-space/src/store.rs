@@ -1026,6 +1026,11 @@ mod tests {
                 Author::User(user),
                 serde_json::json!({"bot": Id::new(), "name": "Scout"}),
             ),
+            EventKind::BotAccessChanged => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"bot": Id::new(), "access": {"kind": "everyone"}}),
+            ),
             EventKind::BotMoved => EventDraft::new(
                 kind,
                 Author::User(user),

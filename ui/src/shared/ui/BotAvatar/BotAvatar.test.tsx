@@ -214,6 +214,114 @@ describe("BotAvatar", () => {
     }
   });
 
+  it("draws the chart's two thick rounded capsules at the measured size", () => {
+    // The reference chart's blue 71px avatar normalizes to a pair outline of
+    // ~12.6 x 9.2 units with ~47.7 units² of painted white in the 32-unit
+    // box (the earlier "~23" figure was a mis-measure and is not the design).
+    // Each eye is a capsule: two straight sides and two rounded caps, the
+    // left leaning "/" and the right "\", tops converging toward the centre.
+    // The test flattens the rendered cubics, so a thin slash, a parallel
+    // pair, or a flipped lean all fail it.
+    const view = render(() => <BotAvatar name="Ada" />);
+    const paths = Array.from(view.container.querySelectorAll(".bav__eye")).map(
+      (eye) => eye.getAttribute("d") ?? "",
+    );
+    expect(paths).toHaveLength(2);
+    for (const path of paths) {
+      // Two rounded caps, one per end.
+      expect(path.match(/C/g), "a capsule has two rounded caps").toHaveLength(2);
+    }
+
+    type Point = [number, number];
+    const flatten = (path: string): Point[] => {
+      const commands = path.match(/[MLCZ]|-?\d+(?:\.\d+)?/g) ?? [];
+      const points: Point[] = [];
+      let command = "";
+      let numbers: number[] = [];
+      let current: Point = [0, 0];
+      let start: Point = [0, 0];
+      const curve = (from: Point, p1: Point, p2: Point, to: Point): Point[] => {
+        const drawn: Point[] = [];
+        for (let step = 1; step <= 16; step += 1) {
+          const t = step / 16;
+          const left = 1 - t;
+          drawn.push([
+            left ** 3 * from[0] +
+              3 * left ** 2 * t * p1[0] +
+              3 * left * t ** 2 * p2[0] +
+              t ** 3 * to[0],
+            left ** 3 * from[1] +
+              3 * left ** 2 * t * p1[1] +
+              3 * left * t ** 2 * p2[1] +
+              t ** 3 * to[1],
+          ]);
+        }
+        return drawn;
+      };
+      for (const token of commands) {
+        if ("MLCZ".includes(token) && token.length === 1) {
+          command = token;
+          numbers = [];
+          continue;
+        }
+        numbers.push(Number(token));
+        if (command === "M" && numbers.length === 2) {
+          current = [numbers[0]!, numbers[1]!];
+          start = current;
+          points.push(current);
+          numbers = [];
+        } else if (command === "L" && numbers.length === 2) {
+          current = [numbers[0]!, numbers[1]!];
+          points.push(current);
+          numbers = [];
+        } else if (command === "C" && numbers.length === 6) {
+          const p1: Point = [numbers[0]!, numbers[1]!];
+          const p2: Point = [numbers[2]!, numbers[3]!];
+          const to: Point = [numbers[4]!, numbers[5]!];
+          points.push(...curve(current, p1, p2, to));
+          current = to;
+          numbers = [];
+        } else if (command === "Z") {
+          points.push(start);
+          numbers = [];
+        }
+      }
+      return points;
+    };
+
+    const polygons = paths.map(flatten);
+    const points = polygons.flat();
+    const width = Math.max(...points.map(([x]) => x)) - Math.min(...points.map(([x]) => x));
+    const height = Math.max(...points.map(([, y]) => y)) - Math.min(...points.map(([, y]) => y));
+    const area = polygons.reduce((sum, polygon) => {
+      let twice = 0;
+      for (let index = 0; index < polygon.length; index += 1) {
+        const [x1, y1] = polygon[index]!;
+        const [x2, y2] = polygon[(index + 1) % polygon.length]!;
+        twice += x1 * y2 - x2 * y1;
+      }
+      return sum + Math.abs(twice) / 2;
+    }, 0);
+    // The flattened capsule area is ~44.5 units²; painted antialiasing adds
+    // the rest up to the chart's ~47.7.
+    expect(width, "the pair's outline is about 12.6 units wide").toBeGreaterThanOrEqual(12);
+    expect(width, "the pair's outline is about 12.6 units wide").toBeLessThanOrEqual(13.2);
+    expect(height, "the pair's outline is about 9.2 units tall").toBeGreaterThanOrEqual(8.7);
+    expect(height, "the pair's outline is about 9.2 units tall").toBeLessThanOrEqual(9.8);
+    expect(area, "the pair covers about 44-48 square units").toBeGreaterThanOrEqual(42);
+    expect(area, "the pair covers about 44-48 square units").toBeLessThanOrEqual(48);
+
+    // The left capsule leans "/" (its top sits right of its bottom) and the
+    // right leans "\" (its top sits left of its bottom), so the pair's tops
+    // converge toward the centre like the reference's marks.
+    const topX = (polygon: Point[]) =>
+      polygon.reduce((best, point) => (point[1] < best[1] ? point : best))[0];
+    const bottomX = (polygon: Point[]) =>
+      polygon.reduce((best, point) => (point[1] > best[1] ? point : best))[0];
+    expect(topX(polygons[0]!), "the left eye leans /").toBeGreaterThan(bottomX(polygons[0]!));
+    expect(topX(polygons[1]!), "the right eye leans \\").toBeLessThan(bottomX(polygons[1]!));
+  });
+
   it("marks its state, and dots only the states that need the User", () => {
     for (const state of STATES) {
       const view = render(() => <BotAvatar name="Ada" state={state} />);

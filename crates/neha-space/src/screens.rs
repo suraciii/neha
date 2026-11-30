@@ -47,6 +47,9 @@ pub enum ScreenEvent {
     Failed(String),
     /// The screen ended.
     Stopped,
+    /// The Bot moved to another Computer, so this watch can no longer see its
+    /// screen: the viewer is told why before the connection ends.
+    Moved,
     /// Another client gave the control back, so the viewer's panel learns
     /// that its keyboard and mouse no longer reach the screen.
     ControlReleased,
@@ -979,7 +982,7 @@ impl Screens {
     }
 
     /// Ends every session for one Bot, and the control of its screen with
-    /// them, telling each viewer it stopped.
+    /// them, telling each viewer why it ended.
     ///
     /// A Bot that moved to another Computer cannot be watched on the old one:
     /// its sessions end here rather than when a client happens to notice, and
@@ -1017,7 +1020,7 @@ impl Screens {
             // The relay's own signal ends it even when its picture queue is
             // full; the event is a courtesy for a viewer still reading.
             let _ = entry.cancel.send(true);
-            let _ = entry.to_viewer.try_send(ScreenEvent::Stopped);
+            let _ = entry.to_viewer.try_send(ScreenEvent::Moved);
             if let Some(control) = inner.controls.remove(&(entry.computer, entry.bot))
                 && ended.control.is_none()
             {

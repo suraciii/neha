@@ -3,6 +3,7 @@ import { formatBytes } from "@/shared/api/files";
 import type {
   Account,
   Bot,
+  BotAccess,
   ChatStatus,
   Computer,
   McpServer,
@@ -64,6 +65,8 @@ interface Draft {
   // The destructive action the User armed with a first press.
   armedReset: boolean;
   armedMove: boolean;
+  // The access the owner is editing toward.
+  access: BotAccess;
   // The risk is on screen and waits for the User's answer.
   armedFull: boolean;
   // What the full access switch shows while its write is on its way, or null
@@ -152,6 +155,7 @@ function draftOf(bot: Bot | null): Draft {
     tool: "",
     command: "",
     path: "",
+    access: bot?.access ?? { kind: "owner_only" },
     armedReset: false,
     armedMove: false,
     armedFull: false,
@@ -201,6 +205,8 @@ interface BotPanelProps {
   error: string | null;
   onClose: () => void;
   onRename: (name: string) => void | Promise<void>;
+  // Changes who else may use the Bot. Only the owner's page offers it.
+  onAccess: (access: BotAccess) => void | Promise<unknown>;
   onModel: (model: string | null, thinking: ThinkingLevel | null) => void | Promise<void>;
   onGrantAdd: (path: string) => void | Promise<void>;
   onGrantRemove: (path: string) => void | Promise<void>;
@@ -281,6 +287,100 @@ export default function BotPanel(props: BotPanelProps) {
     return (
       props.users.find((known) => known.id === owner)?.display_name ?? t("bot.info.owner.unknown")
     );
+  }
+
+  // Whether the reader owns the Bot. Only the owner changes it; another User
+  // the Bot is shared with reads the same panel read-only.
+  const isOwner = () => props.bot !== null && props.bot.owner === props.account.id;
+
+  // Who may use this Bot, in the reader's words. A named User the Space no
+  // longer lists keeps the identifier rather than vanishing.
+  function accessLabel(access: BotAccess): string {
+    if (access.kind === "owner_only") return t("bot.access.ownerOnly");
+    if (access.kind === "everyone") return t("bot.access.everyone");
+    const names = access.users.map(
+      (id) => props.users.find((known) => known.id === id)?.display_name ?? id,
+    );
+    return t("bot.access.namedUsers", { names: names.join(", ") });
+  }
+
+  // The Users the owner may name: everyone in the Space but the owner, who may
+  // always use the Bot.
+  const nameable = () => props.users.filter((known) => known.id !== props.bot?.owner);
+  const namedUsers = (): string[] => {
+    const access = draft().access;
+    return access.kind === "named" ? access.users : [];
+  };
+
+  // The access the draft would send: the owner is always allowed, so it is
+  // never named, and the chosen Users travel sorted and without duplicates.
+  function chosenAccess(): BotAccess {
+    const access = draft().access;
+    if (access.kind !== "named") return access;
+    const users = [...new Set(access.users.filter((id) => id !== props.bot?.owner))].sort();
+    return { kind: "named", users };
+  }
+
+  // Whether the draft names a different access from the one the Space holds.
+  function accessChanged(): boolean {
+    const held = props.bot?.access ?? { kind: "owner_only" as const };
+    const want = chosenAccess();
+    if (held.kind !== want.kind) return true;
+    if (held.kind !== "named" || want.kind !== "named") return false;
+    const before = [...held.users].sort();
+    const after = [...want.users].sort();
+    return before.length !== after.length || before.some((id, at) => id !== after[at]);
+  }
+
+  // Sharing a Bot on a Local Computer tells the owner the machine risk: the
+  // people who may use the Bot make it act on that machine and approve those
+  // actions themselves.
+  const sharingRisk = () =>
+    isOwner() && props.computer?.kind === "local" && draft().access.kind !== "owner_only";
+
+  function setAccess(kind: BotAccess["kind"]) {
+    if (kind === "named") {
+      const held = props.bot?.access;
+      const users = held !== undefined && held.kind === "named" ? held.users : [];
+      patch({
+        access: {
+          kind: "named",
+          users: users.filter((id) => id !== props.bot?.owner),
+        },
+      });
+      return;
+    }
+    patch({ access: { kind } });
+  }
+
+  function toggleNamed(id: string) {
+    const users = namedUsers();
+    patch({
+      access: {
+        kind: "named",
+        users: users.includes(id) ? users.filter((known) => known !== id) : [...users, id],
+      },
+    });
+  }
+
+  async function saveAccess() {
+    if (props.busy || !accessChanged()) return;
+    const access = chosenAccess();
+    // A named access that names nobody is the same as the owner alone, and the
+    // Space refuses it: the control asks for a name instead.
+    if (access.kind === "named" && access.users.length === 0) return;
+    await props.onAccess(access);
+  }
+
+  // The Model and the thinking level the Bot uses, in the reader's words. A Bot
+  // that follows the Space's default says so.
+  function modelName(bot: Bot): string {
+    const model = inUse(props.models, bot.model ?? "");
+    return model?.name ?? bot.model ?? t("bot.model.default");
+  }
+
+  function thinkingName(bot: Bot): string {
+    return bot.thinking === null ? t("bot.model.default") : t(`level.${bot.thinking}`);
   }
 
   // The skills and MCP servers the Bot has enabled, named by the Space's lists.
@@ -699,188 +799,197 @@ export default function BotPanel(props: BotPanelProps) {
                     <p class="bot-section__note">{t("bot.computer.hostedNote")}</p>
                   </Show>
 
-                  <div class="detail-list">
-                    <Row label={t("bot.computer.move")} note={t("bot.computer.move.hint")}>
-                      <div class="field-row field-row--action">
-                        <select
-                          class="input"
-                          name="move_target"
-                          aria-label={t("bot.computer.move.choose")}
-                          disabled={props.busy || targets().length === 0}
-                          value={draft().target}
-                          onChange={(event) =>
-                            patch({ target: event.currentTarget.value, armedMove: false })
-                          }
-                        >
-                          <option value="">{t("bot.computer.move.choose")}</option>
-                          <For each={targets()}>
-                            {(target) => (
-                              <option value={target.id}>{targetLabel(target, targets())}</option>
-                            )}
-                          </For>
-                        </select>
-                        <button
-                          class={`btn ${draft().armedMove ? "btn--danger" : "btn--quiet"}`}
-                          type="button"
-                          disabled={props.busy || draft().target === ""}
-                          onClick={() => void move()}
-                        >
-                          <Icon name="repeat" size="sm" />
-                          {draft().armedMove
-                            ? t("bot.computer.move.armed")
-                            : t("bot.computer.move")}
-                        </button>
-                      </div>
-                      <Show when={targets().length === 0}>
-                        <span class="field__hint">{t("bot.computer.move.none")}</span>
-                      </Show>
-                      <Show when={draft().armedMove}>
-                        <span class="field__hint" role="status">
-                          {t("bot.computer.move.armed")}
-                        </span>
-                      </Show>
-                    </Row>
-                    <Show when={hosted()}>
-                      <Row label={t("bot.computer.reset")} note={t("bot.computer.reset.hint")}>
-                        <button
-                          class={`btn ${draft().armedReset ? "btn--danger" : "btn--quiet"}`}
-                          type="button"
-                          disabled={props.busy}
-                          onClick={() => void reset()}
-                        >
-                          <Icon name="repeat" size="sm" />
-                          {draft().armedReset
-                            ? t("bot.computer.reset.armed")
-                            : t("bot.computer.reset")}
-                        </button>
-                      </Row>
-                    </Show>
-                  </div>
-                </section>
-
-                <section class="bot-section" aria-label={t("bot.computer.what")}>
-                  <h2 class="bot-section__title">{t("bot.computer.what")}</h2>
-
-                  <Show
-                    when={!hosted()}
-                    fallback={<p class="bot-section__note">{t("bot.fullAccess.hosted")}</p>}
-                  >
+                  {/* Only the owner moves the Bot or resets its Computer. */}
+                  <Show when={isOwner()}>
                     <div class="detail-list">
-                      <Show when={fullOpen() || bot().full_access}>
-                        <Row label={t("bot.fullAccess.label")} note={t("bot.fullAccess.note")}>
-                          <label class="check">
-                            <input
-                              type="checkbox"
-                              name="full_access"
-                              checked={fullOn()}
-                              disabled={props.busy}
-                              onChange={(event) => {
-                                // Turning it on asks first, and only where this
-                                // Computer's daemon allows it. Turning it off never
-                                // asks: what is on can always go off.
-                                if (event.currentTarget.checked) {
-                                  if (fullOpen()) patch({ armedFull: true, fullWanted: true });
-                                } else {
-                                  void fullAccess(false);
-                                }
-                              }}
-                            />
-                            <span>
-                              {bot().full_access ? t("bot.fullAccess.on") : t("bot.fullAccess.off")}
-                            </span>
-                          </label>
-                        </Row>
-                      </Show>
-                      <Show when={!fullOpen() && !bot().full_access}>
-                        <Row label={t("bot.fullAccess.label")}>
-                          <span class="bot-section__note">{t("bot.access.machine")}</span>
+                      <Row label={t("bot.computer.move")} note={t("bot.computer.move.hint")}>
+                        <div class="field-row field-row--action">
+                          <select
+                            class="input"
+                            name="move_target"
+                            aria-label={t("bot.computer.move.choose")}
+                            disabled={props.busy || targets().length === 0}
+                            value={draft().target}
+                            onChange={(event) =>
+                              patch({ target: event.currentTarget.value, armedMove: false })
+                            }
+                          >
+                            <option value="">{t("bot.computer.move.choose")}</option>
+                            <For each={targets()}>
+                              {(target) => (
+                                <option value={target.id}>{targetLabel(target, targets())}</option>
+                              )}
+                            </For>
+                          </select>
+                          <button
+                            class={`btn ${draft().armedMove ? "btn--danger" : "btn--quiet"}`}
+                            type="button"
+                            disabled={props.busy || draft().target === ""}
+                            onClick={() => void move()}
+                          >
+                            <Icon name="repeat" size="sm" />
+                            {draft().armedMove
+                              ? t("bot.computer.move.armed")
+                              : t("bot.computer.move")}
+                          </button>
+                        </div>
+                        <Show when={targets().length === 0}>
+                          <span class="field__hint">{t("bot.computer.move.none")}</span>
+                        </Show>
+                        <Show when={draft().armedMove}>
+                          <span class="field__hint" role="status">
+                            {t("bot.computer.move.armed")}
+                          </span>
+                        </Show>
+                      </Row>
+                      <Show when={hosted() && !props.computer?.space}>
+                        <Row label={t("bot.computer.reset")} note={t("bot.computer.reset.hint")}>
+                          <button
+                            class={`btn ${draft().armedReset ? "btn--danger" : "btn--quiet"}`}
+                            type="button"
+                            disabled={props.busy}
+                            onClick={() => void reset()}
+                          >
+                            <Icon name="repeat" size="sm" />
+                            {draft().armedReset
+                              ? t("bot.computer.reset.armed")
+                              : t("bot.computer.reset")}
+                          </button>
                         </Row>
                       </Show>
                     </div>
-
-                    <Show when={draft().armedFull}>
-                      <div class="risk">
-                        <p class="risk__text">{t("bot.fullAccess.risk")}</p>
-                        <div class="risk__actions">
-                          <button
-                            class="btn btn--primary"
-                            type="button"
-                            disabled={props.busy}
-                            onClick={() => void fullAccess(true)}
-                          >
-                            {t("bot.fullAccess.confirm")}
-                          </button>
-                          <button
-                            class="btn btn--quiet"
-                            type="button"
-                            onClick={() => patch({ armedFull: false, fullWanted: null })}
-                          >
-                            {t("common.cancel")}
-                          </button>
-                        </div>
-                      </div>
-                    </Show>
-
-                    <h3 class="bot-section__sub">{t("bot.folders.title")}</h3>
-                    <Show
-                      when={bot().grants.length > 0}
-                      fallback={<p class="rows__empty">{t("bot.folders.empty")}</p>}
-                    >
-                      <div class="rows">
-                        <For each={bot().grants}>
-                          {(path) => (
-                            <div class="row">
-                              <Icon name="folder" size="sm" />
-                              <span class="row__text mono">{path}</span>
-                              <button
-                                class="row__remove"
-                                type="button"
-                                aria-label={t("bot.folders.remove", { path })}
-                                title={t("bot.folders.remove", { path })}
-                                disabled={props.busy}
-                                onClick={() => void props.onGrantRemove(path)}
-                              >
-                                <Icon name="x" size="sm" />
-                              </button>
-                            </div>
-                          )}
-                        </For>
-                      </div>
-                    </Show>
-                    <Show
-                      when={grantsOpen()}
-                      fallback={<p class="bot-section__note">{t("bot.access.machine")}</p>}
-                    >
-                      <form
-                        class="field"
-                        onSubmit={(event) => {
-                          event.preventDefault();
-                          void grant();
-                        }}
-                      >
-                        <span class="field__label">{t("bot.folders.add")}</span>
-                        <div class="field-row">
-                          <input
-                            class="input mono"
-                            name="grant_path"
-                            aria-label={t("bot.folders.add")}
-                            placeholder={t("bot.folders.placeholder")}
-                            value={draft().grant}
-                            onInput={(event) => patch({ grant: event.currentTarget.value })}
-                          />
-                          <button
-                            class="btn btn--quiet"
-                            type="submit"
-                            disabled={props.busy || draft().grant.trim() === ""}
-                          >
-                            {props.busy ? t("bot.folders.adding") : t("common.add")}
-                          </button>
-                        </div>
-                        <span class="field__hint">{t("bot.folders.hint")}</span>
-                      </form>
-                    </Show>
                   </Show>
                 </section>
+
+                {/* What the Bot may write is the owner's machine configuration:
+                    a User it is shared with never reads or changes it. */}
+                <Show when={isOwner()}>
+                  <section class="bot-section" aria-label={t("bot.computer.what")}>
+                    <h2 class="bot-section__title">{t("bot.computer.what")}</h2>
+
+                    <Show
+                      when={!hosted()}
+                      fallback={<p class="bot-section__note">{t("bot.fullAccess.hosted")}</p>}
+                    >
+                      <div class="detail-list">
+                        <Show when={fullOpen() || bot().full_access}>
+                          <Row label={t("bot.fullAccess.label")} note={t("bot.fullAccess.note")}>
+                            <label class="check">
+                              <input
+                                type="checkbox"
+                                name="full_access"
+                                checked={fullOn()}
+                                disabled={props.busy}
+                                onChange={(event) => {
+                                  // Turning it on asks first, and only where this
+                                  // Computer's daemon allows it. Turning it off never
+                                  // asks: what is on can always go off.
+                                  if (event.currentTarget.checked) {
+                                    if (fullOpen()) patch({ armedFull: true, fullWanted: true });
+                                  } else {
+                                    void fullAccess(false);
+                                  }
+                                }}
+                              />
+                              <span>
+                                {bot().full_access
+                                  ? t("bot.fullAccess.on")
+                                  : t("bot.fullAccess.off")}
+                              </span>
+                            </label>
+                          </Row>
+                        </Show>
+                        <Show when={!fullOpen() && !bot().full_access}>
+                          <Row label={t("bot.fullAccess.label")}>
+                            <span class="bot-section__note">{t("bot.access.machine")}</span>
+                          </Row>
+                        </Show>
+                      </div>
+
+                      <Show when={draft().armedFull}>
+                        <div class="risk">
+                          <p class="risk__text">{t("bot.fullAccess.risk")}</p>
+                          <div class="risk__actions">
+                            <button
+                              class="btn btn--primary"
+                              type="button"
+                              disabled={props.busy}
+                              onClick={() => void fullAccess(true)}
+                            >
+                              {t("bot.fullAccess.confirm")}
+                            </button>
+                            <button
+                              class="btn btn--quiet"
+                              type="button"
+                              onClick={() => patch({ armedFull: false, fullWanted: null })}
+                            >
+                              {t("common.cancel")}
+                            </button>
+                          </div>
+                        </div>
+                      </Show>
+
+                      <h3 class="bot-section__sub">{t("bot.folders.title")}</h3>
+                      <Show
+                        when={bot().grants.length > 0}
+                        fallback={<p class="rows__empty">{t("bot.folders.empty")}</p>}
+                      >
+                        <div class="rows">
+                          <For each={bot().grants}>
+                            {(path) => (
+                              <div class="row">
+                                <Icon name="folder" size="sm" />
+                                <span class="row__text mono">{path}</span>
+                                <button
+                                  class="row__remove"
+                                  type="button"
+                                  aria-label={t("bot.folders.remove", { path })}
+                                  title={t("bot.folders.remove", { path })}
+                                  disabled={props.busy}
+                                  onClick={() => void props.onGrantRemove(path)}
+                                >
+                                  <Icon name="x" size="sm" />
+                                </button>
+                              </div>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                      <Show
+                        when={grantsOpen()}
+                        fallback={<p class="bot-section__note">{t("bot.access.machine")}</p>}
+                      >
+                        <form
+                          class="field"
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            void grant();
+                          }}
+                        >
+                          <span class="field__label">{t("bot.folders.add")}</span>
+                          <div class="field-row">
+                            <input
+                              class="input mono"
+                              name="grant_path"
+                              aria-label={t("bot.folders.add")}
+                              placeholder={t("bot.folders.placeholder")}
+                              value={draft().grant}
+                              onInput={(event) => patch({ grant: event.currentTarget.value })}
+                            />
+                            <button
+                              class="btn btn--quiet"
+                              type="submit"
+                              disabled={props.busy || draft().grant.trim() === ""}
+                            >
+                              {props.busy ? t("bot.folders.adding") : t("common.add")}
+                            </button>
+                          </div>
+                          <span class="field__hint">{t("bot.folders.hint")}</span>
+                        </form>
+                      </Show>
+                    </Show>
+                  </section>
+                </Show>
               </div>
 
               <div
@@ -893,35 +1002,39 @@ export default function BotPanel(props: BotPanelProps) {
                 <section class="bot-section" aria-label={t("bot.info.identity")}>
                   <h2 class="bot-section__title">{t("bot.info.identity")}</h2>
                   <div class="detail-list">
+                    {/* Only the owner changes the Bot's name; a User it is
+                        shared with reads the same row as text. */}
                     <Row label={t("bot.section.name")} note={t("setup.bot.nameHint")}>
-                      <form
-                        class="detail-row__form"
-                        onSubmit={(event) => {
-                          event.preventDefault();
-                          void saveName();
-                        }}
-                      >
-                        <input
-                          class="input"
-                          name="bot_name"
-                          aria-label={t("bot.section.name")}
-                          maxlength={64}
-                          value={draft().name}
-                          onInput={(event) => patch({ name: event.currentTarget.value })}
-                        />
-                        <button
-                          class="btn btn--primary"
-                          type="submit"
-                          disabled={props.busy || !renamed()}
+                      <Show when={isOwner()} fallback={<span>{bot().name}</span>}>
+                        <form
+                          class="detail-row__form"
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            void saveName();
+                          }}
                         >
-                          {props.busy ? t("bot.name.saving") : t("bot.name.save")}
-                        </button>
-                        <Show when={draft().name.trim() === ""}>
-                          <span class="field__hint field__hint--warn">
-                            {t("bot.name.required")}
-                          </span>
-                        </Show>
-                      </form>
+                          <input
+                            class="input"
+                            name="bot_name"
+                            aria-label={t("bot.section.name")}
+                            maxlength={64}
+                            value={draft().name}
+                            onInput={(event) => patch({ name: event.currentTarget.value })}
+                          />
+                          <button
+                            class="btn btn--primary"
+                            type="submit"
+                            disabled={props.busy || !renamed()}
+                          >
+                            {props.busy ? t("bot.name.saving") : t("bot.name.save")}
+                          </button>
+                          <Show when={draft().name.trim() === ""}>
+                            <span class="field__hint field__hint--warn">
+                              {t("bot.name.required")}
+                            </span>
+                          </Show>
+                        </form>
+                      </Show>
                     </Row>
                     <Row label={t("bot.info.picture")} note={t("bot.info.picture.note")}>
                       <BotAvatar name={bot().name} size="sm" />
@@ -934,109 +1047,228 @@ export default function BotPanel(props: BotPanelProps) {
 
                 <section class="bot-section" aria-label={t("bot.section.model")}>
                   <h2 class="bot-section__title">{t("bot.section.model")}</h2>
-                  <div class="detail-list">
-                    <Row label={t("bot.section.model")} note={t("bot.model.hint")}>
-                      <select
-                        class="input"
-                        name="bot_model"
-                        aria-label={t("bot.section.model")}
-                        disabled={props.busy || props.models.length === 0}
-                        value={draft().model}
-                        onChange={(event) => pickModel(event.currentTarget.value)}
-                      >
-                        <option value="">{t("bot.model.default")}</option>
-                        <For each={props.models}>
+                  {/* Only the owner chooses the Bot's Model and thinking level. A
+                      User the Bot is shared with reads what it uses. */}
+                  <Show
+                    when={isOwner()}
+                    fallback={
+                      <div class="detail-list">
+                        <Row label={t("bot.section.model")} note={t("bot.model.hint")}>
+                          <span>{modelName(bot())}</span>
+                        </Row>
+                        <Row label={t("bot.model.thinking")} note={t("bot.model.thinking.hint")}>
+                          <span>{thinkingName(bot())}</span>
+                        </Row>
+                        <Show when={chosen()}>
                           {(model) => (
-                            <option value={model.id} disabled={!model.tools}>
-                              {model.name}
-                              {model.tools ? "" : ` · ${t("bot.model.noTools")}`}
-                            </option>
+                            <>
+                              <Row label={t("bot.info.context")}>
+                                <span>{model().context_limit.toLocaleString()}</span>
+                              </Row>
+                              <Row label={t("bot.info.output")}>
+                                <span>{model().max_output.toLocaleString()}</span>
+                              </Row>
+                              <Row label={t("bot.info.images")}>
+                                <span>
+                                  {model().reads_images
+                                    ? t("bot.model.readsImages")
+                                    : t("bot.model.noImages")}
+                                </span>
+                              </Row>
+                              <Row label={t("bot.info.tools")}>
+                                <span>
+                                  {model().tools
+                                    ? t("bot.model.callsTools")
+                                    : t("bot.model.noTools")}
+                                </span>
+                              </Row>
+                            </>
                           )}
-                        </For>
-                      </select>
-                      <Show when={props.models.length === 0}>
-                        <span class="field__hint field__hint--warn">{t("bot.model.empty")}</span>
+                        </Show>
+                      </div>
+                    }
+                  >
+                    <div class="detail-list">
+                      <Row label={t("bot.section.model")} note={t("bot.model.hint")}>
+                        <select
+                          class="input"
+                          name="bot_model"
+                          aria-label={t("bot.section.model")}
+                          disabled={props.busy || props.models.length === 0}
+                          value={draft().model}
+                          onChange={(event) => pickModel(event.currentTarget.value)}
+                        >
+                          <option value="">{t("bot.model.default")}</option>
+                          <For each={props.models}>
+                            {(model) => (
+                              <option value={model.id} disabled={!model.tools}>
+                                {model.name}
+                                {model.tools ? "" : ` · ${t("bot.model.noTools")}`}
+                              </option>
+                            )}
+                          </For>
+                        </select>
+                        <Show when={props.models.length === 0}>
+                          <span class="field__hint field__hint--warn">{t("bot.model.empty")}</span>
+                        </Show>
+                      </Row>
+                      <Row label={t("bot.model.thinking")} note={t("bot.model.thinking.hint")}>
+                        <select
+                          class="input"
+                          name="bot_thinking"
+                          aria-label={t("bot.model.thinking")}
+                          disabled={props.busy || levels().length === 0}
+                          value={draft().thinking}
+                          onChange={(event) => patch({ thinking: event.currentTarget.value })}
+                        >
+                          {/* A Bot that names no level follows the Space's, which is
+                                a choice of its own: this is how it goes back to it. */}
+                          <option value="">{t("bot.model.default")}</option>
+                          <For each={levels()}>
+                            {(level) => <option value={level}>{t(`level.${level}`)}</option>}
+                          </For>
+                        </select>
+                        <Show when={levels().length === 0}>
+                          <span class="field__hint">{t("bot.model.thinking.none")}</span>
+                        </Show>
+                      </Row>
+                      <Show when={chosen()}>
+                        {(model) => (
+                          <>
+                            <Row label={t("bot.info.context")}>
+                              <span>{model().context_limit.toLocaleString()}</span>
+                            </Row>
+                            <Row label={t("bot.info.output")}>
+                              <span>{model().max_output.toLocaleString()}</span>
+                            </Row>
+                            <Row label={t("bot.info.images")}>
+                              <span>
+                                {model().reads_images
+                                  ? t("bot.model.readsImages")
+                                  : t("bot.model.noImages")}
+                              </span>
+                            </Row>
+                            <Row label={t("bot.info.tools")}>
+                              <span>
+                                {model().tools ? t("bot.model.callsTools") : t("bot.model.noTools")}
+                              </span>
+                            </Row>
+                          </>
+                        )}
                       </Show>
-                    </Row>
-                    <Row label={t("bot.model.thinking")} note={t("bot.model.thinking.hint")}>
-                      <select
-                        class="input"
-                        name="bot_thinking"
-                        aria-label={t("bot.model.thinking")}
-                        disabled={props.busy || levels().length === 0}
-                        value={draft().thinking}
-                        onChange={(event) => patch({ thinking: event.currentTarget.value })}
+                    </div>
+                    <div class="bot-section__foot">
+                      <button
+                        class="btn btn--primary"
+                        type="button"
+                        disabled={props.busy || (!moved() && !reThought())}
+                        onClick={() => void saveModel()}
                       >
-                        {/* A Bot that names no level follows the Space's, which is
-                              a choice of its own: this is how it goes back to it. */}
-                        <option value="">{t("bot.model.default")}</option>
-                        <For each={levels()}>
-                          {(level) => <option value={level}>{t(`level.${level}`)}</option>}
-                        </For>
-                      </select>
-                      <Show when={levels().length === 0}>
-                        <span class="field__hint">{t("bot.model.thinking.none")}</span>
-                      </Show>
-                    </Row>
-                    <Show when={chosen()}>
-                      {(model) => (
-                        <>
-                          <Row label={t("bot.info.context")}>
-                            <span>{model().context_limit.toLocaleString()}</span>
-                          </Row>
-                          <Row label={t("bot.info.output")}>
-                            <span>{model().max_output.toLocaleString()}</span>
-                          </Row>
-                          <Row label={t("bot.info.images")}>
-                            <span>
-                              {model().reads_images
-                                ? t("bot.model.readsImages")
-                                : t("bot.model.noImages")}
-                            </span>
-                          </Row>
-                          <Row label={t("bot.info.tools")}>
-                            <span>
-                              {model().tools ? t("bot.model.callsTools") : t("bot.model.noTools")}
-                            </span>
-                          </Row>
-                        </>
-                      )}
-                    </Show>
-                  </div>
-                  <div class="bot-section__foot">
-                    <button
-                      class="btn btn--primary"
-                      type="button"
-                      disabled={props.busy || (!moved() && !reThought())}
-                      onClick={() => void saveModel()}
-                    >
-                      {props.busy ? t("bot.model.saving") : t("bot.model.save")}
-                    </button>
-                  </div>
+                        {props.busy ? t("bot.model.saving") : t("bot.model.save")}
+                      </button>
+                    </div>
+                  </Show>
                 </section>
 
                 <section class="bot-section" aria-label={t("bot.section.access")}>
                   <h2 class="bot-section__title">{t("bot.section.access")}</h2>
                   <div class="detail-list">
-                    <Row label={t("bot.info.access")} note={t("bot.access.gap")}>
-                      <span>{t("bot.access.ownerOnly")}</span>
-                    </Row>
-                    <Row label={t("bot.info.skills")} note={t("bot.info.skills.note")}>
-                      <Show
-                        when={skillNames().length > 0}
-                        fallback={<span>{t("bot.info.skills.none")}</span>}
-                      >
-                        <span>{skillNames().join(", ")}</span>
+                    <Row
+                      label={t("bot.info.access")}
+                      note={isOwner() ? t("bot.access.note") : undefined}
+                    >
+                      {/* The owner edits who may use the Bot; another User the
+                          Bot is shared with reads the same answer as text. */}
+                      <Show when={isOwner()} fallback={<span>{accessLabel(bot().access)}</span>}>
+                        <div class="bot-form">
+                          <label class="field">
+                            <span class="field__label">{t("bot.access.mode")}</span>
+                            <select
+                              class="input"
+                              name="bot_access"
+                              aria-label={t("bot.access.mode")}
+                              disabled={props.busy}
+                              value={draft().access.kind}
+                              onChange={(event) =>
+                                setAccess(event.currentTarget.value as BotAccess["kind"])
+                              }
+                            >
+                              <option value="owner_only">{t("bot.access.ownerOnly")}</option>
+                              <option value="everyone">{t("bot.access.everyone")}</option>
+                              <option value="named">{t("bot.access.named")}</option>
+                            </select>
+                          </label>
+                          <Show when={draft().access.kind === "named"}>
+                            <div class="detail-list">
+                              <span class="field__label">{t("bot.access.named.pick")}</span>
+                              <Show
+                                when={nameable().length > 0}
+                                fallback={<p class="rows__empty">{t("bot.access.named.empty")}</p>}
+                              >
+                                <div class="rows">
+                                  <For each={nameable()}>
+                                    {(user) => (
+                                      <label class="check">
+                                        <input
+                                          type="checkbox"
+                                          name={`access_user_${user.id}`}
+                                          checked={namedUsers().includes(user.id)}
+                                          disabled={props.busy}
+                                          onChange={() => toggleNamed(user.id)}
+                                        />
+                                        <span>{user.display_name}</span>
+                                      </label>
+                                    )}
+                                  </For>
+                                </div>
+                              </Show>
+                            </div>
+                          </Show>
+                          <div class="bot-section__foot">
+                            <button
+                              class="btn btn--primary"
+                              type="button"
+                              disabled={
+                                props.busy ||
+                                !accessChanged() ||
+                                (draft().access.kind === "named" && namedUsers().length === 0)
+                              }
+                              onClick={() => void saveAccess()}
+                            >
+                              {props.busy ? t("bot.access.saving") : t("bot.access.save")}
+                            </button>
+                          </div>
+                          {/* W96: opening a Bot on a Local Computer to other
+                              Users carries the machine risk, and the record
+                              cannot limit what they make it do there. */}
+                          <Show when={sharingRisk()}>
+                            <p class="bot-section__note">
+                              {t("bot.access.risk", { owner: props.account.display_name })}
+                            </p>
+                          </Show>
+                        </div>
                       </Show>
                     </Row>
-                    <Row label={t("bot.info.mcps")} note={t("bot.info.mcps.note")}>
-                      <Show
-                        when={mcpNames().length > 0}
-                        fallback={<span>{t("bot.info.mcps.none")}</span>}
-                      >
-                        <span>{mcpNames().join(", ")}</span>
-                      </Show>
-                    </Row>
+                    {/* The skills and MCP servers are the owner's library reads,
+                        so another User sees no rows that would say nothing. */}
+                    <Show when={isOwner()}>
+                      <Row label={t("bot.info.skills")} note={t("bot.info.skills.note")}>
+                        <Show
+                          when={skillNames().length > 0}
+                          fallback={<span>{t("bot.info.skills.none")}</span>}
+                        >
+                          <span>{skillNames().join(", ")}</span>
+                        </Show>
+                      </Row>
+                      <Row label={t("bot.info.mcps")} note={t("bot.info.mcps.note")}>
+                        <Show
+                          when={mcpNames().length > 0}
+                          fallback={<span>{t("bot.info.mcps.none")}</span>}
+                        >
+                          <span>{mcpNames().join(", ")}</span>
+                        </Show>
+                      </Row>
+                    </Show>
                   </div>
                 </section>
               </div>
@@ -1048,121 +1280,126 @@ export default function BotPanel(props: BotPanelProps) {
                 aria-labelledby="bot-tab-library"
                 hidden={tab() !== "library"}
               >
-                <section class="bot-section" aria-label={t("bot.section.rules")}>
-                  <h2 class="bot-section__title">{t("bot.section.rules")}</h2>
-                  <Show
-                    when={props.rules.length > 0}
-                    fallback={<p class="rows__empty">{t("bot.rules.empty")}</p>}
-                  >
-                    <div class="rows">
-                      <For each={props.rules}>
-                        {(rule) => (
-                          <div class="row">
-                            <span class={`chip chip--${rule.effect}`}>
-                              {t(`bot.rules.effect.${rule.effect}`)}
-                            </span>
-                            <span class="row__text">
-                              <span class="row__name mono">{rule.tool}</span>
-                              <span class="row__meta">{scope(rule)}</span>
-                            </span>
+                {/* The rules are the owner's: a User the Bot is shared with
+                    sees no rules and adds none. Their memory entries stay
+                    theirs, and the section below lists only those. */}
+                <Show when={isOwner()}>
+                  <section class="bot-section" aria-label={t("bot.section.rules")}>
+                    <h2 class="bot-section__title">{t("bot.section.rules")}</h2>
+                    <Show
+                      when={props.rules.length > 0}
+                      fallback={<p class="rows__empty">{t("bot.rules.empty")}</p>}
+                    >
+                      <div class="rows">
+                        <For each={props.rules}>
+                          {(rule) => (
+                            <div class="row">
+                              <span class={`chip chip--${rule.effect}`}>
+                                {t(`bot.rules.effect.${rule.effect}`)}
+                              </span>
+                              <span class="row__text">
+                                <span class="row__name mono">{rule.tool}</span>
+                                <span class="row__meta">{scope(rule)}</span>
+                              </span>
+                              <button
+                                class="row__remove"
+                                type="button"
+                                aria-label={removeLabel(rule)}
+                                title={removeLabel(rule)}
+                                disabled={props.busy}
+                                onClick={() => void props.onRuleRemove(rule.rule)}
+                              >
+                                <Icon name="x" size="sm" />
+                              </button>
+                            </div>
+                          )}
+                        </For>
+                      </div>
+                    </Show>
+
+                    {/* The form adds rules for actions the Bot's Computer runs, and
+                          a Hosted Computer takes none of those: it says why instead.
+                          A rule for a call the Space answers still applies on a
+                          Hosted Bot, and the rows above list and remove it. */}
+                    <Show
+                      when={hosted()}
+                      fallback={
+                        <form
+                          class="bot-form"
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            void addRule();
+                          }}
+                        >
+                          <div class="field-row">
+                            <label class="field">
+                              <span class="field__label">{t("bot.rules.effect")}</span>
+                              <select
+                                class="input"
+                                name="rule_effect"
+                                value={draft().effect}
+                                onChange={(event) =>
+                                  patch({ effect: event.currentTarget.value as Rule["effect"] })
+                                }
+                              >
+                                <option value="ask">{t("bot.rules.effect.ask")}</option>
+                                <option value="allow">{t("bot.rules.effect.allow")}</option>
+                              </select>
+                            </label>
+                            <label class="field">
+                              <span class="field__label">{t("bot.rules.tool")}</span>
+                              <select
+                                class="input mono"
+                                name="rule_tool"
+                                value={draft().tool}
+                                onChange={(event) => patch({ tool: event.currentTarget.value })}
+                              >
+                                <option value="">{t("bot.rules.tool.choose")}</option>
+                                <For each={TOOLS}>
+                                  {(tool) => <option value={tool}>{tool}</option>}
+                                </For>
+                              </select>
+                            </label>
+                          </div>
+                          <div class="field-row">
+                            <label class="field">
+                              <span class="field__label">{t("bot.rules.commandPrefix")}</span>
+                              <input
+                                class="input mono"
+                                name="rule_command"
+                                placeholder="git"
+                                value={draft().command}
+                                onInput={(event) => patch({ command: event.currentTarget.value })}
+                              />
+                            </label>
+                            <label class="field">
+                              <span class="field__label">{t("bot.rules.pathPrefix")}</span>
+                              <input
+                                class="input mono"
+                                name="rule_path"
+                                placeholder="/data"
+                                value={draft().path}
+                                onInput={(event) => patch({ path: event.currentTarget.value })}
+                              />
+                            </label>
+                          </div>
+                          <div class="bot-section__foot">
                             <button
-                              class="row__remove"
-                              type="button"
-                              aria-label={removeLabel(rule)}
-                              title={removeLabel(rule)}
-                              disabled={props.busy}
-                              onClick={() => void props.onRuleRemove(rule.rule)}
+                              class="btn btn--primary"
+                              type="submit"
+                              disabled={props.busy || !ruleReady()}
                             >
-                              <Icon name="x" size="sm" />
+                              {props.busy ? t("bot.rules.adding") : t("bot.rules.add")}
                             </button>
                           </div>
-                        )}
-                      </For>
-                    </div>
-                  </Show>
-
-                  {/* The form adds rules for actions the Bot's Computer runs, and
-                        a Hosted Computer takes none of those: it says why instead.
-                        A rule for a call the Space answers still applies on a
-                        Hosted Bot, and the rows above list and remove it. */}
-                  <Show
-                    when={hosted()}
-                    fallback={
-                      <form
-                        class="bot-form"
-                        onSubmit={(event) => {
-                          event.preventDefault();
-                          void addRule();
-                        }}
-                      >
-                        <div class="field-row">
-                          <label class="field">
-                            <span class="field__label">{t("bot.rules.effect")}</span>
-                            <select
-                              class="input"
-                              name="rule_effect"
-                              value={draft().effect}
-                              onChange={(event) =>
-                                patch({ effect: event.currentTarget.value as Rule["effect"] })
-                              }
-                            >
-                              <option value="ask">{t("bot.rules.effect.ask")}</option>
-                              <option value="allow">{t("bot.rules.effect.allow")}</option>
-                            </select>
-                          </label>
-                          <label class="field">
-                            <span class="field__label">{t("bot.rules.tool")}</span>
-                            <select
-                              class="input mono"
-                              name="rule_tool"
-                              value={draft().tool}
-                              onChange={(event) => patch({ tool: event.currentTarget.value })}
-                            >
-                              <option value="">{t("bot.rules.tool.choose")}</option>
-                              <For each={TOOLS}>
-                                {(tool) => <option value={tool}>{tool}</option>}
-                              </For>
-                            </select>
-                          </label>
-                        </div>
-                        <div class="field-row">
-                          <label class="field">
-                            <span class="field__label">{t("bot.rules.commandPrefix")}</span>
-                            <input
-                              class="input mono"
-                              name="rule_command"
-                              placeholder="git"
-                              value={draft().command}
-                              onInput={(event) => patch({ command: event.currentTarget.value })}
-                            />
-                          </label>
-                          <label class="field">
-                            <span class="field__label">{t("bot.rules.pathPrefix")}</span>
-                            <input
-                              class="input mono"
-                              name="rule_path"
-                              placeholder="/data"
-                              value={draft().path}
-                              onInput={(event) => patch({ path: event.currentTarget.value })}
-                            />
-                          </label>
-                        </div>
-                        <div class="bot-section__foot">
-                          <button
-                            class="btn btn--primary"
-                            type="submit"
-                            disabled={props.busy || !ruleReady()}
-                          >
-                            {props.busy ? t("bot.rules.adding") : t("bot.rules.add")}
-                          </button>
-                        </div>
-                        <span class="field__hint">{t("bot.rules.hint")}</span>
-                      </form>
-                    }
-                  >
-                    <p class="bot-section__note">{t("bot.rules.hosted")}</p>
-                  </Show>
-                </section>
+                          <span class="field__hint">{t("bot.rules.hint")}</span>
+                        </form>
+                      }
+                    >
+                      <p class="bot-section__note">{t("bot.rules.hosted")}</p>
+                    </Show>
+                  </section>
+                </Show>
 
                 <section class="bot-section" aria-label={t("bot.section.memory")}>
                   <h2 class="bot-section__title">{t("bot.section.memory")}</h2>

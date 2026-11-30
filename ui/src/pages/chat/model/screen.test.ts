@@ -158,6 +158,31 @@ describe("one Bot's screen", () => {
     expect(errors).toEqual(["another viewer is using this screen"]);
   });
 
+  it("keeps the Space's stable error code beside its message", () => {
+    const heard: (readonly [string, string | undefined])[] = [];
+    let transport: FakeTransport | null = null;
+    openScreen(
+      document.createElement("div"),
+      "bot-1",
+      {
+        onState: () => {},
+        onControl: () => {},
+        onError: (message, code) => heard.push([message, code]),
+      },
+      {
+        create: () => new FakeViewer(),
+        connect: (_url, onText) => (transport = new FakeTransport(onText)),
+      },
+    );
+    transport!.receive('{"error":"this Computer has no screen","code":"no_screen"}');
+    // A Space that predates the code sends the message alone.
+    transport!.receive('{"error":"the Bot moved"}');
+    expect(heard).toEqual([
+      ["this Computer has no screen", "no_screen"],
+      ["the Bot moved", undefined],
+    ]);
+  });
+
   it("closing the panel disconnects and reports nothing more", () => {
     const { states, screen, viewer, transport } = open();
     screen.close();

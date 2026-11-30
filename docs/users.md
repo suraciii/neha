@@ -1,6 +1,6 @@
 # Share a Space with other people
 
-A Space can serve one person or a group of people. This guide shows the three roles in a Space, how an Admin invites someone, and how the Space Owner changes who administers it. It follows [Quick start](quickstart.md), so the Space, its Provider, and a Bot already exist.
+A Space can serve one person or a group of people. This guide shows the three roles in a Space, how an Admin invites someone, how the Space Owner changes who administers it, and how a Bot's owner shares a Bot with other Users. It follows [Quick start](quickstart.md), so the Space, its Provider, and a Bot already exist.
 
 ## Roles
 
@@ -16,11 +16,11 @@ The first User of a Space becomes its Space Owner.
 
 ## See who is in the Space
 
-Every signed-in User can read the People list in Settings, or run `neha user list`, and see each User's role.
+Every signed-in User can read the Members list in Settings, or run `neha user list`, and see each User's role.
 
 ## Invite someone
 
-An Admin creates an invitation in Settings → People. The browser shows the link and its QR code once, when the invitation is made. Share the link or the QR code with the person you invite.
+An Admin creates an invitation in Settings → Members. The browser shows the link and its QR code once, when the invitation is made. Share the link or the QR code with the person you invite.
 
 You can also create the invitation from the CLI:
 
@@ -43,7 +43,7 @@ A Local Space's link works only from a device that can reach the machine that ru
 
 ## Make someone an Admin
 
-Only the Space Owner changes a role. In Settings → People, the Space Owner sets another User's role, or runs:
+Only the Space Owner changes a role. In Settings → Members, the Space Owner sets another User's role, or runs:
 
 ```bash
 target/debug/neha user list
@@ -54,7 +54,7 @@ The same command with `member` makes that User a Member again. The command takes
 
 ## Transfer the Space
 
-Only the Space Owner transfers the Space. The Space has one Space Owner at a time. In Settings → People, the Space Owner names the new Space Owner, or runs:
+Only the Space Owner transfers the Space. The Space has one Space Owner at a time. In Settings → Members, the Space Owner names the new Space Owner, or runs:
 
 ```bash
 target/debug/neha user transfer <name>
@@ -63,6 +63,23 @@ target/debug/neha user transfer --id <user-id>
 ```
 
 The receiving User becomes the Space Owner, and the sending User becomes an Admin.
+
+## Share a Bot
+
+Only a Bot's owner decides who else may use it. The owner changes it in the Bot's details panel in the browser, or with `neha bot share` from the CLI. Put the Bot's id from `neha bot list` in `BOT_ID` first.
+
+In the browser, open the Bot's details panel and choose Info. Who may use the Bot offers three choices: only you, everyone in the Space, or the Users you pick. From the CLI:
+
+```bash
+target/debug/neha bot share "$BOT_ID" --everyone
+target/debug/neha bot share "$BOT_ID" --user Grace --user Linus
+```
+
+Each User you allow gets a Chat of their own with the Bot. That Chat is private to them: you cannot read it, answer its approvals, or stop its runs. `neha bot list` prints each Bot's sharing and the Chat you have with it.
+
+The owner stops sharing at any time. `neha bot unshare "$BOT_ID"` makes the Bot yours alone again, and `--user` takes one User out of the list. The Bot leaves that User's roster at once and they can no longer read the Chat; the record keeps it, and sharing with them again brings the same Chat back.
+
+A Bot on a Local Computer is no exception: when you share one, the panel says that an allowed User can make the Bot act on your machine and approves those actions themselves.
 
 ## Sessions and passwords
 
@@ -78,6 +95,5 @@ From a terminal, `neha session list` shows the same list, `neha session revoke <
 
 - Removing a User from a Space, or leaving one.
 - Resetting a forgotten password.
-- Sharing a Bot with another User.
 - Managing devices and sessions, signing out, and changing your own password.
 - Deleting the Space.

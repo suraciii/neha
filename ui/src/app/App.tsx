@@ -158,6 +158,7 @@ export default function App() {
     removeMemory,
     removeRule,
     renameBot,
+    updateBotAccess,
     resetSession,
     resetWorkspace,
     saveBotModel,
@@ -332,6 +333,7 @@ export default function App() {
               <Roster
                 account={account()}
                 bots={chatState.bots}
+                users={chatState.users}
                 chats={chatState.chats}
                 activeChat={chatState.activeChat}
                 previews={chatState.previews}
@@ -403,6 +405,7 @@ export default function App() {
                     error={manageErrorText()}
                     onClose={closeBotPanel}
                     onRename={(name) => renameBot(name)}
+                    onAccess={(access) => updateBotAccess(access)}
                     onModel={(model, thinking) => saveBotModel(model, thinking)}
                     onGrantAdd={(path) => grantFolder(path)}
                     onGrantRemove={(path) => dropGrant(path)}

@@ -148,6 +148,29 @@ describe("the screen panel's controls", () => {
     await waitFor(() => expect(current().screen.claim).toHaveBeenCalledTimes(1));
   });
 
+  it("words a refused screen by its code and keeps an unknown message", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    const note = () => view.container.querySelector(".screen__note")?.textContent ?? "";
+    const cases = [
+      ["no_screen", "This Computer has no screen."],
+      ["offline", "The Computer is offline."],
+      ["moved", "The Bot moved to another Computer. Open its screen from the Chat again."],
+      ["not_taking_work", "The Computer is not taking new work. Try again in a moment."],
+      ["taken", "Another viewer is using this screen."],
+      ["not_started", "The screen could not be shown."],
+    ] as const;
+    for (const [code, expected] of cases) {
+      flush(() => current().callbacks.onError("the Space's own words", code));
+      expect(note()).toContain(expected);
+      expect(note()).not.toContain("the Space's own words");
+    }
+
+    // An older Space, or a code this client does not know yet, keeps the
+    // Space's message rather than hiding the reason.
+    flush(() => current().callbacks.onError("the screen did not start", "future_code"));
+    expect(note()).toContain("the screen did not start");
+  });
+
   it("claims as soon as the picture is live after a takeover was accepted", async () => {
     const claimed = vi.fn();
     const _view = render(() => (

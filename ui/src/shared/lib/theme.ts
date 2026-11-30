@@ -23,7 +23,7 @@ export const THEME_MEDIA_QUERY = "(prefers-color-scheme: dark)";
 // The browser's address-bar colour for each theme: the ground the page paints
 // (`--bg` in styles.css, one value per theme). The stylesheet test reads both
 // sources and fails when they part.
-export const LIGHT_THEME_COLOR = "#f8f7f5";
+export const LIGHT_THEME_COLOR = "#ffffff";
 export const DARK_THEME_COLOR = "#0d0d0d";
 
 // What a stored value means. Anything else is the default, System.

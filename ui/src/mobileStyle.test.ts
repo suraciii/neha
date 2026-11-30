@@ -133,8 +133,9 @@ describe("the phone Chat header", () => {
     // The wide header keeps the compact line it always drew: the wrapper
     // generates no box above the phone band.
     expect(declaration(rule(chat, ".chat__identity"), "display")).toBe("contents");
-    // The computer kind and online state stay in the Bot's details panel.
-    expect(declaration(media(chat, PHONE, ".chat__sub"), "clip")).toBe("rect(0 0 0 0)");
+    // The phone header carries no Computer line either: the facts live in the
+    // Bot's details panel and the Computer panel.
+    expect(chatView).not.toContain("chat__sub");
   });
 
   it("draws the waiting, working, failed, and Stop controls as floating pills", () => {
@@ -176,6 +177,16 @@ describe("the phone Chat header", () => {
 
 describe("the phone screen", () => {
   it("floats its toggle with the header controls", () => {
+    // The wide header draws the toggle as a quiet 32px icon alone; the phone
+    // band gives it the floating pill and its word back.
+    const wide = rule(chat, ".chat__screen");
+    expect(declaration(wide, "width")).toBe("32px");
+    expect(declaration(wide, "height")).toBe("32px");
+    expect(declaration(wide, "border")).toBe("0");
+    expect(declaration(wide, "background")).toBe("transparent");
+    expect(declaration(rule(chat, ".chat__screen-long"), "display")).toBe("none");
+    expect(declaration(media(chat, PHONE, ".chat__screen"), "display")).toBe("inline-flex");
+    expect(declaration(media(chat, PHONE, ".chat__screen-long"), "display")).toBe("inline");
     // The screen toggle joins the floating group rather than keeping the wide
     // pill's 31px height, and it stops pushing the name pill apart.
     const toggle = media(chat, PHONE, ".chat__screen", true);
@@ -279,7 +290,9 @@ describe("the phone conversation geometry", () => {
     expect(declaration(narrow, "--chat-gap")).toBe("8px");
     expect(declaration(narrow, "--r-bubble")).toBe("24px");
     expect(declaration(media(chat, PHONE, ".chat__bubble"), "padding")).toBe("12px 16px");
-    // The existing phone bubble share stays.
+    // The 561-900 band holds the iOS reference's ~84% share and a 560px
+    // viewport and narrower keeps the existing 86%.
+    expect(declaration(media(chat, PHONE, ".chat__bubble"), "max-width")).toBe("84%");
     expect(declaration(media(chat, SMALL, ".chat__bubble"), "max-width")).toBe("86%");
     // The wide geometry is untouched.
     expect(declaration(rule(chat, ".chat__bubble"), "padding")).toBe("10px 14px");
@@ -322,6 +335,9 @@ describe("the phone roster", () => {
     );
     // The New Bot form is the phone's floating white sheet.
     expect(declaration(media(styles, PHONE, ".roster__form"), "border-radius")).toBe("20px");
+    // A shared Bot's owner badge shares the row's line with the time, so on
+    // the narrowest phone it keeps to the room the name can spare.
+    expect(declaration(media(styles, SMALL, ".roster__badge"), "max-width")).toBe("40%");
     // The wide roster keeps its sidebar ground and its rule.
     expect(declaration(rule(styles, ".roster"), "background")).toBe("var(--sidebar)");
     expect(declaration(rule(styles, ".roster"), "border-right")).toBe("1px solid var(--line)");

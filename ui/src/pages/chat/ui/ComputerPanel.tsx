@@ -34,10 +34,9 @@ function statusOf(status: ChatStatus): string {
 }
 
 // The Computer a Bot works on, as the Chat shows it beside the roster: its
-// name, kind, status, sharing, and the Workspace the Space names. A Hosted
-// Computer has a screen of its own, and the Chat opens it from its Screen
-// control; a Local Computer has none yet, and the frame says what arrives with
-// screen streaming.
+// name, kind, status, sharing, and the Workspace the Space names. Only a
+// Computer that declares a screen offers one in the Chat; the frame says what
+// the others do instead.
 export default function ComputerPanel(props: ComputerPanelProps) {
   const plan = () => planProgress(props.activity?.plan ?? []);
   const step = () => props.activity?.step ?? 0;
@@ -70,15 +69,19 @@ export default function ComputerPanel(props: ComputerPanelProps) {
       <div class="computer__screen">
         <Icon name="monitor" size="lg" />
         <p class="computer__screen-text">
-          {props.computer?.kind === "hosted"
+          {props.computer?.screen === true
             ? t("computer.panel.screen")
-            : t("computer.panel.live")}
+            : props.computer?.kind === "hosted"
+              ? t("computer.panel.noScreen")
+              : t("computer.panel.live")}
         </p>
       </div>
       <p class="computer__note">
-        {props.computer?.kind === "hosted"
+        {props.computer?.screen === true
           ? t("computer.panel.screenNote")
-          : t("computer.panel.arrive")}
+          : props.computer?.kind === "hosted"
+            ? t("computer.panel.noScreenNote")
+            : t("computer.panel.arrive")}
       </p>
 
       <Show

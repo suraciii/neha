@@ -34,7 +34,7 @@ The default scope is the owner's Chats. An entry applies only in its scope.
 
 A Group entry belongs to the Group where it was learned. Group memory is not available yet.
 
-When you own the Bot and ask it to remember something in your Chat, the entry is in `owner` scope and applies in the owner's Chats. A `user` entry belongs to the Chat between the Bot and one other User, and applies only in that Chat. Sharing a Bot with other Users is not available yet.
+When you own the Bot and ask it to remember something in your Chat, the entry is in `owner` scope and applies in the owner's Chats. A `user` entry belongs to the Chat between the Bot and one other User, and applies only in that Chat; the Bot has such a Chat with a User its owner allows to use it.
 
 The owner sees every entry's scope, author, and source without reading another User's content. A User reads and clears the entries that are theirs, including the `note` entries the Bot wrote while acting for that User.
 
@@ -74,7 +74,7 @@ The details panel adds and changes no entry. You add and change memory in a Chat
 
 ### From the CLI
 
-The owner reads a Bot's memory from the CLI. A User allowed to use a shared Bot will read it there once sharing is available. Copy the Bot's id from `neha bot list` into `BOT_ID`, then list its memory:
+The Bot's owner and a User allowed to use the Bot read its memory from the CLI. Copy the Bot's id from `neha bot list` into `BOT_ID`, then list its memory:
 
 ```bash
 target/debug/neha bot list

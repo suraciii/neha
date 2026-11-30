@@ -35,9 +35,12 @@ frame buffer client) and the cross-cutting style tests stay at the root.
 `pages/chat/model/runtime.ts` is the chat page's runtime: the Conversations, the
 runs the page follows, the record-event fold, the Cards that wait for an answer,
 the Vault reads, the Bot page, rules and memories, and the chat display
-selectors. The shell creates it in `App.tsx` with the stores, the route and the
-session it owns, and reaches the chat only through the object it returns; the
-page's public API exports that factory. `app/model/session.ts` owns the session
+selectors. It also folds Bot access changes: a Bot another User shares opens
+the caller's own Chat (`chat_open`), a non-owner reads the Bot page read-only,
+and only the owner writes who else may use it (`bot_sharing`). The shell creates
+it in `App.tsx` with the stores, the route and the session it owns, and reaches
+the chat only through the object it returns; the page's public API exports that
+factory. `app/model/session.ts` owns the session
 lifecycle: booting the Space, entering the signed-in workspace, leaving it when
 the Space refuses the session, the connection's refusal handler and the effect
 that lands the page on sign-in. `app/model/route.ts` owns the route: the view

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ProtocolError } from "@/shared/api/ws";
 import { space } from "@/test/fakeSpace";
-import { drain, element, mobile, renderApp, useView } from "@/test/view";
+import { drain, element, mobile, openBotPanel, renderApp, useView } from "@/test/view";
 
 vi.mock("@/shared/api/ws", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api/ws")>()),
@@ -162,6 +162,8 @@ describe("App bots", () => {
     const view = await openBotsList();
     await openNewBot(view, "");
     const select = await computers(view);
+    // With no choice the Bot runs on the Space Computer.
+    expect(select.options[0]?.textContent).toBe("Space Computer");
     flush(() => fireEvent.change(select, { target: { value: space.computer.id } }));
     flush();
     type(view, "bot_name", "Nova");
@@ -174,9 +176,12 @@ describe("App bots", () => {
         { name: "bot_create", args: { name: "Nova", computer: space.computer.id } },
       ]),
     );
-    // The Chat says which Computer the Bot works on.
+    // The Bot's details panel says which Computer the Bot works on; the Chat
+    // header no longer repeats it.
     await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Nova"));
-    expect(element(view, ".chat__sub").textContent).toContain("Local Computer");
+    expect(view.container.querySelector(".chat__sub")).toBeNull();
+    await openBotPanel(view);
+    expect(element(view, ".bot-panel .page__sub").textContent).toContain("Local Computer");
   });
 
   it("offers no Computer where the User owns no Local one", async () => {

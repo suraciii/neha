@@ -4170,13 +4170,51 @@ async fn screen(
                 // before the move (and ends with it) or reads the new
                 // assignment here.
                 let _assignment = server.computer_assignments.lock().await;
-                let current = {
+                let (current, kind) = {
                     let state = server.state.lock().expect("the state is not poisoned");
-                    state.bots.get(&bot).map(|bot| bot.computer)
+                    (
+                        state.bots.get(&bot).map(|bot| bot.computer),
+                        state
+                            .computers
+                            .get(&computer)
+                            .map(|computer| computer.kind.clone()),
+                    )
                 };
-                if current != Some(computer) {
+                // The refusals are decided under the assignment lock, but the
+                // frames are written after it is dropped: a viewer that stopped
+                // reading must not hold a Bot's move or a new watch behind it.
+                let refusal = if current != Some(computer) {
+                    Some(
+                        serde_json::json!({
+                            "error": "the Bot moved",
+                            "code": "moved",
+                        })
+                        .to_string(),
+                    )
+                } else if kind.as_deref() == Some("hosted") && !server.links.hosted_workers() {
+                    // A process-local Hosted Computer has no channel that
+                    // could carry a screen: waiting out the attach limit
+                    // cannot produce a picture, and a viewer told it was
+                    // offline would be told the wrong reason. This asks
+                    // whether the channel can exist, not whether the Chat
+                    // offers the screen (the view's `screen` is that separate,
+                    // user-visible capability). A Local Computer is not
+                    // refused here: its channel answers for its own screen,
+                    // so a future desktop capability needs no change to this
+                    // route.
+                    Some(
+                        serde_json::json!({
+                            "error": "this Computer has no screen",
+                            "code": "no_screen",
+                        })
+                        .to_string(),
+                    )
+                } else {
+                    None
+                };
+                if let Some(text) = refusal {
+                    drop(_assignment);
                     let (mut sink, _) = socket.split();
-                    let text = serde_json::json!({ "error": "the Bot moved" }).to_string();
                     let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
                     return;
                 }
@@ -4216,7 +4254,25 @@ async fn serve_viewer(
     // so the Space waits for its channel rather than refusing the watch.
     let Some(link) = wait_for_link(&server, computer, SCREEN_ATTACH_LIMIT, &mut cancelled).await
     else {
-        let text = serde_json::json!({ "error": "the Computer is offline" }).to_string();
+        // The wait ends on a timeout, a stop, or a move that cancelled the
+        // session. Only the Bot's assignment says which reason the viewer
+        // gets: a Bot that left is not an offline Computer.
+        let moved = {
+            let state = server.state.lock().expect("the state is not poisoned");
+            state.bots.get(&bot).map(|bot| bot.computer) != Some(computer)
+        };
+        let text = if moved {
+            serde_json::json!({
+                "error": "the Bot moved",
+                "code": "moved",
+            })
+        } else {
+            serde_json::json!({
+                "error": "the Computer is offline",
+                "code": "offline",
+            })
+        }
+        .to_string();
         let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
         end_session(&server, &session).await;
         return;
@@ -4231,7 +4287,11 @@ async fn serve_viewer(
             state.bots.get(&bot).map(|bot| bot.computer)
         };
         if current != Some(computer) || *cancelled.borrow() {
-            let text = serde_json::json!({ "error": "the Bot moved" }).to_string();
+            let text = serde_json::json!({
+                "error": "the Bot moved",
+                "code": "moved",
+            })
+            .to_string();
             let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
             end_session(&server, &session).await;
             return;
@@ -4240,8 +4300,11 @@ async fn serve_viewer(
             session: session.clone(),
             bot: bot.to_string(),
         }) {
-            let text =
-                serde_json::json!({ "error": "the Computer is not taking new work" }).to_string();
+            let text = serde_json::json!({
+                "error": "the Computer is not taking new work",
+                "code": "not_taking_work",
+            })
+            .to_string();
             let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
             end_session(&server, &session).await;
             return;
@@ -4313,7 +4376,8 @@ async fn serve_viewer(
                                 server.screens.control_target(&session)
                             else {
                                 let text = serde_json::json!({
-                                    "error": crate::screens::ControlRefusal::Taken.to_string()
+                                    "error": crate::screens::ControlRefusal::Taken.to_string(),
+                                    "code": "taken",
                                 })
                                 .to_string();
                                 let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
@@ -4337,7 +4401,8 @@ async fn serve_viewer(
                                 Ok(intent) => intent,
                                 Err(refusal) => {
                                     drop(ordering);
-                                    refuse_viewer(&mut sink, &refusal.to_string()).await;
+                                    refuse_viewer(&mut sink, &refusal.to_string(), Some("taken"))
+                                        .await;
                                     continue;
                                 }
                             };
@@ -4368,6 +4433,7 @@ async fn serve_viewer(
                                         refuse_viewer(
                                             &mut sink,
                                             "the screen's control could not be recorded",
+                                            None,
                                         )
                                         .await;
                                         continue;
@@ -4409,6 +4475,7 @@ async fn serve_viewer(
                                         refuse_viewer(
                                             &mut sink,
                                             "the screen's control could not be recorded",
+                                            None,
                                         )
                                         .await;
                                         continue;
@@ -4491,6 +4558,7 @@ async fn serve_viewer(
                                             refuse_viewer(
                                                 &mut sink,
                                                 "the screen's control could not be recorded",
+                                                None,
                                             )
                                             .await;
                                             continue;
@@ -4667,12 +4735,34 @@ async fn serve_viewer(
                 }
             }
             () = &mut deadline, if attaching => {
-                let text = serde_json::json!({ "error": "the screen did not start" }).to_string();
+                let text = serde_json::json!({
+                    "error": "the screen did not start",
+                    "code": "not_started",
+                })
+                .to_string();
                 let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
                 break;
             }
             _ = link_closed.changed() => break,
-            _ = cancelled.changed() => break,
+            _ = cancelled.changed() => {
+                // A move ends the session by cancelling it. Tell a viewer
+                // that was already watching why, instead of dropping its
+                // connection without a word. The `Moved` event and this
+                // cancellation race, so either path sends the same frame.
+                let moved = {
+                    let state = server.state.lock().expect("the state is not poisoned");
+                    state.bots.get(&bot).map(|bot| bot.computer) != Some(computer)
+                };
+                if moved {
+                    let text = serde_json::json!({
+                        "error": "the Bot moved",
+                        "code": "moved",
+                    })
+                    .to_string();
+                    let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
+                }
+                break;
+            }
             event = to_viewer.recv() => match event {
                 Some(crate::screens::ScreenEvent::Bytes(bytes)) => {
                     attaching = false;
@@ -4682,6 +4772,15 @@ async fn serve_viewer(
                 }
                 Some(crate::screens::ScreenEvent::Failed(reason)) => {
                     let text = serde_json::json!({ "error": reason }).to_string();
+                    let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
+                    break;
+                }
+                Some(crate::screens::ScreenEvent::Moved) => {
+                    let text = serde_json::json!({
+                        "error": "the Bot moved",
+                        "code": "moved",
+                    })
+                    .to_string();
                     let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
                     break;
                 }
@@ -5234,8 +5333,12 @@ async fn write_viewer(
 async fn refuse_viewer(
     sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
     reason: &str,
+    code: Option<&str>,
 ) {
-    let text = serde_json::json!({ "error": reason }).to_string();
+    let text = match code {
+        Some(code) => serde_json::json!({ "error": reason, "code": code }).to_string(),
+        None => serde_json::json!({ "error": reason }).to_string(),
+    };
     let _ = write_viewer(sink, Message::Text(text.into())).await;
 }
 
@@ -6495,7 +6598,7 @@ fn spawn_forwarder(
             return;
         }
         let reader = server.store.reader();
-        let allows = || administers(&server, account);
+        let allows = || visibility(&server, account);
         let mut cursor = match catch_up(
             &reader,
             &out,
@@ -6564,7 +6667,7 @@ fn spawn_forwarder(
                             limit,
                             account,
                             &capabilities,
-                            &|| administers(&server, account),
+                            &|| visibility(&server, account),
                         )
                         .await
                         {
@@ -6588,7 +6691,7 @@ fn spawn_forwarder(
                     // and a later kind only when it named the capability that
                     // admits it. A skipped event still advances the cursor, so
                     // a later reconnect neither repeats nor misses it.
-                    if !visible_to(account, &event, administers(&server, account))
+                    if !visible_to(account, &event, &visibility(&server, account))
                         || !admits(&capabilities, event.kind)
                     {
                         cursor = seq;
@@ -6612,7 +6715,7 @@ fn spawn_forwarder(
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     crate::metrics::install().ws_events_lagged();
-                    let allows = || administers(&server, account);
+                    let allows = || visibility(&server, account);
                     match catch_up(
                         &reader,
                         &out,
@@ -6720,13 +6823,12 @@ async fn catch_up(
     limit: Option<usize>,
     account: Id,
     capabilities: &HashSet<String>,
-    administers: &(dyn Fn() -> bool + Send + Sync),
+    visibility: &(dyn Fn() -> Visibility + Send + Sync),
 ) -> Result<neha::seq::Seq, StreamError> {
     let page_size = limit.unwrap_or(256).clamp(1, 256);
     let mut cursor = cursor;
     let mut sent = false;
     loop {
-        let administers = administers();
         let page = reader
             .events_from(cursor, page_size)
             .await
@@ -6741,6 +6843,10 @@ async fn catch_up(
                 );
                 StreamError::Store
             })?;
+        // Read the access after the page, not before it: an event another
+        // socket wrote while this read was in flight is judged by the access
+        // that holds now, not by the one that held before the read.
+        let view = visibility();
         if page.events.is_empty() {
             if page.next > cursor {
                 cursor = page.next;
@@ -6762,15 +6868,19 @@ async fn catch_up(
         // Only the account's own events and the Space-wide ones go into a
         // snapshot, and a later kind only to a caller that named its
         // capability; a filtered event still counts as scanned, so the cursor
-        // never repeats it.
-        let mut events: Vec<neha::record::Event> = page
-            .events
-            .into_iter()
-            .filter(|event| {
-                visible_to(account, event, administers) && admits(capabilities, event.kind)
-            })
-            .map(|event| project_event(event, capabilities))
-            .collect();
+        // never repeats it. A sharing change rebuilds the snapshot before the
+        // events after it, so a revocation in this page already hides what
+        // comes next.
+        let mut view = view;
+        let mut events: Vec<neha::record::Event> = Vec::new();
+        for event in page.events {
+            if event.kind == neha::record::EventKind::BotAccessChanged {
+                view = visibility();
+            }
+            if visible_to(account, &event, &view) && admits(capabilities, event.kind) {
+                events.push(project_event(event, capabilities));
+            }
+        }
         if events.is_empty() {
             cursor = page_next;
             if full_page {
@@ -6854,26 +6964,111 @@ fn admits(capabilities: &HashSet<String>, kind: neha::record::EventKind) -> bool
 /// The record is what decides: an event that names no scope is a historical
 /// one, and a reader treats it the way the command surface treats a personal
 /// resource, so it never widens what an older record lets a member read.
-/// Whether one account currently administers the Space.
-fn administers(server: &SpaceServer, account: Id) -> bool {
-    server
-        .state
-        .lock()
-        .ok()
-        .and_then(|state| {
-            state
-                .users
-                .get(&account)
-                .map(|user| user.role.administers())
-        })
-        .unwrap_or(false)
+/// What the projection lets one account read right now.
+///
+/// The filter is rebuilt when a page starts, never held across a send: a
+/// record page is filtered from a snapshot, and an event that changed the
+/// snapshot reaches the next page.
+pub(crate) struct Visibility {
+    /// Whether the account administers the Space.
+    pub(crate) administers: bool,
+    /// The Bots the account may use.
+    pub(crate) usable_bots: HashSet<Id>,
+    /// The Chats the account owns and may still open.
+    pub(crate) readable_chats: HashSet<Id>,
+    /// The Runs whose Chat the account owns and may still open.
+    pub(crate) readable_runs: HashSet<Id>,
+    /// Whether `readable_chats` and `readable_runs` are the projection's answer
+    /// rather than a test hook's role-only filter.
+    pub(crate) readable_chats_known: bool,
 }
 
-/// Whether one account may see an event, given whether it administers the
-/// Space now.
-fn visible_to(account: Id, event: &neha::record::Event, administers: bool) -> bool {
+/// Reads the visibility snapshot one account has now.
+fn visibility(server: &SpaceServer, account: Id) -> Visibility {
+    match server.state.lock() {
+        Ok(state) => Visibility {
+            administers: state
+                .users
+                .get(&account)
+                .is_some_and(|user| user.role.administers()),
+            usable_bots: state
+                .bots
+                .values()
+                .filter(|bot| bot.access.allows(bot.owner, account))
+                .map(|bot| bot.id)
+                .collect(),
+            readable_chats: state
+                .chats
+                .values()
+                .filter(|chat| state.reads_chat(chat.id, account).is_some())
+                .map(|chat| chat.id)
+                .collect(),
+            readable_runs: state
+                .runs
+                .values()
+                .filter(|run| state.reads_chat(run.chat, account).is_some())
+                .map(|run| run.id)
+                .collect(),
+            readable_chats_known: true,
+        },
+        Err(_) => Visibility {
+            administers: false,
+            usable_bots: HashSet::new(),
+            readable_chats: HashSet::new(),
+            readable_runs: HashSet::new(),
+            readable_chats_known: true,
+        },
+    }
+}
+
+/// Returns the Bot an event is about, when it names one.
+fn event_bot(event: &neha::record::Event) -> Option<Id> {
+    event
+        .data
+        .get("bot")
+        .and_then(Value::as_str)
+        .and_then(|bot| bot.parse().ok())
+}
+
+/// Whether one account may see an event, given what the projection lets it
+/// read now.
+fn visible_to(account: Id, event: &neha::record::Event, view: &Visibility) -> bool {
     use neha::record::EventKind;
 
+    let administers = view.administers;
+    // The file access a run pinned is the Computer's instruction, not a User's
+    // event: it names the owner's machine paths and no client reads it. Keep it
+    // out of every account's stream, including the acting User's.
+    if event.kind == EventKind::RunAccess {
+        return false;
+    }
+    // The stream of a Chat belongs to the User who owns it, and only while the
+    // Bot still lets them use it: revoking access takes the Chat, its messages,
+    // and its Cards out of the record that User reads, not only out of its
+    // commands. The projection keeps the Chat; the reader may not.
+    if view.readable_chats_known
+        && let Some(chat) = event
+            .data
+            .get("chat")
+            .and_then(Value::as_str)
+            .and_then(|chat| chat.parse::<Id>().ok())
+        && !view.readable_chats.contains(&chat)
+    {
+        return false;
+    }
+    // A Run's stream is the Chat's stream: its replies, steps, actions, and
+    // replies name work the reader only follows while the Chat is readable.
+    // The event carries the Run, and the projection maps it to that Chat.
+    if view.readable_chats_known
+        && let Some(run) = event
+            .data
+            .get("run")
+            .and_then(Value::as_str)
+            .and_then(|run| run.parse::<Id>().ok())
+        && !view.readable_runs.contains(&run)
+    {
+        return false;
+    }
     // The invitation change belongs to the account's current role, not to the
     // author: a demoted Admin stops seeing it, including changes it made.
     if event.kind == EventKind::InvitationChanged {
@@ -6930,6 +7125,14 @@ fn visible_to(account: Id, event: &neha::record::Event, administers: bool) -> bo
         // metadata and stay the Admin's, as do the package events of a record
         // this rule does not name.
         EventKind::PluginRemoved => true,
+        // Who may use a Bot is not a secret between its Users: every User of
+        // the Space learns a sharing change, so a revoked User drops the Bot
+        // and a newly allowed one lists it.
+        EventKind::BotAccessChanged => true,
+        // A User who may use a Bot needs its current name and Computer.
+        EventKind::BotRenamed | EventKind::BotMoved => {
+            event_bot(event).is_some_and(|bot| view.usable_bots.contains(&bot))
+        }
         _ => false,
     }
 }
@@ -7836,7 +8039,15 @@ pub mod test_support {
         capabilities: &std::collections::HashSet<String>,
         administers: bool,
     ) -> Result<neha::seq::Seq, CatchUpError> {
-        let allows = || administers;
+        // The test hook filters by role alone; a test that needs shared Bots
+        // builds its own visibility.
+        let allows = || crate::server::Visibility {
+            administers,
+            usable_bots: std::collections::HashSet::new(),
+            readable_chats: std::collections::HashSet::new(),
+            readable_runs: std::collections::HashSet::new(),
+            readable_chats_known: false,
+        };
         super::catch_up(reader, out, cursor, limit, account, capabilities, &allows)
             .await
             .map_err(|error| match error {
@@ -8132,6 +8343,104 @@ mod tests {
 
     use crate::computer_link::AccessCapabilities;
 
+    /// An event as the record would hold it.
+    fn event(
+        kind: neha::record::EventKind,
+        author: neha::record::Author,
+        acting: Option<Id>,
+        data: serde_json::Value,
+    ) -> neha::record::Event {
+        neha::record::Event {
+            seq: neha::seq::Seq::ZERO,
+            kind,
+            version: 1,
+            at: neha::time::Timestamp::UNIX_EPOCH,
+            author,
+            acting,
+            command: None,
+            data,
+        }
+    }
+
+    /// The stream a reader sees follows the access the projection holds now:
+    /// a revoked Chat and the owner's machine access leave it, while a sharing
+    /// change stays every User's.
+    #[test]
+    fn a_revoked_reader_reads_no_chat_or_run_access() {
+        use neha::record::{Author, EventKind};
+        use std::collections::HashSet;
+
+        let account = Id::new();
+        let owner = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let message = event(
+            EventKind::MessageAdded,
+            Author::Bot(bot),
+            Some(account),
+            serde_json::json!({"message": Id::new(), "chat": chat, "text": "hi"}),
+        );
+        let allowed = super::Visibility {
+            administers: false,
+            usable_bots: HashSet::from([bot]),
+            readable_chats: HashSet::from([chat]),
+            readable_runs: HashSet::new(),
+            readable_chats_known: true,
+        };
+        assert!(super::visible_to(account, &message, &allowed));
+
+        let revoked = super::Visibility {
+            administers: false,
+            usable_bots: HashSet::new(),
+            readable_chats: HashSet::new(),
+            readable_runs: HashSet::new(),
+            readable_chats_known: true,
+        };
+        assert!(
+            !super::visible_to(account, &message, &revoked),
+            "a revoked Chat's messages leave the reader's stream"
+        );
+
+        // A Run's reply names work in a Chat; the reader follows it only while
+        // that Chat is readable, even though the event names the Run and it
+        // acts for the reader.
+        let run = Id::new();
+        let reply = event(
+            EventKind::RunReply,
+            Author::Bot(bot),
+            Some(account),
+            serde_json::json!({"run": run, "content": "the owner's private file says hi", "calls": []}),
+        );
+        let mut run_readable = super::Visibility {
+            administers: false,
+            usable_bots: HashSet::from([bot]),
+            readable_chats: HashSet::from([chat]),
+            readable_runs: HashSet::from([run]),
+            readable_chats_known: true,
+        };
+        assert!(super::visible_to(account, &reply, &run_readable));
+        run_readable.readable_runs.clear();
+        assert!(!super::visible_to(account, &reply, &run_readable));
+
+        // The file access a run pinned is the Computer's, not a User's, event.
+        let access = event(
+            EventKind::RunAccess,
+            Author::Bot(bot),
+            Some(account),
+            serde_json::json!({"run": Id::new(), "full_access": true, "grants": ["/data"], "cwd_writable": false}),
+        );
+        assert!(!super::visible_to(account, &access, &allowed));
+
+        // A sharing change is every User's, so a revoked User drops the Bot.
+        let changed = event(
+            EventKind::BotAccessChanged,
+            Author::User(owner),
+            None,
+            serde_json::json!({"bot": bot, "access": {"kind": "owner_only"}}),
+        );
+        assert!(super::visible_to(account, &changed, &revoked));
+    }
+
     /// A demotion between two catch-up pages hides the later invitation
     /// changes, because each page asks for the account's current role.
     #[tokio::test]
@@ -8170,7 +8479,13 @@ mod tests {
         let reader = store.reader();
         let (out, mut frames) = tokio::sync::mpsc::channel(8);
         let admin = AtomicBool::new(true);
-        let allows = || admin.swap(false, Ordering::SeqCst);
+        let allows = || crate::server::Visibility {
+            administers: admin.swap(false, Ordering::SeqCst),
+            usable_bots: std::collections::HashSet::new(),
+            readable_chats: std::collections::HashSet::new(),
+            readable_runs: std::collections::HashSet::new(),
+            readable_chats_known: false,
+        };
         super::catch_up(
             &reader,
             &out,

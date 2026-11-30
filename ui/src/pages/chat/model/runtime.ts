@@ -7,10 +7,12 @@ import type {
   Approval,
   AttentionEntry,
   Bot,
+  BotAccess,
   BotCreateResult,
   BotResult,
   Card,
   Chat,
+  ChatOpenResult,
   ChatStatus,
   Computer,
   Decision,
@@ -1142,7 +1144,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (
       event.kind === "neha.bot.updated" ||
       event.kind === "neha.bot.moved" ||
-      event.kind === "neha.bot.renamed"
+      event.kind === "neha.bot.renamed" ||
+      event.kind === "neha.bot.access.changed"
     ) {
       void refreshBots();
       const opened = pageBotId();
@@ -1792,16 +1795,20 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     updateShell({ busy: true });
     updateShell({ error: null });
     try {
-      const [providers, models, bots, chats] = await Promise.all([
+      const [providers, models, bots, chats, users] = await Promise.all([
         commands.command<Provider[]>("provider_list"),
         commands.command<Model[]>("model_list"),
         commands.command<Bot[]>("bot_list"),
         commands.command<Chat[]>("chat_list"),
+        // The Space's Users name the owner of a Bot this User does not own, so
+        // the roster reads them with the Bots it lists.
+        commands.command<User[]>("user_list"),
       ]);
       updateShell({ providers, models });
       updateChat({
         bots: [...bots].sort((left, right) => left.id.localeCompare(right.id)),
         chats: [...chats].sort((left, right) => left.id.localeCompare(right.id)),
+        users,
       });
       await loadPreviews(chats);
       const query = new URLSearchParams(location.search);
@@ -1884,37 +1891,44 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // the Space refuses shows its refusal in the Chat's place.
   async function openBotChat(bot: Bot) {
     const known = chatState.chats.find((chat) => chat.bot === bot.id);
-    const chat: Chat = known ?? {
-      id: bot.chat,
-      owner: bot.owner,
-      bot: bot.id,
-      status: "idle",
-      active_run: null,
-      plan: null,
-    };
     setView("chats");
-    // Choosing a Chat is a step of its own: the phone's history gets an entry,
-    // so its system Back closes the Chat the way the page's own Back does.
-    remember({
-      chat: chat.id,
-      view: "chats",
-      settings: false,
-      search: false,
-      section: null,
-      bot: null,
-    });
-    await selectChat(chat);
-    // The read named the Chat, so the roster holds it from now on and the row
-    // stops offering to start it.
-    const opened = chatState.activeChat;
-    if (
-      opened !== null &&
-      opened.id === chat.id &&
-      !chatState.chats.some((held) => held.id === opened.id)
-    ) {
-      updateChat({
-        chats: [...chatState.chats, opened].sort((left, right) => left.id.localeCompare(right.id)),
+    if (known !== undefined) {
+      // Choosing a Chat is a step of its own: the phone's history gets an entry,
+      // so its system Back closes the Chat the way the page's own Back does.
+      remember({
+        chat: known.id,
+        view: "chats",
+        settings: false,
+        search: false,
+        section: null,
+        bot: null,
       });
+      await selectChat(known);
+      return;
+    }
+    try {
+      const opened = await commands.command<ChatOpenResult>("chat_open", { bot: bot.id });
+      const chat = opened.chat;
+      if (!chatState.chats.some((held) => held.id === chat.id)) {
+        updateChat({
+          chats: [...chatState.chats, chat].sort((left, right) => left.id.localeCompare(right.id)),
+        });
+      }
+      remember({
+        chat: chat.id,
+        view: "chats",
+        settings: false,
+        search: false,
+        section: null,
+        bot: null,
+      });
+      await selectChat(chat);
+    } catch (reason) {
+      // A Bot the Space no longer allows shows its refusal where the Chat would
+      // have been; reading the Bot list again takes the row off the roster, so
+      // a stale row cannot be pressed twice.
+      updateShell({ error: reason });
+      void refreshBots();
     }
   }
 
@@ -2330,6 +2344,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     try {
       const bots = await commands.command<Bot[]>("bot_list");
       updateChat({ bots: [...bots].sort((left, right) => left.id.localeCompare(right.id)) });
+      const reading = chatState.activeChat;
+      if (reading !== null && !bots.some((bot) => bot.id === reading.bot)) {
+        // The Bot left this User's view, so its Chat goes with it: a User whose
+        // access was taken away stops reading and sending at once, rather than
+        // pressing a Chat whose every read the Space now refuses.
+        setScreenOpen(false);
+        backToList();
+      }
       // Another client may have moved the Bot whose Chat is open: the Chat's
       // Computer follows the Bot, so its screen panel ends instead of showing
       // the desktop the Bot left. The panel closes on the Computer's id, so a
@@ -2377,15 +2399,17 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // read that leaves later can land first without being overwritten.
   async function readBotPage(id: string) {
     const memoryRead = ++memoryReads;
-    const [shown, computers, models, rules, memories, users, skills, mcps] = await Promise.all([
-      commands.command<BotResult>("bot_show", { bot: id }),
-      commands.command<Computer[]>("computer_list"),
-      commands.command<Model[]>("model_list"),
-      commands.command<Rule[]>("rule_list", { bot: id }),
+    // The Bot's own answer names its owner, and that decides the reads below.
+    const shown = await commands.command<BotResult>("bot_show", { bot: id });
+    const owner = shown.bot.owner === account()?.id;
+    const [computers, models, rules, memories, users, skills, mcps] = await Promise.all([
+      owner ? commands.command<Computer[]>("computer_list") : Promise.resolve([] as Computer[]),
+      owner ? commands.command<Model[]>("model_list") : Promise.resolve([] as Model[]),
+      owner ? commands.command<Rule[]>("rule_list", { bot: id }) : Promise.resolve([] as Rule[]),
       commands.command<MemoryList>("memory_list", { bot: id }),
       commands.command<User[]>("user_list"),
-      commands.command<Skill[]>("skill_list", {}),
-      commands.command<McpServer[]>("mcp_list"),
+      owner ? commands.command<Skill[]>("skill_list", {}) : Promise.resolve([] as Skill[]),
+      owner ? commands.command<McpServer[]>("mcp_list") : Promise.resolve([] as McpServer[]),
     ]);
     return {
       page: {
@@ -2458,6 +2482,32 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   async function renameBot(name: string) {
     await updateBot({ name });
+  }
+
+  // Changes who else may use the Bot. Only the owner's page offers this, and
+  // the Space answers with the Bot as its owner sees it, so the page reads the
+  // Bot and the roster again.
+  async function updateBotAccess(access: BotAccess): Promise<boolean> {
+    const id = chatState.pageBot?.id;
+    if (!id) return false;
+    const gen = pageGen;
+    updateSettings({ managing: true, manageError: null });
+    try {
+      await commands.command("bot_sharing", { bot: id, access });
+      if (gen !== pageGen) return false;
+      const { page, memoryRead, memories } = await readBotPage(id);
+      if (gen !== pageGen) return false;
+      updateChat({ ...page });
+      updateSettings({ managing: false });
+      showMemories(memoryRead, memories);
+      if (memoryStale) void refreshMemories();
+      await refreshBots();
+      return true;
+    } catch (reason) {
+      if (gen !== pageGen) return false;
+      updateSettings({ manageError: reason, managing: false });
+      return false;
+    }
   }
 
   // Sends only what changed: a Bot without its own Model or level follows the
@@ -2990,6 +3040,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     stopRun,
     stoppedActivity,
     takeoverClaim,
+    updateBotAccess,
     waitingBots,
     waitingOf,
     waitingRunOf,

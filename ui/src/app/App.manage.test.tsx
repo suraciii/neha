@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { formatBytes } from "@/shared/api/files";
@@ -1128,8 +1128,10 @@ describe("App management", () => {
     expect(space.bot.name).toBe("Nova");
   });
 
-  it("clears the Workspace of the Computer the Bot on screen works on", async () => {
-    space.computer.kind = "hosted";
+  it("clears the Workspace of a Hosted Computer the User created", async () => {
+    // A created Hosted Computer, unlike the built-in Space Computer, offers
+    // the reset that clears the Workspace the Bot on screen works in.
+    space.hostedComputer.space = false;
     space.bot.computer = "p5";
     const view = await openBots();
     await waitFor(() => expect(anyPanelText(view, "Computer")).toContain("/hosted"));
@@ -1140,16 +1142,34 @@ describe("App management", () => {
     await waitFor(() => expect(space.resets).toEqual(["p5"]));
   });
 
-  it("lists every Computer the Space can use in Settings", async () => {
+  it("offers no Reset for the built-in Space Computer, but does for a created Hosted one", async () => {
+    space.bot.computer = "p5";
+    const view = await openBots();
+    await waitFor(() => expect(rowValue(view, "Computer", "Kind")).toBe("Hosted Computer"));
+    // The Space Computer names itself apart from a created Hosted Computer.
+    expect(rowValue(view, "Computer", "Space Computer")).toBe("Yes");
+    expect(view.container.textContent).not.toContain("Reset Workspace");
+    cleanup();
+
+    // The same record marked as a created Hosted Computer does offer the Reset.
+    space.hostedComputer.space = false;
+    const created = await openBots();
+    await waitFor(() => expect(button(created, "Reset Workspace")).toBeTruthy());
+  });
+
+  it("lists every Computer the browser client shows in Settings", async () => {
     space.bot.computer = "p1";
     space.otherBot.computer = "p9";
     const view = await openSettings("Computers");
 
     const rows = view.container.querySelectorAll(".rows .row");
-    // Both paired Local Computers and the Hosted one are listed, including the
-    // one no Bot works on. The name leads each row; the kind, sharing, and state
-    // follow it, and the Workspace stays machine data further down.
-    expect(rows).toHaveLength(3);
+    // The Computers the User added or created are listed, including one no Bot
+    // works on. The built-in Space Computer is not one of them.
+    expect(rows).toHaveLength(2);
+    expect(Array.from(rows).map((row) => row.querySelector(".row__name")?.textContent)).toEqual([
+      "Workstation",
+      "Laptop",
+    ]);
     expect(rows[0]?.querySelector(".row__name")?.textContent).toBe("Workstation");
     expect(rows[0]?.textContent).toContain("Local Computer");
     expect(rows[0]?.textContent).toContain("Shared");
@@ -1159,15 +1179,27 @@ describe("App management", () => {
     expect(rows[0]?.textContent).toContain("Scout");
     expect(rows[0]?.textContent).toContain("Only its Workspace");
     expect(rows[1]?.textContent).toContain("No Bot works here");
-    // The Space Computer says that it is the one the User received.
-    expect(rows[2]?.querySelector(".row__name")?.textContent).toBe("Space Computer");
-    expect(rows[2]?.textContent).toContain("Hosted Computer");
-    expect(rows[2]?.querySelector(".chip--default")?.textContent).toBe("Space Computer");
+    // The Space Computer is explained, and the create form still stands.
+    expect(view.container.textContent).toContain("Every User has a built-in Space Computer");
+    expect(field<HTMLInputElement>(view, "computer_name")).toBeTruthy();
 
     // A Computer names its Bots and what each may write. The dialog is not a
     // way into a Bot's details: that panel opens from a Chat's header alone.
     expect(anyPanelText(view, "Computers")).toContain("Scout · Only its Workspace");
     expect(view.container.querySelector(".bot-panel")).toBeNull();
+  });
+
+  it("explains the Space Computer when the list holds none of the User's own", async () => {
+    space.computers = [space.hostedComputer];
+    space.bot.computer = "p5";
+    space.otherBot.computer = "p5";
+    const view = await openSettings("Computers");
+
+    expect(view.container.querySelector(".side-empty__title")?.textContent).toBe(
+      "No Computer added yet",
+    );
+    expect(view.container.textContent).toContain("Every User has a built-in Space Computer");
+    expect(field<HTMLInputElement>(view, "computer_name")).toBeTruthy();
   });
 
   it("asks for a Computer's word before it says what the shell runs as", async () => {
@@ -1241,10 +1273,13 @@ describe("App management", () => {
   });
 
   it("makes an exclusive Hosted Computer shared", async () => {
+    space.hostedComputer.space = false;
     space.hostedComputer.sharing = "exclusive";
     const view = await openSettings("Computers");
 
     const row = () => view.container.querySelectorAll(".rows .row")[2];
+    expect(row()?.querySelector(".row__name")?.textContent).toBe("Space Computer");
+    expect(row()?.textContent).toContain("Hosted Computer");
     expect(row()?.textContent).toContain("Exclusive");
     // Only an exclusive Hosted Computer offers the change.
     await waitFor(() => expect(button(view, "Make shared")).toBeTruthy());
@@ -1280,7 +1315,6 @@ describe("App management", () => {
     expect(rows.map((row) => row.querySelector(".row__name")?.textContent)).toEqual([
       "Workstation",
       "Laptop",
-      "Space Computer",
     ]);
     // With no Workspace to say it either, the row still says what the Computer
     // is and whether it is here.
@@ -1288,16 +1322,18 @@ describe("App management", () => {
     expect(rows[0]?.textContent).toContain("Shared");
     expect(rows[0]?.textContent).toContain("Online");
     expect(rows[1]?.textContent).toContain("Offline");
-    expect(rows[2]?.textContent).toContain("Hosted Computer");
   });
 
   it("resets a Hosted Computer from the Computers list", async () => {
     space.bot.computer = "p1";
+    space.hostedComputer.space = false;
     const view = await openSettings("Computers");
 
     const rows = view.container.querySelectorAll(".rows .row");
     // Only a Hosted Computer offers a reset: a Local one belongs to its machine.
     expect(rows[0]?.textContent).not.toContain("Reset Workspace");
+    expect(rows[2]?.querySelector(".row__name")?.textContent).toBe("Space Computer");
+    expect(rows[2]?.textContent).toContain("Hosted Computer");
     expect(rows[2]?.textContent).toContain("Reset Workspace");
     flush(() => fireEvent.click(button(view, "Reset Workspace")));
     // The first press only arms it, and says what it clears.
@@ -1312,12 +1348,15 @@ describe("App management", () => {
   });
 
   it("revokes a Local Computer from the Computers list, asking twice", async () => {
+    space.hostedComputer.space = false;
     const view = await openSettings("Computers");
 
     const rows = view.container.querySelectorAll(".rows .row");
     // Only a Local Computer has a credential to revoke.
     expect(rows[0]?.textContent).toContain("Revoke access");
     expect(rows[1]?.textContent).toContain("Revoke access");
+    expect(rows[2]?.querySelector(".row__name")?.textContent).toBe("Space Computer");
+    expect(rows[2]?.textContent).toContain("Hosted Computer");
     expect(rows[2]?.textContent).not.toContain("Revoke access");
 
     flush(() => fireEvent.click(button(view, "Revoke access")));
@@ -1939,8 +1978,11 @@ describe("App management", () => {
     expect(dialog.getAttribute("role")).toBe("dialog");
     expect(dialog.getAttribute("aria-modal")).toBe("true");
     expect(dialog.getAttribute("aria-labelledby")).toBe("settings-title");
-    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(9);
+    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(10);
     expect(element(view, ".settings__item").textContent).toBe("Providers");
+    // Members and Invitations are two sections now, in the product's order.
+    expect(settingsSection(view, "Members")).toBeTruthy();
+    expect(settingsSection(view, "Invitations")).toBeTruthy();
     // The dialog opens on Close, so the keyboard is inside it at once.
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Close Settings");
 

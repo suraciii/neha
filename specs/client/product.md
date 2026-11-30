@@ -24,7 +24,7 @@ When the Space already has an account, the client asks for the display name and 
 
 A client without a valid session shows the sign-in page. A client with a valid session opens the Chats view. An invitation page is the one exception: it opens whether or not the client is signed in, because it joins a new User rather than the signed-in one.
 
-On a viewport 900 CSS pixels or narrower, the sign-in page is the reference's centred composition: the mark and one tagline over the warm off-white ground, then the form's one ink action.
+On a viewport 900 CSS pixels or narrower, the sign-in page is the reference's centred composition: the mark and one tagline over the white ground, then the form's one ink action.
 
 Bot pictures float above the mark and below the form as decoration hidden from assistive technology, and reduced motion stops them. A viewport too short to hold them drops the pictures, so the form keeps its room. The join and missing-invitation pages keep their words and states.
 
@@ -91,7 +91,7 @@ The client has one roster and one main area.
 
 The roster is the client's only navigation. It lists the Bots the User owns or can use, in record order, and it holds the account menu at its foot.
 
-The roster's top line holds the Space chip in the desktop app and the brand mark in the browser client, beside the `+ New Bot` action. Below it, a search field opens Search. The list scrolls between the field and the roster's foot; no rule divides the roster's parts.
+The roster's top line holds the Space chip in the desktop app, beside the `+ New Bot` action at the right. Below it, a search field opens Search. The list scrolls between the field and the roster's foot; no rule divides the roster's parts.
 
 A Space with no Provider creates no Bot, so the roster offers no `+ New Bot` action.
 
@@ -103,13 +103,13 @@ A Space with no Provider creates no Bot, so the roster offers no `+ New Bot` act
 
 The account menu signs this client out. Settings opens the Space's settings in a [dialog](#settings) that covers the client; its Close control and Escape leave it. The menu is a quiet popover over the roster: the User's name and role, then Settings and Sign out as quiet rows.
 
-Selecting a Bot opens its Chat, and the main area shows the selected Chat. A Bot whose Chat the client has not read yet offers `Start a Chat`, and selecting it opens the Chat the Bot names.
+Selecting a Bot opens the User's Chat with it, and the main area shows the selected Chat. A Bot the User has no Chat with yet offers `Start a Chat`, and selecting it opens that Chat.
 
 The Chat header names the Bot and shows its picture. Selecting the name or the picture opens that Bot's [details panel](#bots) in the main area, and Back returns to the Chat.
 
 On a viewport 900 CSS pixels or narrower, the client shows the roster until a User opens a Chat or a surface, then shows that surface alone with a Back action. The Settings dialog is a full-screen sheet there.
 
-On that viewport the Chat floats its controls over the ground: a Back circle, the Bot's name pill, and its state controls. The composer floats the `+` circle beside the pill field and the ink send circle at its end. The roster is the phone's home surface: a white ground, one search pill, and taller rows.
+On that viewport the Chat floats its controls over the white ground: a Back circle, the Bot's name pill, and its state controls. The composer floats the `+` circle beside the pill field and the ink send circle at its end. The roster is the phone's home surface: a white ground, one search pill, and taller rows.
 
 When the User has no Bots, the roster shows its empty state. When the roster lists a Bot and none of its Chats is open, the main area asks the User to select one.
 
@@ -204,7 +204,7 @@ The Chat still shows every Message. The marker and its summary come from the rec
 
 A Message that carries a File shows a file card with the File's name and size. Choosing the card downloads the File, and the browser opens no File itself. [Message](../messaging/message/product.md#files) owns what a File is and where its bytes live.
 
-The Chat header names the Bot with its picture, the Computer kind (Local Computer or Hosted Computer), and whether the Computer is online, in one compact line where the width allows. On a phone the picture and name ride in one floating pill, and the Computer kind and online state stay in the Bot's details panel.
+The Chat header names the Bot with its picture in one quiet line, with no rule under it. On a phone the picture and name ride in one floating pill. The Computer kind (Local Computer or Hosted Computer) and whether the Computer is online stay in the Bot's details panel, which the name opens, and in the Computer panel.
 
 The header shows the Chat's [state](../space/design.md#chat-state): working, waiting for an Approval or a Credential request, or failed. The Approval Card and the Credential request Card remain in the stream while the Run waits.
 
@@ -260,11 +260,13 @@ The panel is the reference's right column: one compact head line, the screen pla
 
 ### The screen
 
-A Chat with a Bot on a Hosted Computer offers its screen beside the Messages: the Chat's header opens and hides it, and the Computer panel says where it opens. The screen is a picture of the desktop and carries no input while nobody controls it.
+A Chat with a Bot whose Computer has a screen offers it beside the Messages: the Chat's header opens and hides it, and the Computer panel says where it opens. The screen is a picture of the desktop and carries no input while nobody controls it.
+
+What has a screen is [computer](../computer/product.md#the-panel)'s rule. A Chat without one offers no Screen control; its Computer panel says a Hosted Computer without a display runs commands and files only, and that a Local Computer's screen arrives later.
 
 The panel names whether the Bot or the User has the screen. It offers Take control while a Bot has it, and I'm done while the User does. A claim on a screen another User holds is refused, and the panel says the screen is in use.
 
-A screen that is starting, running, or failed says so in the panel, and a failed one offers Retry.
+A screen that is starting, running, or failed says so in the panel, and a failed one offers Retry. A screen the Space refuses says why: the Computer has no screen, cannot be reached, was left by a moved Bot, or is not taking new work. The panel words the reason in the reader's language.
 
 A controlled screen receives the keys and clicks a desktop expects: letters, digits, punctuation, named keys, arrows, and modifier keys. The panel ignores a key while an input method composes it; composed text does not reach the screen yet.
 
@@ -285,7 +287,7 @@ The client has no Needs attention view. A waiting Approval or Credential request
 
 ## Bots
 
-The roster lists the User's Bots, and a row opens that Bot's Chat.
+The roster lists the Bots the User owns or can use, and a row opens the User's Chat with that Bot. [Bot](../bot/product.md#access) owns who MAY use a Bot. The row of a Bot the User does not own names its owner.
 
 The roster offers **New Bot**: the User names the Bot and picks its Computer. The choice lists the Local Computers the User owns, and one that is offline cannot be picked. Without a choice the Bot starts on the User's Space Computer.
 
@@ -306,7 +308,7 @@ A row states its label and its value, or the control that changes it; some rows 
 | Tab | What it shows |
 | --- | --- |
 | Activity | The Run the Bot's Chat holds now: its state, its Computer, its Plan and how far it has come, the Plan's entries, the tools it used, and why a Run failed |
-| Computer | Where the Bot works: the Computer's name, kind, sharing, status, and the Workspace when the Space knows it, the folders it MAY write, full access, moving the Bot, and resetting a Hosted Workspace |
+| Computer | Where the Bot works: the Computer's name, kind, sharing, status, and the Workspace when the Space knows it, the folders it MAY write, full access, moving the Bot, and resetting the Workspace of a Hosted Computer the User created |
 | Info | Who the Bot is: its name and picture, its owner, its Model and thinking level with the Model's limits, who MAY use it, and the skills and MCP servers it has enabled |
 | Library | What the Bot holds: its Ask and Allow rules and its memory entries |
 
@@ -324,7 +326,9 @@ The Library tab lists the Bot's Ask and Allow rules, and the owner removes them 
 
 A Hosted Bot's Library still lists and removes the rules it holds for calls the Space answers — a skill's script or an MCP server's tool — which apply on either Computer. [Bot](../bot/product.md#asking-before-an-action) owns what a rule covers.
 
-Info shows who can use the Bot, and changing that is not yet available.
+Info shows who MAY use the Bot: the owner alone, every User of the Space, or named Users. The owner changes it there, and a User who is not the owner reads it and changes nothing. The panel offers that User no owner-only control.
+
+When the Bot's Computer is a Local Computer, Info states the machine risk beside that access: an allowed User makes the Bot act on the owner's machine and approves those actions themselves. [Bot](../bot/product.md#access) owns the wording and the access modes.
 
 ### Memory
 
@@ -362,9 +366,9 @@ The Skills view lists the skills the Space holds and the skills of the User's Bo
 
 ## Settings
 
-The account menu opens the Space's settings in a dialog over the client. Every User reads them, and only an Admin changes them.
+The account menu opens the Space's settings in a dialog over the client. Each section states who reads it and who changes it.
 
-The dialog is a white sheet. It shows one quiet list of sections, each with its icon, on the left and the chosen section on the right: Providers, Models, Computers, Vault, People, Devices, Catalog, Account, and Appearance. The chosen list row is a soft filled pill, and the chosen section's title is a small semibold line over hairline rows.
+The dialog is a white sheet. It shows one quiet list of sections, each with its icon, on the left and the chosen section on the right: Providers, Models, Computers, Vault, Members, Invitations, Devices, Catalog, Account, and Appearance. The chosen list row is a soft filled pill, and the chosen section's title is a small semibold line over hairline rows.
 
 On a wide viewport it shows the section the User chose last while the page lives, and the first section when the page has none; the narrow sheet opens on its list.
 
@@ -420,17 +424,25 @@ The row of an entry whose value cannot be read shows a needs-attention warning: 
 
 An entry's name never changes, and the section offers no way to rename one. With no entry, the section says that a Bot asks for a credential in a Chat and the entry appears here. [Bot](../bot/product.md#credentials) covers the request.
 
-### People
+### Members
 
-The People section lists the Space's Users and each User's role for every signed-in User. The Space Owner and Admins create an invitation there and revoke a pending one, and the list shows when each pending invitation expires.
+The Members section lists the Space's Users and each User's role for every signed-in User. [Identity](../identity/product.md#roles) covers the roles.
 
-The invitation link and its QR code appear only in the answer that creates them; a client hides that one-time panel as soon as the pending invitation changes. Another Admin's create, replacement, or revoke reaches an open People section as a secret-free event, so no client keeps copying a link the Space no longer offers.
+The Space Owner changes a User's role there, and transfers the Space at the foot of the section. A User who is neither the Space Owner nor an Admin reads the list and changes nothing.
 
-The Space Owner changes a role and transfers the Space there. [Identity](../identity/product.md#roles) covers the roles.
+### Invitations
+
+The Invitations section lists each pending invitation and when it expires. The Space Owner and Admins create an invitation there and revoke a pending one.
+
+The invitation link and its QR code appear only in the answer that creates them; a client hides that one-time panel as soon as the pending invitation changes. Another Admin's create, replacement, or revoke reaches an open Invitations section as a secret-free event, so no client keeps copying a link the Space no longer offers.
+
+A User who is neither the Space Owner nor an Admin sees no Invitations section.
 
 ## Computers
 
-The Computers section lists every Computer the User owns, Local and Hosted, with its name, kind, sharing, and whether it is online. Each Computer says what a Bot's shell runs as on it, and one that has not answered the Space yet says it waits. [Computer](../computer/product.md) owns what a Computer is.
+The browser client lists the Computers the User added or created: Local Computers and Hosted Computers. It does not list the built-in Space Computer and offers no control for it: every User has one, Bots run on it by default, and it needs no setup. [Computer](../computer/product.md) owns what a Computer is.
+
+Each listed Computer shows its name, kind, sharing, and whether it is online. A Computer also says what a Bot's shell runs as on it, and one that has not answered the Space yet says it waits.
 
 The product names five Computer states: Offline, Asleep, Awake, Setting up, and Take control. Neha reaches Offline and Online (the product's Awake), waits as Setting up until a Computer answers, and offers Take control and I'm done on a live screen. Asleep needs a sleep capability Neha does not have, so the client never shows it.
 
@@ -471,9 +483,8 @@ A failed command keeps the record the client already shows. The client retries n
 
 ## Gaps
 
-- Changing who else can use a Bot is not yet available; the Bot's details panel shows that access read-only.
 - The Space's unattended-approval expiry is not yet available ([Bot product](../bot/product.md#gaps)); the page's 30-minute offer ends only the card's offer, a reload starts a new one, and the header keeps reading Waiting.
-- The Chat's Computer panel shows the live screen of a Hosted Computer; a Local Computer's screen remains unavailable.
+- A Local Computer's screen remains unavailable; the Chat offers Screen only for a Computer that declares one.
 - Typing Chinese or another composed script into a controlled screen is not yet available. The panel sends the keys a keyboard sends and ignores a key while an input method composes it.
 - An installed client's launch screen uses the web app manifest's one light background, because the browser draws it before the client runs and reads the stored theme. A reader who chose Dark MAY see a light launch frame before the first paint.
 - A preference chosen in one tab of the client does not repaint another tab that is already open; the other tab takes the choice the next time it opens.

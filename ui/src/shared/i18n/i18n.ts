@@ -103,6 +103,8 @@ const en = {
   "roster.nav": "Primary navigation",
   "roster.startChat": "Start a Chat with {name}",
   "roster.start": "Start a Chat",
+  "roster.shared": "Shared",
+  "roster.sharedBy": "Shared by {name}",
   "roster.openChat": "Open Chat",
   "roster.file": "Sent a File",
   "roster.app": "Sent an app",
@@ -335,6 +337,11 @@ const en = {
   "screen.note.live": "",
   "screen.note.failed": "The screen could not be shown.",
   "screen.note.closed": "The screen ended.",
+  "screen.error.noScreen": "This Computer has no screen.",
+  "screen.error.offline": "The Computer is offline.",
+  "screen.error.moved": "The Bot moved to another Computer. Open its screen from the Chat again.",
+  "screen.error.notTakingWork": "The Computer is not taking new work. Try again in a moment.",
+  "screen.error.taken": "Another viewer is using this screen.",
   "screen.control.watch": "Watching",
   "screen.control.you": "You have the screen",
   "screen.takeControl": "Take control",
@@ -481,7 +488,8 @@ const en = {
     "Only approve a terminal you just started. It will act as your account until you sign out there; closing the terminal does not end the session, and this milestone has no device list to remove it.",
   "settings.devices.approved": "Terminal signed in",
   "settings.section.computers": "Computers",
-  "settings.section.people": "People",
+  "settings.section.members": "Members",
+  "settings.section.invitations": "Invitations",
   "settings.section.vault": "Vault",
   "settings.section.account": "Account",
   "settings.section.appearance": "Appearance",
@@ -531,13 +539,15 @@ const en = {
   "computer.space": "Space Computer",
 
   // The Chat's Computer panel: the third column a wide viewport shows beside
-  // the conversation. Its screen frame is a placeholder until screen streaming
-  // arrives, and the note names the controls that arrive with it.
+  // the conversation. Its frame states whether the Computer declares a screen
+  // and, when it does not, what it does instead.
   "computer.panel.title": "Computer",
   "computer.panel.live": "The live screen is not available yet.",
   "computer.panel.screen": "The live screen opens from the Chat's Screen control.",
   "computer.panel.screenNote":
     "Watching holds the screen; Take control pauses the Bot until you say I'm done.",
+  "computer.panel.noScreen": "This Computer has no screen.",
+  "computer.panel.noScreenNote": "It runs commands and files only.",
   "computer.panel.arrive": "Watch, Take control, and I'm done arrive with screen streaming.",
   "computer.panel.details": "Details",
   "computer.work.title": "Current work",
@@ -581,8 +591,19 @@ const en = {
   "bot.model.noTools": "Cannot call tools",
   "bot.model.empty": "No Model is connected yet.",
   "bot.access.ownerOnly": "Only the owner",
+  "bot.access.everyone": "Everyone in the Space",
+  "bot.access.named": "Named Users",
+  "bot.access.namedUsers": "Named Users: {names}",
+  "bot.access.named.pick": "Choose the Users",
+  "bot.access.named.empty": "The Space has no other User to name.",
+  "bot.access.note":
+    "Choose who may use this Bot besides you. They open their own Chats with it, which you never read.",
+  "bot.access.mode": "Who may use it",
+  "bot.access.save": "Save access",
+  "bot.access.saving": "Saving…",
+  "bot.access.risk":
+    "This Bot runs on {owner}'s computer. People you share it with can make it act there, approved by them.",
   "bot.access.machine": "What this Computer allows is decided by its machine.",
-  "bot.access.gap": "Sharing a Bot with other Users is not available yet.",
   "bot.folders.empty": "No folder is granted.",
   "bot.folders.hint": "The Bot may write inside a granted folder and below it.",
   "bot.folders.add": "Grant a folder",
@@ -719,6 +740,8 @@ const en = {
   "settings.catalog.kept": "The last known good catalog is kept.",
 
   "settings.people.hint": "Every signed-in User, and the role each holds.",
+  "settings.invitations.hint":
+    "An invitation admits one new User as a Member. Only the Space Owner and Admins manage invitations.",
   "settings.people.you": "(you)",
   "settings.people.role.owner": "Owner",
   "settings.people.role.admin": "Admin",
@@ -780,9 +803,11 @@ const en = {
   "settings.account.password.done":
     "Password changed. Other clients were signed out, and this one stays signed in.",
 
-  "settings.computers.hint": "Every Computer you own, Local and Hosted.",
-  "settings.computers.empty.title": "No Computer yet",
-  "settings.computers.empty.text": "Create a Hosted Computer for your Bots.",
+  "settings.computers.hint": "The Computers you added or created.",
+  "settings.computers.space":
+    "Every User has a built-in Space Computer that Bots run on by default. It needs no setup and has no controls here.",
+  "settings.computers.empty.title": "No Computer added yet",
+  "settings.computers.empty.text": "Create a Hosted Computer when a Bot needs its own.",
   "settings.computers.bots.none": "No Bot works here",
   "settings.computers.reset.done": "Workspace cleared",
   "settings.computers.create.name": "Name",
@@ -948,6 +973,8 @@ const zh: Record<MessageKey, string> = {
   "roster.nav": "主导航",
   "roster.startChat": "和 {name} 打个招呼",
   "roster.start": "开始 Chat",
+  "roster.shared": "共享",
+  "roster.sharedBy": "共享自 {name}",
   "roster.openChat": "打开 Chat",
   "roster.file": "已发送文件",
   "roster.app": "已发送应用",
@@ -1174,6 +1201,11 @@ const zh: Record<MessageKey, string> = {
   "screen.note.live": "",
   "screen.note.failed": "无法显示这个屏幕。",
   "screen.note.closed": "屏幕已结束。",
+  "screen.error.noScreen": "这个 Computer 没有屏幕。",
+  "screen.error.offline": "Computer 离线了。",
+  "screen.error.moved": "Bot 已移到另一台 Computer。请在 Chat 里重新打开屏幕。",
+  "screen.error.notTakingWork": "Computer 现在不接受新工作，请再试一次。",
+  "screen.error.taken": "另一个查看者正在使用这个屏幕。",
   "screen.control.watch": "正在看",
   "screen.control.you": "你已接管",
   "screen.takeControl": "接管",
@@ -1318,7 +1350,8 @@ const zh: Record<MessageKey, string> = {
     "只同意你才启动的终端。它会以你的账号操作，直到你在 Space 结束这次登录；关闭终端不会结束会话，这次改动还没有设备列表可以一台台移除。",
   "settings.devices.approved": "终端已登录",
   "settings.section.computers": "Computer",
-  "settings.section.people": "成员",
+  "settings.section.members": "成员",
+  "settings.section.invitations": "邀请",
   "settings.section.vault": "Vault",
   "settings.section.account": "账户",
   "settings.section.appearance": "外观",
@@ -1365,12 +1398,14 @@ const zh: Record<MessageKey, string> = {
   "computer.space": "Space Computer",
 
   // The Chat's Computer panel: the third column a wide viewport shows beside
-  // the conversation. Its screen frame is a placeholder until screen streaming
-  // arrives, and the note names the controls that arrive with it.
+  // the conversation. Its frame states whether the Computer declares a screen
+  // and, when it does not, what it does instead.
   "computer.panel.title": "Computer",
   "computer.panel.live": "屏幕预览还不可用。",
   "computer.panel.screen": "在 Chat 的 Screen 里打开屏幕。",
   "computer.panel.screenNote": "看屏不打断 Bot；接管后 Bot 会停下，直到你按 I'm done。",
+  "computer.panel.noScreen": "这个 Computer 没有屏幕。",
+  "computer.panel.noScreenNote": "它只能运行命令和读写文件。",
   "computer.panel.arrive": "屏幕显示可用后，Watch、Take control 和 I'm done 才能使用。",
   "computer.panel.details": "详情",
   "computer.work.title": "正在做的事",
@@ -1414,8 +1449,18 @@ const zh: Record<MessageKey, string> = {
   "bot.model.noTools": "不能调用工具",
   "bot.model.empty": "还没有连接任何 Model。",
   "bot.access.ownerOnly": "仅所有者",
+  "bot.access.everyone": "Space 的所有成员",
+  "bot.access.named": "共享成员",
+  "bot.access.namedUsers": "共享成员：{names}",
+  "bot.access.named.pick": "选择成员",
+  "bot.access.named.empty": "Space 中没有其他成员可以共享。",
+  "bot.access.note": "选择你之外可以使用这个 Bot 的成员。他们打开的是自己的 Chat，你读不到。",
+  "bot.access.mode": "共享范围",
+  "bot.access.save": "保存访问权限",
+  "bot.access.saving": "保存中…",
+  "bot.access.risk":
+    "这个 Bot 运行在 {owner} 的电脑上。你共享给它的成员可以让它在那台电脑上执行操作，并由他们自己确认。",
   "bot.access.machine": "这台 Computer 的权限由机器决定。",
-  "bot.access.gap": "与其他成员共享 Bot 尚未开放。",
   "bot.folders.empty": "没有授权任何文件夹。",
   "bot.folders.hint": "Bot 可以写入被授权的文件夹及其子目录。",
   "bot.folders.add": "授权文件夹",
@@ -1547,6 +1592,7 @@ const zh: Record<MessageKey, string> = {
   "settings.catalog.kept": "保留上一次可用的目录。",
 
   "settings.people.hint": "这个 Space 的每位成员，以及各自的角色。",
+  "settings.invitations.hint": "邀请会让一位新成员加入。只有 Space 所有者和管理员可以管理邀请。",
   "settings.people.you": "（你）",
   "settings.people.role.owner": "所有者",
   "settings.people.role.admin": "管理员",
@@ -1603,9 +1649,11 @@ const zh: Record<MessageKey, string> = {
   "settings.account.password.mismatch": "两次输入的新密码不同。",
   "settings.account.password.done": "密码已修改。其他客户端已结束，这个客户端保持登录。",
 
-  "settings.computers.hint": "你拥有的全部 Computer，包括 Local 和 Hosted。",
-  "settings.computers.empty.title": "还没有 Computer",
-  "settings.computers.empty.text": "为你的 Bot 创建 Hosted Computer。",
+  "settings.computers.hint": "你添加或创建的 Computer。",
+  "settings.computers.space":
+    "每位用户都有一个内置的 Space Computer，Bot 默认运行在上面。这里不需要设置，没有管理入口。",
+  "settings.computers.empty.title": "还没有添加 Computer",
+  "settings.computers.empty.text": "有 Bot 需要自己的 Computer 时，创建一个 Hosted Computer。",
   "settings.computers.bots.none": "没有 Bot 在这里工作",
   "settings.computers.reset.done": "Workspace 已清空",
   "settings.computers.create.name": "名称",

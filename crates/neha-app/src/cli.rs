@@ -8,12 +8,12 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use clap::{ArgGroup, Parser, Subcommand};
 use neha::id::Id;
 use neha::memory::MemoryKind;
-use neha::record::{ComputerSharing, McpScope, RuleEffect, SkillLibrary};
+use neha::record::{BotAccess, ComputerSharing, McpScope, RuleEffect, SkillLibrary};
 use neha::seq::Seq;
 use neha::surface::{
-    BotComputer, BotCreate, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate, McpAdd,
-    McpSignInStart, MessageSend, ModelSpec, ProviderAdd, ProviderConnect, ProviderProtocol, Search,
-    SkillAdd, SkillAddScript, ThinkingLevel, ThinkingLevelInput, VaultSet, VaultUpdate,
+    BotComputer, BotCreate, BotSharing, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate,
+    McpAdd, McpSignInStart, MessageSend, ModelSpec, ProviderAdd, ProviderConnect, ProviderProtocol,
+    Search, SkillAdd, SkillAddScript, ThinkingLevel, ThinkingLevelInput, VaultSet, VaultUpdate,
 };
 use neha::vault::{VaultBots, VaultKind};
 use neha_space::Home;
@@ -436,6 +436,27 @@ enum BotCommand {
         /// Turn full access on without asking for confirmation.
         #[arg(long)]
         yes: bool,
+    },
+    /// Let other Users of the Space use your Bot.
+    Share {
+        /// The Bot identifier.
+        bot: Id,
+        /// Let every User of the Space use the Bot.
+        #[arg(long)]
+        everyone: bool,
+        /// A User who may use the Bot: a display name or an identifier. Repeat
+        /// the option to name more than one.
+        #[arg(long = "user", value_name = "USER")]
+        users: Vec<String>,
+    },
+    /// Take your Bot back to its owner alone, or take named Users out of it.
+    Unshare {
+        /// The Bot identifier.
+        bot: Id,
+        /// The User to take out of the named list; repeat the option to take
+        /// more than one. Without it the Bot goes back to its owner alone.
+        #[arg(long = "user", value_name = "USER")]
+        users: Vec<String>,
     },
     /// Show your Bot, its Chat, and its Computer.
     Show {
@@ -2253,9 +2274,21 @@ async fn update_access(credential: &Credential, update: BotUpdate) -> Result<Val
 }
 
 /// Prints one Bot's file access from a `bot show` answer or an access change.
-fn print_access(bot: &Value) -> Result<()> {
+fn print_access(credential: &Credential, bot: &Value) -> Result<()> {
     println!("Bot {} ({})", id_of(bot, "id")?, text_of(bot, "name")?);
-    write_access(&mut std::io::stdout().lock(), bot)
+    if owns_bot(credential, bot) {
+        write_access(&mut std::io::stdout().lock(), bot)
+    } else {
+        // The Space hides the owner's file access from another User, so the
+        // CLI says whose business it is rather than printing the mask as fact.
+        println!("  file access: the owner's");
+        Ok(())
+    }
+}
+
+/// Whether the saved account owns the Bot an answer carries.
+fn owns_bot(credential: &Credential, bot: &Value) -> bool {
+    bot["owner"].as_str() == Some(credential.account.id.to_string().as_str())
 }
 
 /// Writes one Bot's file access: its full-access state, then its grants.
@@ -2276,6 +2309,166 @@ fn write_access(out: &mut impl Write, bot: &Value) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// The access a `bot share` asks for.
+///
+/// The option pair says which sharing it is: `--everyone` names no User and
+/// `--user` names at least one, so a command that passes both or neither is
+/// refused before the Space sees it.
+async fn shared_access(
+    credential: &Credential,
+    everyone: bool,
+    users: &[String],
+) -> Result<BotAccess> {
+    match (everyone, users) {
+        (true, []) => Ok(BotAccess::Everyone),
+        (false, []) => {
+            bail!("a share names --everyone or at least one --user, not neither")
+        }
+        (true, _) => bail!("a share names --everyone or --user, not both"),
+        (false, users) => {
+            let listed = space_users(credential).await?;
+            let users = users
+                .iter()
+                .map(|user| listed_user(&listed, user))
+                .collect::<Result<Vec<_>>>()?;
+            Ok(BotAccess::Named { users })
+        }
+    }
+}
+
+/// The access a `bot unshare` asks for.
+///
+/// Without a `--user` the Bot goes back to its owner alone. With one the named
+/// list is read first and the named Users are taken out of it; the Users that
+/// stay are sent, so a list that empties records the owner alone.
+async fn unshared_access(credential: &Credential, bot: Id, users: &[String]) -> Result<BotAccess> {
+    if users.is_empty() {
+        return Ok(BotAccess::OwnerOnly);
+    }
+    let listed = space_users(credential).await?;
+    let removed = users
+        .iter()
+        .map(|user| listed_user(&listed, user))
+        .collect::<Result<Vec<_>>>()?;
+    let shown = client::command(credential, CommandCall::BotShow { bot }).await?;
+    // An `everyone` list names no User to take out: naming who MAY use it is a
+    // new list, not a removal, and guessing would take the Bot from everyone.
+    if shown["bot"]["access"]["kind"].as_str() == Some("everyone") {
+        bail!(
+            "the Bot is shared with everyone: name the Users who MAY use it with \
+             `neha bot share {bot} --user <name|id>`"
+        );
+    }
+    let remaining = shown["bot"]["access"]["users"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|user| user.parse::<Id>().ok())
+        .filter(|user| !removed.contains(user))
+        .collect::<Vec<_>>();
+    if remaining.is_empty() {
+        return Ok(BotAccess::OwnerOnly);
+    }
+    Ok(BotAccess::Named { users: remaining })
+}
+
+/// Reads the Space's Users, with the display name each holds.
+async fn space_users(credential: &Credential) -> Result<Vec<(Id, String)>> {
+    let result = client::command(credential, CommandCall::UserList).await?;
+    result
+        .as_array()
+        .with_context(|| "the answer carries no User list")?
+        .iter()
+        .map(|user| {
+            Ok((
+                id_of(user, "id")?,
+                text_of(user, "display_name")?.to_owned(),
+            ))
+        })
+        .collect()
+}
+
+/// Resolves the User a `share --user` value names.
+///
+/// A listed identifier wins, so a User is never read as a name; otherwise the
+/// value is a display name, and a name several Users share names no one User:
+/// the refusal lists their identifiers instead of guessing which one was
+/// meant.
+fn listed_user(users: &[(Id, String)], value: &str) -> Result<Id> {
+    let parsed = value.parse::<Id>().ok();
+    if let Some(id) = parsed
+        && let Some((id, _)) = users.iter().find(|(listed, _)| *listed == id)
+    {
+        return Ok(*id);
+    }
+    let mut named = users.iter().filter(|(_, name)| name == value);
+    match (named.next(), named.next()) {
+        (Some((id, _)), None) => Ok(*id),
+        (Some(_), Some(_)) => bail!(
+            "several Users are named {value}: {}",
+            users
+                .iter()
+                .filter(|(_, name)| name == value)
+                .map(|(id, _)| id.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        (None, _) => match parsed {
+            Some(_) => bail!("no User has the identifier {value}"),
+            None => bail!("no User is named {value}"),
+        },
+    }
+}
+
+/// The text that says who may use a Bot.
+///
+/// A named access prints the display names it lists, in the order the record
+/// holds them; a User the Space's list no longer holds prints its identifier.
+fn sharing_label(access: &Value, users: &[(Id, String)]) -> String {
+    match access["kind"].as_str() {
+        Some("everyone") => "everyone".to_owned(),
+        Some("named") => access["users"]
+            .as_array()
+            .map(|named| {
+                named
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|id| listed_name(users, id))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_else(|| "owner only".to_owned()),
+        _ => "owner only".to_owned(),
+    }
+}
+
+/// The display name a listed User holds, or its identifier when the list has
+/// none.
+fn listed_name(users: &[(Id, String)], id: &str) -> String {
+    id.parse::<Id>()
+        .ok()
+        .and_then(|id| users.iter().find(|(listed, _)| *listed == id))
+        .map(|(_, name)| name.clone())
+        .unwrap_or_else(|| id.to_owned())
+}
+
+/// The sharing line a command prints, reading the Space's User list only when a
+/// named access needs the display names.
+async fn sharing_line(credential: &Credential, access: &Value) -> Result<String> {
+    let users = if named_sharing_access(access) {
+        space_users(credential).await?
+    } else {
+        Vec::new()
+    };
+    Ok(sharing_label(access, &users))
+}
+
+/// Whether one access value names the Users who may use a Bot.
+fn named_sharing_access(access: &Value) -> bool {
+    access["kind"].as_str() == Some("named")
 }
 
 /// The line that says how a Bot gets its first memory entry.
@@ -2542,7 +2735,7 @@ async fn bot(command: BotCommand) -> Result<()> {
         }
         BotCommand::Access { bot } => {
             let shown = client::command(&credential, CommandCall::BotShow { bot }).await?;
-            print_access(&shown["bot"])?;
+            print_access(&credential, &shown["bot"])?;
         }
         BotCommand::Grant { bot, path } => {
             let granted = checked_grant(&path)?;
@@ -2556,7 +2749,7 @@ async fn bot(command: BotCommand) -> Result<()> {
                 },
             )
             .await?;
-            print_access(&result)?;
+            print_access(&credential, &result)?;
         }
         BotCommand::Revoke { bot, path } => {
             // Which recorded grant this path names is read first; the change
@@ -2577,7 +2770,7 @@ async fn bot(command: BotCommand) -> Result<()> {
                 },
             )
             .await?;
-            print_access(&result)?;
+            print_access(&credential, &result)?;
         }
         BotCommand::FullAccess {
             bot,
@@ -2607,7 +2800,39 @@ async fn bot(command: BotCommand) -> Result<()> {
                 },
             )
             .await?;
-            print_access(&result)?;
+            print_access(&credential, &result)?;
+        }
+        BotCommand::Share {
+            bot,
+            everyone,
+            users,
+        } => {
+            let access = shared_access(&credential, everyone, &users).await?;
+            let result = client::command(
+                &credential,
+                CommandCall::BotSharing(BotSharing { bot, access }),
+            )
+            .await?;
+            println!(
+                "Sharing {} ({}): {}",
+                id_of(&result, "id")?,
+                text_of(&result, "name")?,
+                sharing_line(&credential, &result["access"]).await?
+            );
+        }
+        BotCommand::Unshare { bot, users } => {
+            let access = unshared_access(&credential, bot, &users).await?;
+            let result = client::command(
+                &credential,
+                CommandCall::BotSharing(BotSharing { bot, access }),
+            )
+            .await?;
+            println!(
+                "Sharing {} ({}): {}",
+                id_of(&result, "id")?,
+                text_of(&result, "name")?,
+                sharing_line(&credential, &result["access"]).await?
+            );
         }
         BotCommand::Show { bot } => {
             let result = client::command(&credential, CommandCall::BotShow { bot }).await?;
@@ -2616,7 +2841,10 @@ async fn bot(command: BotCommand) -> Result<()> {
                 id_of(&result["bot"], "id")?,
                 text_of(&result["bot"], "name")?
             );
-            println!("  Chat: {}", id_of(&result["chat"], "id")?);
+            // A User the Bot allows may have no Chat with it yet; the owner
+            // always has one.
+            let chat = result["chat"]["id"].as_str().unwrap_or("-");
+            println!("  Chat: {chat}");
             println!(
                 "  Computer: {} ({}, online: {})",
                 id_of(&result["computer"], "id")?,
@@ -2629,8 +2857,17 @@ async fn bot(command: BotCommand) -> Result<()> {
             if !workspace.is_empty() {
                 println!("  Workspace: {workspace}");
             }
-            // `bot access` prints the same lines.
-            write_access(&mut std::io::stdout().lock(), &result["bot"])?;
+            // `bot access` prints the same lines. The Space hides another
+            // User's file access, so the panel says whose it is instead.
+            if owns_bot(&credential, &result["bot"]) {
+                write_access(&mut std::io::stdout().lock(), &result["bot"])?;
+            } else {
+                println!("  file access: the owner's");
+            }
+            println!(
+                "  sharing: {}",
+                sharing_line(&credential, &result["bot"]["access"]).await?
+            );
             if let Some(model) = result["bot"]["model"].as_str() {
                 println!("  model: {model}");
             }
@@ -2667,12 +2904,22 @@ async fn bot(command: BotCommand) -> Result<()> {
         },
         BotCommand::List => {
             let result = client::command(&credential, CommandCall::BotList).await?;
-            for bot in result.as_array().context("no Bots in the answer")? {
+            let bots = result.as_array().context("no Bots in the answer")?;
+            // A named sharing prints display names, which only the Space's
+            // User list holds.
+            let users = if bots.iter().any(|bot| named_sharing_access(&bot["access"])) {
+                space_users(&credential).await?
+            } else {
+                Vec::new()
+            };
+            for bot in bots {
                 println!(
-                    "{}  {}  chat {}",
+                    "{}  {}  {}  chat {}",
                     id_of(bot, "id")?,
                     text_of(bot, "name")?,
-                    id_of(bot, "chat")?
+                    sharing_label(&bot["access"], &users),
+                    // The Chat this caller has with the Bot, when it has one.
+                    bot["viewer_chat"].as_str().unwrap_or("-"),
                 );
             }
         }
@@ -2974,8 +3221,10 @@ async fn resolve_chat(credential: &Credential, chat: Option<Id>, bot: Option<Id>
     match (chat, bot) {
         (Some(chat), _) => Ok(chat),
         (None, Some(bot)) => {
-            let shown = client::command(credential, CommandCall::BotShow { bot }).await?;
-            id_of(&shown["chat"], "id")
+            // Opening the Chat makes one for a User who has none yet, so a
+            // User the Bot allows may write to it before its owner does.
+            let opened = client::command(credential, CommandCall::ChatOpen { bot }).await?;
+            id_of(&opened["chat"], "id")
         }
         (None, None) => {
             let chats = client::command(credential, CommandCall::ChatList).await?;
@@ -6616,8 +6865,8 @@ mod tests {
     };
 
     use super::{
-        BotCommand, MemoryCommand, byte_size, chat_read_rows, confirm_full_access, memory_rows,
-        normalized_grant, visible_text, write_access,
+        BotCommand, MemoryCommand, byte_size, chat_read_rows, confirm_full_access, listed_user,
+        memory_rows, normalized_grant, sharing_label, visible_text, write_access,
     };
 
     use super::{
@@ -10871,6 +11120,129 @@ mod tests {
             let refused = Cli::try_parse_from(std::iter::once("neha").chain(line.iter().copied()));
             assert!(refused.is_err(), "{line:?} must be refused");
         }
+    }
+
+    #[test]
+    fn the_bot_sharing_commands_parse() {
+        let bot = Id::new();
+        let bot_text = bot.to_string();
+        match parse(&["bot", "share", bot_text.as_str(), "--everyone"]) {
+            Top::Bot {
+                command:
+                    BotCommand::Share {
+                        bot: shown,
+                        everyone,
+                        users,
+                    },
+            } => {
+                assert_eq!(shown, bot);
+                assert!(everyone);
+                assert!(users.is_empty());
+            }
+            _ => panic!("bot share did not parse"),
+        }
+        match parse(&[
+            "bot",
+            "share",
+            bot_text.as_str(),
+            "--user",
+            "Ada",
+            "--user",
+            "Eve",
+        ]) {
+            Top::Bot {
+                command:
+                    BotCommand::Share {
+                        bot: shown,
+                        everyone,
+                        users,
+                    },
+            } => {
+                assert_eq!(shown, bot);
+                assert!(!everyone);
+                assert_eq!(users, ["Ada", "Eve"]);
+            }
+            _ => panic!("bot share --user did not parse"),
+        }
+        match parse(&["bot", "unshare", bot_text.as_str(), "--user", "Ada"]) {
+            Top::Bot {
+                command: BotCommand::Unshare { bot: shown, users },
+            } => {
+                assert_eq!(shown, bot);
+                assert_eq!(users, ["Ada"]);
+            }
+            _ => panic!("bot unshare did not parse"),
+        }
+
+        // `bot unshare` shares with no one, so it takes no `--everyone`.
+        let refused =
+            Cli::try_parse_from(["neha", "bot", "unshare", bot_text.as_str(), "--everyone"]);
+        assert!(refused.is_err(), "`bot unshare --everyone` must be refused");
+    }
+
+    #[test]
+    fn a_listed_user_is_read_as_an_identifier_then_a_name() {
+        let ada = Id::new();
+        let eve = Id::new();
+        let listed = [
+            (ada, "Ada".to_owned()),
+            // Two Users share one display name, so the name alone names
+            // neither of them.
+            (eve, "Eve".to_owned()),
+            (Id::new(), "Eve".to_owned()),
+        ];
+
+        assert_eq!(listed_user(&listed, &ada.to_string()).unwrap(), ada);
+        assert_eq!(listed_user(&listed, &eve.to_string()).unwrap(), eve);
+        // A display name is read when it names exactly one User.
+        assert_eq!(listed_user(&listed, "Ada").unwrap(), ada);
+        // An identifier no User holds is not read as a name.
+        let stranger = Id::new().to_string();
+        let refused = listed_user(&listed, &stranger).unwrap_err();
+        assert!(
+            refused.to_string().contains("no User has the identifier"),
+            "{refused}"
+        );
+        let ambiguous = listed_user(&listed, "Eve").unwrap_err();
+        assert!(
+            ambiguous
+                .to_string()
+                .contains("several Users are named Eve"),
+            "{ambiguous}"
+        );
+        let unknown = listed_user(&listed, "Mallory").unwrap_err();
+        assert!(
+            unknown.to_string().contains("no User is named Mallory"),
+            "{unknown}"
+        );
+    }
+
+    #[test]
+    fn a_sharing_label_names_the_users_a_named_access_lists() {
+        let ada = Id::new();
+        let listed = [(ada, "Ada".to_owned())];
+
+        assert_eq!(
+            sharing_label(&json!({"kind": "owner_only"}), &[]),
+            "owner only"
+        );
+        assert_eq!(sharing_label(&json!({"kind": "everyone"}), &[]), "everyone");
+        assert_eq!(
+            sharing_label(
+                &json!({"kind": "named", "users": [ada.to_string()]}),
+                &listed
+            ),
+            "Ada"
+        );
+        // A User the list no longer holds prints its identifier.
+        let gone = Id::new();
+        assert_eq!(
+            sharing_label(
+                &json!({"kind": "named", "users": [gone.to_string()]}),
+                &listed
+            ),
+            gone.to_string()
+        );
     }
 
     #[test]

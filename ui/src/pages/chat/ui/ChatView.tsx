@@ -549,21 +549,6 @@ export default function ChatView(props: ChatViewProps) {
                 </button>
               </Show>
             </h1>
-            <p class="chat__sub">
-              <Show when={props.computer} fallback={<span>{t("chat.loading")}</span>}>
-                {(computer) => (
-                  <>
-                    <span>{computerKind(computer())}</span>
-                    <span class="chat__dot" />
-                    <span
-                      class={computer().online ? "state-text state-text--online" : "state-text"}
-                    >
-                      {computer().online ? t("chat.online") : t("chat.offline")}
-                    </span>
-                  </>
-                )}
-              </Show>
-            </p>
           </div>
         </div>
         <Show when={waitingForAnswer()}>
@@ -579,7 +564,7 @@ export default function ChatView(props: ChatViewProps) {
             <span class="chat__attention-short">{attention().short}</span>
           </button>
         </Show>
-        <Show when={props.bot && props.computer?.kind === "hosted"}>
+        <Show when={props.bot && props.computer?.screen === true}>
           <button
             class={props.screenOpen ? "chat__screen chat__screen--open" : "chat__screen"}
             type="button"
@@ -731,11 +716,16 @@ export default function ChatView(props: ChatViewProps) {
               // the page is retiring hides and closes every app row the same
               // way: the page keeps the frame alive until the app answers.
               const hidden = () => props.retiring === true || retiring(row);
+              // The reference spaces turns by who wrote them: a change of
+              // author opens a beat, and consecutive turns by one author sit
+              // close. The stylesheet spends those two margins.
+              const rowClass = () => {
+                const parts = ["chat-row", isBot() ? "chat-row--bot" : "chat-row--user"];
+                if (hidden()) parts.push("chat-row--closing");
+                return parts.join(" ");
+              };
               return (
-                <div
-                  class={hidden() ? "chat-row chat-row--closing" : "chat-row"}
-                  aria-hidden={hidden() ? "true" : undefined}
-                >
+                <div class={rowClass()} aria-hidden={hidden() ? "true" : undefined}>
                   <Show when={newDay()}>
                     <div class="chat__day">
                       <time datetime={message.at}>
@@ -847,6 +837,7 @@ export default function ChatView(props: ChatViewProps) {
               <ApprovalCard
                 approval={approval()}
                 botName={botName()}
+                canLasting={props.bot === null || props.bot.owner === props.account.id}
                 pending={props.deciding === approval().approval}
                 stack={waiting()}
                 position={position()}

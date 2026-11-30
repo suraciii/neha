@@ -13,7 +13,7 @@ A Bot has four tools for files and processes, all starting in its own directory:
 | `write_file` | Writes a file the Computer's rules allow, under the same range. |
 | `list_files` | Lists a directory the Computer's rules allow, under the same range. |
 
-A Bot on a Hosted Computer whose Model reads images also has screen tools; [Watch a Bot's screen](screen.md) covers them.
+A Bot on a worker-backed Hosted Computer whose Model reads images also has screen tools; [Watch a Bot's screen](screen.md) covers them.
 
 Files move through the Bot's shell with `neha file get` and `neha chat send --file`; [Send and receive Files](files.md) covers them. On a Local Computer, every tool action goes through the approval gate; [Approvals](approvals.md) covers when it asks.
 

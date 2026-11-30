@@ -19,6 +19,7 @@ const bot: Bot = {
   computer: "p1",
   chat: "h1",
   created: "2026-01-01T00:00:00.000Z",
+  access: { kind: "owner_only" },
   full_access: false,
   grants: [],
   thinking: null,
@@ -36,6 +37,7 @@ const computer: Computer = {
   name: "Studio Laptop",
   sharing: "exclusive",
   space: false,
+  screen: false,
   supports_grants: true,
   supports_full_access: false,
 };
@@ -86,6 +88,7 @@ const secondUse: Approval = {
 };
 
 interface Overrides {
+  computer?: Computer | null;
   messages?: Message[];
   approvals?: Approval[];
   expired?: Record<string, boolean>;
@@ -111,7 +114,7 @@ function view(overrides: Overrides = {}) {
   const base = {
     account,
     bot,
-    computer,
+    computer: overrides.computer === undefined ? computer : overrides.computer,
     messages: overrides.messages ?? [],
     files: {},
     approvals: overrides.approvals ?? [],
@@ -179,6 +182,15 @@ afterEach(() => {
 });
 
 describe("ChatView", () => {
+  it("offers the Screen control only for a Computer that declares a screen", () => {
+    // A Hosted Computer the Space runs in its own process has no display.
+    const without = view({ computer: { ...computer, kind: "hosted", screen: false } });
+    expect(without.container.querySelector(".chat__screen")).toBeNull();
+
+    const withScreen = view({ computer: { ...computer, kind: "hosted", screen: true } });
+    expect(element(withScreen.container, ".chat__screen")).toBeTruthy();
+  });
+
   it("sends on Enter and keeps Shift+Enter for a new line", async () => {
     const sent: string[] = [];
     const screen = view({
@@ -330,12 +342,16 @@ describe("ChatView", () => {
     expect(stops).toBe(1);
   });
 
-  it("names the Bot, the Computer kind, and the wait in the header", () => {
+  it("names the Bot and the wait in one quiet header line", () => {
+    // The reference's header carries the identity and the state marks alone;
+    // the Computer kind and its online state live in the Bot's details panel
+    // and the Computer panel.
     const screen = view({ status: "waiting", approvals: [firstUse] });
     const header = element(screen.container, ".chat__head").textContent ?? "";
     expect(header).toContain("Scout");
-    expect(header).toContain("Local Computer");
-    expect(header).toContain("Online");
+    expect(header).not.toContain("Local Computer");
+    expect(header).not.toContain("Online");
+    expect(screen.container.querySelector(".chat__sub")).toBeNull();
     expect(element(screen.container, ".chat__attention").textContent).toContain("Waiting");
   });
 

@@ -57,19 +57,22 @@ describe("i18n", () => {
     expect(t("search.empty", { query: "预算" })).toBe("没有匹配“预算”的结果。");
   });
 
-  it("names the Space's People and the role each holds", () => {
-    expect(t("settings.section.people")).toBe("People");
+  it("names the Space's Members, Invitations, and the role each holds", () => {
+    expect(t("settings.section.members")).toBe("Members");
+    expect(t("settings.section.invitations")).toBe("Invitations");
     expect(t("settings.people.role.owner")).toBe("Owner");
     expect(t("settings.people.role.admin")).toBe("Admin");
     expect(t("settings.people.role.member")).toBe("Member");
     flush(() => setLocale("zh-CN"));
-    expect(t("settings.section.people")).toBe("成员");
+    expect(t("settings.section.members")).toBe("成员");
+    expect(t("settings.section.invitations")).toBe("邀请");
     expect(t("settings.people.role.owner")).toBe("所有者");
     expect(t("settings.people.role.admin")).toBe("管理员");
     expect(t("settings.people.role.member")).toBe("成员");
     // The invitation copy says the link is one-time and admits a Member.
     expect(t("settings.people.invite.once")).toContain("一次");
     expect(t("settings.people.invite.member")).toContain("成员");
+    expect(t("settings.invitations.hint")).toContain("邀请");
   });
 
   it("names the Appearance choices and their meaning", () => {

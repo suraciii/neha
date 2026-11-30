@@ -33,6 +33,9 @@ export type ChatSetter = StoreSetter<ChatState>;
 export interface ChatState {
   bots: Bot[];
   chats: Chat[];
+  // The Space's Users: a roster row names the owner of a shared Bot, and the
+  // owner's details page names the Users a Bot may be shared with.
+  users: User[];
   previews: Record<string, Preview>;
   activeChat: Chat | null;
   messages: Message[];
@@ -97,6 +100,7 @@ export function emptyChatState(): ChatState {
   return {
     bots: [],
     chats: [],
+    users: [],
     previews: {},
     activeChat: null,
     messages: [],
