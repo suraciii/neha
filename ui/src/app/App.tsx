@@ -9,7 +9,6 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { readCursor, refusedSession, saveCursor } from "@/app/model/connection";
 import { createRoute } from "@/app/model/route";
 import { type AuthMode, createSession } from "@/app/model/session";
 import { emptyShellState, type ShellState } from "@/app/model/store";
@@ -18,61 +17,12 @@ import Offline from "@/app/ui/Offline";
 import Roster, { type ShellView } from "@/app/ui/Roster";
 import AuthView from "@/pages/auth";
 import {
-  APPROVAL_EXPIRY_MS,
-  actionOf,
-  actionStatusOf,
-  adoptChatCredentials,
-  answerApproval,
-  approvalRequested,
-  attentionId,
   BotPanel,
-  CHAT_HANDOFF_MS,
   ChatPage,
-  type ChatPane,
   type ChatState,
-  COMPUTER_PANEL_MEDIA,
   createChatRuntime,
-  EXPIRY_TICK_MS,
   emptyChatState,
-  emptyMemories,
   ended,
-  type FrozenChat,
-  failActivity,
-  forgetAttention,
-  forgetRunAttention,
-  holdRun,
-  isRequestAnswered,
-  isWaitingApproval,
-  LIVE_CARD_LIMIT,
-  LIVE_CHAT_LIMIT,
-  LIVE_MESSAGE_LIMIT,
-  liveRetained,
-  markUnread,
-  mergeApprovals,
-  mergeFiles,
-  outcomeFrom,
-  outcomeOf,
-  planEntriesOf,
-  planProgress,
-  preserveMessages,
-  previewOf,
-  type RunOutcome,
-  type RunStep,
-  rank,
-  readCard,
-  releaseRuns,
-  rememberAttention,
-  rememberRequest,
-  seedRun,
-  setPreview,
-  setWait,
-  showApproval,
-  showCredential,
-  stepOf,
-  stopActivity,
-  toolOf,
-  uploadFailure,
-  vaultRequested,
 } from "@/pages/chat";
 import { LibraryPage } from "@/pages/library";
 import { SearchPage } from "@/pages/search";
@@ -82,7 +32,6 @@ import {
   SettingsPage,
   type SettingsSection,
   type SettingsState,
-  sameVaultBots,
 } from "@/pages/settings";
 import { SetupPage } from "@/pages/setup";
 import { ApiError, api } from "@/shared/api/client";
@@ -142,9 +91,9 @@ import type {
 } from "@/shared/api/wire";
 import { Commands, ProtocolError } from "@/shared/api/ws";
 import { spacePageBridge } from "@/shared/desktop";
-
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
+import { readCursor, refusedSession, saveCursor } from "@/shared/lib/session";
 import {
   closeShortcutLayer,
   forgetShortcutLayers,

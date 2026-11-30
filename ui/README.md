@@ -50,7 +50,12 @@ effect that lands the page on sign-in. `app/model/route.ts` owns the route: the
 view and the surfaces over it, the phone's history steps and restore, the
 viewport, the keyboard shortcuts, the focus each surface owes the next and the
 window title. `App.tsx` is the composition root: it creates route → chat
-runtime → session with the stores it owns and renders the shell over them. The chat page's only remaining import from those directories is
+runtime → session with the stores it owns and renders the shell over them.
+Each page's `index.ts` is its public API: the barrels export only what the
+shell or another surface reads (the page component, its root types and the
+runtime factory), not the slice's model internals. `shared/lib/session.ts`
+holds the session helpers both the shell and the chat runtime need (the record
+cursor and what a refused session looks like), so a page never reads `app/`. The chat page's only remaining import from those directories is
 `SetupView` in `pages/chat/ui/ChatPage.tsx`, which moves with the setup page.
 `src/generated/` keeps its exact path because `just wire-types` compares it byte
 for byte.

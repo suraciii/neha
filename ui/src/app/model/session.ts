@@ -4,7 +4,6 @@
 // when the workspace ends and hands what it reads to the composition root.
 import type { StoreSetter } from "solid-js";
 import { createEffect, createSignal } from "solid-js";
-import { refusedSession } from "@/app/model/connection";
 import type { ShellState } from "@/app/model/store";
 import { emptyShellState } from "@/app/model/store";
 import type { ChatState } from "@/pages/chat";
@@ -14,6 +13,7 @@ import { emptySettingsState } from "@/pages/settings";
 import { ApiError, api } from "@/shared/api/client";
 import type { Account } from "@/shared/api/wire";
 import type { Commands } from "@/shared/api/ws";
+import { refusedSession } from "@/shared/lib/session";
 import { forgetShortcutLayers } from "@/shared/lib/shortcuts";
 
 // How the signed-in frame reads before it knows which face to show.

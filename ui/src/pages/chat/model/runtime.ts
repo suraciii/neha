@@ -10,23 +10,6 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { readCursor, refusedSession, saveCursor } from "@/app/model/connection";
-import { emptyShellState, type ShellState } from "@/app/model/store";
-import Boot from "@/app/ui/Boot";
-import Offline from "@/app/ui/Offline";
-import Roster, { type ShellView } from "@/app/ui/Roster";
-import AuthView from "@/pages/auth";
-import { LibraryPage } from "@/pages/library";
-import { SearchPage } from "@/pages/search";
-import {
-  emptySettingsState,
-  mergeEntries,
-  SettingsPage,
-  type SettingsSection,
-  type SettingsState,
-  sameVaultBots,
-} from "@/pages/settings";
-import { SetupPage } from "@/pages/setup";
 import { ApiError, api } from "@/shared/api/client";
 import { MAX_FILE_BYTES, MAX_FILE_LABEL, mediaTypeFor } from "@/shared/api/files";
 import type {
@@ -83,9 +66,9 @@ import type {
   VaultUpdateResult,
 } from "@/shared/api/wire";
 import { type Commands, ProtocolError } from "@/shared/api/ws";
-import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
+import { readCursor, saveCursor } from "@/shared/lib/session";
 import {
   closeShortcutLayer,
   forgetShortcutLayers,
@@ -93,8 +76,6 @@ import {
   type ShortcutMatch,
   shortcutFor,
 } from "@/shared/lib/shortcuts";
-import { watchSystemTheme } from "@/shared/lib/theme";
-import { watchViewportHeight } from "@/shared/lib/viewport";
 import {
   APPROVAL_EXPIRY_MS,
   approvalRequested,

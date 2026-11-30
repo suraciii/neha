@@ -1,7 +1,7 @@
-// The settings page's public API.
+// The settings page's public API: what the shell and the other surfaces read.
 
 export type { SettingsSection } from "./model/settings";
-export * from "./model/store";
-export { mergeEntries, sameVaultBots } from "./model/vault";
-export type { SettingsPageProps } from "./ui/SettingsPage";
+export type { SettingsState } from "./model/store";
+export { emptySettingsState } from "./model/store";
+export { mergeEntries } from "./model/vault";
 export { default as SettingsPage } from "./ui/SettingsPage";
