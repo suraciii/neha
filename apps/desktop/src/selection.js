@@ -1,10 +1,19 @@
-// Pure validation for the Space address the owner enters in the desktop
-// launcher. Keeping it Electron-free makes the remote/local boundary testable.
+// Pure validation and the Space list the desktop shell remembers.
+//
+// Keeping this Electron-free makes the multi-Space boundary testable: what a
+// remote Space address may be, how a saved list reads and changes, and the one
+// label a Space shows. The shell owns cookies, views, and sessions; this module
+// owns the file's shape and its rules.
+
+/** The key the one Local Space's entry uses. */
+const LOCAL_KEY = "local";
+
 function isLoopbackHost(hostname) {
   return (
     hostname === "127.0.0.1" ||
     hostname === "localhost" ||
     hostname === "[::1]" ||
+    hostname === "::1" ||
     hostname.endsWith(".localhost")
   );
 }
@@ -23,7 +32,7 @@ function normalizeRemoteUrl(value) {
     throw new Error("a remote Space must use https; only a loopback Space may use http");
   }
   // Keep the path and fragment: a remote invitation is an /invite#secret URL,
-  // not just the origin. The desktop loads this exact page so the Space's own
+  // not just the origin. The shell loads this exact page so the Space's own
   // join screen receives the secret.
   return url.href;
 }
@@ -43,26 +52,320 @@ function probeUrl(origin) {
   return url.href;
 }
 
+/** A saved list with nothing in it. */
+function emptyModel() {
+  return { local: null, remotes: [], last: null };
+}
+
 /**
- * Returns the settled remote page to remember after a navigation, or null when
- * the page is still an invitation or belongs to another origin.
+ * The key one remote address belongs to: its origin.
  *
- * The current origin, not the saved invitation origin, is authoritative: a
- * loopback address may redirect to the Space's canonical `*.localhost` host
- * before the User joins, and the one-use invite must not survive that join.
+ * The key is the origin rather than the address so an invitation's exact page
+ * and the Space it settles on stay one entry.
  */
-function settledRemoteUrl(selection, currentOrigin, url) {
-  if (selection?.mode !== "remote" || !currentOrigin) return null;
+function originKey(value) {
   try {
-    const current = new URL(currentOrigin);
-    const next = new URL(url);
-    if (next.origin !== current.origin) return null;
-    if (next.pathname.startsWith("/invite")) return null;
-    if (selection.spaceUrl === next.href) return null;
-    return next.href;
+    return new URL(String(value)).origin;
   } catch {
     return null;
   }
 }
 
-module.exports = { isLoopbackHost, normalizeRemoteUrl, probeUrl, settledRemoteUrl };
+/**
+ * Whether `nextUrl` is the canonical host a loopback address redirects to.
+ *
+ * A local Space serves `127.0.0.1:<port>` and redirects the browser to the
+ * hostname stable for its home, `neha-<hash>.localhost:<port>`. Both names reach
+ * one Space, so one entry covers them.
+ */
+function canonicalLocalRedirect(fromOrigin, nextUrl) {
+  try {
+    const current = new URL(fromOrigin);
+    const next = new URL(nextUrl);
+    if (current.port !== next.port) return false;
+    if (
+      current.hostname !== "127.0.0.1" &&
+      current.hostname !== "localhost" &&
+      current.hostname !== "[::1]"
+    ) {
+      return false;
+    }
+    return /^neha-[a-f0-9]+\.localhost$/.test(next.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** The saved entry that `url` belongs to, or -1. */
+function remoteIndexOf(model, url) {
+  const key = originKey(url);
+  if (key === null) return -1;
+  return model.remotes.findIndex((entry) => {
+    const entryKey = originKey(entry.url);
+    return entryKey === key || canonicalLocalRedirect(entryKey, url);
+  });
+}
+
+/** Reads the saved body into the model, or null when it names no list. */
+function readModel(body) {
+  if (typeof body !== "object" || body === null) return null;
+  if (body.version === 2) return readV2(body);
+  if (body.version === 1) return fromV1(body);
+  return null;
+}
+
+function readV2(body) {
+  const model = emptyModel();
+  if (body.local && typeof body.local === "object") {
+    model.local = { localComputer: body.local.localComputer === true };
+  }
+  if (Array.isArray(body.remotes)) {
+    for (const entry of body.remotes) {
+      if (typeof entry?.url !== "string") return null;
+      const key = originKey(entry.url);
+      if (key === null) return null;
+      const label = typeof entry.label === "string" ? entry.label.trim() : "";
+      const known = model.remotes.find((candidate) => originKey(candidate.url) === key);
+      if (known) {
+        known.url = entry.url;
+        if (label) known.label = label;
+      } else {
+        model.remotes.push({ url: entry.url, ...(label ? { label } : {}) });
+      }
+    }
+  }
+  model.last = readLast(body.last, model);
+  return model;
+}
+
+// The Local Space is the one entry whose address the Space itself prints at
+// each start, so a saved list never stores it.
+function fromV1(body) {
+  const model = emptyModel();
+  if (body.mode === "local") {
+    model.local = { localComputer: body.localComputer === true };
+    model.last = LOCAL_KEY;
+    return model;
+  }
+  if (body.mode === "remote" && typeof body.spaceUrl === "string") {
+    const key = originKey(body.spaceUrl);
+    if (key === null) return null;
+    model.remotes.push({ url: body.spaceUrl });
+    model.last = key;
+    return model;
+  }
+  return null;
+}
+
+function readLast(value, model) {
+  if (typeof value !== "string") return null;
+  if (value === LOCAL_KEY) return model.local ? LOCAL_KEY : null;
+  const key = originKey(value);
+  if (key === null) return null;
+  return model.remotes.some((entry) => originKey(entry.url) === key) ? key : null;
+}
+
+/** The body the shell writes: the model with its version named. */
+function serialize(model) {
+  const body = { version: 2 };
+  if (model.local) body.local = { localComputer: model.local.localComputer === true };
+  body.remotes = model.remotes.map((entry) =>
+    entry.label ? { url: entry.url, label: entry.label } : { url: entry.url },
+  );
+  if (model.last) body.last = model.last;
+  return body;
+}
+
+/** Adds or updates the remote Space at `url`, and makes it the last shown. */
+function withRemote(model, url, label) {
+  const key = originKey(url);
+  if (key === null) return model;
+  const index = remoteIndexOf(model, url);
+  const remotes = model.remotes.map((entry) => ({ ...entry }));
+  if (index >= 0) remotes[index] = { ...remotes[index], url };
+  else remotes.push({ url });
+  if (label !== undefined) {
+    const entry = remotes[index >= 0 ? index : remotes.length - 1];
+    const trimmed = String(label).trim();
+    if (trimmed) entry.label = trimmed;
+    else delete entry.label;
+  }
+  return { ...model, remotes, last: key };
+}
+
+/** Forgets the remote Space whose origin is `key`. */
+function withoutRemote(model, key) {
+  const remotes = model.remotes.filter((entry) => originKey(entry.url) !== key);
+  const last = model.last === key ? null : model.last;
+  return { ...model, remotes, last };
+}
+
+/** Records the one Local Space, or clears it when `local` is null. */
+function withLocal(model, local) {
+  if (!local) {
+    return { ...model, local: null, last: model.last === LOCAL_KEY ? null : model.last };
+  }
+  return {
+    ...model,
+    local: { localComputer: local.localComputer === true },
+    last: LOCAL_KEY,
+  };
+}
+
+/** Renames one Space, or restores its host when the label is empty. */
+function rename(model, key, label) {
+  const trimmed = String(label ?? "").trim();
+  if (key === LOCAL_KEY) return model;
+  const remotes = model.remotes.map((entry) => {
+    if (originKey(entry.url) !== key) return entry;
+    const next = { ...entry };
+    if (trimmed) next.label = trimmed;
+    else delete next.label;
+    return next;
+  });
+  return { ...model, remotes };
+}
+
+/** The address the shell loads for one key, or null when the key names none. */
+function addressOf(model, key) {
+  if (key === LOCAL_KEY) return null;
+  const entry = model.remotes.find((candidate) => originKey(candidate.url) === key);
+  return entry ? entry.url : null;
+}
+
+/** The label a Space shows: its own name, and otherwise its host. */
+function spaceLabel(url, label) {
+  const trimmed = typeof label === "string" ? label.trim() : "";
+  if (trimmed) return trimmed;
+  try {
+    return new URL(url).host;
+  } catch {
+    return String(url ?? "");
+  }
+}
+
+/** The host a Space shows under its label. */
+function spaceHost(url) {
+  try {
+    return new URL(url).host;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The rows the launcher and the picker draw, in record order: the Local Space
+ * first when one is saved, then the remote Spaces.
+ *
+ * `state` carries what only the shell knows: the active key, each key's waiting
+ * count, and whether a key's session still reaches it.
+ */
+function spaceEntries(model, state = {}) {
+  const waiting = state.waiting ?? {};
+  const online = state.online ?? {};
+  const entries = [];
+  if (model.local) {
+    entries.push({
+      key: LOCAL_KEY,
+      label: state.localLabel ?? "This computer",
+      host: state.localHost ?? "",
+      kind: "local",
+      active: state.activeKey === LOCAL_KEY,
+      waiting: waiting[LOCAL_KEY] ?? 0,
+      online: online[LOCAL_KEY] !== false,
+    });
+  }
+  for (const entry of model.remotes) {
+    const key = originKey(entry.url);
+    if (key === null) continue;
+    entries.push({
+      key,
+      label: spaceLabel(entry.url, entry.label),
+      host: spaceHost(entry.url),
+      kind: "remote",
+      active: state.activeKey === key,
+      waiting: waiting[key] ?? 0,
+      online: online[key] !== false,
+    });
+  }
+  return entries;
+}
+
+/**
+ * The Space to show after one is forgotten: the last choice, and otherwise the
+ * first the list still holds. Null means the start page.
+ */
+function nextAfterRemoval(model) {
+  if (model.last) return model.last;
+  const first = model.remotes[0];
+  return first ? originKey(first.url) : model.local ? LOCAL_KEY : null;
+}
+
+/**
+ * The Space whose view to drop, given each live view's last use.
+ *
+ * The Space on screen and the bundled Local Space stay: one is in use, and the
+ * other holds the page its own invitation opened. Null means nothing evicts.
+ */
+function evictionVictim(live, activeKey) {
+  let victim = null;
+  for (const { key, lastUsed } of live) {
+    if (key === activeKey) continue;
+    if (key === LOCAL_KEY) continue;
+    if (!victim || lastUsed < victim.lastUsed) victim = { key, lastUsed };
+  }
+  return victim ? victim.key : null;
+}
+
+/**
+ * Returns the address to remember after a page `url` proves, or null.
+ *
+ * A saved address settles to the page the Space actually serves: joining turns
+ * the invitation into the Space's own page, and a loopback address may redirect
+ * to the canonical `*.localhost` host. Either way one entry names where the
+ * Space lives now, so the cookies and the sign-out go to the right origin. The
+ * invitation itself is never remembered: it works once.
+ */
+function settledRemoteUrl(model, url) {
+  let next;
+  try {
+    next = new URL(url);
+  } catch {
+    return null;
+  }
+  if (next.pathname.startsWith("/invite")) return null;
+  const index = remoteIndexOf(model, next.href);
+  if (index < 0) return null;
+  const saved = new URL(model.remotes[index].url);
+  if (saved.href === next.href) return null;
+  // Two changes say where the Space lives: the same page served from the host
+  // it redirects to, and the invitation a join turned into the Space itself.
+  // Any other page is a route inside the Space, not its address.
+  const samePage = saved.pathname === next.pathname && saved.search === next.search;
+  const joined = saved.pathname.startsWith("/invite") && next.pathname === "/";
+  return samePage || joined ? next.href : null;
+}
+
+module.exports = {
+  LOCAL_KEY,
+  addressOf,
+  canonicalLocalRedirect,
+  emptyModel,
+  evictionVictim,
+  isLoopbackHost,
+  nextAfterRemoval,
+  normalizeRemoteUrl,
+  originKey,
+  probeUrl,
+  readModel,
+  remoteIndexOf,
+  rename,
+  serialize,
+  settledRemoteUrl,
+  spaceEntries,
+  spaceHost,
+  spaceLabel,
+  withLocal,
+  withRemote,
+  withoutRemote,
+};

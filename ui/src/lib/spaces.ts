@@ -1,0 +1,125 @@
+// What the desktop shell hands a page about Spaces.
+//
+// The shell shows two kinds of page. A trusted `neha:` page (the launcher and
+// the picker) can read the Space list and change it. A Space page gets only its
+// own label and a count of the waits in the other Spaces, never the list. The
+// two shapes never meet in one window, so `window.nehaDesktop` is one of them
+// and a page narrows it with `in`.
+
+// One Space as the picker and the launcher list it.
+export interface SpaceEntry {
+  // What a Space is called to the shell: a remote Space's origin, or "local".
+  key: string;
+  // The name the User reads: their own label, or the host.
+  label: string;
+  host: string;
+  kind: "local" | "remote";
+  // Whether this is the Space the window shows.
+  active: boolean;
+  // How many approvals and credential requests wait in that Space.
+  waiting: number;
+  online: boolean;
+}
+
+export interface SpaceListAnswer {
+  spaces: SpaceEntry[];
+  // The key the shell opened last, so the launcher can tell a first run.
+  last: string | null;
+}
+
+export interface BridgeResult {
+  ok: boolean;
+  message?: string;
+}
+
+// The list a trusted page reads and changes. It is the picker's whole surface,
+// and the launcher's way to add a Space on first run.
+export interface SpacesBridge {
+  list(): Promise<SpaceListAnswer>;
+  open(key: string): Promise<void>;
+  add(url: string): Promise<BridgeResult>;
+  remove(key: string): Promise<BridgeResult>;
+  rename(key: string, label: string): Promise<BridgeResult>;
+  close(): void;
+  // Calls back when a Space's waiting count changes, so an open picker reads
+  // the list again instead of showing what it saw when it opened.
+  onChanged(callback: () => void): () => void;
+}
+
+// The trusted page's half of the shell: start a Space here, or connect one by
+// address. `connectRemote` opens the Space it adds.
+export interface LauncherBridge {
+  chooseLocal(useLocalComputer: boolean): Promise<BridgeResult>;
+  connectRemote(url: string): Promise<BridgeResult>;
+}
+
+// Where a Space page's chip sits, in CSS pixels. The shell places the picker
+// beside it.
+export interface SpaceRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+// A Space page's half of the shell: the picker over its chip, its own label,
+// and how many waits the other Spaces hold. The page never learns which Space
+// they are.
+export interface SpacePageBridge {
+  openSpaces(rect: SpaceRect): void;
+  getSpaceLabel(): Promise<string>;
+  // The payload names how many waits the other Spaces hold; `label` rides along
+  // when the shell changed the name this computer uses for the Space.
+  onSpaceAttention(callback: (attention: { waiting: number; label?: string }) => void): () => void;
+}
+
+export type DesktopBridge = LauncherBridge | SpacePageBridge;
+
+declare global {
+  interface Window {
+    nehaDesktop?: DesktopBridge;
+    nehaSpaces?: SpacesBridge;
+  }
+}
+
+// The trusted page's bridge, when this window is one. The launcher and the
+// picker hold a bridge that starts Spaces rather than one that describes the
+// Space they show.
+export function launcherBridge(): LauncherBridge | null {
+  const bridge = window.nehaDesktop;
+  return bridge && "chooseLocal" in bridge ? bridge : null;
+}
+
+// A Space page's bridge, when this window is one.
+export function spacePageBridge(): SpacePageBridge | null {
+  const bridge = window.nehaDesktop;
+  return bridge && "openSpaces" in bridge ? bridge : null;
+}
+
+// The Space list, when the shell trusted this page with it.
+export function spacesBridge(): SpacesBridge | null {
+  return window.nehaSpaces ?? null;
+}
+
+// The one character a Space's mark carries: the first letter of its label, in
+// the upper case the product uses for its marks.
+export function spaceInitial(label: string): string {
+  const first = label.trim().charAt(0);
+  return first === "" ? "·" : first.toUpperCase();
+}
+
+// Whether a typed address can be a Space. The shell owns which addresses it
+// accepts; this rejects what can never be one before the page calls across.
+export function validSpaceUrl(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed === "") return false;
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (url.username !== "" || url.password !== "") return false;
+  if (url.protocol !== "https:" && url.protocol !== "http:") return false;
+  return url.hostname !== "";
+}

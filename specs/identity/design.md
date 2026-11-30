@@ -49,7 +49,7 @@ Every Space offers invitations; the deployment mode changes only the reach of a 
 
 ## Signing in on the Space's own machine
 
-The desktop app starts a Local Space and opens its invitation or sign-in page. It never creates the Space Owner or signs in for the User.
+[Client](../client/product.md#the-desktop-entry) states how the desktop app starts a Local Space and opens its invitation or sign-in page.
 
 A Local Space's first User joins through the invitation page, in a browser or the CLI, exactly as a User on another machine does.
 

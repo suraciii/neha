@@ -1723,11 +1723,12 @@ async fn command(socket: &mut Socket, id: Id, command: CommandCall) -> Value {
 
 /// Sends a command and keeps the event frames that arrive before its answer.
 ///
-/// The server broadcasts a command's events before it answers the command, so
-/// a test that reads events only after the answer can lose them: they were
-/// already consumed while waiting for `Confirmed`. This variant returns them
-/// instead, so a test can assert on the events whichever side of the answer
-/// they were delivered.
+/// The server broadcasts a command's events from a task of its own, so a frame
+/// can reach the socket on either side of the command's answer. A test that
+/// reads events only after the answer loses the ones delivered first: they were
+/// consumed while waiting for `Confirmed`. This variant returns them instead,
+/// so a test can assert on the events whichever side of the answer they were
+/// delivered.
 async fn command_with_events(
     socket: &mut Socket,
     id: Id,
@@ -36159,8 +36160,12 @@ async fn a_member_sees_space_library_changes_and_not_personal_ones() {
     snapshot_events(&mut admin_socket).await;
     snapshot_events(&mut member_socket).await;
 
-    // The member's own events stay theirs and arrive.
-    let created = command(&mut member_socket, Id::new(), add_bot("Reader", None)).await;
+    // The member's own events stay theirs and arrive. The frames are kept: a
+    // broadcast reaches the socket through a task of its own, so an event may
+    // arrive on either side of the command's answer, and the ones that arrive
+    // first are consumed here rather than left for the batch below.
+    let (created, own_events) =
+        command_with_events(&mut member_socket, Id::new(), add_bot("Reader", None)).await;
     let _member_bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
 
     let (url, _log, mcp_task) = fake_mcp_server(|_| json!({"content": []})).await;
@@ -36324,7 +36329,7 @@ async fn a_member_sees_space_library_changes_and_not_personal_ones() {
         "a member receives no installation or enablement event"
     );
     assert!(
-        events.iter().any(
+        own_events.iter().chain(events.iter()).any(
             |event| event.kind == EventKind::BotCreated && event.author == Author::User(member)
         ),
         "the member's own events still arrive"

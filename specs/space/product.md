@@ -35,11 +35,11 @@ The deployment mode changes where a Hosted Computer runs, not what a User sees: 
 
 A Hosted Computer in a containerized Hosted Space MAY be offline between runs while its worker is asleep; a Message waits for it to wake, as it waits for an offline Local Computer.
 
-A client connects to one Space at a time.
+A client shows one Space at a time. The desktop app saves several Spaces on this computer and shows the one the User chooses. [Client](../client/product.md#the-desktop-entry) covers that choice.
 
 ## Starting
 
-The desktop app opens with a choice: start a Local Space on this computer, or connect to a Space.
+[Client](../client/product.md#the-desktop-entry) states how the desktop app starts a Local Space or connects to a Space.
 
 A Local Space is created on first use; its first User becomes the Space Owner through the invitation page.
 

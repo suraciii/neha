@@ -4,6 +4,7 @@ import { computerLabel } from "../computer";
 import { t } from "../i18n";
 import { timeOfDay } from "../lib/format";
 import { openShortcutLayer } from "../lib/shortcuts";
+import { spaceInitial, spacePageBridge } from "../lib/spaces";
 import type {
   Account,
   AttentionEntry,
@@ -37,8 +38,9 @@ interface RosterProps {
   bots: Bot[];
   // The Space's Users, so a row names the owner of a Bot this User does not
   // own. A Space can be read by a User who does not read the People list, so an
-  // unknown owner keeps a plain shared mark.
-  users: User[];
+  // unknown owner keeps a plain shared mark. A page that hands none in still
+  // draws the shared mark.
+  users?: User[];
   // The Chats this page knows, one per Bot at most.
   chats: Chat[];
   // The Chat on screen, so its row reads as the one open.
@@ -188,6 +190,55 @@ export default function Roster(props: RosterProps) {
   const [naming, setNaming] = createSignal(false);
   const [menuOpen, setMenuOpen] = createSignal(false);
 
+  // The desktop shell gives a Space page its own name and a count of the waits
+  // in the other Spaces, never the list itself. When that bridge is there the
+  // chip replaces the brand mark; the browser client keeps the mark, because it
+  // has one Space and nothing to switch to.
+  const spaces = spacePageBridge();
+  const [spaceLabel, setSpaceLabel] = createSignal<string | null>(null);
+  const [otherWaiting, setOtherWaiting] = createSignal(0);
+  const [spacesOpen, setSpacesOpen] = createSignal(false);
+  let spaceChip: HTMLButtonElement | undefined;
+  // The label the shell names, or the host until its answer lands.
+  const spaceName = () => spaceLabel() ?? location.hostname;
+
+  onSettled(() => {
+    if (!spaces) return;
+    void spaces
+      .getSpaceLabel()
+      .then((label) => {
+        if (label !== "") setSpaceLabel(label);
+      })
+      .catch(() => {});
+    // The shell tells the page when the waits in the other Spaces change; the
+    // count comes from that one place, so a page does not ask for the list. A
+    // rename reaches the chip the same way: the payload carries the new label.
+    const stopAttention = spaces.onSpaceAttention((attention) => {
+      setOtherWaiting(attention.waiting);
+      if (attention.label !== undefined && attention.label !== "") {
+        setSpaceLabel(attention.label);
+      }
+    });
+    // The chip opens a view of the shell's own. The page cannot see when it
+    // closes, so the word comes back with the window's focus.
+    const closeChip = () => setSpacesOpen(false);
+    window.addEventListener("focus", closeChip);
+    return () => {
+      stopAttention();
+      window.removeEventListener("focus", closeChip);
+    };
+  });
+
+  // The chip names the picker's place on the page in CSS pixels; the shell puts
+  // the picker there.
+  function openSpaces() {
+    if (!spaces) return;
+    const rect = spaceChip?.getBoundingClientRect();
+    if (!rect) return;
+    spaces.openSpaces({ x: rect.x, y: rect.y, width: rect.width, height: rect.height });
+    setSpacesOpen(true);
+  }
+
   // The role the account holds, in the User's words.
   const roleLabel = () =>
     t(
@@ -212,7 +263,10 @@ export default function Roster(props: RosterProps) {
   // name.
   function ownerOf(bot: Bot): string | null {
     if (bot.owner === props.account.id) return null;
-    return props.users.find((known) => known.id === bot.owner)?.display_name ?? t("roster.shared");
+    return (
+      (props.users ?? []).find((known) => known.id === bot.owner)?.display_name ??
+      t("roster.shared")
+    );
   }
 
   // The one state a row shows, in the precedence the Chat specification sets:
@@ -353,7 +407,29 @@ export default function Roster(props: RosterProps) {
   return (
     <aside class="roster" aria-label={t("roster.list")}>
       <header class="roster__head">
-        <Brand compact />
+        <Show when={spaces} fallback={<Brand compact />}>
+          <button
+            class="spacechip"
+            type="button"
+            ref={spaceChip}
+            aria-haspopup="menu"
+            aria-expanded={spacesOpen() ? "true" : "false"}
+            aria-label={t("spaces.chip.aria", {
+              label: spaceName(),
+              count: otherWaiting(),
+            })}
+            onClick={openSpaces}
+          >
+            <span class="spacemark spacemark--current" aria-hidden="true">
+              {spaceInitial(spaceName())}
+            </span>
+            <span class="spacechip__label">{spaceName()}</span>
+            <Icon name="chevron-down" size="sm" class="spacechip__caret" />
+            <Show when={otherWaiting() > 0}>
+              <span class="spacechip__count">{otherWaiting()}</span>
+            </Show>
+          </button>
+        </Show>
         <Show when={props.canCreateBot && !naming()}>
           <button
             class="roster__new"

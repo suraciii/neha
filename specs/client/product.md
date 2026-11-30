@@ -31,23 +31,51 @@ Bot pictures float above the mark and below the form as decoration hidden from a
 ## The desktop entry
 
 The desktop shell uses the same browser client and the same Space sign-in. It
-adds only the choice of where the Space lives.
+adds the choice of Space.
 
-On first launch the shell shows **Choose a Space**:
+On first launch the desktop app opens **Your Spaces**, and the Space chip opens
+**Spaces**. Both show the Spaces saved on this computer, and each row shows the
+Space's label and host. A row also states how many of its Bots wait on the User,
+or that the Space is offline.
 
-- **This computer** starts a Local Space and opens that Space's
-  invitation or sign-in page. The shell never creates the Space Owner or signs
-  in for the User.
-- **Existing Space** connects to an `https://` address, or a loopback `http://`
-  address for development, and opens that Space's sign-in page.
+| Item | Where it appears | What it does |
+| --- | --- | --- |
+| A Space's row | **Your Spaces** and **Spaces** | Opens that Space; **Spaces** marks the Space on screen |
+| **Rename** | **Spaces** | Sets the label this computer uses for that Space |
+| **Remove** | **Spaces** | Asks first; the confirmation says **Remove from this app** and that it signs this computer out of the Space |
+| **Add a Space** | **Your Spaces** and **Spaces** | Takes an `https://` address or an invitation link, and opens that Space's sign-in page or invitation page |
+| **This computer** | **Your Spaces** and **Spaces**, while this computer has no Local Space | Starts a Local Space on this computer and opens its invitation or sign-in page |
 
-The chosen Space is remembered. Later launches open it directly; a missing
-session shows its sign-in page. **Change Space** forgets the choice, stops the
-local Space, and returns to the chooser.
+A loopback `http://` address is accepted for development.
 
-A Hosted Space starts no Local Space and no Local Computer daemon. **This
-computer** MAY start a Local Computer only when the User selects the explicit
-Local Computer checkbox in the launcher.
+The shell never creates the Space Owner or signs in for the User.
+
+A later launch opens the Space it showed last. The desktop app shows one Space at
+a time. Switching back to a Space keeps its session, so it returns without a new
+sign-in.
+
+The Space chip names the Space by its label and shows how many Bots wait in the
+other Spaces; choosing it opens **Spaces**.
+
+A Space reached over an address takes its host as its label until the User
+renames it in **Spaces**. The label belongs to this computer and never changes
+the Space's record.
+
+The Local Space's label is fixed at **This computer**. Its row offers neither
+Rename nor Remove.
+
+Removing always forgets the Space on this computer. The app ends this computer's
+session in the Space when the Space answers. A Space that does not answer is
+still forgotten, and the session it holds lasts until it expires.
+
+The window title names the Space's label: `{label} — Neha`. While n Bots in the
+Space wait on the User, the title is `({n}) {label} — Neha`.
+
+A Space that cannot be reached keeps every other Space usable.
+
+Opening a Hosted Space starts no Local Space and no Local Computer daemon.
+**This computer** MAY start a Local Computer only when the User selects the
+explicit Local Computer checkbox in the launcher.
 
 On Windows that checkbox is the warning and consent for a daemon whose shell has
 no OS sandbox. The daemon starts only after the local Space has a signed-in
@@ -63,7 +91,7 @@ The client has one roster and one main area.
 
 The roster is the client's only navigation. It lists the Bots the User owns or can use, in record order, and it holds the account menu at its foot.
 
-The roster's top line holds the brand mark and the `+ New Bot` action. Below it, a search field opens Search. The list scrolls between the field and the roster's foot; no rule divides the roster's parts.
+The roster's top line holds the Space chip in the desktop app and the brand mark in the browser client, beside the `+ New Bot` action. Below it, a search field opens Search. The list scrolls between the field and the roster's foot; no rule divides the roster's parts.
 
 A Space with no Provider creates no Bot, so the roster offers no `+ New Bot` action.
 
@@ -456,3 +484,5 @@ A failed command keeps the record the client already shows. The client retries n
 - Typing Chinese or another composed script into a controlled screen is not yet available. The panel sends the keys a keyboard sends and ignores a key while an input method composes it.
 - An installed client's launch screen uses the web app manifest's one light background, because the browser draws it before the client runs and reads the stored theme. A reader who chose Dark MAY see a light launch frame before the first paint.
 - A preference chosen in one tab of the client does not repaint another tab that is already open; the other tab takes the choice the next time it opens.
+- **Spaces** belongs to one computer: another device adds its Spaces again.
+- A label is local to the desktop app: a browser tab titles the Space by its host and its waiting count, and an installed client keeps the name Neha.

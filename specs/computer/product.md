@@ -56,6 +56,8 @@ A User adds a Local Computer they control. A signed-in client makes that machine
 
 A Local Computer MAY run on the machine that runs the Space or on another machine that can reach the Space. It connects out to the Space and listens on no network port.
 
+A machine MAY serve several Spaces as a Local Computer. Each Space then has a Computer of its own on that machine, with its own pairing and Workspace. Each Computer's owner grants its access as for any other Local Computer.
+
 The Computer belongs to the User the pairing names; that owner sees it among their Local Computers and can assign their Bots to it, and other Users do not see it.
 
 The machine serves the Space while it runs; after a stop, the User starts it again.
