@@ -54,6 +54,8 @@ The Space lists the pending invitations with the time each expires, and an Admin
 
 The invited User opens the link in an app or a browser, sets a display name and a password, and joins as a Member.
 
+A join also gives the Member their first Bot when the Space can run one; [Bot](../bot/product.md#creating-a-bot) owns My Bot and the Chat it brings.
+
 Every Space offers invitations. A Local Space's link works only from a device that can reach that machine.
 
 ## Devices

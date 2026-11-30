@@ -2760,6 +2760,18 @@ async fn join_invited(
         (account, token)
     };
 
+    // A Member who joins a Space that can already run a Bot finds a working
+    // one instead of its first-run setup. The Owner's first join names no
+    // default Model, so it creates nothing. The join is already recorded, so
+    // a welcome that cannot be written must not undo it: the client falls
+    // back to setup.
+    if let Err(error) = commands::welcome_bot(&server.command_context(), &account).await {
+        eprintln!(
+            "neha: cannot create the first Bot for {}: {error}",
+            account.id
+        );
+    }
+
     let cookie = browser.then(|| server.session_headers(&token));
     let response = if browser {
         Json(account).into_response()
@@ -2847,6 +2859,37 @@ async fn login(
 }
 
 impl SpaceServer {
+    /// The authority one command reads and writes through.
+    fn command_context(&self) -> crate::commands::CommandContext<'_> {
+        crate::commands::CommandContext {
+            store: &self.store,
+            state: &self.state,
+            home: &self.home,
+            blobs: &self.blobs,
+            secrets: &self.secrets,
+            identity: &self.identity,
+            links: &self.links,
+            screens: &self.screens,
+            pairings: &self.pairings,
+            approvals: &self.approvals,
+            computer_assignments: &self.computer_assignments,
+            provider_writes: &self.provider_writes,
+            workers: self.worker_config.is_some(),
+            library: &self.library,
+            roles: &self.roles,
+            runs: &self.runs,
+            events: &self.events,
+            revocations: &self.revocations,
+            catalog: &self.catalog,
+            plugins: &self.plugins,
+            plugin_indexes: &self.plugin_indexes,
+            signins: &self.signins,
+            signin_start: &self.signin_start,
+            oauth: &self.oauth,
+            browser_origin: self.browser_origin(),
+        }
+    }
+
     /// Returns the authority the browser uses for this Space.
     fn browser_authority(&self) -> Option<String> {
         self.browser_authority
@@ -6433,33 +6476,7 @@ async fn handle_socket(
                             }
                             _ => None,
                         };
-                        let context = commands::CommandContext {
-                            store: &server.store,
-                            state: &server.state,
-                            home: &server.home,
-                            blobs: &server.blobs,
-                            secrets: &server.secrets,
-                            identity: &server.identity,
-                            links: &server.links,
-                            screens: &server.screens,
-                            pairings: &server.pairings,
-                            approvals: &server.approvals,
-                            computer_assignments: &server.computer_assignments,
-                            provider_writes: &server.provider_writes,
-                            workers: server.worker_config.is_some(),
-                            library: &server.library,
-                            roles: &server.roles,
-                            runs: &server.runs,
-                            events: &server.events,
-                            revocations: &server.revocations,
-                            catalog: &server.catalog,
-                            plugins: &server.plugins,
-                            plugin_indexes: &server.plugin_indexes,
-                            signins: &server.signins,
-                            signin_start: &server.signin_start,
-                            oauth: &server.oauth,
-                            browser_origin: server.browser_origin(),
-                        };
+                        let context = server.command_context();
                         let reset = matches!(command, CommandCall::ComputerReset { .. });
                         let command_span = tracing::info_span!(
                             target: "neha::command",
@@ -8304,35 +8321,7 @@ pub mod test_support {
 impl Running {
     /// Returns the command context a test executes commands through.
     pub fn command_context(&self) -> crate::commands::CommandContext<'_> {
-        let server = &self.server;
-
-        crate::commands::CommandContext {
-            store: &server.store,
-            state: &server.state,
-            home: &server.home,
-            blobs: &server.blobs,
-            secrets: &server.secrets,
-            identity: &server.identity,
-            links: &server.links,
-            screens: &server.screens,
-            pairings: &server.pairings,
-            approvals: &server.approvals,
-            computer_assignments: &server.computer_assignments,
-            provider_writes: &server.provider_writes,
-            workers: server.worker_config.is_some(),
-            library: &server.library,
-            roles: &server.roles,
-            runs: &server.runs,
-            events: &server.events,
-            revocations: &server.revocations,
-            catalog: &server.catalog,
-            plugins: &server.plugins,
-            plugin_indexes: &server.plugin_indexes,
-            signins: &server.signins,
-            signin_start: &server.signin_start,
-            oauth: &server.oauth,
-            browser_origin: server.browser_origin(),
-        }
+        self.server.command_context()
     }
 }
 
