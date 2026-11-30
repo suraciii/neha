@@ -331,12 +331,16 @@ describe("ChatView", () => {
     expect(stops).toBe(1);
   });
 
-  it("names the Bot, the Computer kind, and the wait in the header", () => {
+  it("names the Bot and the wait in one quiet header line", () => {
+    // The reference's header carries the identity and the state marks alone;
+    // the Computer kind and its online state live in the Bot's details panel
+    // and the Computer panel.
     const screen = view({ status: "waiting", approvals: [firstUse] });
     const header = element(screen.container, ".chat__head").textContent ?? "";
     expect(header).toContain("Scout");
-    expect(header).toContain("Local Computer");
-    expect(header).toContain("Online");
+    expect(header).not.toContain("Local Computer");
+    expect(header).not.toContain("Online");
+    expect(screen.container.querySelector(".chat__sub")).toBeNull();
     expect(element(screen.container, ".chat__attention").textContent).toContain("Waiting");
   });
 

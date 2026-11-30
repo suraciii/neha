@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ProtocolError } from "./lib/ws";
 import { space } from "./test/fakeSpace";
-import { drain, element, mobile, renderApp, useView } from "./test/view";
+import { drain, element, mobile, openBotPanel, renderApp, useView } from "./test/view";
 
 vi.mock("./lib/ws", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./lib/ws")>()),
@@ -174,9 +174,12 @@ describe("App bots", () => {
         { name: "bot_create", args: { name: "Nova", computer: space.computer.id } },
       ]),
     );
-    // The Chat says which Computer the Bot works on.
+    // The Bot's details panel says which Computer the Bot works on; the Chat
+    // header no longer repeats it.
     await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Nova"));
-    expect(element(view, ".chat__sub").textContent).toContain("Local Computer");
+    expect(view.container.querySelector(".chat__sub")).toBeNull();
+    await openBotPanel(view);
+    expect(element(view, ".bot-panel .page__sub").textContent).toContain("Local Computer");
   });
 
   it("offers no Computer where the User owns no Local one", async () => {

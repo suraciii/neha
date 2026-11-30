@@ -35,41 +35,45 @@
     "Inter", "Neha Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-mono: "Geist Mono", "SFMono-Regular", "Cascadia Code", Consolas, monospace;
 
-  /* The light ground is the product app's measured window background
-     (`#f8f7f5`, Android `Theme.Grok` / `color/appBackground`), not the neutral
-     white the design article's mockups draw. Black ink and the white raised
-     surfaces stay; the sunken, sidebar, selected, and line roles are derived
-     from the same warm off-white, so the chrome reads as one warm-neutral
-     family rather than a paper palette with an accent. */
-  --ground: #f8f7f5;
-  --bg: #f8f7f5;
+  /* The light ground is the reference's white app surface. The raised, sunken,
+     sidebar, selected, and line roles are neutral grey steps around it, so the
+     chrome reads as one neutral family rather than a white ground with warm
+     patches. The Android app's warm window background (`#f8f7f5`,
+     `Theme.Grok` / `color/appBackground`) is the phone app's own window and is
+     not the web client's ground; the dark theme turns the same neutral role
+     list over onto the product's near-black ground. */
+  --ground: #ffffff;
+  --bg: #ffffff;
   --raised: #ffffff;
-  --sunken: #ece9e2;
-  --sidebar: #f3f1ec;
+  --sunken: #ebebeb;
+  --sidebar: #f7f7f7;
 
   --ink: #0a0a0a;
   --ink-2: #3c3c3c;
   --ink-3: #525252;
   --ink-4: #606060;
+  /* The quiet time the reference draws lighter than quaternary ink. It is the
+     lightest grey that still keeps 4.5:1 on the light chat ground. */
+  --ink-time: #767676;
 
-  --line: #e8e5df;
-  --line-soft: #efede8;
-  --line-strong: #d5d2cb;
-  --control-line: #8b8880;
+  --line: #e8e8e8;
+  --line-soft: #efefef;
+  --line-strong: #d4d4d4;
+  --control-line: #8a8a8a;
 
   --ink-hover: rgba(10, 10, 10, 0.06);
   --ink-hover-soft: rgba(10, 10, 10, 0.045);
 
   --accent: #0a0a0a;
   --accent-2: #1f1f1f;
-  --accent-soft: #e5e1d9;
-  --accent-line: #d5d2cb;
-  --accent-wash: #f1efea;
+  --accent-soft: #e1e1e1;
+  --accent-line: #d4d4d4;
+  --accent-wash: #f2f2f2;
 
   --attention: #0a0a0a;
-  --attention-soft: #eae6de;
-  --attention-line: #d2cec6;
-  --attention-ink: #f8f7f5;
+  --attention-soft: #e8e8e8;
+  --attention-line: #cfcfcf;
+  --attention-ink: #ffffff;
 
   --danger: #b42318;
   --danger-soft: #fbe9e7;
@@ -157,6 +161,7 @@
   --ink-2: #c8c8c8;
   --ink-3: #a3a3a3;
   --ink-4: #9a9a9a;
+  --ink-time: #9a9a9a;
 
   --line: #2a2a2a;
   --line-soft: #222222;
@@ -695,21 +700,17 @@ code,
   background: var(--sidebar);
 }
 
-/* The top line: the brand mark, and the action that makes a Bot. It stays one
-   line so the search entry and the list start high. */
+/* The top line is the action that makes a Bot, held at the right like the
+   reference's window controls and `+`. In the desktop app the Space chip takes
+   the line's leading position; the search entry and the list start high under
+   it. The brand mark belongs to the sign-in page, not the roster. */
 .roster__head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: var(--sp-2);
   flex: none;
   padding: 14px 14px 10px;
-}
-
-.roster__head .brand__mark {
-  width: 30px;
-  height: 30px;
-  border-radius: var(--r-sm);
 }
 
 .brand {
@@ -740,7 +741,7 @@ code,
   letter-spacing: -0.02em;
 }
 
-/* The action that makes a Bot: one `+` beside the brand, with its name for a
+/* The action that makes a Bot: one `+` at the line's end, with its name for a
    reader that cannot see the glyph. */
 .roster__new {
   position: relative;
@@ -775,13 +776,16 @@ code,
 
 /* The Space chip takes the brand mark's place in the roster's top line when the
    desktop shell is there: the current Space's mark, its name, the fold's
-   chevron, and the count of the waits in the other Spaces. The browser client
-   keeps the mark, because it has one Space and nothing to switch to. */
+   chevron, and the count of the waits in the other Spaces. The browser client's
+   roster draws no brand: the Neha mark belongs to the sign-in page. */
 .spacechip {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-2);
   min-width: 0;
+  /* The head right-aligns the browser's `+`; the chip takes the leading
+     position when the desktop shell draws it. */
+  margin-right: auto;
   height: 34px;
   padding: 0 var(--sp-2) 0 var(--sp-1);
   border-radius: var(--r-md);
@@ -3289,10 +3293,6 @@ textarea.library__script__content {
   .roster__head {
     padding: calc(14px + env(safe-area-inset-top, 0px)) 16px 10px;
   }
-  .roster__head .brand__mark {
-    width: 34px;
-    height: 34px;
-  }
   /* The chip stays the phone's way to switch Spaces: a finger's height, and a
      long name truncates instead of pushing New Bot off the line. */
   .spacechip {
@@ -4436,26 +4436,6 @@ html.spaces-page body {
 }
 
 /* A Bot's screen: a picture of its desktop, beside the Messages. */
-.chat__screen {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: auto;
-  padding: 4px 10px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--ink-2);
-  font: inherit;
-  cursor: pointer;
-}
-
-.chat__screen:hover,
-.chat__screen--open {
-  color: var(--ink);
-  border-color: var(--line-strong);
-}
-
 .screen {
   display: flex;
   flex-direction: column;

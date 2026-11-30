@@ -24,7 +24,7 @@ When the Space already has an account, the client asks for the display name and 
 
 A client without a valid session shows the sign-in page. A client with a valid session opens the Chats view. An invitation page is the one exception: it opens whether or not the client is signed in, because it joins a new User rather than the signed-in one.
 
-On a viewport 900 CSS pixels or narrower, the sign-in page is the reference's centred composition: the mark and one tagline over the warm off-white ground, then the form's one ink action.
+On a viewport 900 CSS pixels or narrower, the sign-in page is the reference's centred composition: the mark and one tagline over the white ground, then the form's one ink action.
 
 Bot pictures float above the mark and below the form as decoration hidden from assistive technology, and reduced motion stops them. A viewport too short to hold them drops the pictures, so the form keeps its room. The join and missing-invitation pages keep their words and states.
 
@@ -91,7 +91,7 @@ The client has one roster and one main area.
 
 The roster is the client's only navigation. It lists the Bots the User owns or can use, in record order, and it holds the account menu at its foot.
 
-The roster's top line holds the Space chip in the desktop app and the brand mark in the browser client, beside the `+ New Bot` action. Below it, a search field opens Search. The list scrolls between the field and the roster's foot; no rule divides the roster's parts.
+The roster's top line holds the Space chip in the desktop app, beside the `+ New Bot` action at the right. Below it, a search field opens Search. The list scrolls between the field and the roster's foot; no rule divides the roster's parts.
 
 A Space with no Provider creates no Bot, so the roster offers no `+ New Bot` action.
 
@@ -109,7 +109,7 @@ The Chat header names the Bot and shows its picture. Selecting the name or the p
 
 On a viewport 900 CSS pixels or narrower, the client shows the roster until a User opens a Chat or a surface, then shows that surface alone with a Back action. The Settings dialog is a full-screen sheet there.
 
-On that viewport the Chat floats its controls over the ground: a Back circle, the Bot's name pill, and its state controls. The composer floats the `+` circle beside the pill field and the ink send circle at its end. The roster is the phone's home surface: a white ground, one search pill, and taller rows.
+On that viewport the Chat floats its controls over the white ground: a Back circle, the Bot's name pill, and its state controls. The composer floats the `+` circle beside the pill field and the ink send circle at its end. The roster is the phone's home surface: a white ground, one search pill, and taller rows.
 
 When the User has no Bots, the roster shows its empty state. When the roster lists a Bot and none of its Chats is open, the main area asks the User to select one.
 
@@ -204,7 +204,7 @@ The Chat still shows every Message. The marker and its summary come from the rec
 
 A Message that carries a File shows a file card with the File's name and size. Choosing the card downloads the File, and the browser opens no File itself. [Message](../messaging/message/product.md#files) owns what a File is and where its bytes live.
 
-The Chat header names the Bot with its picture, the Computer kind (Local Computer or Hosted Computer), and whether the Computer is online, in one compact line where the width allows. On a phone the picture and name ride in one floating pill, and the Computer kind and online state stay in the Bot's details panel.
+The Chat header names the Bot with its picture in one quiet line, with no rule under it. On a phone the picture and name ride in one floating pill. The Computer kind (Local Computer or Hosted Computer) and whether the Computer is online stay in the Bot's details panel, which the name opens, and in the Computer panel.
 
 The header shows the Chat's [state](../space/design.md#chat-state): working, waiting for an Approval or a Credential request, or failed. The Approval Card and the Credential request Card remain in the stream while the Run waits.
 

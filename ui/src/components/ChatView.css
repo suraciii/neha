@@ -20,9 +20,11 @@
 
 /* ---------------------------------------------------------------- head --- */
 
-/* The Chat's identity: a small picture, the Bot's name, and the quiet facts
-   beside it. The header is the one place the surface names its Bot, so the
-   stream itself never repeats an author row. */
+/* The Chat's identity: one quiet line with a small picture and the Bot's name.
+   No rule separates the header from the stream and no second line repeats the
+   Computer; the Computer panel and the Bot's details panel state those facts.
+   The header is the one place the surface names its Bot, so the stream itself
+   never repeats an author row. */
 .chat__head {
   display: flex;
   align-items: center;
@@ -30,7 +32,6 @@
   flex: none;
   min-height: 52px;
   padding: 7px 20px;
-  border-bottom: 1px solid var(--line);
   background: var(--bg);
 }
 
@@ -117,16 +118,6 @@
 
 .chat__name:active {
   transform: translateY(1px);
-}
-
-.chat__sub {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 1px;
-  color: var(--ink-4);
-  font-size: var(--text-sm);
 }
 
 .chat__dot {
@@ -232,6 +223,37 @@
   display: inline;
 }
 
+/* The screen toggle is part of the header's quiet control group: the reference
+   draws it as an icon alone, so the wide header keeps a 32px glyph button and
+   the phone band below restores the floating pill and its word. */
+.chat__screen {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    background 140ms var(--ease-soft),
+    color 140ms var(--ease-soft);
+}
+
+.chat__screen:hover,
+.chat__screen--open {
+  color: var(--ink);
+  background: var(--ink-hover-soft);
+}
+
+.chat__screen-long {
+  display: none;
+}
+
 /* -------------------------------------------------------------- stream --- */
 
 /* The stream is one reading column: the groups, the bubbles, the Cards, the
@@ -240,7 +262,7 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: var(--chat-gap);
+  gap: 0;
   min-height: 0;
   overflow-y: auto;
   padding: 22px var(--chat-gutter) 8px;
@@ -255,6 +277,25 @@
   margin-inline: auto;
 }
 
+/* The reference spaces turns by who wrote them: a new author opens a beat of
+   about 16px, and consecutive turns by one author sit 4px apart. The Cards
+   that land in the stream take the same author-change beat, and the first
+   child starts at the stream's own padding. */
+.chat-row,
+.chat__stream > .approval,
+.chat__stream > .activity {
+  margin-top: 16px;
+}
+
+.chat-row--bot + .chat-row--bot,
+.chat-row--user + .chat-row--user {
+  margin-top: 4px;
+}
+
+.chat__stream > :first-child {
+  margin-top: 0;
+}
+
 /* The day a span of turns belongs to, and the time a group starts at. Both are
    one centred quiet line: the reference states the time above a span of
    Messages instead of repeating it on every row. */
@@ -263,7 +304,7 @@
   display: flex;
   justify-content: center;
   margin: 10px 0 1px;
-  color: var(--ink-4);
+  color: var(--ink-time);
   font-size: var(--text-sm);
   line-height: 1.4;
   font-variant-numeric: tabular-nums;
@@ -368,11 +409,12 @@
 
 /* A bubble is one turn's own surface: the reference's grey for the Bot and
    black for the User (a light bubble in the dark theme, as the ink turns
-   over). A bubble takes at most a little under two thirds of the reading
-   column, so a long Message wraps instead of spanning the page. */
+   over). The reference draws the Bot's 300px bubble across about four fifths
+   of its 380px column, so a bubble takes at most 79% of the reading column
+   and a long Message wraps instead of spanning the page. */
 .chat__bubble {
   min-width: 0;
-  max-width: 64%;
+  max-width: 79%;
   padding: 10px 14px;
   border-radius: var(--r-bubble);
   background: var(--sunken);
@@ -762,20 +804,6 @@
     font-weight: 500;
   }
 
-  /* The phone pill carries the name alone; the Computer kind and its online
-     state stay in the Bot details panel and remain available to a reader. */
-  .chat__sub {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    padding: 0;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
-    border: 0;
-  }
-
   /* The waiting, working, failed, and Stop controls are the reference's
      compact floating pills: white on the ground, hairline edge, quiet ink. */
   .chat__attention,
@@ -795,7 +823,19 @@
   /* The header wraps its floating controls: the screen toggle sits in the
      control group rather than pushing the name pill apart. */
   .chat__screen {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: auto;
+    min-width: 40px;
+    padding: 0 12px;
+    justify-content: center;
     margin-left: 0;
+  }
+
+  /* The phone band gives the toggle its word back beside the glyph. */
+  .chat__screen-long {
+    display: inline;
   }
 
   .chat__screen .icon {
@@ -874,6 +914,10 @@
   }
 
   .chat__bubble {
+    /* The iOS reference draws the Bot bubble at about 85% of the phone's
+       content width; the 561-900 band holds 84%, and a 560px viewport and
+       narrower keeps 86% below. */
+    max-width: 84%;
     padding: 12px 16px;
   }
 
