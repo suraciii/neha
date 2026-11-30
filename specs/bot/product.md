@@ -100,7 +100,7 @@ After a task with several steps, a User can ask the Bot to save the process as a
 
 ## The screen
 
-A Bot on a Hosted Computer has a screen of its own. It looks at the screen as a picture and names coordinates in that picture. It moves the pointer, clicks, double-clicks, triple-clicks, presses and releases a button, drags, and scrolls.
+A Bot on a worker-backed Hosted Computer has a screen of its own. It looks at the screen as a picture and names coordinates in that picture. It moves the pointer, clicks, double-clicks, triple-clicks, presses and releases a button, drags, and scrolls.
 
 It types text, including text its keyboard map cannot produce, and presses one key or a chord. A screenshot is an action result the record keeps like any other.
 

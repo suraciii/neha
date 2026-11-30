@@ -621,6 +621,20 @@ impl ComputerLinks {
         self.hosted_workers
     }
 
+    /// Returns whether a Chat offers a Computer of `kind` its Screen.
+    ///
+    /// Only a worker-backed Hosted Computer has a live screen: a Computer the
+    /// Space runs in its own process has no display, and a Local Computer has
+    /// no screen yet. Its machine will declare one at its greeting, as it
+    /// declares the access capabilities its runtime serves.
+    ///
+    /// This is the user-visible capability, not whether a screen's channel
+    /// can exist: the screen route owns that question.
+    #[must_use]
+    pub fn offers_screen(&self, kind: &str) -> bool {
+        kind == "hosted" && self.hosted_workers()
+    }
+
     /// Returns whether the Computer's channel is up.
     #[must_use]
     pub fn online(&self, computer: Id) -> bool {

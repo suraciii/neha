@@ -337,6 +337,11 @@ const en = {
   "screen.note.live": "",
   "screen.note.failed": "The screen could not be shown.",
   "screen.note.closed": "The screen ended.",
+  "screen.error.noScreen": "This Computer has no screen.",
+  "screen.error.offline": "The Computer is offline.",
+  "screen.error.moved": "The Bot moved to another Computer. Open its screen from the Chat again.",
+  "screen.error.notTakingWork": "The Computer is not taking new work. Try again in a moment.",
+  "screen.error.taken": "Another viewer is using this screen.",
   "screen.control.watch": "Watching",
   "screen.control.you": "You have the screen",
   "screen.takeControl": "Take control",
@@ -534,13 +539,15 @@ const en = {
   "computer.space": "Space Computer",
 
   // The Chat's Computer panel: the third column a wide viewport shows beside
-  // the conversation. Its screen frame is a placeholder until screen streaming
-  // arrives, and the note names the controls that arrive with it.
+  // the conversation. Its frame states whether the Computer declares a screen
+  // and, when it does not, what it does instead.
   "computer.panel.title": "Computer",
   "computer.panel.live": "The live screen is not available yet.",
   "computer.panel.screen": "The live screen opens from the Chat's Screen control.",
   "computer.panel.screenNote":
     "Watching holds the screen; Take control pauses the Bot until you say I'm done.",
+  "computer.panel.noScreen": "This Computer has no screen.",
+  "computer.panel.noScreenNote": "It runs commands and files only.",
   "computer.panel.arrive": "Watch, Take control, and I'm done arrive with screen streaming.",
   "computer.panel.details": "Details",
   "computer.work.title": "Current work",
@@ -1192,6 +1199,11 @@ const zh: Record<MessageKey, string> = {
   "screen.note.live": "",
   "screen.note.failed": "无法显示这个屏幕。",
   "screen.note.closed": "屏幕已结束。",
+  "screen.error.noScreen": "这个 Computer 没有屏幕。",
+  "screen.error.offline": "Computer 离线了。",
+  "screen.error.moved": "Bot 已移到另一台 Computer。请在 Chat 里重新打开屏幕。",
+  "screen.error.notTakingWork": "Computer 现在不接受新工作，请再试一次。",
+  "screen.error.taken": "另一个查看者正在使用这个屏幕。",
   "screen.control.watch": "正在看",
   "screen.control.you": "你已接管",
   "screen.takeControl": "接管",
@@ -1384,12 +1396,14 @@ const zh: Record<MessageKey, string> = {
   "computer.space": "Space Computer",
 
   // The Chat's Computer panel: the third column a wide viewport shows beside
-  // the conversation. Its screen frame is a placeholder until screen streaming
-  // arrives, and the note names the controls that arrive with it.
+  // the conversation. Its frame states whether the Computer declares a screen
+  // and, when it does not, what it does instead.
   "computer.panel.title": "Computer",
   "computer.panel.live": "屏幕预览还不可用。",
   "computer.panel.screen": "在 Chat 的 Screen 里打开屏幕。",
   "computer.panel.screenNote": "看屏不打断 Bot；接管后 Bot 会停下，直到你按 I'm done。",
+  "computer.panel.noScreen": "这个 Computer 没有屏幕。",
+  "computer.panel.noScreenNote": "它只能运行命令和读写文件。",
   "computer.panel.arrive": "屏幕显示可用后，Watch、Take control 和 I'm done 才能使用。",
   "computer.panel.details": "详情",
   "computer.work.title": "正在做的事",

@@ -564,7 +564,7 @@ export default function ChatView(props: ChatViewProps) {
             <span class="chat__attention-short">{attention().short}</span>
           </button>
         </Show>
-        <Show when={props.bot && props.computer?.kind === "hosted"}>
+        <Show when={props.bot && props.computer?.screen === true}>
           <button
             class={props.screenOpen ? "chat__screen chat__screen--open" : "chat__screen"}
             type="button"

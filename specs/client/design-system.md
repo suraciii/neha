@@ -224,7 +224,7 @@ The reference's phone composition values the client applies at 900px and narrowe
 | Part | Value |
 | --- | --- |
 | Phone Chat header | No bar: transparent ground and no rule; a 44px white Back circle that keeps its width beside a long name, and a 44px white name pill whose button covers the whole pill as one target, with a 32px picture and the name on the 16px medium step; a long name truncates inside the pill |
-| Phone header controls | The waiting pill, the working mark, Stop, and a Hosted Bot's screen toggle as 40px white pills with a hairline edge; a 560px viewport and narrower keeps their glyph alone, with the control's accessible name carrying the words |
+| Phone header controls | The waiting pill, the working mark, Stop, and a Bot's screen toggle when its Computer declares one as 40px white pills with a hairline edge; a 560px viewport and narrower keeps their glyph alone, with the control's accessible name carrying the words |
 | Phone composer | A 44px white `+` circle beside a pill field that is 44px tall minimum and 48px empty (the shipped, measured height), with a 1px `--control-line` edge; a 40px ink send circle inside the field; 16px text; the placeholder asks the Bot (`Ask {name}`) |
 | Phone bubble | 24px corner; 12px 16px padding; 84% of the reading column from 561 to 900px and 86% at a 560px viewport and narrower; 4–5px between same-author turns and about 16–19px where the author changes |
 | Phone inline card | 16px corner on the raised white shell the wide card carries; the takeover Card keeps the Approval Card's shell and its two 40px actions |

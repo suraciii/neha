@@ -39886,6 +39886,62 @@ async fn a_screen_is_relayed_between_a_viewer_and_its_computer() {
     running.shutdown().await;
 }
 
+// A Hosted Computer the Space runs in its own process has no display: its
+// view says so, and a watch is answered at once instead of waiting out the
+// attach limit for a channel that cannot come.
+#[tokio::test]
+async fn a_process_local_hosted_computer_refuses_a_screen_at_once() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (bot, _chat, computer) = hosted_bot(&mut socket).await;
+
+    // The Chat gates its Screen control on this view.
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+    let view = listed
+        .as_array()
+        .and_then(|views| views.iter().find(|view| view["id"] == json!(computer)))
+        .expect("the Bot's Computer is listed");
+    assert_eq!(view["screen"], json!(false), "the Chat offers no screen");
+
+    // The watch comes back well inside the 30s attach limit.
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    let told = tokio::time::timeout(Duration::from_secs(5), next_viewer_text(&mut viewer))
+        .await
+        .expect("a screenless Computer answers its watch at once");
+    assert_eq!(
+        told,
+        json!({"error": "this Computer has no screen", "code": "no_screen"})
+    );
+    assert!(
+        running.test_fields().screens.watched_bots().is_empty(),
+        "the refusal opens no screen session"
+    );
+
+    viewer.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+// A worker-backed Hosted Computer declares a screen in every view, so the
+// Chat offers one whether or not its worker is awake.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_backed_hosted_computer_declares_a_screen() {
+    let (_dir, running, invite, _tokens, supervisor_task) = worker_running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (_bot, _chat, computer) = hosted_bot(&mut socket).await;
+
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+    let view = listed
+        .as_array()
+        .and_then(|views| views.iter().find(|view| view["id"] == json!(computer)))
+        .expect("the Bot's Computer is listed");
+    assert_eq!(view["screen"], json!(true), "the Chat offers its screen");
+
+    socket.close(None).await.unwrap();
+    supervisor_task.abort();
+    running.shutdown().await;
+}
+
 // A viewer takes control of its own screen: the Space tells the Computer, only
 // the controlling session's input is forwarded, and the record keeps both the
 // claim and the release.
@@ -39972,6 +40028,10 @@ async fn a_viewer_takes_control_and_only_its_input_reaches_the_computer() {
     assert_eq!(
         refused["error"], "another viewer is using this screen",
         "a controlled screen refuses a second claimant: {refused:?}"
+    );
+    assert_eq!(
+        refused["code"], "taken",
+        "the refusal names its stable reason: {refused:?}"
     );
     // The controller's input is the ordered marker: it is sent after the
     // watcher's message was handled, so the watcher's input cannot sit in
@@ -42296,6 +42356,12 @@ async fn moving_a_bot_ends_the_watch_on_its_old_computer() {
     )
     .await;
 
+    // The viewer is told why its watch ended before the connection closes.
+    let told = tokio::time::timeout(Duration::from_secs(5), next_viewer_text(&mut viewer))
+        .await
+        .expect("the viewer is told the Bot moved");
+    assert_eq!(told, json!({"error": "the Bot moved", "code": "moved"}));
+
     // The move ends the watch and the control of the screen the Bot left: the
     // Computer is told both, and the control's end names the move in the
     // record.
@@ -42407,6 +42473,10 @@ async fn a_move_while_the_old_computer_sleeps_ends_the_watch_and_sends_nothing()
 
     // The viewer is told the Bot moved and its socket closes promptly, well
     // before the attach deadline.
+    let told = tokio::time::timeout(Duration::from_secs(5), next_viewer_text(&mut viewer))
+        .await
+        .expect("the viewer is told why its watch ended");
+    assert_eq!(told, json!({"error": "the Bot moved", "code": "moved"}));
     let mut closed = false;
     for _ in 0..20 {
         match tokio::time::timeout(std::time::Duration::from_millis(200), viewer.next()).await {
@@ -42516,6 +42586,61 @@ async fn a_screen_needs_a_signed_in_owner_and_an_online_computer() {
     );
     offline.close(None).await.unwrap();
 
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+// A Computer whose bounded queue is full cannot take a new watch: the viewer
+// is told why at once instead of waiting for a picture that cannot arrive.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_computer_queue_refuses_a_new_screen() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (computer, bot, mut device) = bot_on_machine(&mut socket, &running).await;
+
+    // The writer is paused, so the Space-side queue fills to the bound. The
+    // watch is accepted; only the request for the picture is refused.
+    let (reached, release_writer) =
+        neha_space::test_support::server::pause_writer_for_test(computer);
+    let link = running
+        .test_fields()
+        .links
+        .link(computer)
+        .expect("the Computer's channel is up");
+    let waiting = tokio::spawn({
+        let link = Arc::clone(&link);
+        async move {
+            link.act(
+                1,
+                bot,
+                Action::Shell {
+                    command: "true".to_owned(),
+                },
+                None,
+                &Default::default(),
+                &[],
+            )
+            .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the writer waits on the Action");
+    while link.notify(HostFrame::Ping) {}
+
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    let told = tokio::time::timeout(Duration::from_secs(5), next_viewer_text(&mut viewer))
+        .await
+        .expect("a full queue answers the watch now");
+    assert_eq!(
+        told,
+        json!({"error": "the Computer is not taking new work", "code": "not_taking_work"})
+    );
+
+    release_writer.notify_one();
+    waiting.abort();
+    viewer.close(None).await.ok();
+    device.close(None).await.ok();
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }

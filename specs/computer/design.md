@@ -157,7 +157,9 @@ A tool of an MCP server never runs on the Computer. A `streamable-http` server r
 
 ## The screen
 
-A Hosted Computer keeps one screen for each Bot that has one, with a browser on it. The browser's profile is in that Bot's directory inside the Workspace, so a sign-in survives a run and a restart. A Local Computer has one screen, the machine's.
+A worker-backed Hosted Computer keeps one screen for each Bot that has one, with a browser on it. The browser's profile is in that Bot's directory inside the Workspace, so a sign-in survives a run and a restart. A Local Computer has one screen, the machine's.
+
+The view marks a Computer's screen as a user-visible capability: the projection leaves `screen` false, and the view overlays whether this Space runs its Hosted Computers in worker containers. A watch on a process-local Hosted Computer is refused before the Space opens a screen session, because no channel could carry its picture.
 
 A screen's picture and its input take separate paths. The Computer serves the picture as a frame stream that accepts no input, so a client cannot move the pointer through it. A viewer's keyboard and mouse arrive separately, and the Computer injects them only while that viewer's User holds control.
 

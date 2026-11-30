@@ -260,11 +260,13 @@ The panel is the reference's right column: one compact head line, the screen pla
 
 ### The screen
 
-A Chat with a Bot on a Hosted Computer offers its screen beside the Messages: the Chat's header opens and hides it, and the Computer panel says where it opens. The screen is a picture of the desktop and carries no input while nobody controls it.
+A Chat with a Bot whose Computer has a screen offers it beside the Messages: the Chat's header opens and hides it, and the Computer panel says where it opens. The screen is a picture of the desktop and carries no input while nobody controls it.
+
+What has a screen is [computer](../computer/product.md#the-panel)'s rule. A Chat without one offers no Screen control; its Computer panel says a Hosted Computer without a display runs commands and files only, and that a Local Computer's screen arrives later.
 
 The panel names whether the Bot or the User has the screen. It offers Take control while a Bot has it, and I'm done while the User does. A claim on a screen another User holds is refused, and the panel says the screen is in use.
 
-A screen that is starting, running, or failed says so in the panel, and a failed one offers Retry.
+A screen that is starting, running, or failed says so in the panel, and a failed one offers Retry. A screen the Space refuses says why: the Computer has no screen, cannot be reached, was left by a moved Bot, or is not taking new work. The panel words the reason in the reader's language.
 
 A controlled screen receives the keys and clicks a desktop expects: letters, digits, punctuation, named keys, arrows, and modifier keys. The panel ignores a key while an input method composes it; composed text does not reach the screen yet.
 
@@ -480,7 +482,7 @@ A failed command keeps the record the client already shows. The client retries n
 ## Gaps
 
 - The Space's unattended-approval expiry is not yet available ([Bot product](../bot/product.md#gaps)); the page's 30-minute offer ends only the card's offer, a reload starts a new one, and the header keeps reading Waiting.
-- The Chat's Computer panel shows the live screen of a Hosted Computer; a Local Computer's screen remains unavailable.
+- A Local Computer's screen remains unavailable; the Chat offers Screen only for a Computer that declares one.
 - Typing Chinese or another composed script into a controlled screen is not yet available. The panel sends the keys a keyboard sends and ignores a key while an input method composes it.
 - An installed client's launch screen uses the web app manifest's one light background, because the browser draws it before the client runs and reads the stored theme. A reader who chose Dark MAY see a light launch frame before the first paint.
 - A preference chosen in one tab of the client does not repaint another tab that is already open; the other tab takes the choice the next time it opens.

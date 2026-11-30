@@ -11851,6 +11851,9 @@ async fn computer_add(
         name: machine,
         sharing: ComputerSharing::Shared,
         space: false,
+        // A Local Computer's screen is the machine's own desktop, not a
+        // screen the Space can stream.
+        screen: false,
         supports_grants: true,
         supports_full_access: true,
         sandboxed: None,
@@ -12029,6 +12032,9 @@ fn new_hosted(
         name,
         sharing,
         space,
+        // A record does not know how this Space runs Hosted Computers; the
+        // view projection sets the Chat's screen capability.
+        screen: false,
         // A Hosted Computer serves neither granted folders nor full access.
         supports_grants: false,
         supports_full_access: false,
@@ -12753,6 +12759,10 @@ fn viewed_computer(computer: &ComputerView, links: &ComputerLinks) -> ComputerVi
     // worker-backed one is online only while its channel is up.
     let remote = computer.kind == "local" || (computer.kind == "hosted" && links.hosted_workers());
     computer.online = !remote || links.online(computer.id);
+    // Whether the Chat offers a Screen is a user-visible capability: only a
+    // worker-backed Hosted Computer has a desktop to show. A process-local
+    // Hosted Computer runs no display, and a Local Computer has no screen yet.
+    computer.screen = links.offers_screen(&computer.kind);
     // A real Computer declares which access its machine can serve. The links
     // keep the last declaration after it disconnects, so an offline machine
     // does not show a control its runtime refuses. Before the first handshake
@@ -13214,12 +13224,7 @@ pub async fn finish_run(
         pending.bot.id,
         pending.acting,
         instructions_only,
-        screens_offered(
-            state,
-            &pending.model,
-            pending.computer,
-            links.hosted_workers(),
-        ),
+        screens_offered(state, &pending.model, pending.computer, links),
     )
     .await;
     let attempted = std::sync::Arc::new(AtomicBool::new(false));
@@ -13479,12 +13484,7 @@ pub async fn resume_run(
                 return Ok(Finished::Completed(events));
             }
         };
-        let screens_for_run = screens_offered(
-            state,
-            &pending.model,
-            pending.computer,
-            links.hosted_workers(),
-        );
+        let screens_for_run = screens_offered(state, &pending.model, pending.computer, links);
         let offered = offered_tools(
             state,
             home,
@@ -13552,14 +13552,9 @@ pub async fn resume_run(
     // A run whose final answer the record already holds finishes without a
     // Model, so a missing Model is only an error for a run that continues.
     let pending = resume_pending(state, secrets, run).await;
-    let screens_for_run = pending.as_ref().is_ok_and(|pending| {
-        screens_offered(
-            state,
-            &pending.model,
-            pending.computer,
-            links.hosted_workers(),
-        )
-    });
+    let screens_for_run = pending
+        .as_ref()
+        .is_ok_and(|pending| screens_offered(state, &pending.model, pending.computer, links));
     let recovered_offered = offered_tools(
         state,
         home,
@@ -14152,12 +14147,7 @@ async fn finish_run_with(
                 pending.bot.id,
                 pending.acting,
                 instructions_only,
-                screens_offered(
-                    state,
-                    &pending.model,
-                    pending.computer,
-                    links.hosted_workers(),
-                ),
+                screens_offered(state, &pending.model, pending.computer, links),
             )
             .await
         }
@@ -17618,19 +17608,24 @@ fn declaration_carries(tool: &crate::mcp::McpTool, credential: &str) -> bool {
 /// `model` is the Model the run calls, never the Bot's current choice: a
 /// change between building the offer and selecting the adapter cannot hand
 /// screens to a Model that cannot read one.
-fn screens_offered_in(model: &ModelView, computer: &ComputerView, workers: bool) -> bool {
-    computer.kind == "hosted" && workers && model.reads_images
+fn screens_offered_in(model: &ModelView, computer: &ComputerView, links: &ComputerLinks) -> bool {
+    links.offers_screen(&computer.kind) && model.reads_images
 }
 
 /// Whether one run offers the screen tools, reading the Computer behind the lock.
-fn screens_offered(state: &Mutex<State>, model: &ModelView, computer: Id, workers: bool) -> bool {
+fn screens_offered(
+    state: &Mutex<State>,
+    model: &ModelView,
+    computer: Id,
+    links: &ComputerLinks,
+) -> bool {
     state
         .lock()
         .map(|state| {
             state
                 .computers
                 .get(&computer)
-                .is_some_and(|view| screens_offered_in(model, view, workers))
+                .is_some_and(|view| screens_offered_in(model, view, links))
         })
         .unwrap_or(false)
 }
@@ -24418,25 +24413,28 @@ mod tests {
             name: "Computer".to_owned(),
             sharing: neha::record::ComputerSharing::Shared,
             space: true,
+            screen: false,
             supports_grants: false,
             supports_full_access: false,
             sandboxed: None,
         };
 
+        let workers = ComputerLinks::with_hosted_workers();
+        let process_local = ComputerLinks::new();
         assert!(
-            screens_offered_in(&model(true), &computer("hosted"), true),
+            screens_offered_in(&model(true), &computer("hosted"), &workers),
             "a worker-backed Hosted Computer with a reading Model has a screen"
         );
         assert!(
-            !screens_offered_in(&model(true), &computer("hosted"), false),
+            !screens_offered_in(&model(true), &computer("hosted"), &process_local),
             "a process-local Hosted Computer has no desktop to work"
         );
         assert!(
-            !screens_offered_in(&model(false), &computer("hosted"), true),
+            !screens_offered_in(&model(false), &computer("hosted"), &workers),
             "a screenshot needs a Model that reads images"
         );
         assert!(
-            !screens_offered_in(&model(true), &computer("local"), true),
+            !screens_offered_in(&model(true), &computer("local"), &workers),
             "a Local Computer has no screen"
         );
     }

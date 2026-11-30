@@ -328,6 +328,17 @@ sharing: ComputerSharing,
  */
 space: boolean, 
 /**
+ * Whether the Chat offers this Computer's screen.
+ *
+ * Only a worker-backed Hosted Computer has one: a Computer the Space runs
+ * in its own process has no display, and a Local Computer has no screen
+ * yet. A machine will declare its screen at its greeting, as it declares
+ * the access capabilities its runtime serves. The projection leaves this
+ * false; the view overlays this Space's deployment, as it overlays the
+ * access a machine declares.
+ */
+screen: boolean, 
+/**
  * Whether its owner may grant it folders and name a run's directory.
  *
  * A real Computer declares this in its channel greeting; the projection
