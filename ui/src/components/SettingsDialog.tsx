@@ -37,7 +37,8 @@ export type SettingsSection =
   | "models"
   | "computers"
   | "vault"
-  | "people"
+  | "members"
+  | "invitations"
   | "devices"
   | "catalog"
   | "account"
@@ -49,7 +50,8 @@ export const SETTINGS_SECTIONS: { section: SettingsSection; icon: string }[] = [
   { section: "models", icon: "cpu" },
   { section: "computers", icon: "monitor" },
   { section: "vault", icon: "lock" },
-  { section: "people", icon: "users" },
+  { section: "members", icon: "users" },
+  { section: "invitations", icon: "message" },
   { section: "devices", icon: "key" },
   { section: "catalog", icon: "book" },
   { section: "account", icon: "shield" },
@@ -1054,12 +1056,28 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     return t(`settings.section.${section}`);
   }
 
+  // The sections this User may open. A User who is neither the Space Owner nor
+  // an Admin sees no Invitations section: that list belongs to the accounts
+  // that manage invitations.
+  const sections = () =>
+    SETTINGS_SECTIONS.filter((entry) => entry.section !== "invitations" || administers());
+
   // The section the pane shows. A page that has not chosen one yet shows the
-  // first section, which is where its list starts.
-  const shown = () => props.section ?? "providers";
+  // first section, which is where its list starts. A section this User may not
+  // read — a remembered Invitations choice after a role change, or a step an
+  // older client wrote — falls back to that first section rather than leaving
+  // the pane empty.
+  const shown = (): SettingsSection => {
+    const chosen = props.section;
+    if (chosen !== null && sections().some((entry) => entry.section === chosen)) {
+      return chosen;
+    }
+    return "providers";
+  };
   // The section the list marks as the one open. A narrow viewport starts on the
   // list, where no section is open yet.
-  const active = () => props.section ?? (props.mobile ? null : "providers");
+  const active = (): SettingsSection | null =>
+    props.section === null ? (props.mobile ? null : "providers") : shown();
 
   // The dialog holds the keyboard while it is open, and opening it puts focus
   // on Close, so a keyboard reader can leave the way they arrived.
@@ -1255,7 +1273,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
         <div class="settings__body">
           <Show when={!props.mobile || props.section === null}>
             <nav class="settings__nav" aria-label={t("settings.sections")}>
-              <For each={SETTINGS_SECTIONS}>
+              <For each={sections()}>
                 {(entry) => (
                   <button
                     class={`settings__item${active() === entry.section ? " is-active" : ""}`}
@@ -1872,9 +1890,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 </section>
               </Show>
 
-              <Show when={shown() === "people"}>
+              <Show when={shown() === "members"}>
                 <section class="settings-section">
-                  <h2 class="settings-section__title">{t("settings.section.people")}</h2>
+                  <h2 class="settings-section__title">{t("settings.section.members")}</h2>
                   <p class="panel__note">{t("settings.people.hint")}</p>
                   <Show
                     when={props.users.length > 0}
@@ -1930,90 +1948,94 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                       </For>
                     </div>
                   </Show>
+                </section>
+              </Show>
 
-                  <Show when={administers()}>
-                    {/* The invitation that still admits a User, and the way to take
-                    it back. A Member reads the Users list alone. */}
-                    <Show when={props.invitation}>
-                      {(invitation) => (
-                        <div class="row">
-                          <span class="row__text">
-                            <span class="row__name">{t("settings.people.pending")}</span>
-                            <span class="row__meta">
-                              {t("settings.people.pending.expires", {
-                                time: expiry(invitation()),
-                              })}
-                            </span>
+              {/* Only the Space Owner and the Admins make and revoke invitations,
+                  so no other User reads this section or its navigation row. */}
+              <Show when={shown() === "invitations" && administers()}>
+                <section class="settings-section">
+                  <h2 class="settings-section__title">{t("settings.section.invitations")}</h2>
+                  <p class="panel__note">{t("settings.invitations.hint")}</p>
+                  <Show when={props.invitation}>
+                    {(invitation) => (
+                      <div class="row">
+                        <span class="row__text">
+                          <span class="row__name">{t("settings.people.pending")}</span>
+                          <span class="row__meta">
+                            {t("settings.people.pending.expires", {
+                              time: expiry(invitation()),
+                            })}
                           </span>
-                          <button
-                            class={`btn ${
-                              armedRevoke() === invitation().id ? "btn--danger" : "btn--quiet"
-                            }`}
-                            type="button"
-                            disabled={props.busy}
-                            onClick={() => void revoke(invitation().id)}
-                          >
-                            <Icon name="trash" size="sm" />
-                            {armedRevoke() === invitation().id
-                              ? t("settings.people.revoke.armed")
-                              : t("settings.people.revoke")}
-                          </button>
-                        </div>
-                      )}
-                    </Show>
+                        </span>
+                        <button
+                          class={`btn ${
+                            armedRevoke() === invitation().id ? "btn--danger" : "btn--quiet"
+                          }`}
+                          type="button"
+                          disabled={props.busy}
+                          onClick={() => void revoke(invitation().id)}
+                        >
+                          <Icon name="trash" size="sm" />
+                          {armedRevoke() === invitation().id
+                            ? t("settings.people.revoke.armed")
+                            : t("settings.people.revoke")}
+                        </button>
+                      </div>
+                    )}
+                  </Show>
 
-                    {/* The one answer a create gives: the link, the way to copy it,
-                    and the code a phone scans. It leaves on the next create or
-                    on a reload. */}
-                    <Show when={createdLink()}>
-                      {(link) => (
-                        <section class="invite" aria-label={t("settings.people.invite.link")}>
-                          <div class="invite__details">
-                            <div class="field">
-                              <span class="field__label">{t("settings.people.invite.link")}</span>
-                              {/* The whole link stays readable: it wraps rather
-                              than scrolling out of view, and one press selects
-                              it for a browser that refuses the clipboard. */}
-                              <code class="invite__link mono">{link()}</code>
-                            </div>
-                            <p class="panel__note">{t("settings.people.invite.once")}</p>
-                            <p class="panel__note">{t("settings.people.invite.member")}</p>
-                            <Show when={localReach()}>
-                              <p class="panel__note">{t("settings.people.invite.local")}</p>
-                            </Show>
-                            <div class="invite__actions">
-                              <button
-                                class="btn btn--primary"
-                                type="button"
-                                onClick={() => void copy()}
-                              >
-                                <Icon name="copy" size="sm" />
-                                {copied() ? t("settings.people.copied") : t("settings.people.copy")}
-                              </button>
-                            </div>
+                  {/* The one answer a create gives: the link, the way to copy it,
+                  and the code a phone scans. It leaves on the next create or
+                  on a reload. */}
+                  <Show when={createdLink()}>
+                    {(link) => (
+                      <section class="invite" aria-label={t("settings.people.invite.link")}>
+                        <div class="invite__details">
+                          <div class="field">
+                            <span class="field__label">{t("settings.people.invite.link")}</span>
+                            {/* The whole link stays readable: it wraps rather
+                            than scrolling out of view, and one press selects
+                            it for a browser that refuses the clipboard. */}
+                            <code class="invite__link mono">{link()}</code>
                           </div>
-                          <InvitationQr link={link()} />
-                        </section>
-                      )}
-                    </Show>
+                          <p class="panel__note">{t("settings.people.invite.once")}</p>
+                          <p class="panel__note">{t("settings.people.invite.member")}</p>
+                          <Show when={localReach()}>
+                            <p class="panel__note">{t("settings.people.invite.local")}</p>
+                          </Show>
+                          <div class="invite__actions">
+                            <button
+                              class="btn btn--primary"
+                              type="button"
+                              onClick={() => void copy()}
+                            >
+                              <Icon name="copy" size="sm" />
+                              {copied() ? t("settings.people.copied") : t("settings.people.copy")}
+                            </button>
+                          </div>
+                        </div>
+                        <InvitationQr link={link()} />
+                      </section>
+                    )}
+                  </Show>
 
-                    <div class="panel__foot panel__foot--end">
-                      <button
-                        class="btn btn--primary"
-                        type="button"
-                        disabled={props.busy}
-                        onClick={() => void invite()}
-                      >
-                        <Icon name="plus" size="sm" />
-                        {props.busy
-                          ? t("settings.people.invite.creating")
-                          : t("settings.people.invite")}
-                      </button>
-                    </div>
-                    <p class="panel__note">{t("settings.people.invite.hint")}</p>
-                    <Show when={localReach()}>
-                      <p class="panel__note">{t("settings.people.invite.local")}</p>
-                    </Show>
+                  <div class="panel__foot panel__foot--end">
+                    <button
+                      class="btn btn--primary"
+                      type="button"
+                      disabled={props.busy}
+                      onClick={() => void invite()}
+                    >
+                      <Icon name="plus" size="sm" />
+                      {props.busy
+                        ? t("settings.people.invite.creating")
+                        : t("settings.people.invite")}
+                    </button>
+                  </div>
+                  <p class="panel__note">{t("settings.people.invite.hint")}</p>
+                  <Show when={localReach()}>
+                    <p class="panel__note">{t("settings.people.invite.local")}</p>
                   </Show>
                 </section>
               </Show>

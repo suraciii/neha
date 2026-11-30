@@ -7,9 +7,11 @@
 use futures_util::{SinkExt as _, StreamExt as _};
 use neha::error::ErrorCode;
 use neha::id::Id;
-use neha::record::EventKind;
+use neha::record::{BotAccess, EventKind};
 use neha::role::Role;
-use neha::surface::{ClientFrame, CommandCall, PROTOCOL_VERSION, ServerFrame};
+use neha::surface::{
+    BotCreate, BotSharing, ClientFrame, CommandCall, PROTOCOL_VERSION, ServerFrame,
+};
 use neha_space::test_support::server::open_home_with_ticket_directory;
 use neha_space::{Home, Running};
 use serde_json::{Value, json};
@@ -1272,4 +1274,452 @@ async fn wait_for_kind(socket: &mut Socket, kind: EventKind) -> bool {
             _ => return false,
         }
     }
+}
+
+/// Subscribes a socket to the record from the beginning.
+async fn subscribe(socket: &mut Socket) {
+    let _ = subscribe_from(socket, None).await;
+}
+
+/// Subscribes a socket and returns the events of its first page.
+async fn subscribe_from(
+    socket: &mut Socket,
+    cursor: Option<neha::seq::Seq>,
+) -> Vec<neha::record::Event> {
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                id: Id::new(),
+                cursor,
+                limit: Some(512),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    loop {
+        match next_frame(socket).await {
+            ServerFrame::Snapshot { events, .. } => return events,
+            ServerFrame::Error { .. } => panic!("the subscription was refused"),
+            _ => {}
+        }
+    }
+}
+
+/// Waits for one recorded event of a kind on a socket that follows the record.
+async fn wait_event(socket: &mut Socket, kind: EventKind) -> Value {
+    loop {
+        match next_frame(socket).await {
+            ServerFrame::Event { event } if event.kind == kind => return event.data,
+            ServerFrame::Event { .. }
+            | ServerFrame::Heartbeat { .. }
+            | ServerFrame::Snapshot { .. }
+            | ServerFrame::Accepted { .. }
+            | ServerFrame::Committed { .. } => {}
+            other => panic!("unexpected frame {other:?}"),
+        }
+    }
+}
+
+/// Creates a Bot on the Space Computer and returns it and the owner's Chat.
+async fn bot_of(socket: &mut Socket, name: &str) -> (Id, Id) {
+    let created = command(
+        socket,
+        CommandCall::BotCreate(BotCreate {
+            name: name.to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+        }),
+    )
+    .await;
+    let bot = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+
+    (bot, chat)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_owner_shares_it_with_a_member() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner, owner_id, _owner_token) = owner_socket(&running, &invite).await;
+    let secret = make_invite(&mut owner).await;
+    let (mut member, member_id, _member_token) = member_socket(&running, &secret, "Eve").await;
+    let (bot, owner_chat) = bot_of(&mut owner, "Scout").await;
+
+    // A Bot only its owner may use is not in another User's list, and the
+    // member cannot open it, show it, or read its memory.
+    assert!(
+        command(&mut member, CommandCall::BotList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    for refused in [
+        CommandCall::BotShow { bot },
+        CommandCall::ChatOpen { bot },
+        CommandCall::MemoryList { bot },
+    ] {
+        assert_eq!(
+            try_command(&mut member, refused).await.unwrap_err().0,
+            ErrorCode::NotFound
+        );
+    }
+
+    // The owner shares it with every User.
+    let shared = command(
+        &mut owner,
+        CommandCall::BotSharing(BotSharing {
+            bot,
+            access: BotAccess::Everyone,
+        }),
+    )
+    .await;
+    assert_eq!(shared["access"]["kind"], "everyone");
+
+    // The member lists it, without the owner's file access and without a Chat.
+    let listed = command(&mut member, CommandCall::BotList).await;
+    let listed = listed.as_array().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["id"], bot.to_string());
+    assert_eq!(listed[0]["owner"], owner_id.to_string());
+    assert!(listed[0]["viewer_chat"].is_null());
+    assert!(listed[0]["grants"].as_array().unwrap().is_empty());
+    assert_eq!(listed[0]["full_access"], false);
+
+    // The member opens their own Chat with it; opening again returns it.
+    let shown = command(&mut member, CommandCall::BotShow { bot }).await;
+    assert!(shown["chat"].is_null());
+    let opened = command(&mut member, CommandCall::ChatOpen { bot }).await;
+    let member_chat: Id = serde_json::from_value(opened["chat"]["id"].clone()).unwrap();
+    assert_eq!(opened["created"], true);
+    assert_ne!(member_chat, owner_chat);
+    let again = command(&mut member, CommandCall::ChatOpen { bot }).await;
+    assert_eq!(again["created"], false);
+    assert_eq!(again["chat"]["id"], member_chat.to_string());
+
+    // The member's Chat list holds it; the owner's holds only the owner's Chat.
+    let member_chats = command(&mut member, CommandCall::ChatList).await;
+    assert_eq!(member_chats.as_array().unwrap().len(), 1);
+    let owner_chats = command(&mut owner, CommandCall::ChatList).await;
+    assert_eq!(owner_chats.as_array().unwrap().len(), 1);
+    assert_eq!(owner_chats[0]["id"], owner_chat.to_string());
+
+    // The owner cannot read the member's Chat or its Files; the member can
+    // read their own.
+    for refused in [
+        CommandCall::ChatRead {
+            chat: member_chat,
+            from: None,
+        },
+        CommandCall::FileList { chat: member_chat },
+    ] {
+        assert_eq!(
+            try_command(&mut owner, refused).await.unwrap_err().0,
+            ErrorCode::NotFound
+        );
+    }
+    assert!(
+        command(&mut member, CommandCall::FileList { chat: member_chat })
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let shown = command(&mut member, CommandCall::BotShow { bot }).await;
+    assert_eq!(shown["chat"]["id"], member_chat.to_string());
+    assert!(
+        command(
+            &mut member,
+            CommandCall::ChatRead {
+                chat: member_chat,
+                from: None,
+            },
+        )
+        .await
+        .as_array()
+        .unwrap()
+        .is_empty()
+    );
+
+    // A member cannot change the Bot's sharing or rename it.
+    assert_eq!(
+        try_command(
+            &mut member,
+            CommandCall::BotSharing(BotSharing {
+                bot,
+                access: BotAccess::OwnerOnly,
+            }),
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        try_command(
+            &mut member,
+            CommandCall::BotUpdate(neha::surface::BotUpdate {
+                bot,
+                name: Some("Taken".to_owned()),
+                full_access: None,
+                full_access_consent: None,
+                grants: None,
+                grant_add: None,
+                grant_remove: None,
+                model: None,
+                thinking: None,
+                reset_model: false,
+                reset_thinking: false,
+            }),
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::NotFound
+    );
+    // The member reads the memory entries that are theirs, and no others.
+    let memory = command(&mut member, CommandCall::MemoryList { bot }).await;
+    assert!(memory["entries"].as_array().unwrap().is_empty());
+
+    // Revoking hides the Bot and its Chat from the member at once.
+    command(
+        &mut owner,
+        CommandCall::BotSharing(BotSharing {
+            bot,
+            access: BotAccess::OwnerOnly,
+        }),
+    )
+    .await;
+    assert!(
+        command(&mut member, CommandCall::BotList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        command(&mut member, CommandCall::ChatList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        try_command(
+            &mut member,
+            CommandCall::ChatRead {
+                chat: member_chat,
+                from: None,
+            },
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        try_command(&mut member, CommandCall::ChatOpen { bot })
+            .await
+            .unwrap_err()
+            .0,
+        ErrorCode::NotFound
+    );
+
+    // Sharing it back with the member returns the same Chat.
+    command(
+        &mut owner,
+        CommandCall::BotSharing(BotSharing {
+            bot,
+            access: BotAccess::Named {
+                users: vec![member_id],
+            },
+        }),
+    )
+    .await;
+    let listed = command(&mut member, CommandCall::BotList).await;
+    assert_eq!(
+        listed.as_array().unwrap()[0]["viewer_chat"],
+        member_chat.to_string()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sharing_change_reaches_every_members_socket() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner, _owner_id, _owner_token) = owner_socket(&running, &invite).await;
+    let secret = make_invite(&mut owner).await;
+    let (mut member, _member_id, _member_token) = member_socket(&running, &secret, "Eve").await;
+    subscribe(&mut member).await;
+    let (bot, _owner_chat) = bot_of(&mut owner, "Scout").await;
+
+    command(
+        &mut owner,
+        CommandCall::BotSharing(BotSharing {
+            bot,
+            access: BotAccess::Everyone,
+        }),
+    )
+    .await;
+    let changed = wait_event(&mut member, EventKind::BotAccessChanged).await;
+    assert_eq!(changed["bot"], bot.to_string());
+    assert_eq!(changed["access"]["kind"], "everyone");
+
+    command(
+        &mut owner,
+        CommandCall::BotSharing(BotSharing {
+            bot,
+            access: BotAccess::OwnerOnly,
+        }),
+    )
+    .await;
+    let changed = wait_event(&mut member, EventKind::BotAccessChanged).await;
+    assert_eq!(changed["access"]["kind"], "owner_only");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sharing_names_only_users_of_the_space() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner, owner_id, _owner_token) = owner_socket(&running, &invite).await;
+    let secret = make_invite(&mut owner).await;
+    let (mut member, member_id, _member_token) = member_socket(&running, &secret, "Eve").await;
+    let (bot, _owner_chat) = bot_of(&mut owner, "Scout").await;
+
+    // A User the Space does not hold cannot be named.
+    assert_eq!(
+        try_command(
+            &mut owner,
+            CommandCall::BotSharing(BotSharing {
+                bot,
+                access: BotAccess::Named {
+                    users: vec![Id::new()],
+                },
+            }),
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::InvalidArgument
+    );
+    // An empty list names nobody; narrowing to the owner alone is owner_only.
+    assert_eq!(
+        try_command(
+            &mut owner,
+            CommandCall::BotSharing(BotSharing {
+                bot,
+                access: BotAccess::Named { users: Vec::new() },
+            }),
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::InvalidArgument
+    );
+    // A list that names only the owner narrows to nobody else, so it is
+    // refused instead of recording a named access with no names.
+    assert!(
+        try_command(
+            &mut owner,
+            CommandCall::BotSharing(BotSharing {
+                bot,
+                access: BotAccess::Named {
+                    users: vec![owner_id],
+                },
+            }),
+        )
+        .await
+        .is_err()
+    );
+    // A named list admits the member, and naming it again changes nothing.
+    let first = command(
+        &mut owner,
+        CommandCall::BotSharing(BotSharing {
+            bot,
+            access: BotAccess::Named {
+                users: vec![member_id],
+            },
+        }),
+    )
+    .await;
+    assert_eq!(first["access"]["users"].as_array().unwrap().len(), 1);
+    let again = command(
+        &mut owner,
+        CommandCall::BotSharing(BotSharing {
+            bot,
+            access: BotAccess::Named {
+                users: vec![member_id],
+            },
+        }),
+    )
+    .await;
+    assert_eq!(again["access"], first["access"]);
+    assert_eq!(
+        command(&mut member, CommandCall::BotList)
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_member_reconnecting_reads_no_chat_events() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner, _owner_id, _owner_token) = owner_socket(&running, &invite).await;
+    let secret = make_invite(&mut owner).await;
+    let (mut member, _member_id, member_token) = member_socket(&running, &secret, "Eve").await;
+    let (bot, _owner_chat) = bot_of(&mut owner, "Scout").await;
+    command(
+        &mut owner,
+        CommandCall::BotSharing(BotSharing {
+            bot,
+            access: BotAccess::Everyone,
+        }),
+    )
+    .await;
+    let opened = command(&mut member, CommandCall::ChatOpen { bot }).await;
+    let member_chat: Id = serde_json::from_value(opened["chat"]["id"].clone()).unwrap();
+
+    // While the Bot is shared, a fresh subscription reads the member's own
+    // ChatCreated and Messages.
+    let mut reader = open_socket(&running, &member_token).await;
+    let events = subscribe_from(&mut reader, None).await;
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == EventKind::ChatCreated
+                && event.data["chat"] == member_chat.to_string()),
+        "the member reads their own Chat while allowed"
+    );
+
+    // After the owner revokes it, the same subscription sees the sharing
+    // change but not the Chat or its stream: the record keeps the Chat, and
+    // the member may not read it.
+    command(
+        &mut owner,
+        CommandCall::BotSharing(BotSharing {
+            bot,
+            access: BotAccess::OwnerOnly,
+        }),
+    )
+    .await;
+    let mut reader = open_socket(&running, &member_token).await;
+    let events = subscribe_from(&mut reader, None).await;
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == EventKind::BotAccessChanged
+                && event.data["bot"] == bot.to_string()),
+        "a revoked member still learns the sharing change"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.kind == EventKind::ChatCreated
+                && event.data["chat"] == member_chat.to_string()),
+        "a revoked member reads no Chat event"
+    );
 }

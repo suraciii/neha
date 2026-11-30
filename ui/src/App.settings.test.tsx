@@ -105,10 +105,10 @@ describe("the Settings dialog", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
-    flush(() => fireEvent.click(settingsSection(view, "People")));
-    await waitFor(() => expect(panelText(view, "People")).toContain("Ada"));
-    expect(panelText(view, "People")).toContain("Grace");
-    expect(panelText(view, "People")).toContain("Linus");
+    flush(() => fireEvent.click(settingsSection(view, "Members")));
+    await waitFor(() => expect(panelText(view, "Members")).toContain("Ada"));
+    expect(panelText(view, "Members")).toContain("Grace");
+    expect(panelText(view, "Members")).toContain("Linus");
 
     flush(() => fireEvent.click(element(view, ".dialog__close")));
     await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
@@ -116,8 +116,8 @@ describe("the Settings dialog", () => {
 
     // The dialog reopens on the section this User chose last.
     await openSettingsSurface(view);
-    await waitFor(() => expect(panelText(view, "People")).toBeTruthy());
-    expect(settingsSection(view, "People").getAttribute("aria-current")).toBe("page");
+    await waitFor(() => expect(panelText(view, "Members")).toBeTruthy());
+    expect(settingsSection(view, "Members").getAttribute("aria-current")).toBe("page");
     // The pane shows one section, and it is the remembered one.
     expect(view.container.querySelectorAll(".settings__pane .settings-section")).toHaveLength(1);
   });
@@ -127,8 +127,8 @@ describe("the Settings dialog", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
-    flush(() => fireEvent.click(settingsSection(view, "People")));
-    await waitFor(() => expect(panelText(view, "People")).toContain("Ada"));
+    flush(() => fireEvent.click(settingsSection(view, "Members")));
+    await waitFor(() => expect(panelText(view, "Members")).toContain("Ada"));
     // The pane's Back holds the keyboard once it opens.
     await waitFor(() => expect(document.activeElement).toBe(element(view, ".settings__back")));
     (document.activeElement as HTMLElement).blur();
@@ -155,8 +155,8 @@ describe("the Settings dialog", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
-    flush(() => fireEvent.click(settingsSection(view, "People")));
-    await waitFor(() => expect(panelText(view, "People")).toContain("Ada"));
+    flush(() => fireEvent.click(settingsSection(view, "Members")));
+    await waitFor(() => expect(panelText(view, "Members")).toContain("Ada"));
 
     flush(() => fireEvent.click(element(view, ".settings__back")));
     await waitFor(() => expect(view.container.querySelector(".settings__back")).toBeNull());
@@ -174,8 +174,8 @@ describe("the Settings dialog", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
-    flush(() => fireEvent.click(settingsSection(view, "People")));
-    await waitFor(() => expect(panelText(view, "People")).toContain("Ada"));
+    flush(() => fireEvent.click(settingsSection(view, "Members")));
+    await waitFor(() => expect(panelText(view, "Members")).toContain("Ada"));
     flush(() => fireEvent.click(element(view, ".dialog__close")));
     await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
 
@@ -195,7 +195,8 @@ describe("the Settings dialog", () => {
       "Models",
       "Computers",
       "Vault",
-      "People",
+      "Members",
+      "Invitations",
       "Devices",
       "Catalog",
       "Account",

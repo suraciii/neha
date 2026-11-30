@@ -3137,6 +3137,215 @@ fn a_bot_owner_manages_file_access_from_the_cli() {
     drop(computer);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_shares_a_bot_and_a_member_uses_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let member_credential = directory.path().join("member").join("credential.json");
+    let (server, _url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+    let (base, script, provider_task) = scripted_provider().await;
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            &base,
+            "--model",
+            "test-model",
+        ],
+    );
+
+    // The invited person joins from the same machine with its own credential.
+    let invitation = run(&home, &credential, &["invitation", "create"]);
+    let link = invitation
+        .lines()
+        .find_map(|line| line.strip_prefix("Invitation: "))
+        .unwrap_or_else(|| panic!("no invitation link:\n{invitation}"))
+        .to_owned();
+    run(&home, &member_credential, &["join", &link, "--name", "Eve"]);
+
+    let created = run(&home, &credential, &["bot", "create", "Scout"]);
+    let bot = first_word(&field(&created, "Created Bot "));
+
+    // The Chat the listing says this caller has with the Bot.
+    let viewer_chat = |listing: &str| -> String {
+        listing
+            .lines()
+            .find(|line| line.split_whitespace().nth(1) == Some("Scout"))
+            .and_then(|line| line.rsplit("chat ").next())
+            .unwrap_or_else(|| panic!("no Bot Scout in:\n{listing}"))
+            .trim()
+            .to_owned()
+    };
+
+    // A Bot starts with its owner alone, and the owner's listing shows its own
+    // Chat. The member sees nothing yet.
+    let owned = run(&home, &credential, &["bot", "list"]);
+    assert!(owned.contains("owner only"), "{owned}");
+    assert_ne!(viewer_chat(&owned), "-", "{owned}");
+    assert!(
+        !run(&home, &member_credential, &["bot", "list"]).contains("Scout"),
+        "the Bot is its owner's alone"
+    );
+    let shown = run(&home, &credential, &["bot", "show", &bot]);
+    assert!(shown.contains("sharing: owner only"), "{shown}");
+    assert!(shown.contains("full access: off"), "{shown}");
+    let access = run(&home, &credential, &["bot", "access", &bot]);
+    assert!(access.contains("full access: off"), "{access}");
+
+    // A name no User holds names nobody.
+    let refused = cli(
+        &home,
+        &credential,
+        &["bot", "share", &bot, "--user", "Nobody"],
+    );
+    assert!(!refused.status.success(), "an unknown name is refused");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("no User is named Nobody"),
+        "stderr: {stderr}"
+    );
+
+    // Naming a User reads a display name, and the member's listing names it.
+    // The member has no Chat of its own yet, so its column is `-`.
+    let named = run(&home, &credential, &["bot", "share", &bot, "--user", "Eve"]);
+    assert!(
+        named.contains(&format!("Sharing {bot} (Scout): Eve")),
+        "{named}"
+    );
+    let member_list = run(&home, &member_credential, &["bot", "list"]);
+    assert!(member_list.contains("Eve"), "{member_list}");
+    assert_eq!(viewer_chat(&member_list), "-", "{member_list}");
+    let member_show = run(&home, &member_credential, &["bot", "show", &bot]);
+    assert!(member_show.contains("sharing: Eve"), "{member_show}");
+    assert!(member_show.contains("Chat: -"), "{member_show}");
+    // The member never reads the owner's file access as fact.
+    assert!(
+        member_show.contains("file access: the owner's"),
+        "{member_show}"
+    );
+    assert!(!member_show.contains("full access:"), "{member_show}");
+    let member_access = run(&home, &member_credential, &["bot", "access", &bot]);
+    assert!(
+        member_access.contains("file access: the owner's"),
+        "{member_access}"
+    );
+    assert!(!member_access.contains("full access:"), "{member_access}");
+
+    // The member writes to the Bot, which opens a Chat of its own: it is not
+    // the owner's.
+    script.say("Hello from the member.");
+    let sent = run(
+        &home,
+        &member_credential,
+        &["chat", "send", "--bot", &bot, "hello"],
+    );
+    assert!(sent.contains("Hello from the member."), "{sent}");
+    let opened = run(&home, &member_credential, &["bot", "list"]);
+    assert_ne!(viewer_chat(&opened), "-", "{opened}");
+    assert_ne!(viewer_chat(&opened), viewer_chat(&owned), "{opened}");
+
+    // The member reads the Bot's memory, which answers for an allowed User.
+    let memory = run(&home, &member_credential, &["bot", "memory", &bot]);
+    assert!(memory.contains("No memory entries."), "{memory}");
+
+    // Only the owner changes the sharing.
+    let refused = cli(
+        &home,
+        &member_credential,
+        &["bot", "share", &bot, "--everyone"],
+    );
+    assert!(!refused.status.success(), "a member shares no Bot");
+    assert!(
+        run(&home, &credential, &["bot", "show", &bot]).contains("sharing: Eve"),
+        "the refused share changed nothing"
+    );
+
+    // A share names one sharing: both options, or neither, are refused.
+    for arguments in [
+        vec!["bot", "share", &bot, "--everyone", "--user", "Eve"],
+        vec!["bot", "share", &bot],
+    ] {
+        let refused = cli(&home, &credential, &arguments);
+        assert!(!refused.status.success(), "{arguments:?} must be refused");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("--everyone"), "stderr: {stderr}");
+    }
+
+    // Taking the named User out leaves the owner alone, and the member loses
+    // the Bot and its memory.
+    let unshared = run(
+        &home,
+        &credential,
+        &["bot", "unshare", &bot, "--user", "Eve"],
+    );
+    assert!(
+        unshared.contains(&format!("Sharing {bot} (Scout): owner only")),
+        "{unshared}"
+    );
+    assert!(
+        !run(&home, &member_credential, &["bot", "list"]).contains("Scout"),
+        "the member no longer sees the Bot"
+    );
+    for arguments in [
+        vec!["chat", "send", "--bot", &bot, "hello"],
+        vec!["bot", "memory", &bot],
+    ] {
+        let refused = cli(&home, &member_credential, &arguments);
+        assert!(!refused.status.success(), "{arguments:?} must be refused");
+    }
+
+    // Everyone shares with the whole Space. The member's Chat comes back with
+    // the access, and a share that repeats is the same answer.
+    let everyone = run(&home, &credential, &["bot", "share", &bot, "--everyone"]);
+    assert!(
+        everyone.contains(&format!("Sharing {bot} (Scout): everyone")),
+        "{everyone}"
+    );
+    assert!(
+        run(&home, &credential, &["bot", "list"]).contains("everyone"),
+        "the listing shows the sharing"
+    );
+    let returned = run(&home, &member_credential, &["bot", "list"]);
+    assert_eq!(viewer_chat(&returned), viewer_chat(&opened), "{returned}");
+    let again = run(&home, &credential, &["bot", "share", &bot, "--everyone"]);
+    assert_eq!(again, everyone, "a repeated share is idempotent");
+
+    // An `everyone` list has no named User to take out, so unshare refuses it
+    // instead of quietly putting the Bot back to its owner alone.
+    let refused = cli(
+        &home,
+        &credential,
+        &["bot", "unshare", &bot, "--user", "Eve"],
+    );
+    assert!(!refused.status.success(), "an everyone list has no names");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("shared with everyone"), "stderr: {stderr}");
+    assert!(
+        run(&home, &member_credential, &["bot", "list"]).contains("Scout"),
+        "the refusal changed nothing"
+    );
+
+    // Without a `--user` the Bot goes back to its owner alone.
+    let reset = run(&home, &credential, &["bot", "unshare", &bot]);
+    assert!(
+        reset.contains(&format!("Sharing {bot} (Scout): owner only")),
+        "{reset}"
+    );
+    assert!(
+        !run(&home, &member_credential, &["bot", "list"]).contains("Scout"),
+        "the Bot is its owner's alone again"
+    );
+
+    provider_task.abort();
+    drop(server);
+}
+
 /// Waits until `approval list` shows an approval for one run, and returns it.
 fn wait_for_approval_of_run(home: &Path, credential: &Path, run_id: &str) -> String {
     let mut found = String::new();

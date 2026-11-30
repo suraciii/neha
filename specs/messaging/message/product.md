@@ -63,6 +63,8 @@ A Chat can hold more than one waiting approval. The client shows one waiting car
 
 After first use, an approval for a folder the owner has not granted offers Always allow, which grants that folder for later runs, only when a grant can store the folder. [Bot design](../../bot/design.md#approvals) states which folders a grant can store. That reason also names the first action of a Local Computer, whose card shows no Always allow.
 
+A User the Bot is shared with sees no Always allow on a folder grant: only the owner makes a lasting grant, and that User allows the action once.
+
 A rule-triggered approval also offers no Always allow when the action cannot make a lasting rule: a path with a `..` or all-whitespace component, a shell command with no first word, or a file action with no usable path.
 
 An ambiguous form still offers Always allow when the action can make a lasting rule, and that answer removes no rule.

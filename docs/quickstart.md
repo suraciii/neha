@@ -120,7 +120,7 @@ BOT_ID=$(target/debug/neha bot list | awk '$2 == "Scout" {print $1; exit}')
 CHAT_ID=$(target/debug/neha chat list | awk '{print $1; exit}')
 ```
 
-`neha bot list` prints each Bot's id, name, and Chat; `neha chat list` prints each Chat's id and Bot. The two lines above keep the ids in the shell for the rest of this guide.
+`neha bot list` prints each Bot's id, name, its sharing, and the Chat you have with it, or `-` when you have none; `neha chat list` prints each Chat's id and Bot. The two lines above keep the ids in the shell for the rest of this guide.
 
 A Bot uses the Space's default Model and thinking level. Choose its own with `--model <model-id>` and `--thinking off|minimal|low|medium|high|max`; `neha bot show` prints them when set. `neha bot set <bot> --model <model-id> --thinking <level>` changes them later.
 
@@ -254,7 +254,7 @@ target/debug/neha model default "$MODEL_ID"
 
 ## Invite someone else
 
-An Admin creates an invitation in Settings → People in the browser, or from the CLI. The browser shows the link and its QR code once, when the invitation is made; share either with the person you invite.
+An Admin creates an invitation in Settings → Members in the browser, or from the CLI. The browser shows the link and its QR code once, when the invitation is made; share either with the person you invite.
 
 ```bash
 target/debug/neha invitation create
@@ -271,7 +271,7 @@ target/debug/neha invitation revoke <invitation-id>
 
 The invited person opens the link in an app or a browser, sets a display name and a password, and joins as a Member. A used or revoked invitation admits no one. In a Local Space, the link works only from a device that can reach the machine that runs the Space.
 
-The Space Owner can make the new Member an Admin in Settings → People, or from the CLI:
+The Space Owner can make the new Member an Admin in Settings → Members, or from the CLI:
 
 ```bash
 target/debug/neha user list
@@ -279,6 +279,16 @@ target/debug/neha user role <name> admin
 ```
 
 `neha user list` prints each User's role and display name. The role command takes a display name or an identifier.
+
+## Share a Bot with the new Member
+
+Only a Bot's owner shares it. In the browser, open the Bot's details panel, choose Info, and set who may use the Bot: only you, everyone in the Space, or the Users you pick. From the CLI:
+
+```bash
+target/debug/neha bot share "$BOT_ID" --everyone
+```
+
+Each User you allow gets a Chat of their own with the Bot, and you cannot read it. [Share a Bot](users.md#share-a-bot) covers the choices and how to stop sharing.
 
 ## Send a file
 
@@ -381,9 +391,9 @@ The terminal's session lasts until it signs out; closing the terminal does not e
 - A Hosted Computer has no Vault credential yet; its User can watch and take control of its screen, and it asks before only the first use of that screen. [Approvals](approvals.md) covers the gate.
 - An unattended run's approval does not expire yet.
 - Group Chats and Boards arrive in later milestones.
-- Removing a User or leaving a Space, resetting a forgotten password, sharing a Bot with another User, and managing devices and sessions come later.
+- Removing a User or leaving a Space, resetting a forgotten password, and managing devices and sessions come later.
 - The browser client covers joining, first-run setup, and one-to-one Chat with its live state, tool activity, and the Approvals that wait, plus search, the Bot details panel, the Settings dialog, and the Computers section. It does not show Groups or Tasks, and a search returns no Group result because the record holds no Groups. Notifications are available in an installed browser client on a public HTTPS origin; see [Notifications](notifications.md).
 - The browser client downloads a File and opens no preview of it. Choosing a file card downloads the File.
-- The Bot's details panel shows a Bot's picture and who can use it. The picture is drawn from the Bot's name and a User cannot replace it; sharing a Bot with other Users comes later.
+- The Bot's details panel shows a Bot's picture and who can use it. The picture is drawn from the Bot's name and a User cannot replace it.
 - A Bot on a Hosted Computer asks before only the first use of its screen, and that answer writes the screen rules; its details panel adds no rule for those. It still lists and removes its rules for a skill's script or an MCP server's tool, which ask on either Computer.
 - The browser client does not stream a reply. It shows a working state while the Run works, and one activity card starts collapsed. A Run with a plan shows a progress bar and the count of done lines in its title row, and the plan appears when the card expands. A Run without a plan keeps the state, the step, and the tools in use in its title row. An action appears when it starts and updates with its result, and a failed Run expands the card to its reason.

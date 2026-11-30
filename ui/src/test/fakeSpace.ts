@@ -8,6 +8,7 @@ import type {
   Account,
   Approval,
   Bot,
+  BotAccess,
   Card,
   CatalogStatus,
   CatalogVendor,
@@ -105,13 +106,14 @@ function defaultSessions(): Session[] {
 // The bytes each kind of memory one Bot may hold, as the Space counts them. A
 // test may choose the entries, and the room a kind uses follows from them.
 const MEMORY_LIMITS: Record<MemoryKind, number> = { rule: 4 * 1024, note: 16 * 1024 };
-const bot = {
+const bot: Bot = {
   id: "b1",
   owner: "u1",
   name: "Scout",
   computer: "p1",
   chat: "h1",
   created: "2026-01-01T00:00:00.000Z",
+  access: { kind: "owner_only" },
   full_access: false,
   grants: [] as string[],
   // The Space holds these as absent until a Bot names one, and a test may give
@@ -122,13 +124,14 @@ const bot = {
   mcps: ["s1"],
   skills: ["k1"],
 };
-const otherBot = {
+const otherBot: Bot = {
   id: "b2",
   owner: "u1",
   name: "Quill",
   computer: "p1",
   chat: "h2",
   created: "2026-01-01T00:00:01.000Z",
+  access: { kind: "owner_only" },
   full_access: false,
   grants: [] as string[],
   thinking: null,
@@ -136,19 +139,38 @@ const otherBot = {
   mcps: [] as string[],
   skills: [] as string[],
 };
-const thirdBot = {
+const thirdBot: Bot = {
   id: "b3",
   owner: "u1",
   name: "Sage",
   computer: "p1",
   chat: "h3",
   created: "2026-01-01T00:00:02.000Z",
+  access: { kind: "owner_only" },
   full_access: false,
   grants: [] as string[],
   thinking: null,
   model: null,
   mcps: [] as string[],
   skills: [] as string[],
+};
+// A Bot another User owns, shared with the caller by name. A test lists it in
+// `space.extraBots` to read the roster and the panel as a User who may use a
+// Bot it does not own. Opening it makes the caller's own Chat with it.
+const sharedBot: Bot = {
+  id: "b4",
+  owner: "u2",
+  name: "Aria",
+  computer: "p1",
+  chat: "h4",
+  created: "2026-01-01T00:00:03.000Z",
+  access: { kind: "named", users: ["u1"] },
+  full_access: false,
+  grants: [],
+  thinking: null,
+  model: null,
+  mcps: [],
+  skills: [],
 };
 const computer = {
   id: "p1",
@@ -488,12 +510,35 @@ function botFor(id: string): Bot {
   if (created) return created;
   if (id === otherBot.id) return otherBot;
   if (id === thirdBot.id) return thirdBot;
+  if (id === sharedBot.id) return sharedBot;
   return bot;
 }
 
 // The Computer a Bot works on, like the Space answers bot_show.
 function computerFor(id: string): Computer {
   return computers.find((known) => known.id === id) ?? computer;
+}
+
+// Who may use a Bot besides its owner, exactly as the Space decides it.
+function canUseBot(known: Bot): boolean {
+  if (known.owner === account.id) return true;
+  if (known.access.kind === "everyone") return true;
+  if (known.access.kind === "named") return known.access.users.includes(account.id);
+  return false;
+}
+
+// One Bot as the caller sees it: a Bot the caller does not own keeps its name,
+// access, Model, and Computer kind, but not the owner's machine configuration.
+// `viewer_chat` is the caller's own Chat with it, or null.
+function viewerBot(known: Bot): Bot {
+  const own = space.chats.find(
+    (entry) => entry.bot === known.id && entry.owner === space.account.id,
+  );
+  return {
+    ...known,
+    viewer_chat: known.owner === space.account.id ? known.chat : (own?.id ?? null),
+    ...(known.owner === space.account.id ? {} : { grants: [], full_access: false }),
+  };
 }
 
 // The Bots a test created, which bot_list and bot_show answer like the Space's.
@@ -679,6 +724,7 @@ export const space = {
   bot,
   otherBot,
   thirdBot,
+  sharedBot,
   computer,
   otherComputer,
   hostedComputer,
@@ -864,6 +910,10 @@ export const space = {
   invitationRevokes: [] as string[],
   // The Bot updates, in order, with everything the client sent.
   updates: [] as Record<string, unknown>[],
+  // The access changes the client sent, in order.
+  sharings: [] as { bot: string; access: BotAccess }[],
+  // The Bots whose Chat the client opened with `chat_open`, in order.
+  chatOpens: [] as string[],
   // The moves and the resets the Space was asked for.
   moves: [] as { bot: string; computer: string }[],
   // The Bots a test created, with what each was asked for.
@@ -942,6 +992,11 @@ export const space = {
     space.bot.grants = [];
     space.bot.thinking = null;
     space.bot.model = null;
+    space.bot.access = { kind: "owner_only" };
+    space.otherBot.access = { kind: "owner_only" };
+    space.thirdBot.access = { kind: "owner_only" };
+    space.sharedBot.access = { kind: "named", users: ["u1"] };
+    space.sharedBot.name = "Aria";
     space.asked = [];
     space.frames = [];
     space.sent = [];
@@ -1008,6 +1063,8 @@ export const space = {
     space.vendors = [];
     space.catalog = null;
     space.updates = [];
+    space.sharings = [];
+    space.chatOpens = [];
     space.moves = [];
     space.creates = [];
     for (const key of Object.keys(made)) delete made[key];
@@ -1392,11 +1449,12 @@ export class FakeCommands {
         return space.models.map((known) => ({ ...known })) as T;
       case "bot_list":
         // Each Chat's Bot answers, like the Space lists them, and a Bot the test
-        // listed without a Chat comes after them.
-        return [
-          ...space.chats.map((known) => ({ ...botFor(known.bot) })),
-          ...space.extraBots.map((known) => ({ ...known })),
-        ] as T;
+        // listed without a Chat comes after them. Only the Bots the caller may
+        // use are listed, and each carries `viewer_chat`: the caller's own Chat
+        // with it, or null.
+        return [...space.chats.map((known) => botFor(known.bot)), ...space.extraBots]
+          .filter(canUseBot)
+          .map(viewerBot) as T;
       case "chat_list":
         // Like the Space's JSON, each answer carries its own copies, with what
         // the Space projects the Chat to be doing and the Run it follows.
@@ -1478,22 +1536,78 @@ export class FakeCommands {
         const asked = args as { bot: string };
         if (botShowGate) await botShowGate;
         const known = botFor(asked.bot);
-        const own = space.chats.find((entry) => entry.bot === known.id);
-        // A Bot whose Chat this page has not read still names that Chat: the
-        // Space answers with its own projection of it.
-        const chat: Chat = own ?? {
-          id: known.chat,
-          owner: known.owner,
+        if (!canUseBot(known)) {
+          throw refuseCommand("not_found", "no such Bot");
+        }
+        const own = space.chats.find(
+          (entry) => entry.bot === known.id && entry.owner === space.account.id,
+        );
+        const computer = computerFor(known.computer);
+        return {
+          bot: viewerBot(known),
+          computer: {
+            ...computer,
+            // A Bot the caller does not own keeps its Computer kind, but not
+            // the owner's local path.
+            ...(known.owner === space.account.id ? {} : { workspace: "" }),
+          },
+          // The caller's Chat, or null for an allowed User who has none yet.
+          chat: own ? project(own) : null,
+        } as T;
+      }
+      case "bot_sharing": {
+        // Only the owner changes a Bot's access. The answer is the Bot as its
+        // owner sees it, and the record says who may use it from now on.
+        const asked = args as { bot: string; access: BotAccess };
+        const known = botFor(asked.bot);
+        if (known.owner !== space.account.id) {
+          throw refuseCommand("not_found", "no such Bot");
+        }
+        let access = asked.access;
+        if (access.kind === "named") {
+          // The owner always may use the Bot, so it is never named; the Space
+          // records the Users sorted and without duplicates.
+          const users = [...new Set(access.users.filter((id) => id !== known.owner))].sort();
+          if (users.length === 0) {
+            throw refuseCommand("invalid_argument", "a named access names a User");
+          }
+          access = { kind: "named", users };
+        }
+        space.sharings.push({ bot: known.id, access });
+        known.access = access;
+        emit("neha.bot.access.changed", { bot: known.id, access });
+        return viewerBot(known) as T;
+      }
+      case "chat_open": {
+        // The caller's own Chat with the Bot: answered as it already is, or
+        // created on first open. A Bot the caller may not use does not exist.
+        const asked = args as { bot: string };
+        const known = botFor(asked.bot);
+        if (!canUseBot(known)) {
+          throw refuseCommand("not_found", "no such Bot");
+        }
+        space.chatOpens.push(known.id);
+        const held = space.chats.find(
+          (entry) => entry.bot === known.id && entry.owner === space.account.id,
+        );
+        if (held) {
+          return { chat: project(held), user: space.account.id, created: false } as T;
+        }
+        const opened: Chat = {
+          id: known.owner === space.account.id ? known.chat : `h-${known.id}-${space.account.id}`,
+          owner: space.account.id,
           bot: known.id,
           status: "idle",
           active_run: null,
           plan: null,
-        };
-        return {
-          bot: { ...known },
-          computer: { ...computerFor(known.computer) },
-          chat: own ? project(own) : chat,
-        } as T;
+        } as unknown as Chat;
+        space.chats = [...space.chats, opened];
+        emit("neha.chat.created", {
+          chat: opened.id,
+          owner: space.account.id,
+          bot: known.id,
+        });
+        return { chat: project(opened), user: space.account.id, created: true } as T;
       }
       case "bot_create": {
         // A Bot answers with itself, its Computer, and its Chat, and the Space
@@ -1523,6 +1637,7 @@ export class FakeCommands {
           computer: target.id,
           chat: chatId,
           created: new Date().toISOString(),
+          access: { kind: "owner_only" },
           full_access: false,
           grants: [],
           thinking: null,

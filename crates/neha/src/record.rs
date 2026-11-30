@@ -64,6 +64,9 @@ pub enum EventKind {
     /// A Bot's owner renamed it.
     #[serde(rename = "neha.bot.renamed")]
     BotRenamed,
+    /// A Bot's owner changed who else may use it.
+    #[serde(rename = "neha.bot.access.changed")]
+    BotAccessChanged,
     /// A Computer was created.
     #[serde(rename = "neha.computer.created")]
     ComputerCreated,
@@ -222,6 +225,7 @@ impl EventKind {
             Self::BotMoved => "neha.bot.moved",
             Self::BotUpdated => "neha.bot.updated",
             Self::BotRenamed => "neha.bot.renamed",
+            Self::BotAccessChanged => "neha.bot.access.changed",
             Self::ComputerCreated => "neha.computer.created",
             Self::ComputerUpdated => "neha.computer.updated",
             Self::ChatCreated => "neha.chat.created",
@@ -284,6 +288,9 @@ impl EventKind {
             // A rename decides nothing about access or work: a reader that
             // does not know it keeps the name it has and reads on.
             Self::BotRenamed => EventClass::Presentation,
+            // Who may use a Bot decides what work a reader may do, so a
+            // reader that does not know it must stop.
+            Self::BotAccessChanged => EventClass::Authority,
             // Memory decides nothing about access or work either: a reader
             // that does not know an entry or an answer skips it and reads on.
             Self::MemoryAdded | Self::MemoryRemoved | Self::MemoryAnswered => {
@@ -374,6 +381,7 @@ impl FromStr for EventKind {
             "neha.bot.moved" => Ok(Self::BotMoved),
             "neha.bot.updated" => Ok(Self::BotUpdated),
             "neha.bot.renamed" => Ok(Self::BotRenamed),
+            "neha.bot.access.changed" => Ok(Self::BotAccessChanged),
             "neha.computer.created" => Ok(Self::ComputerCreated),
             "neha.computer.updated" => Ok(Self::ComputerUpdated),
             "neha.chat.created" => Ok(Self::ChatCreated),
@@ -495,18 +503,18 @@ pub struct Event {
 #[cfg(test)]
 mod tests {
     use super::{
-        APP_CARD_KIND, ActionFinished, ActionStatus, Author, BotMoved, BotRenamed, BotUpdated,
-        CardData, Compacted, ComputerKind, ComputerSharing, ComputerUpdated, EventData,
-        EventDataError, EventDraft, EventKind, FileAdded, FileError, MAX_CARD_CSP_BYTES,
-        MAX_CARD_VALUE_BYTES, MAX_MCP_ARG_BYTES, MAX_MCP_ARGS, MAX_MCP_ARGS_BYTES,
-        MAX_MCP_COMMAND_BYTES, MAX_MCP_ENV, MAX_MCP_ENV_VALUE_BYTES, MAX_PLAN_ENTRIES,
-        MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES,
-        MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES, McpScope, McpServerAdded,
-        McpTransport, MemoryAdded, MemoryAnswered, MemoryRemoved, PlanEntry, PlanState,
-        PluginReported, RunAccess, RunPlanned, RunQueued, RunResumeReason, RunResumed, RunStep,
-        RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, SkillAdded, SkillLibrary,
-        SkillScript, SkippedCall, TakeoverAnswer, VaultAnswered, VaultDeclined, VaultKind,
-        VaultRemoved, VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
+        APP_CARD_KIND, ActionFinished, ActionStatus, Author, BotAccess, BotAccessChanged, BotMoved,
+        BotRenamed, BotUpdated, CardData, Compacted, ComputerKind, ComputerSharing,
+        ComputerUpdated, EventData, EventDataError, EventDraft, EventKind, FileAdded, FileError,
+        MAX_CARD_CSP_BYTES, MAX_CARD_VALUE_BYTES, MAX_MCP_ARG_BYTES, MAX_MCP_ARGS,
+        MAX_MCP_ARGS_BYTES, MAX_MCP_COMMAND_BYTES, MAX_MCP_ENV, MAX_MCP_ENV_VALUE_BYTES,
+        MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES,
+        MAX_PLUGIN_SKIPPED_LINES, MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES, McpScope,
+        McpServerAdded, McpTransport, MemoryAdded, MemoryAnswered, MemoryRemoved, PlanEntry,
+        PlanState, PluginReported, RunAccess, RunPlanned, RunQueued, RunResumeReason, RunResumed,
+        RunStep, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, SkillAdded,
+        SkillLibrary, SkillScript, SkippedCall, TakeoverAnswer, VaultAnswered, VaultDeclined,
+        VaultKind, VaultRemoved, VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
     };
     use crate::event::EventClass;
     use crate::file::MAX_FILE_BYTES;
@@ -929,6 +937,7 @@ mod tests {
             EventKind::BotMoved,
             EventKind::BotUpdated,
             EventKind::BotRenamed,
+            EventKind::BotAccessChanged,
             EventKind::ComputerCreated,
             EventKind::ComputerUpdated,
             EventKind::ChatCreated,
@@ -997,6 +1006,7 @@ mod tests {
         assert_eq!(EventKind::ActionFinished.class(), EventClass::Authority);
         assert_eq!(EventKind::BotCreated.class(), EventClass::Authority);
         assert_eq!(EventKind::BotMoved.class(), EventClass::Authority);
+        assert_eq!(EventKind::BotAccessChanged.class(), EventClass::Authority);
         assert_eq!(EventKind::RunReply.class(), EventClass::Authority);
         assert_eq!(EventKind::UserJoined.class(), EventClass::Authority);
         assert_eq!(EventKind::UserUpdated.class(), EventClass::Authority);
@@ -1372,6 +1382,93 @@ mod tests {
         assert!(EventKind::BotRenamed.validate_author(bot, None).is_err());
         assert!(
             EventKind::BotRenamed
+                .validate_author(user, Some(Id::new()))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_bot_access_change_round_trips() {
+        let bot = Id::new();
+        let user = Id::new();
+        let data = BotAccessChanged {
+            bot,
+            access: BotAccess::Named { users: vec![user] },
+        };
+        let value = serde_json::json!({
+            "bot": bot,
+            "access": {"kind": "named", "users": [user]},
+        });
+        assert_eq!(
+            EventKind::BotAccessChanged.decode(&value).unwrap(),
+            EventData::BotAccessChanged(data.clone())
+        );
+        assert_eq!(
+            serde_json::from_value::<BotAccessChanged>(value.clone()).unwrap(),
+            data
+        );
+
+        let mut unknown = value;
+        unknown["computer"] = serde_json::json!(Id::new());
+        assert!(
+            EventKind::BotAccessChanged.decode(&unknown).is_err(),
+            "an access change names exactly its Bot and access"
+        );
+    }
+
+    #[test]
+    fn a_bot_access_change_needs_users_when_named() {
+        let bot = Id::new();
+        let user = Id::new();
+        let empty = serde_json::json!({"bot": bot, "access": {"kind": "named", "users": []}});
+        assert!(EventKind::BotAccessChanged.decode(&empty).is_err());
+
+        let repeated = serde_json::json!({
+            "bot": bot,
+            "access": {"kind": "named", "users": [user, user]},
+        });
+        assert!(EventKind::BotAccessChanged.decode(&repeated).is_err());
+        assert!(
+            EventKind::BotAccessChanged
+                .decode(&serde_json::json!({
+                    "bot": bot,
+                    "access": {"kind": "owner_only"},
+                }))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn bot_access_lets_the_owner_and_the_names_it_lists() {
+        let owner = Id::new();
+        let named = Id::new();
+        let other = Id::new();
+        assert!(BotAccess::OwnerOnly.allows(owner, owner));
+        assert!(!BotAccess::OwnerOnly.allows(owner, other));
+        assert!(BotAccess::Everyone.allows(owner, other));
+        let access = BotAccess::Named { users: vec![named] };
+        assert!(access.allows(owner, named));
+        assert!(!access.allows(owner, other));
+        assert_eq!(access.named(), &[named]);
+        assert!(BotAccess::Everyone.named().is_empty());
+    }
+
+    #[test]
+    fn a_bot_access_change_takes_a_user_author() {
+        let user = Author::User(Id::new());
+        let bot = Author::Bot(Id::new());
+        assert!(
+            EventKind::BotAccessChanged
+                .validate_author(user, None)
+                .is_ok()
+        );
+        assert!(
+            EventKind::BotAccessChanged
+                .validate_author(bot, None)
+                .is_err()
+        );
+        assert!(
+            EventKind::BotAccessChanged
                 .validate_author(user, Some(Id::new()))
                 .is_err()
         );
@@ -3553,6 +3650,8 @@ pub enum EventData {
     BotUpdated(BotUpdated),
     /// A Bot's owner renamed it.
     BotRenamed(BotRenamed),
+    /// A Bot's owner changed who else may use it.
+    BotAccessChanged(BotAccessChanged),
     /// A Computer was created.
     ComputerCreated(ComputerCreated),
     /// A Computer's owner changed its sharing.
@@ -3679,6 +3778,11 @@ impl EventKind {
             Self::BotMoved => EventData::BotMoved(decode(data)?),
             Self::BotUpdated => EventData::BotUpdated(decode(data)?),
             Self::BotRenamed => EventData::BotRenamed(decode(data)?),
+            Self::BotAccessChanged => {
+                let data: BotAccessChanged = decode(data)?;
+                data.validate()?;
+                EventData::BotAccessChanged(data)
+            }
             Self::ComputerCreated => EventData::ComputerCreated(decode(data)?),
             Self::ComputerUpdated => EventData::ComputerUpdated(decode(data)?),
             Self::ChatCreated => EventData::ChatCreated(decode(data)?),
@@ -3837,6 +3941,7 @@ impl EventKind {
             | Self::BotMoved
             | Self::BotUpdated
             | Self::BotRenamed
+            | Self::BotAccessChanged
             | Self::ComputerCreated
             | Self::ComputerUpdated
             | Self::ChatCreated
@@ -4244,6 +4349,83 @@ pub struct BotRenamed {
     pub bot: Id,
     /// Its new name.
     pub name: String,
+}
+
+/// Who may use a Bot besides its owner.
+///
+/// The owner always may. Sharing widens the users who may open a Chat with it
+/// and use it; it never lets another User change the Bot or read the owner's
+/// Chats.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BotAccess {
+    /// Only its owner.
+    #[default]
+    OwnerOnly,
+    /// Every User of the Space.
+    Everyone,
+    /// The named Users, besides the owner.
+    Named {
+        /// The User identifiers.
+        users: Vec<Id>,
+    },
+}
+
+impl BotAccess {
+    /// Returns whether `user` may use a Bot its `owner` owns.
+    #[must_use]
+    pub fn allows(&self, owner: Id, user: Id) -> bool {
+        if user == owner {
+            return true;
+        }
+        match self {
+            Self::OwnerOnly => false,
+            Self::Everyone => true,
+            Self::Named { users } => users.contains(&user),
+        }
+    }
+
+    /// Returns the Users a named access lists, and no User for the other modes.
+    #[must_use]
+    pub fn named(&self) -> &[Id] {
+        match self {
+            Self::Named { users } => users,
+            Self::OwnerOnly | Self::Everyone => &[],
+        }
+    }
+}
+
+/// The data of `neha.bot.access.changed`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct BotAccessChanged {
+    /// The Bot.
+    pub bot: Id,
+    /// Who else may use it.
+    pub access: BotAccess,
+}
+
+impl BotAccessChanged {
+    /// Checks the access fits what a Bot may record.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        if let BotAccess::Named { users } = &self.access {
+            if users.is_empty() {
+                return Err(EventDataError::Data(
+                    "a named Bot access lists at least one User".to_owned(),
+                ));
+            }
+            let mut seen = std::collections::HashSet::new();
+            if users.iter().any(|user| !seen.insert(*user)) {
+                return Err(EventDataError::Data(
+                    "a named Bot access lists each User once".to_owned(),
+                ));
+            }
+        }
+
+        Ok(())
+    }
 }
 
 /// What a Computer is: the machine Neha runs on, or the Space itself.

@@ -837,6 +837,7 @@ export default function ChatView(props: ChatViewProps) {
               <ApprovalCard
                 approval={approval()}
                 botName={botName()}
+                canLasting={props.bot === null || props.bot.owner === props.account.id}
                 pending={props.deciding === approval().approval}
                 stack={waiting()}
                 position={position()}

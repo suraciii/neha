@@ -16,6 +16,7 @@ import type {
   ActionStatus,
   ApprovalScope,
   Author,
+  BotAccess,
   CardData,
   Caution,
   ComputerSharing,
@@ -75,6 +76,7 @@ export type {
   ActionStatus,
   ApprovalScope,
   Author,
+  BotAccess,
   CatalogRefresh as CatalogRefreshResult,
   CatalogStatus,
   Caution,
@@ -236,7 +238,11 @@ export interface McpSignInState {
 
 // A Bot, a Message, and the Card a tool's result carries: the generated shapes
 // already hold the fields the library and Card work added.
-export type Bot = BotView;
+//
+// `bot_list` adds one field of its own to each Bot: `viewer_chat`, the caller's
+// Chat with it or null. The Bot's own `chat` is always the owner's Chat; the
+// client opens a Chat with `chat_open`, which answers the caller's own.
+export type Bot = BotView & { viewer_chat?: string | null };
 export type Message = MessageView;
 export type Card = CardData;
 
@@ -424,7 +430,18 @@ export type AttentionEntry =
 export interface BotResult {
   bot: BotView;
   computer: ComputerView;
+  // The caller's Chat with the Bot, or null for an allowed User who has not
+  // opened one yet. The Bot's own `chat` is the owner's, never theirs.
+  chat: ChatView | null;
+}
+
+// The answer of `chat_open`: the caller's Chat with a Bot, whether this command
+// created it, and the account that asked. The Space builds the answer as JSON,
+// so the shape is stated here.
+export interface ChatOpenResult {
   chat: ChatView;
+  user: string;
+  created: boolean;
 }
 
 // The answer of `bot_create`: the Bot and its Computer, and the Chat the event
