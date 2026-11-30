@@ -189,6 +189,10 @@ computer: string, } } | { "name": "computer_stop", "args": {
 /**
  * The Desktop.
  */
+computer: string, } } | { "name": "computer_admin_inventory" } | { "name": "computer_admin_stop", "args": { 
+/**
+ * The Computer.
+ */
 computer: string, } } | { "name": "computer_delete", "args": { 
 /**
  * The Desktop.

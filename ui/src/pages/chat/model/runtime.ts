@@ -153,6 +153,7 @@ export interface ChatRuntimeDeps {
   setLibraryEvents: Setter<number>;
   setPeopleEvents: Setter<number>;
   setProviderEvents: Setter<number>;
+  setComputerEvents: Setter<number>;
   setView: (view: ChatView) => void;
   settingsOpen: Accessor<boolean>;
   updateChat: (patch: Partial<ChatState>) => void;
@@ -181,6 +182,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setLibraryEvents,
     setPeopleEvents,
     setProviderEvents,
+    setComputerEvents,
     setView,
     settingsOpen,
     updateChat,
@@ -1118,7 +1120,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       void loadWorkspace();
       // A Computer another client paired or created is one the Settings
       // surface lists.
-      if (event.kind === "neha.computer.created") void refreshComputers();
+      if (event.kind === "neha.computer.created") {
+        setComputerEvents((count) => count + 1);
+        void refreshComputers();
+      }
       return;
     }
     // A User joined, a role moved, or an Admin changed the Space's settings or
@@ -1148,6 +1153,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       event.kind === "neha.computer.renamed" ||
       event.kind === "neha.computer.deleted"
     ) {
+      setComputerEvents((count) => count + 1);
       void refreshComputers();
       const opened = pageBotId();
       if (opened) void reloadPageBot(opened);

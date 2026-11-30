@@ -82,6 +82,12 @@ Every path that creates a Desktop enforces the effective quotas. Every User read
 
 A Space without workers MAY record quotas, but it has no Desktop for them to govern.
 
+The Space Owner or an Admin MAY read every Hosted Computer, including each User's Space Computer. The list shows the owner, the name, the Space Computer mark, the worker's state, and its Bots. It is read-only: no Local Computer, Chat content, file content, delete, rename, or open.
+
+The Space Owner or an Admin MAY stop any Hosted Computer's worker, even one with work or a watcher. That stop is live-only and records nothing; a Space that keeps Desktops awake refuses it.
+
+A run in flight then fails or becomes unknown, as a lost channel does. Queued or waiting work wakes the Desktop again on the manager's next tick.
+
 A Desktop is asleep, starting, or awake. A run wakes it, and its owner MAY wake or stop it from the Computers list. A Wake holds a Desktop awake without work for ten minutes; the idle period applies after the hold.
 
 A Desktop with a run or a watcher cannot sleep, and a Space that keeps Desktops awake refuses Stop and offers none.

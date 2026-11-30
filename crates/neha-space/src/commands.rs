@@ -443,6 +443,10 @@ pub async fn execute(
         }),
         CommandCall::ComputerWake { computer } => computer_wake(context, account, computer).await,
         CommandCall::ComputerStop { computer } => computer_stop(context, account, computer).await,
+        CommandCall::ComputerAdminInventory => computer_admin_inventory(context, account),
+        CommandCall::ComputerAdminStop { computer } => {
+            computer_admin_stop(context, account, computer).await
+        }
         CommandCall::ComputerDelete { computer } => {
             computer_delete(context, account, command_id, fingerprint, computer).await
         }
@@ -13171,6 +13175,140 @@ async fn computer_stop(
     if watched {
         return Err(ApiError::invalid_argument(
             "a Desktop with work or a watcher cannot sleep",
+        ));
+    }
+    worker
+        .stop(computer)
+        .await
+        .map_err(|error| ApiError::unavailable(format!("the Desktop could not stop: {error}")))?;
+
+    Ok(Outcome {
+        committed: None,
+        result: json!({"computer": viewed_computer(&view, context.links, context.worker)}),
+        queued: None,
+        events: Vec::new(),
+    })
+}
+
+/// Lists every Hosted Computer for a Space Owner or Admin.
+///
+/// The answer is read-only and carries no Workspace path, Chat, or file
+/// content: it supports oversight, not operation of another User's Desktop.
+fn computer_admin_inventory(
+    context: &CommandContext<'_>,
+    account: &Account,
+) -> Result<Outcome, ApiError> {
+    if !account.administers() {
+        return Err(ApiError::forbidden(
+            "only the Space Owner or an Admin lists managed Computers",
+        ));
+    }
+    let Some(_worker) = context.worker else {
+        return Ok(Outcome {
+            committed: None,
+            result: json!({"computers": []}),
+            queued: None,
+            events: Vec::new(),
+        });
+    };
+    let state = context
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let owner_name = |owner: Id| {
+        state
+            .users
+            .get(&owner)
+            .map_or_else(String::new, |user| user.display_name.clone())
+    };
+    let mut computers: Vec<&ComputerView> = state
+        .computers
+        .values()
+        .filter(|computer| computer.kind == "hosted")
+        .collect();
+    computers.sort_by(|left, right| {
+        owner_name(left.owner)
+            .cmp(&owner_name(right.owner))
+            .then_with(|| left.name.cmp(&right.name))
+            .then_with(|| left.id.to_string().cmp(&right.id.to_string()))
+    });
+    let rows = computers
+        .into_iter()
+        .map(|computer| {
+            let viewed = viewed_computer(computer, context.links, context.worker);
+            let mut bots: Vec<&BotView> = state
+                .bots
+                .values()
+                .filter(|bot| bot.computer == computer.id)
+                .collect();
+            bots.sort_by(|left, right| {
+                left.name
+                    .cmp(&right.name)
+                    .then_with(|| left.id.to_string().cmp(&right.id.to_string()))
+            });
+            json!({
+                "id": computer.id,
+                "owner": computer.owner,
+                "owner_name": owner_name(computer.owner),
+                "name": computer.name,
+                "space": computer.space,
+                "online": viewed.online,
+                "screen": viewed.screen,
+                "asleep": viewed.asleep,
+                "starting": viewed.starting,
+                "bots": bots
+                    .into_iter()
+                    .map(|bot| json!({"id": bot.id, "name": bot.name}))
+                    .collect::<Vec<Value>>(),
+            })
+        })
+        .collect::<Vec<Value>>();
+
+    Ok(Outcome {
+        committed: None,
+        result: json!({"computers": rows}),
+        queued: None,
+        events: Vec::new(),
+    })
+}
+
+/// Stops any Hosted Computer's worker for a Space Owner or Admin.
+///
+/// This is the escape hatch for a worker that must go down even while a run or
+/// a watcher still holds it. It records nothing: the lifecycle manager owns
+/// the worker's later state, and a force stop is not a fact the record keeps.
+async fn computer_admin_stop(
+    context: &CommandContext<'_>,
+    account: &Account,
+    computer: Id,
+) -> Result<Outcome, ApiError> {
+    if !account.administers() {
+        return Err(ApiError::forbidden(
+            "only the Space Owner or an Admin stops managed Computers",
+        ));
+    }
+    let view = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .computers
+            .get(&computer)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Computer"))?
+    };
+    if view.kind != "hosted" {
+        return Err(ApiError::invalid_argument(
+            "only a Hosted Computer runs a worker",
+        ));
+    }
+    let worker = context
+        .worker
+        .ok_or_else(|| ApiError::invalid_argument("this Space does not run managed Computers"))?;
+    if worker.always_on() {
+        return Err(ApiError::invalid_argument(
+            "this Space keeps Desktops awake",
         ));
     }
     worker

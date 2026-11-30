@@ -26,7 +26,7 @@ import { setTheme, type ThemePreference, themePreference } from "@/shared/lib/th
 import Icon from "@/shared/ui/Icon";
 import { reachesOnlyLocally } from "../model/reach";
 import type { SettingsSection } from "../model/settings";
-import type { DesktopCapability } from "../model/store";
+import type { AdminComputer, DesktopCapability } from "../model/store";
 import { sameVaultBots } from "../model/vault";
 // What each section is called in the User's words, and the glyph its row shows.
 export const SETTINGS_SECTIONS: { section: SettingsSection; icon: string }[] = [
@@ -117,6 +117,8 @@ interface SettingsDialogProps {
   welcomeBot: boolean;
   // Whether this Space runs managed Desktops and how many the caller may hold.
   computersCapability: DesktopCapability;
+  // Every Hosted Computer, for the Space Owner or an Admin.
+  adminComputers: AdminComputer[];
   // The clients signed in as this User, which the Account section lists.
   sessions: Session[];
   // The signed-in User's Vault entries. A value is never part of one.
@@ -141,6 +143,8 @@ interface SettingsDialogProps {
   onRename: (computer: string, name: string) => Promise<boolean>;
   // Changes the Space's Desktop quotas; only the Space Owner or an Admin may.
   onSetDesktopQuotas: (perUser: number, perSpace: number) => Promise<boolean>;
+  // Force-stops any listed Hosted Computer's worker.
+  onStopAdminComputer: (computer: string) => Promise<boolean>;
   // Opens one Bot's Chat and Screen from its Desktop row.
   onOpenDesktop: (bot: string) => void;
   // Wakes or stops a managed Desktop.
@@ -1150,6 +1154,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   const [editingQuotas, setEditingQuotas] = createSignal(false);
   const [quotaUserDraft, setQuotaUserDraft] = createSignal("1");
   const [quotaSpaceDraft, setQuotaSpaceDraft] = createSignal("1");
+  // The managed Computer whose Stop the Admin armed with a first press.
+  const [armedAdminStop, setArmedAdminStop] = createSignal<string | null>(null);
   // The Hosted Computer the User is naming, and who may use it. It starts
   // exclusive, like the CLI's default, and can be made shared in the list.
   const [computerName, setComputerName] = createSignal("");
@@ -1245,6 +1251,25 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       event.preventDefault();
       event.stopPropagation();
       cancelQuotas();
+    }
+  }
+
+  function adminComputerState(computer: AdminComputer): string {
+    if (computer.starting) return t("computer.state.starting");
+    if (computer.asleep) return t("computer.state.asleep");
+    return t("computer.state.awake");
+  }
+
+  async function stopAdminComputer(computer: AdminComputer) {
+    if (props.busy) return;
+    if (armedAdminStop() !== computer.id) {
+      setArmedAdminStop(computer.id);
+      return;
+    }
+    setArmedAdminStop(null);
+    setNote(null);
+    if (await props.onStopAdminComputer(computer.id)) {
+      setNote(t("settings.computers.admin.stop.done"));
     }
   }
 
@@ -1750,7 +1775,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                       </div>
                     }
                   >
-                    <div class="rows">
+                    <div class="rows computer-rows">
                       <For each={managed()}>
                         {(computer) => (
                           <div class="row">
@@ -2118,6 +2143,66 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                             {t("common.save")}
                           </button>
                         </div>
+                      </Show>
+                    </div>
+                  </Show>
+
+                  <Show when={administers() && props.computersCapability.desktops}>
+                    <div class="panel__form admin-computers">
+                      <h3 class="panel__subtitle">{t("settings.computers.admin.title")}</h3>
+                      <p class="panel__note">{t("settings.computers.admin.hint")}</p>
+                      <Show
+                        when={props.adminComputers.length > 0}
+                        fallback={<p class="panel__note">{t("settings.computers.admin.empty")}</p>}
+                      >
+                        <div class="rows">
+                          <For each={props.adminComputers}>
+                            {(computer) => (
+                              <div class="row">
+                                <span class="row__text">
+                                  <span class="row__name">{computer.name}</span>
+                                  <span class="chips">
+                                    <span class="chip">
+                                      {computer.space
+                                        ? t("settings.computers.admin.space")
+                                        : t("settings.computers.admin.hosted")}
+                                    </span>
+                                  </span>
+                                  <span class="row__meta">
+                                    {computer.owner_name} · {adminComputerState(computer)}
+                                  </span>
+                                  <span class="row__meta">
+                                    {computer.bots.length === 0
+                                      ? t("settings.computers.admin.noBots")
+                                      : computer.bots.map((bot) => bot.name).join(", ")}
+                                  </span>
+                                </span>
+                                <div class="row__actions">
+                                  <Show
+                                    when={
+                                      !props.computersCapability.always_on &&
+                                      (computer.online || computer.starting)
+                                    }
+                                  >
+                                    <button
+                                      class="btn"
+                                      type="button"
+                                      disabled={props.busy}
+                                      onClick={() => void stopAdminComputer(computer)}
+                                    >
+                                      {armedAdminStop() === computer.id
+                                        ? t("settings.computers.admin.stopArmed")
+                                        : t("settings.computers.admin.stop")}
+                                    </button>
+                                  </Show>
+                                </div>
+                              </div>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                      <Show when={props.computersCapability.always_on}>
+                        <p class="panel__note">{t("settings.computers.admin.alwaysOn")}</p>
                       </Show>
                     </div>
                   </Show>
