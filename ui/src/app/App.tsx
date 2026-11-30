@@ -10,6 +10,7 @@ import {
   untrack,
 } from "solid-js";
 import { readCursor, refusedSession, saveCursor } from "@/app/model/connection";
+import { type AuthMode, createSession } from "@/app/model/session";
 import { emptyShellState, type ShellState } from "@/app/model/store";
 import Boot from "@/app/ui/Boot";
 import Offline from "@/app/ui/Offline";
@@ -153,8 +154,6 @@ import {
 import { watchSystemTheme } from "@/shared/lib/theme";
 import { watchViewportHeight } from "@/shared/lib/viewport";
 
-type AuthMode = "join" | "login" | "missing-invite";
-
 // What one step of a phone's history says the screen showed. A phone shows one
 // surface at a time, so its system Back walks the same steps the page's own Back
 // does: out of a detail, out of a surface, out of a Chat. An entry names the
@@ -196,10 +195,6 @@ export default function App() {
       Object.assign(draft, patch);
     });
   }
-  const [ready, setReady] = createSignal(false);
-  const [offline, setOffline] = createSignal(false);
-  const [authMode, setAuthMode] = createSignal<AuthMode>("login");
-  const [authSecret, setAuthSecret] = createSignal("");
   const [isMobile, setIsMobile] = createSignal(false);
   // Whether the viewport is wide enough for the Chat's Computer panel, the
   // third column beside the roster and the conversation. Below it the panel is
@@ -338,6 +333,39 @@ export default function App() {
     waitingOf,
     waitingRunOf,
   } = chatRuntime;
+  // The session: the boot, the signed-in workspace and the leave path. It
+  // clears the stores and the route the shell owns when the workspace ends.
+  const session = createSession({
+    commands,
+    chat: chatState,
+    setChat: setChatState,
+    settings: settingsState,
+    setSettings: setSettingsState,
+    shell: shellState,
+    setShell: setShellState,
+    chatRuntime,
+    isMobile,
+    restoreScreen,
+    resetRoute: () => {
+      forgetShortcutLayers();
+      setView("chats");
+      setSettingsOpen(false);
+      setSettingsSection(null);
+      setPageBotId(null);
+    },
+  });
+  const {
+    ready,
+    offline,
+    setReady,
+    authMode,
+    authSecret,
+    setAuthMode,
+    setAuthSecret,
+    boot,
+    enter,
+    leaveSession,
+  } = session;
   onSettled(() => {
     mediaQuery = window.matchMedia("(max-width: 900px)");
     setIsMobile(mediaQuery.matches);
@@ -436,66 +464,6 @@ export default function App() {
   function isAdmin(): boolean {
     return shellState.account?.is_admin === true;
   }
-
-  async function boot() {
-    setOffline(false);
-    setReady(false);
-    try {
-      const account = await api.me();
-      await enter(account);
-    } catch (reason) {
-      if (reason instanceof ApiError && reason.status === 401) {
-        // The Space is there and this browser is signed out.
-        setReady(true);
-        return;
-      }
-      // The installed client keeps its shell and lets the User retry; an
-      // unreachable Space is not the same as a signed-out browser.
-      setOffline(true);
-      setReady(true);
-    }
-  }
-
-  async function enter(account: Account) {
-    updateShell({ account });
-    setReady(true);
-    void startFollowing();
-    await loadWorkspace();
-    if (isMobile()) await restoreScreen();
-  }
-
-  // Leaves the signed-in workspace for the sign-in screen, dropping everything
-  // the page read as this account. A session the Space refused lands the page
-  // here too: a refused session cannot be resumed.
-  function leaveSession(): void {
-    if (shellState.account === null) return;
-    // The surfaces unmount with the session; their Escape registrations must
-    // not outlive them.
-    forgetShortcutLayers();
-    chatRuntime.resetSession();
-    updateChat(emptyChatState());
-    updateSettings(emptySettingsState());
-    updateShell(emptyShellState());
-    setView("chats");
-    setSettingsOpen(false);
-    setSettingsSection(null);
-    setPageBotId(null);
-    setAuthMode("login");
-    void commands.close();
-  }
-
-  // A live frame that says the session is gone leaves the workspace at once;
-  // the connection stops reconnecting once it hears it.
-  commands.onUnauthorized = () => leaveSession();
-
-  // A command or subscription error that says the session is gone lands the
-  // page on sign-in, whichever surface asked.
-  createEffect(
-    () => [settingsState.manageError, shellState.error] as const,
-    ([manageError, error]) => {
-      if (refusedSession(manageError) || refusedSession(error)) leaveSession();
-    },
-  );
 
   // Puts the screen the phone's history entry names on the screen, which is how
   // a reload lands where the User was: on the Chat, the surface, and what was

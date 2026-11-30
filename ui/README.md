@@ -43,8 +43,11 @@ runs the page follows, the record-event fold, the Cards that wait for an answer,
 the Vault reads, the Bot page, rules and memories, and the chat display
 selectors. The shell creates it in `App.tsx` with the stores, the route and the
 session it owns, and reaches the chat only through the object it returns; the
-page's public API exports that factory. `App.tsx` now keeps the connection, the
-session, the route and history, the viewport, the shortcuts and the rendering. The chat page's only remaining import from those directories is
+page's public API exports that factory. `app/model/session.ts` owns the
+session lifecycle: booting the Space, entering the signed-in workspace, leaving
+it when the Space refuses the session, the connection's refusal handler and the
+effect that lands the page on sign-in. `App.tsx` keeps the route and history,
+the viewport, the shortcuts and the rendering. The chat page's only remaining import from those directories is
 `SetupView` in `pages/chat/ui/ChatPage.tsx`, which moves with the setup page.
 `src/generated/` keeps its exact path because `just wire-types` compares it byte
 for byte.
