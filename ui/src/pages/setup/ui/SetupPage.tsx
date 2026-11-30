@@ -1,5 +1,5 @@
 import { createSignal, Show } from "solid-js";
-import type { Account, Bot, Model, Provider } from "@/shared/api/wire";
+import type { Account, Bot, Model, Provider } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";

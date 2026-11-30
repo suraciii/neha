@@ -1,6 +1,6 @@
 import { createSignal, Show } from "solid-js";
-import { ApiError, api } from "@/shared/api/client";
-import type { Account } from "@/shared/api/wire";
+import type { Account } from "@/shared/api";
+import { ApiError, api } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Brand from "@/shared/ui/Brand";

@@ -1,5 +1,5 @@
-import type { PushSubscriptionBody } from "@/shared/api/wire";
-import { shouldRegisterServiceWorker } from "./pwa";
+import type { PushSubscriptionBody } from "@/shared/api";
+import { shouldRegisterServiceWorker } from "../pwa";
 
 // What this browser can do with Web Push. A phone that has not installed the
 // web app cannot receive it on iOS, even when the browser supports the API.

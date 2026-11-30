@@ -2,14 +2,14 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CARD_CSP, liveRetained, MAX_CARD_BYTES } from "@/pages/chat";
-import type { Card, FileSummary, Message } from "@/shared/api/wire";
+import type { Card, FileSummary, Message } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { setTheme } from "@/shared/lib/theme";
 import { appCard, appFile, appHtml, serveFiles, space } from "@/test/fakeSpace";
 import { drain, element, openChat, record, useView, type View } from "@/test/view";
 
-vi.mock("@/shared/api/ws", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/shared/api/ws")>()),
+vi.mock("@/shared/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/api")>()),
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
 

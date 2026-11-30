@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Bot, InstalledPackage, McpServer } from "@/shared/api/wire";
+import type { Bot, InstalledPackage, McpServer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { FakeCommands, stdioServer } from "@/test/fakeSpace";
 import { element } from "@/test/view";

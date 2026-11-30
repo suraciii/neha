@@ -4,9 +4,7 @@
 // lists survive a visit to another surface.
 import type { Accessor } from "solid-js";
 import { Show } from "solid-js";
-
-import type { Account, Bot } from "@/shared/api/wire";
-import type { Commands } from "@/shared/api/ws";
+import type { Account, Bot, Commands } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import { createLibrary, type LibrarySection } from "../model/library";

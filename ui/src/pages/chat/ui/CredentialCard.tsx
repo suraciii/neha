@@ -1,5 +1,5 @@
 import { createSignal, Show } from "solid-js";
-import type { VaultRequest } from "@/shared/api/wire";
+import type { VaultRequest } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";

@@ -6,11 +6,11 @@
 // runtime → session in that order.
 import type { Accessor } from "solid-js";
 import { createEffect, createSignal, createTrackedEffect, onCleanup, onSettled } from "solid-js";
-import type { ShellView } from "@/app/ui/Roster";
+import type { ShellView } from "@/app/shell/Roster";
 import type { ChatState } from "@/pages/chat";
 import { COMPUTER_PANEL_MEDIA } from "@/pages/chat";
 import type { SettingsSection } from "@/pages/settings";
-import type { Bot, Chat, SearchKind, SearchResult } from "@/shared/api/wire";
+import type { Bot, Chat, SearchKind, SearchResult } from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import {

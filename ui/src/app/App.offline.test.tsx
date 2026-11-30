@@ -1,13 +1,13 @@
 import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { describe, expect, it, vi } from "vitest";
-import { api } from "@/shared/api/client";
-import type { Account } from "@/shared/api/wire";
+import type { Account } from "@/shared/api";
+import { api } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
 import { element, useView } from "@/test/view";
 import App from "./App";
 
-vi.mock("@/shared/api/ws", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/shared/api/ws")>()),
+vi.mock("@/shared/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/api")>()),
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
 

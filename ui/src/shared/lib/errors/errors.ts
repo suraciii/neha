@@ -5,8 +5,7 @@
 // carries its own words; the codes below cover the Space's refusals and the
 // network's.
 
-import { ApiError } from "@/shared/api/client";
-import { ProtocolError } from "@/shared/api/ws";
+import { ApiError, ProtocolError } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 
 /** Names one failure in the User's words. */

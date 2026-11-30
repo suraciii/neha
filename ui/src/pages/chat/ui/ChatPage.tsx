@@ -14,7 +14,7 @@ import type {
   RunWait,
   SendOutcome,
   VaultRequest,
-} from "@/shared/api/wire";
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
 import type { ChatPane, FrozenChat } from "../model/panes";
 import { type ChatSetter, type ChatState, setDraft } from "../model/store";

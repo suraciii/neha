@@ -1,7 +1,7 @@
 // A Chat's approval cards: their order, the ones a read keeps, the offer
 // the page gives each one time to answer, and the event that asks.
 
-import type { Approval, ApprovalScope, Caution, RecordEvent } from "@/shared/api/wire";
+import type { Approval, ApprovalScope, Caution, RecordEvent } from "@/shared/api";
 import type { MessageKey } from "@/shared/i18n";
 
 // How long a waiting Approval's offer stands on this page. The record holds no

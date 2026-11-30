@@ -3,15 +3,13 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-
-import { ApiError, api } from "@/shared/api/client";
-import type { FileSummary } from "@/shared/api/wire";
-import { ProtocolError } from "@/shared/api/ws";
+import type { FileSummary } from "@/shared/api";
+import { ApiError, api, ProtocolError } from "@/shared/api";
 import { appCard, appHtml, serveFiles, space } from "@/test/fakeSpace";
 import { drain, element, mobile, openChat, renderApp, useView, type View } from "@/test/view";
 
-vi.mock("@/shared/api/ws", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/shared/api/ws")>()),
+vi.mock("@/shared/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/api")>()),
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
 

@@ -21,8 +21,8 @@ import type {
   VaultReplaceResult,
   VaultUpdate,
   VaultUpdateResult,
-} from "@/shared/api/wire";
-import { type Commands, ProtocolError } from "@/shared/api/ws";
+} from "@/shared/api";
+import { type Commands, ProtocolError } from "@/shared/api";
 import type { SettingsState } from "./store";
 
 // What the Settings dialog lists: the Providers, the Models, the Computers, the

@@ -1,6 +1,6 @@
 // The Bot details panel's reads.
 
-import type { MemoryList } from "@/shared/api/wire";
+import type { MemoryList } from "@/shared/api";
 
 // A Bot's memory before a page reads one: no entry, and no room to show. A page
 // reads the entries and the limits together, so it never renders this.

@@ -1,5 +1,5 @@
 import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
-import type { Account, Bot, SearchKind, SearchResult, SearchResults } from "@/shared/api/wire";
+import type { Account, Bot, SearchKind, SearchResult, SearchResults } from "@/shared/api";
 import { locale, type MessageKey, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { holdFocusIn } from "@/shared/lib/focusTrap";

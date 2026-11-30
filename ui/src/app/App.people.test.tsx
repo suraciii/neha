@@ -2,8 +2,8 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import qrcode from "qrcode-generator";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { Invitation } from "@/shared/api/wire";
-import { ProtocolError } from "@/shared/api/ws";
+import type { Invitation } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
 import {
   button,
@@ -16,8 +16,8 @@ import {
   useView,
 } from "@/test/view";
 
-vi.mock("@/shared/api/ws", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/shared/api/ws")>()),
+vi.mock("@/shared/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/api")>()),
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
 

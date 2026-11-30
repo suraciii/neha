@@ -1,7 +1,7 @@
 // What a Chat's Message read gives the view: the projection the roster
 // shows, and the row identity a refresh must keep.
 
-import type { Message, Preview } from "@/shared/api/wire";
+import type { Message, Preview } from "@/shared/api";
 
 import { sameJson } from "@/shared/lib/same-json";
 
