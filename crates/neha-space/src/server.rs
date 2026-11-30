@@ -7123,6 +7123,7 @@ fn visible_to(account: Id, event: &neha::record::Event, view: &Visibility) -> bo
         | EventKind::UserUpdated
         | EventKind::UserTransferred
         | EventKind::SpaceUpdated
+        | EventKind::SpaceQuotasUpdated
         | EventKind::ProviderAdded
         | EventKind::ProviderModelsUpdated => true,
         // The pending invitation belongs to the Space Owner and the Admins, so

@@ -156,6 +156,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "user_set_role",
   "user_transfer",
   "space_update",
+  "space_quotas_update",
   "session_revoke",
   "password_change",
 ] as const;

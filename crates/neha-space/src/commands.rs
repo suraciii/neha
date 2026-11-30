@@ -415,27 +415,29 @@ pub async fn execute(
             computer_revoke(context, account, computer).await
         }
         CommandCall::ComputerCapabilities => read(context.state, |state| {
-            let (limit, _) = context
-                .worker
-                .map(|worker| worker.limits())
-                .unwrap_or((0, 0));
-            // A Space without workers runs no Desktop, so nothing counts
-            // against a quota it does not have.
-            let used = if context.worker.is_some() {
-                state
-                    .computers
-                    .values()
-                    .filter(|computer| {
-                        computer.owner == account.id && computer.kind == "hosted" && !computer.space
-                    })
-                    .count()
-            } else {
-                0
-            };
+            // A Space without workers runs no Desktop, so no quota applies and
+            // nothing counts against one.
+            let (limit, space_limit, used, space_used) =
+                context.worker.map_or((0, 0, 0, 0), |worker| {
+                    let (limit, space_limit) = state.desktop_limits(worker.limits());
+                    let mut used = 0;
+                    let mut space_used = 0;
+                    for computer in state.computers.values() {
+                        if computer.kind == "hosted" && !computer.space {
+                            space_used += 1;
+                            if computer.owner == account.id {
+                                used += 1;
+                            }
+                        }
+                    }
+                    (limit, space_limit, used, space_used)
+                });
             Ok(json!({
                 "desktops": context.worker.is_some(),
                 "limit": limit,
                 "used": used,
+                "space_limit": space_limit,
+                "space_used": space_used,
                 "always_on": context.worker.is_some_and(|worker| worker.always_on()),
             }))
         }),
@@ -844,6 +846,20 @@ pub async fn execute(
         }),
         CommandCall::SpaceUpdate { welcome_bot } => {
             space_update(context, account, command_id, fingerprint, welcome_bot).await
+        }
+        CommandCall::SpaceQuotasUpdate {
+            desktops_per_user,
+            desktops_per_space,
+        } => {
+            space_quotas_update(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                desktops_per_user,
+                desktops_per_space,
+            )
+            .await
         }
         CommandCall::UserList => read(context.state, |state| {
             serde_json::to_value(members(state)).map_err(json_error)
@@ -6677,6 +6693,71 @@ async fn space_update(
     })
 }
 
+/// Changes the Space's Desktop quotas; only the Space Owner or an Admin may.
+async fn space_quotas_update(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    desktops_per_user: u32,
+    desktops_per_space: u32,
+) -> Result<Outcome, ApiError> {
+    // Role changes take this lock too, so an Admin's demotion cannot land
+    // between the check and the append.
+    let _roles = context.roles.lock().await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    require_still_administers(
+        context,
+        account,
+        "only the Space Owner or an Admin changes the Space's settings",
+    )?;
+    if desktops_per_user == 0 || desktops_per_space == 0 {
+        return Err(ApiError::invalid_argument(
+            "Desktop quotas must be at least 1",
+        ));
+    }
+    if desktops_per_user > desktops_per_space {
+        return Err(ApiError::invalid_argument(
+            "the per-User Desktop quota cannot exceed the per-Space quota",
+        ));
+    }
+    let draft = EventDraft::new(
+        EventKind::SpaceQuotasUpdated,
+        Author::User(account.id),
+        json!({
+            "desktops_per_user": desktops_per_user,
+            "desktops_per_space": desktops_per_space,
+        }),
+    );
+    let result = json!({
+        "desktops_per_user": desktops_per_user,
+        "desktops_per_space": desktops_per_space,
+        "user": account.id,
+    });
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: None,
+        events: appended.events,
+    })
+}
+
 /// Returns whether a memory entry applies to one request.
 ///
 /// An owner entry applies in every Chat of the owner; a user entry applies in
@@ -12304,12 +12385,12 @@ fn check_desktop_quota(context: &CommandContext<'_>, account: &Account) -> Resul
     let Some(worker) = context.worker else {
         return Ok(());
     };
-    let (per_user, per_space) = worker.limits();
-    let (used_user, used_space) = {
+    let (per_user, per_space, used_user, used_space) = {
         let state = context
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
+        let (per_user, per_space) = state.desktop_limits(worker.limits());
         let mut used_user = 0;
         let mut used_space = 0;
         for computer in state.computers.values() {
@@ -12320,7 +12401,7 @@ fn check_desktop_quota(context: &CommandContext<'_>, account: &Account) -> Resul
                 }
             }
         }
-        (used_user, used_space)
+        (per_user, per_space, used_user, used_space)
     };
     if used_user >= per_user {
         return Err(ApiError::quota(format!(

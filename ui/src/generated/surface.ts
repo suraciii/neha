@@ -502,7 +502,15 @@ invitation: string, } } | { "name": "space_settings" } | { "name": "space_update
 /**
  * Whether a User who joins receives their first Bot.
  */
-welcome_bot: boolean, } } | { "name": "user_set_role", "args": { 
+welcome_bot: boolean, } } | { "name": "space_quotas_update", "args": { 
+/**
+ * How many Desktops one User may hold.
+ */
+desktops_per_user: number, 
+/**
+ * How many Desktops the whole Space may hold.
+ */
+desktops_per_space: number, } } | { "name": "user_set_role", "args": { 
 /**
  * The User.
  */

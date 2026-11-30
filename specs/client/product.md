@@ -452,6 +452,8 @@ The client shows a Desktop as Asleep, Setting up, or Awake; a Computer without a
 
 On a Space that runs Desktops, a User creates one there, naming it and choosing its sharing. The form shows the per-User quota and stops at the limit. A Space that runs none shows no create form; its empty list says to pair a Computer, and the section says Bots run on the Space Computer or a paired Computer.
 
+An Admin also sees the Space's per-User and per-Space Desktop quotas there and changes them; a Member reads the quota hint and the section offers no change.
+
 A Hosted Computer's owner renames it in its row: Rename turns the name into an input, and Save sends the new name. Each Desktop row offers Wake while the Desktop is asleep and Stop while it is starting or awake, unless the Space keeps Desktops awake.
 
 Each Bot on a Desktop is a chip; choosing it opens that Bot's Chat and Screen. A Hosted Computer the User created with no Bot offers Delete, which asks for confirmation; on a Desktop this removes its worker and its Workspace. The owner makes an exclusive Computer shared there.

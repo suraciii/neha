@@ -1121,14 +1121,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (event.kind === "neha.computer.created") void refreshComputers();
       return;
     }
-    // A User joined, a role moved, or an Admin changed the Space's settings:
-    // the People section reads the Users and the First Bot setting again, and
-    // the signed-in account takes its own role from the same answer.
+    // A User joined, a role moved, or an Admin changed the Space's settings or
+    // Desktop quotas: the People section reads the Users and the First Bot
+    // setting again, the Computers section reads the quotas, and the signed-in
+    // account takes its own role from the same answer.
     if (
       event.kind === "neha.user.joined" ||
       event.kind === "neha.user.updated" ||
       event.kind === "neha.user.transferred" ||
-      event.kind === "neha.space.updated"
+      event.kind === "neha.space.updated" ||
+      event.kind === "neha.space.quotas_updated"
     ) {
       setPeopleEvents((count) => count + 1);
       return;

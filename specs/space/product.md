@@ -73,6 +73,8 @@ The Space Owner or an Admin changes the Space's settings. Every User reads the s
 
 First Bot decides whether a User who joins receives My Bot; it is on by default. [Bot](../bot/product.md#creating-a-bot) covers what a join creates.
 
+The Space Owner or an Admin sets the Space's Desktop quotas, per User and per Space. The operator's defaults apply until one does.
+
 ## Model providers
 
 An Admin connects the Space's model providers. [Model](../model/product.md) covers connecting one, what a Model can do, and how a Bot chooses.

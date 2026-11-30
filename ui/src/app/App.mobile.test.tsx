@@ -82,6 +82,8 @@ describe("the mobile client", () => {
       desktops: true,
       limit: 3,
       used: 0,
+      space_limit: 10,
+      space_used: 0,
       always_on: false,
     };
     const view = renderApp();

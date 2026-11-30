@@ -564,6 +564,14 @@ pub enum CommandCall {
         /// Whether a User who joins receives their first Bot.
         welcome_bot: bool,
     },
+    /// Changes the Space's Desktop quotas. Only the Space Owner or an Admin
+    /// may.
+    SpaceQuotasUpdate {
+        /// How many Desktops one User may hold.
+        desktops_per_user: u32,
+        /// How many Desktops the whole Space may hold.
+        desktops_per_space: u32,
+    },
     /// Changes a User's role.
     UserSetRole {
         /// The User.

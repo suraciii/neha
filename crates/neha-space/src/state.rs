@@ -1172,6 +1172,9 @@ pub struct State {
     /// Whether a User who joins without a Bot receives one. `None` is the
     /// record before the setting existed, which reads as on.
     pub(crate) welcome_bot_setting: Option<bool>,
+    /// The Space's Desktop quotas, when an Admin set them. `None` reads the
+    /// deployment defaults.
+    pub(crate) desktop_quotas: Option<(u32, u32)>,
     /// The Bots, by identifier.
     pub bots: HashMap<Id, BotView>,
     /// The Computers, by identifier.
@@ -2115,6 +2118,12 @@ impl State {
         self.welcome_bot_setting.unwrap_or(true)
     }
 
+    /// Returns the Space's Desktop quotas, or the deployment defaults.
+    #[must_use]
+    pub fn desktop_limits(&self, defaults: (u32, u32)) -> (u32, u32) {
+        self.desktop_quotas.unwrap_or(defaults)
+    }
+
     /// Returns a Chat's Messages after a cursor.
     ///
     /// Every Message stays in the array; the one a compaction ends at carries
@@ -2396,6 +2405,21 @@ impl Projection for State {
                     );
                 }
                 self.welcome_bot_setting = Some(data.welcome_bot);
+            }
+            EventData::SpaceQuotasUpdated(data) => {
+                let Author::User(actor) = event.author else {
+                    return Err("Desktop quotas must be authored by a User".to_owned());
+                };
+                if !self
+                    .users
+                    .get(&actor)
+                    .is_some_and(|user| user.role.administers())
+                {
+                    return Err(
+                        "only the Space Owner or an Admin changes the Space's settings".to_owned(),
+                    );
+                }
+                self.desktop_quotas = Some((data.desktops_per_user, data.desktops_per_space));
             }
             EventData::UserTransferred(data) => {
                 let Author::User(owner) = event.author else {
@@ -5903,6 +5927,49 @@ mod tests {
                 .is_err()
         );
         assert!(!state.welcome_bot());
+    }
+
+    #[test]
+    fn desktop_quotas_are_a_space_setting() {
+        let owner = Id::new();
+        let member = Id::new();
+        let mut state = State::default();
+        for (id, name, is_admin, seq) in [(owner, "Ada", true, 0), (member, "Eve", false, 1)] {
+            state
+                .apply(&event(
+                    EventKind::UserJoined,
+                    Author::User(id),
+                    serde_json::json!({"display_name": name, "is_admin": is_admin}),
+                    seq,
+                ))
+                .unwrap();
+        }
+
+        // A record that never wrote the quotas reads the deployment defaults.
+        assert_eq!(state.desktop_limits((3, 10)), (3, 10));
+        state
+            .apply(&event(
+                EventKind::SpaceQuotasUpdated,
+                Author::User(owner),
+                serde_json::json!({"desktops_per_user": 1, "desktops_per_space": 2}),
+                2,
+            ))
+            .unwrap();
+        assert_eq!(state.desktop_limits((3, 10)), (1, 2));
+
+        // A Member's event cannot change them, and the projection keeps the
+        // values the Admin's event wrote.
+        assert!(
+            state
+                .apply(&event(
+                    EventKind::SpaceQuotasUpdated,
+                    Author::User(member),
+                    serde_json::json!({"desktops_per_user": 2, "desktops_per_space": 4}),
+                    3,
+                ))
+                .is_err()
+        );
+        assert_eq!(state.desktop_limits((3, 10)), (1, 2));
     }
 
     #[test]

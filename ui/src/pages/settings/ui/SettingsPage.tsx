@@ -79,6 +79,7 @@ export default function SettingsPage(props: SettingsPageProps) {
         onClose={props.onClose}
         onCreate={settings.createComputer}
         onRename={settings.renameComputer}
+        onSetDesktopQuotas={settings.setDesktopQuotas}
         onOpenDesktop={props.onOpenDesktop}
         onWake={settings.wakeComputer}
         onStop={settings.stopComputer}

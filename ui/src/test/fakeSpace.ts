@@ -48,6 +48,8 @@ type DesktopCapability = {
   desktops: boolean;
   limit: number;
   used: number;
+  space_limit: number;
+  space_used: number;
   always_on: boolean;
 };
 
@@ -953,6 +955,10 @@ export const space = {
   // changes it was asked to make.
   computerCreates: [] as { name: string; sharing: Computer["sharing"] }[],
   computerRenames: [] as { computer: string; name: string }[],
+  spaceQuotasUpdates: [] as {
+    desktops_per_user: number;
+    desktops_per_space: number;
+  }[],
   computerWakes: [] as string[],
   computerStops: [] as string[],
   computerDeletes: [] as string[],
@@ -1116,6 +1122,7 @@ export const space = {
     space.deviceApprovals = [];
     space.computerCreates = [];
     space.computerRenames = [];
+    space.spaceQuotasUpdates = [];
     space.computerWakes = [];
     space.computerStops = [];
     space.computerDeletes = [];
@@ -1137,6 +1144,8 @@ export const space = {
       desktops: false,
       limit: 3,
       used: 0,
+      space_limit: 10,
+      space_used: 0,
       always_on: false,
     };
     space.sessions = defaultSessions();
@@ -1548,7 +1557,10 @@ export class FakeCommands {
         const used = space.computers.filter(
           (known) => known.owner === space.account.id && known.kind === "hosted" && !known.space,
         ).length;
-        return { ...space.computersCapability, used } as T;
+        const space_used = space.computers.filter(
+          (known) => known.kind === "hosted" && !known.space,
+        ).length;
+        return { ...space.computersCapability, used, space_used } as T;
       }
       case "computer_wake": {
         const asked = args as { computer: string };
@@ -2750,6 +2762,31 @@ export class FakeCommands {
         const asked = args as { welcome_bot: boolean };
         space.welcomeBot = asked.welcome_bot;
         return { welcome_bot: space.welcomeBot } as T;
+      }
+      case "space_quotas_update": {
+        if (!space.account.is_admin) {
+          throw refuseCommand(
+            "forbidden",
+            "only the Space Owner or an Admin changes the Space's settings",
+          );
+        }
+        const asked = args as {
+          desktops_per_user: number;
+          desktops_per_space: number;
+        };
+        if (asked.desktops_per_user < 1 || asked.desktops_per_space < 1) {
+          throw refuseCommand("invalid_argument", "Desktop quotas must be at least 1");
+        }
+        if (asked.desktops_per_user > asked.desktops_per_space) {
+          throw refuseCommand(
+            "invalid_argument",
+            "the per-User Desktop quota cannot exceed the per-Space quota",
+          );
+        }
+        space.spaceQuotasUpdates.push(asked);
+        space.computersCapability.limit = asked.desktops_per_user;
+        space.computersCapability.space_limit = asked.desktops_per_space;
+        return { ...asked, user: account.id } as T;
       }
       case "invitation_create": {
         if (!space.account.is_admin) {

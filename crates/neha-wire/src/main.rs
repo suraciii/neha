@@ -80,6 +80,7 @@ fn main() {
         neha::record::ScreenControl,
         neha::record::ScreenControlAction,
         neha::record::SpaceUpdated,
+        neha::record::SpaceQuotasUpdated,
         neha::record::TakeoverAnswer,
         neha::record::UserJoined,
         neha::record::UserUpdated,
