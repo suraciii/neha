@@ -1278,11 +1278,19 @@ async fn wait_for_kind(socket: &mut Socket, kind: EventKind) -> bool {
 
 /// Subscribes a socket to the record from the beginning.
 async fn subscribe(socket: &mut Socket) {
+    let _ = subscribe_from(socket, None).await;
+}
+
+/// Subscribes a socket and returns the events of its first page.
+async fn subscribe_from(
+    socket: &mut Socket,
+    cursor: Option<neha::seq::Seq>,
+) -> Vec<neha::record::Event> {
     socket
         .send(Message::Text(
             serde_json::to_string(&ClientFrame::Subscribe {
                 id: Id::new(),
-                cursor: None,
+                cursor,
                 limit: Some(512),
             })
             .unwrap()
@@ -1292,7 +1300,7 @@ async fn subscribe(socket: &mut Socket) {
         .unwrap();
     loop {
         match next_frame(socket).await {
-            ServerFrame::Snapshot { .. } => break,
+            ServerFrame::Snapshot { events, .. } => return events,
             ServerFrame::Error { .. } => panic!("the subscription was refused"),
             _ => {}
         }
@@ -1654,5 +1662,64 @@ async fn sharing_names_only_users_of_the_space() {
             .unwrap()
             .len(),
         1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_member_reconnecting_reads_no_chat_events() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner, _owner_id, _owner_token) = owner_socket(&running, &invite).await;
+    let secret = make_invite(&mut owner).await;
+    let (mut member, _member_id, member_token) = member_socket(&running, &secret, "Eve").await;
+    let (bot, _owner_chat) = bot_of(&mut owner, "Scout").await;
+    command(
+        &mut owner,
+        CommandCall::BotSharing(BotSharing {
+            bot,
+            access: BotAccess::Everyone,
+        }),
+    )
+    .await;
+    let opened = command(&mut member, CommandCall::ChatOpen { bot }).await;
+    let member_chat: Id = serde_json::from_value(opened["chat"]["id"].clone()).unwrap();
+
+    // While the Bot is shared, a fresh subscription reads the member's own
+    // ChatCreated and Messages.
+    let mut reader = open_socket(&running, &member_token).await;
+    let events = subscribe_from(&mut reader, None).await;
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == EventKind::ChatCreated
+                && event.data["chat"] == member_chat.to_string()),
+        "the member reads their own Chat while allowed"
+    );
+
+    // After the owner revokes it, the same subscription sees the sharing
+    // change but not the Chat or its stream: the record keeps the Chat, and
+    // the member may not read it.
+    command(
+        &mut owner,
+        CommandCall::BotSharing(BotSharing {
+            bot,
+            access: BotAccess::OwnerOnly,
+        }),
+    )
+    .await;
+    let mut reader = open_socket(&running, &member_token).await;
+    let events = subscribe_from(&mut reader, None).await;
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == EventKind::BotAccessChanged
+                && event.data["bot"] == bot.to_string()),
+        "a revoked member still learns the sharing change"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.kind == EventKind::ChatCreated
+                && event.data["chat"] == member_chat.to_string()),
+        "a revoked member reads no Chat event"
     );
 }

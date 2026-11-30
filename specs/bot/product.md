@@ -166,6 +166,8 @@ It also asks before the first call of a tool an MCP server gives the Bot and the
 
 Only the User the Bot acts for answers the approval. An Allow lets the waiting action run, and an Always allow also covers later actions of that kind.
 
+A folder grant is the owner's: a User the Bot is shared with allows one action at a time, and only the owner makes the lasting grant it asks about.
+
 On a Computer, an Always allow covers the same tool and either a shell command that starts with the approved command's first word or a file path from the approved action's directory, including files below it. For a tool with no command or path, other than `run_skill_script`, it covers every action of that tool.
 
 On a server's tool, an Always allow covers every call of that tool; on a skill's script, that script alone.

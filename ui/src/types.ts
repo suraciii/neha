@@ -240,8 +240,8 @@ export interface McpSignInState {
 // already hold the fields the library and Card work added.
 //
 // `bot_list` adds one field of its own to each Bot: `viewer_chat`, the caller's
-// Chat with it or null. The Bot's own `chat` is always the owner's Chat, so a
-// reader uses this one to find the Chat it may open.
+// Chat with it or null. The Bot's own `chat` is always the owner's Chat; the
+// client opens a Chat with `chat_open`, which answers the caller's own.
 export type Bot = BotView & { viewer_chat?: string | null };
 export type Message = MessageView;
 export type Card = CardData;

@@ -972,7 +972,13 @@ async fn approval_decide(
             "only the User the Bot acts for answers an approval",
         ));
     }
-    if view.reason == ApprovalReason::Grant {
+    // Taking the Bot's access away takes the right to answer what it waits
+    // for, even a card the record still lists in that Chat.
+    can_use_bot_or_not_found(context, view.bot, account.id)?;
+    if view.reason == ApprovalReason::Grant && lasting {
+        // A lasting answer writes a folder grant for every later run on the
+        // owner's Computer, so only the owner widens its machine access. The
+        // acting User still allows this one action.
         let state = context
             .state
             .lock()
@@ -1017,6 +1023,9 @@ async fn approval_decide(
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
+        if state.can_use_bot(view.bot, account.id).is_none() {
+            return Err(ApiError::not_found("no such Approval"));
+        }
         let waits = state
             .runs
             .get(&view.run)
@@ -1367,6 +1376,8 @@ async fn takeover_decide(
             "only the User the Bot acts for answers a takeover request",
         ));
     }
+    // Taking the Bot's access away takes the right to answer for its Run.
+    can_use_bot_or_not_found(context, first.bot, account.id)?;
     let computer = first
         .computer
         .ok_or_else(|| ApiError::internal("the run has no Computer"))?;
@@ -1695,7 +1706,7 @@ async fn control_release(
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
-            .can_use_bot(bot, account.id)
+            .owned_bot(bot, account.id)
             .ok_or_else(|| ApiError::not_found("no such Bot"))?;
         let computer = view.computer;
         let computer_view = state
@@ -5787,6 +5798,10 @@ async fn vault_submit(
                 "only the User the Bot acts for answers a credential request",
             ));
         }
+        // Taking the Bot's access away takes the right to answer for its Run.
+        if state.can_use_bot(request.bot, account.id).is_none() {
+            return Err(ApiError::not_found("no such credential request"));
+        }
         if request.saved || request.declined {
             return Err(ApiError::conflict(
                 "the credential request is already answered",
@@ -5971,6 +5986,8 @@ async fn vault_decline(
             "only the User the Bot acts for answers a credential request",
         ));
     }
+    // Taking the Bot's access away takes the right to answer for its Run.
+    can_use_bot_or_not_found(context, request.bot, account.id)?;
     if request.saved || request.declined {
         return Err(ApiError::conflict(
             "the credential request is already answered",
@@ -10841,6 +10858,10 @@ async fn chat_open(
     fingerprint: String,
     bot: Id,
 ) -> Result<Outcome, ApiError> {
+    // A retried command answers only while the Bot still lets the User use it:
+    // taking access away takes the answer, including one the record already
+    // holds.
+    can_use_bot_or_not_found(context, bot, account.id)?;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -10853,8 +10874,11 @@ async fn chat_open(
         return Ok(outcome);
     }
     // The Bot's admit lock serializes two opens of the same Bot, so two
-    // command ids cannot record two Chats for one User and Bot.
+    // command ids cannot record two Chats for one User and Bot. A sharing
+    // change takes the same lock, so the access checked here is the one the
+    // replay and the create run under.
     let _admit = context.runs.admit(bot).await;
+    can_use_bot_or_not_found(context, bot, account.id)?;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -10911,6 +10935,22 @@ async fn chat_open(
         queued: None,
         events: appended.events,
     })
+}
+
+/// Refuses a command for a Bot the account may not use now.
+fn can_use_bot_or_not_found(
+    context: &CommandContext<'_>,
+    bot: Id,
+    account: Id,
+) -> Result<(), ApiError> {
+    let state = context
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    state
+        .can_use_bot(bot, account)
+        .map(|_| ())
+        .ok_or_else(|| ApiError::not_found("no such Bot"))
 }
 
 /// Answers a `chat_open` with the Chat a User already has, without a record.
@@ -11541,12 +11581,16 @@ async fn run_stop(
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
-        state
+        let target = state
             .runs
             .get(&run)
             .filter(|view| view.acting == account.id)
             .cloned()
-            .ok_or_else(|| ApiError::not_found("no such run"))?
+            .ok_or_else(|| ApiError::not_found("no such run"))?;
+        state
+            .can_use_bot(target.bot, account.id)
+            .ok_or_else(|| ApiError::not_found("no such run"))?;
+        target
     };
     // The status read and the end it writes are one step under the Bot's gate:
     // a second stop sees the first end, and the run's own writer cannot land
@@ -11557,6 +11601,9 @@ async fn run_stop(
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .can_use_bot(target.bot, account.id)
+            .ok_or_else(|| ApiError::not_found("no such run"))?;
         state
             .runs
             .get(&run)
@@ -22696,6 +22743,11 @@ mod tests {
 
     /// Adds another User's Chat with the Bot, so a non-owner writes there.
     fn chat_for(state: &mut State, owner: Id, bot: Id, seq: i64) -> Id {
+        // Another User's Chat needs the Bot shared with them. The fixture keeps
+        // the record's access open so a Chat it creates passes the projection.
+        if let Some(bot) = state.bots.get_mut(&bot) {
+            bot.access = neha::record::BotAccess::Everyone;
+        }
         let chat = Id::new();
         state
             .apply(&event(
@@ -32113,6 +32165,7 @@ mod tests {
     #[test]
     fn a_forget_by_text_matches_only_what_the_caller_reads_and_may_forget() {
         let (mut state, owner, bot, chat) = memory_space();
+        state.bots.get_mut(&bot).unwrap().access = neha::record::BotAccess::Everyone;
         let alice = Id::new();
         let alice_chat = Id::new();
         state
@@ -32659,6 +32712,7 @@ mod tests {
     #[test]
     fn the_owner_audits_another_users_entry_without_reading_it() {
         let (mut state, owner, bot, _chat) = memory_space();
+        state.bots.get_mut(&bot).unwrap().access = neha::record::BotAccess::Everyone;
         let alice = Id::new();
         let alice_chat = Id::new();
         state

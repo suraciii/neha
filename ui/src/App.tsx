@@ -3419,8 +3419,10 @@ export default function App() {
       await selectChat(chat);
     } catch (reason) {
       // A Bot the Space no longer allows shows its refusal where the Chat would
-      // have been; the roster reads the Bot list again when the record changes.
+      // have been; reading the Bot list again takes the row off the roster, so
+      // a stale row cannot be pressed twice.
       update({ error: reason });
+      void refreshBots();
     }
   }
 
@@ -3970,6 +3972,14 @@ export default function App() {
     try {
       const bots = await commands.command<Bot[]>("bot_list");
       update({ bots: [...bots].sort((left, right) => left.id.localeCompare(right.id)) });
+      const reading = state.activeChat;
+      if (reading !== null && !bots.some((bot) => bot.id === reading.bot)) {
+        // The Bot left this User's view, so its Chat goes with it: a User whose
+        // access was taken away stops reading and sending at once, rather than
+        // pressing a Chat whose every read the Space now refuses.
+        setScreenOpen(false);
+        backToList();
+      }
       // Another client may have moved the Bot whose Chat is open: the Chat's
       // Computer follows the Bot, so its screen panel ends instead of showing
       // the desktop the Bot left. The panel closes on the Computer's id, so a

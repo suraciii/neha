@@ -521,7 +521,9 @@ export default function Roster(props: RosterProps) {
                             {(owner) => (
                               <span
                                 class="roster__badge"
+                                role="img"
                                 title={t("roster.sharedBy", { name: owner() })}
+                                aria-label={t("roster.sharedBy", { name: owner() })}
                               >
                                 {owner()}
                               </span>

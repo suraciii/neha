@@ -2675,9 +2675,16 @@ impl Projection for State {
                 computer.sharing = data.sharing;
             }
             EventData::ChatCreated(data) => {
-                // A Chat belongs to its User: the command checks that the Bot
-                // allows them, and the projection keeps the law that one User
-                // has at most one Chat with one Bot.
+                // A Chat belongs to its User: the Bot must exist, the Chat's
+                // owner must be one it allows, and one User has at most one
+                // Chat with one Bot.
+                let bot = self
+                    .bots
+                    .get(&data.bot)
+                    .ok_or("a Chat must belong to an existing Bot")?;
+                if !bot.access.allows(bot.owner, data.owner) {
+                    return Err("a Chat's User must be allowed by its Bot".to_owned());
+                }
                 if self.chats.contains_key(&data.chat) {
                     return Err("a Chat is created once".to_owned());
                 }
@@ -2760,6 +2767,9 @@ impl Projection for State {
                     .ok_or("a queued run must belong to an existing Chat")?;
                 if chat.bot != data.bot {
                     return Err("a queued run's Chat is with its Bot".to_owned());
+                }
+                if chat.owner != acting {
+                    return Err("a queued run acts for the Chat's User".to_owned());
                 }
                 self.runs.insert(
                     data.run,
@@ -4296,8 +4306,42 @@ mod tests {
         }
     }
 
-    fn chat_created(chat: Id, owner: Id) -> serde_json::Value {
-        serde_json::json!({"chat": chat, "owner": owner, "bot": Id::new()})
+    fn chat_created(chat: Id, owner: Id, bot: Id) -> serde_json::Value {
+        serde_json::json!({"chat": chat, "owner": owner, "bot": bot})
+    }
+
+    /// Adds a Computer and a Bot its owner may use, and returns the Bot.
+    fn a_bot(state: &mut State, owner: Id, seq: i64) -> Id {
+        let computer = Id::new();
+        let bot = Id::new();
+        state
+            .apply(&event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/workspace",
+                }),
+                seq,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::BotCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": Id::new(),
+                }),
+                seq + 1,
+            ))
+            .unwrap();
+        bot
     }
 
     fn file_added(file: Id, chat: Id) -> serde_json::Value {
@@ -5058,12 +5102,14 @@ mod tests {
         let (first, second) = (Id::new(), Id::new());
         let file = Id::new();
         let mut state = State::default();
-        for (seq, chat) in [(1, first), (2, second)] {
+        let first_bot = a_bot(&mut state, owner, 10);
+        let second_bot = a_bot(&mut state, owner, 20);
+        for (seq, chat, bot) in [(1, first, first_bot), (2, second, second_bot)] {
             state
                 .apply(&event(
                     EventKind::ChatCreated,
                     user,
-                    chat_created(chat, owner),
+                    chat_created(chat, owner, bot),
                     seq,
                 ))
                 .unwrap();
@@ -5099,12 +5145,14 @@ mod tests {
         let (first, second) = (Id::new(), Id::new());
         let file = Id::new();
         let mut state = State::default();
-        for (seq, chat) in [(1, first), (2, second)] {
+        let first_bot = a_bot(&mut state, owner, 10);
+        let second_bot = a_bot(&mut state, owner, 20);
+        for (seq, chat, bot) in [(1, first, first_bot), (2, second, second_bot)] {
             state
                 .apply(&event(
                     EventKind::ChatCreated,
                     user,
-                    chat_created(chat, owner),
+                    chat_created(chat, owner, bot),
                     seq,
                 ))
                 .unwrap();
@@ -5166,11 +5214,12 @@ mod tests {
         let user = Author::User(owner);
         let (chat, file, other) = (Id::new(), Id::new(), Id::new());
         let mut state = State::default();
+        let bot = a_bot(&mut state, owner, 10);
         state
             .apply(&event(
                 EventKind::ChatCreated,
                 user,
-                chat_created(chat, owner),
+                chat_created(chat, owner, bot),
                 1,
             ))
             .unwrap();
@@ -5217,14 +5266,15 @@ mod tests {
     fn a_card_only_message_is_no_model_turn() {
         let owner = Id::new();
         let user = Author::User(owner);
-        let bot = Author::Bot(Id::new());
         let chat = Id::new();
         let mut state = State::default();
+        let bot_id = a_bot(&mut state, owner, 10);
+        let bot = Author::Bot(bot_id);
         state
             .apply(&event(
                 EventKind::ChatCreated,
                 user,
-                chat_created(chat, owner),
+                chat_created(chat, owner, bot_id),
                 1,
             ))
             .unwrap();
@@ -5691,9 +5741,10 @@ mod tests {
         let bot = Author::Bot(bot_id);
         for (seq, run) in [(4, first), (5, second)] {
             state
-                .apply(&event(
+                .apply(&acted_event(
                     EventKind::RunQueued,
                     bot,
+                    owner,
                     serde_json::json!({
                         "run": run,
                         "chat": chat,
@@ -7900,7 +7951,13 @@ mod tests {
             "message": message,
         });
         state
-            .apply(&event(EventKind::RunQueued, bot, run_data.clone(), 4))
+            .apply(&acted_event(
+                EventKind::RunQueued,
+                bot,
+                owner,
+                run_data.clone(),
+                4,
+            ))
             .unwrap();
         state
             .apply(&event(EventKind::RunStarted, bot, run_data, 5))
@@ -8612,6 +8669,8 @@ mod tests {
         let (mut state, owner, bot, _chat) = bot_state(1);
         let alice = Id::new();
         let bob = Id::new();
+        // The Bot is shared, so another User may hold a Chat with it.
+        state.bots.get_mut(&bot).unwrap().access = neha::record::BotAccess::Everyone;
         // A User's rule in that User's Chat; Bob acts for nobody.
         let chat = Id::new();
         let rule = Id::new();
@@ -9063,6 +9122,8 @@ mod tests {
     #[test]
     fn a_memory_entry_scope_follows_the_conversation() {
         let (mut state, owner, bot, chat) = bot_state(1);
+        // The Bot is shared, so another User's Chat may exist.
+        state.bots.get_mut(&bot).unwrap().access = neha::record::BotAccess::Everyone;
         // The owner writes owner entries; another User's entry lives in that
         // User's own Chat with the Bot.
         let note = Id::new();

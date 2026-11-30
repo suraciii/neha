@@ -6762,13 +6762,19 @@ async fn catch_up(
         // Only the account's own events and the Space-wide ones go into a
         // snapshot, and a later kind only to a caller that named its
         // capability; a filtered event still counts as scanned, so the cursor
-        // never repeats it.
-        let mut events: Vec<neha::record::Event> = page
-            .events
-            .into_iter()
-            .filter(|event| visible_to(account, event, &view) && admits(capabilities, event.kind))
-            .map(|event| project_event(event, capabilities))
-            .collect();
+        // never repeats it. A sharing change rebuilds the snapshot before the
+        // events after it, so a revocation in this page already hides what
+        // comes next.
+        let mut view = view;
+        let mut events: Vec<neha::record::Event> = Vec::new();
+        for event in page.events {
+            if event.kind == neha::record::EventKind::BotAccessChanged {
+                view = visibility();
+            }
+            if visible_to(account, &event, &view) && admits(capabilities, event.kind) {
+                events.push(project_event(event, capabilities));
+            }
+        }
         if events.is_empty() {
             cursor = page_next;
             if full_page {
@@ -6862,6 +6868,11 @@ pub(crate) struct Visibility {
     pub(crate) administers: bool,
     /// The Bots the account may use.
     pub(crate) usable_bots: HashSet<Id>,
+    /// The Chats the account owns and may still open.
+    pub(crate) readable_chats: HashSet<Id>,
+    /// Whether `readable_chats` is the projection's answer rather than a test
+    /// hook's role-only filter.
+    pub(crate) readable_chats_known: bool,
 }
 
 /// Reads the visibility snapshot one account has now.
@@ -6878,10 +6889,19 @@ fn visibility(server: &SpaceServer, account: Id) -> Visibility {
                 .filter(|bot| bot.access.allows(bot.owner, account))
                 .map(|bot| bot.id)
                 .collect(),
+            readable_chats: state
+                .chats
+                .values()
+                .filter(|chat| state.reads_chat(chat.id, account).is_some())
+                .map(|chat| chat.id)
+                .collect(),
+            readable_chats_known: true,
         },
         Err(_) => Visibility {
             administers: false,
             usable_bots: HashSet::new(),
+            readable_chats: HashSet::new(),
+            readable_chats_known: true,
         },
     }
 }
@@ -6901,6 +6921,26 @@ fn visible_to(account: Id, event: &neha::record::Event, view: &Visibility) -> bo
     use neha::record::EventKind;
 
     let administers = view.administers;
+    // The file access a run pinned is the Computer's instruction, not a User's
+    // event: it names the owner's machine paths and no client reads it. Keep it
+    // out of every account's stream, including the acting User's.
+    if event.kind == EventKind::RunAccess {
+        return false;
+    }
+    // The stream of a Chat belongs to the User who owns it, and only while the
+    // Bot still lets them use it: revoking access takes the Chat, its messages,
+    // and its Cards out of the record that User reads, not only out of its
+    // commands. The projection keeps the Chat; the reader may not.
+    if view.readable_chats_known
+        && let Some(chat) = event
+            .data
+            .get("chat")
+            .and_then(Value::as_str)
+            .and_then(|chat| chat.parse::<Id>().ok())
+        && !view.readable_chats.contains(&chat)
+    {
+        return false;
+    }
     // The invitation change belongs to the account's current role, not to the
     // author: a demoted Admin stops seeing it, including changes it made.
     if event.kind == EventKind::InvitationChanged {
@@ -7876,6 +7916,8 @@ pub mod test_support {
         let allows = || crate::server::Visibility {
             administers,
             usable_bots: std::collections::HashSet::new(),
+            readable_chats: std::collections::HashSet::new(),
+            readable_chats_known: false,
         };
         super::catch_up(reader, out, cursor, limit, account, capabilities, &allows)
             .await
@@ -8172,6 +8214,81 @@ mod tests {
 
     use crate::computer_link::AccessCapabilities;
 
+    /// An event as the record would hold it.
+    fn event(
+        kind: neha::record::EventKind,
+        author: neha::record::Author,
+        acting: Option<Id>,
+        data: serde_json::Value,
+    ) -> neha::record::Event {
+        neha::record::Event {
+            seq: neha::seq::Seq::ZERO,
+            kind,
+            version: 1,
+            at: neha::time::Timestamp::UNIX_EPOCH,
+            author,
+            acting,
+            command: None,
+            data,
+        }
+    }
+
+    /// The stream a reader sees follows the access the projection holds now:
+    /// a revoked Chat and the owner's machine access leave it, while a sharing
+    /// change stays every User's.
+    #[test]
+    fn a_revoked_reader_reads_no_chat_or_run_access() {
+        use neha::record::{Author, EventKind};
+        use std::collections::HashSet;
+
+        let account = Id::new();
+        let owner = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let message = event(
+            EventKind::MessageAdded,
+            Author::Bot(bot),
+            Some(account),
+            serde_json::json!({"message": Id::new(), "chat": chat, "text": "hi"}),
+        );
+        let allowed = super::Visibility {
+            administers: false,
+            usable_bots: HashSet::from([bot]),
+            readable_chats: HashSet::from([chat]),
+            readable_chats_known: true,
+        };
+        assert!(super::visible_to(account, &message, &allowed));
+
+        let revoked = super::Visibility {
+            administers: false,
+            usable_bots: HashSet::new(),
+            readable_chats: HashSet::new(),
+            readable_chats_known: true,
+        };
+        assert!(
+            !super::visible_to(account, &message, &revoked),
+            "a revoked Chat's messages leave the reader's stream"
+        );
+
+        // The file access a run pinned is the Computer's, not a User's, event.
+        let access = event(
+            EventKind::RunAccess,
+            Author::Bot(bot),
+            Some(account),
+            serde_json::json!({"run": Id::new(), "full_access": true, "grants": ["/data"], "cwd_writable": false}),
+        );
+        assert!(!super::visible_to(account, &access, &allowed));
+
+        // A sharing change is every User's, so a revoked User drops the Bot.
+        let changed = event(
+            EventKind::BotAccessChanged,
+            Author::User(owner),
+            None,
+            serde_json::json!({"bot": bot, "access": {"kind": "owner_only"}}),
+        );
+        assert!(super::visible_to(account, &changed, &revoked));
+    }
+
     /// A demotion between two catch-up pages hides the later invitation
     /// changes, because each page asks for the account's current role.
     #[tokio::test]
@@ -8213,6 +8330,8 @@ mod tests {
         let allows = || crate::server::Visibility {
             administers: admin.swap(false, Ordering::SeqCst),
             usable_bots: std::collections::HashSet::new(),
+            readable_chats: std::collections::HashSet::new(),
+            readable_chats_known: false,
         };
         super::catch_up(
             &reader,

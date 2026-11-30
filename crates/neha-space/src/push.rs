@@ -689,6 +689,8 @@ fn finished(event: &Event, state: &State, acting: Id) -> Option<Notice> {
     if run.acting != acting || state.chats.get(&run.chat)?.owner != acting {
         return None;
     }
+    // A User whose access was taken away gets no notice about the Bot.
+    state.can_use_bot(run.bot, acting)?;
     let kind = match data.status {
         RunStatus::Succeeded => "finished",
         RunStatus::Failed => "failed",
@@ -718,6 +720,8 @@ fn approval(event: &Event, state: &State, acting: Id) -> Option<Notice> {
     if data.acting != acting || state.chats.get(&data.chat)?.owner != acting {
         return None;
     }
+    // A User whose access was taken away gets no notice about the Bot.
+    state.can_use_bot(data.bot, acting)?;
     let title = state
         .bots
         .get(&data.bot)
@@ -744,6 +748,8 @@ fn credential(event: &Event, state: &State, acting: Id) -> Option<Notice> {
     if data.acting != acting || state.chats.get(&data.chat)?.owner != acting {
         return None;
     }
+    // A User whose access was taken away gets no notice about the Bot.
+    state.can_use_bot(data.bot, acting)?;
     let title = state
         .bots
         .get(&data.bot)

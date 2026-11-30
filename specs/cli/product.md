@@ -139,7 +139,9 @@ Only the Computer's owner resets it, and only a Hosted Computer is reset. A Comp
 
 Without the option, a new Bot starts on its owner's Space Computer. A machine where a Hosted Computer cannot start fails the command and names `--computer local` as the alternative. `neha bot move` moves a Bot to another Computer its owner owns.
 
-`neha bot access <bot>` shows a Bot's file access: `full access: on` or `full access: off`, then one `grant <path>` line per granted folder, or `grants: none`. `neha bot show` prints the same lines, the Bot's [sharing](#sharing-a-bot), and the Bot's own Model and thinking level when set.
+`neha bot access <bot>` shows a Bot's file access: `full access: on` or `full access: off`, then one `grant <path>` line per granted folder, or `grants: none`. A User the Bot is shared with reads `file access: the owner's` instead: the owner's file access belongs to the owner, and the Space never sends it to another User.
+
+`neha bot show` prints the same lines for the owner, `file access: the owner's` for another User, the Bot's [sharing](#sharing-a-bot), and the Bot's own Model and thinking level when set.
 
 A Hosted Bot has no file access to change: it starts in its own directory inside its Computer's Workspace, and that Workspace is the place where its shell writes persistent files.
 
@@ -177,7 +179,9 @@ A Bot's access says who MAY use it: the owner alone, every User of the Space, or
 
 `neha bot share <bot> --everyone` lets every User of the Space use the Bot. `neha bot share <bot> --user <name|id>` names the Users who MAY use it, and the option repeats for more than one.
 
-`neha bot unshare <bot>` puts the Bot back to its owner alone. `neha bot unshare <bot> --user <name|id>` takes named Users out of that list. `--user` reads a User as [a User argument](#users-and-invitations) does.
+`neha bot unshare <bot>` puts the Bot back to its owner alone. `neha bot unshare <bot> --user <name|id>` takes named Users out of a named list. A Bot shared with everyone has no named list to take from, so `unshare --user` refuses it; naming who MAY use it is a new `share --user` list.
+
+A `--user` value reads a listed identifier first, so a User is never read as a name. Otherwise it reads a display name that exactly one User holds, and a name several Users share is refused with their identifiers. This is the `--user` reading, not the `<user>` reading of [Users and invitations](#users-and-invitations).
 
 `neha bot show <bot>` prints the Bot's sharing after the lines `neha bot access` shows: `sharing: owner only`, `sharing: everyone`, or `sharing: <name>, <name>` for the Users it names. `neha bot list` prints each Bot's id, name, its sharing, and the id of the caller's Chat with that Bot, or `-` when the caller has none.
 
@@ -210,7 +214,7 @@ Each entry prints its state in brackets before its title, and a line break or a 
 
 `neha chat read <chat>` prints the Chat's Messages oldest first. Where a compacted span ends, it marks that earlier Messages were compacted and prints no summary.
 
-`neha chat send --bot <bot>` sends to that Bot, and it opens the caller's Chat with the Bot when the caller has none. [Chat](../messaging/chat/product.md#opening-a-chat) owns when a Chat is created.
+`neha chat send --bot <bot>` sends to that Bot, and it opens the caller's Chat with the Bot when the caller has none. `neha chat files --bot <bot>` reads the Files of that same Chat. [Chat](../messaging/chat/product.md#opening-a-chat) owns when a Chat is created.
 
 `neha chat send` follows its Run and prints the Bot's reply. A Run that waits for the User's screen keeps the command following until the User acts, even when no terminal can answer it.
 

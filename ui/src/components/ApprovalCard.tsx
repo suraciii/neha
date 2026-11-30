@@ -27,6 +27,11 @@ interface ApprovalCardProps {
   stack?: Approval[];
   position?: number;
   onDecide: (approval: Approval, allow: boolean, lasting: boolean) => void;
+  // Whether the reader may make a lasting answer. A folder grant on a local
+  // Computer widens the Bot's machine access for every later run, so only the
+  // Bot's owner makes one; a User the Bot is shared with still allows the
+  // action once.
+  canLasting?: boolean;
   // The reader moves to another waiting card, by its place in the stack.
   onNavigate?: (position: number) => void;
   // The reader allows every card that waits.
@@ -181,6 +186,15 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     return local ? t("approval.scope", { scope: t(local.key, local.params) }) : null;
   };
 
+  // Whether the card offers a lasting answer. A folder grant on a Local
+  // Computer widens the owner's machine access for later runs, so only the
+  // owner makes one; a User the Bot is shared with allows the action once.
+  const lastingOffered = () =>
+    scope() !== null && (props.approval.reason !== "grant" || props.canLasting !== false);
+
+  // The sentence an Always allow covers, shown only when the card offers one.
+  const offeredScope = () => (lastingOffered() ? scope() : null);
+
   // What the answer was. The card shows the outcome in place of its actions.
   const outcome = () => {
     if (props.approval.decided === true) return t("approval.outcome.allowed");
@@ -249,7 +263,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
 
       <p class="approval__reason">{reason()}</p>
 
-      <Show when={scope()}>{(line) => <p class="approval__scope">{line()}</p>}</Show>
+      <Show when={offeredScope()}>{(line) => <p class="approval__scope">{line()}</p>}</Show>
 
       <Show
         when={outcome() === null}
@@ -272,7 +286,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
           >
             {t("chat.approval.allowOnce")}
           </button>
-          <Show when={scope()}>
+          <Show when={lastingOffered()}>
             <button
               class="btn btn--quiet"
               type="button"

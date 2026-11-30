@@ -64,6 +64,8 @@ describe("a shared Bot", () => {
     // The row names the owner, and the Bot the caller owns names none.
     const row = rosterRow(view, "Aria");
     expect(row.querySelector(".roster__badge")?.textContent).toBe("Grace");
+    // A screen reader hears whose Bot it is, not a bare name.
+    expect(row.querySelector(".roster__badge")?.getAttribute("aria-label")).toBe("Shared by Grace");
     expect(rosterRow(view, "Scout").querySelector(".roster__badge")).toBeNull();
     // The row offers to start the caller's own Chat, not to open the owner's.
     expect(row.querySelector(".roster__preview")?.textContent).toBe("Start a Chat");
@@ -83,16 +85,17 @@ describe("a shared Bot", () => {
     expect(space.chats.some((known) => known.id === space.sharedBot.chat)).toBe(false);
   });
 
-  it("takes a revoked Bot off the roster at once", async () => {
+  it("takes a revoked Bot and its open Chat off the view at once", async () => {
     memberSpace();
     const view = await openChat();
     await waitFor(() => expect(rosterRow(view, "Aria")).toBeTruthy());
+    // The member is reading the shared Bot's Chat when the owner revokes it.
+    flush(() => fireEvent.click(rosterRow(view, "Aria")));
+    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Aria"));
 
-    // The owner stops sharing it: the record says so, and the roster reads the
-    // Bots the caller may use again.
+    // The record says so, and the roster reads the Bots the caller may use.
     space.sharedBot.access = { kind: "owner_only" };
     record("neha.bot.access.changed", { bot: space.sharedBot.id, access: { kind: "owner_only" } });
-    await waitFor(() => expect(view.container.querySelector(".roster__row")).toBeTruthy());
     await waitFor(() =>
       expect(
         Array.from(view.container.querySelectorAll(".roster__name")).map(
@@ -100,6 +103,9 @@ describe("a shared Bot", () => {
         ),
       ).not.toContain("Aria"),
     );
+    // The Chat leaves with the Bot instead of keeping a composer the Space
+    // would refuse.
+    await waitFor(() => expect(view.container.querySelector(".chat__titles h1")).toBeNull());
   });
 
   it("keeps the badge on a phone row", async () => {

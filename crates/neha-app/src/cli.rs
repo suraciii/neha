@@ -2274,9 +2274,21 @@ async fn update_access(credential: &Credential, update: BotUpdate) -> Result<Val
 }
 
 /// Prints one Bot's file access from a `bot show` answer or an access change.
-fn print_access(bot: &Value) -> Result<()> {
+fn print_access(credential: &Credential, bot: &Value) -> Result<()> {
     println!("Bot {} ({})", id_of(bot, "id")?, text_of(bot, "name")?);
-    write_access(&mut std::io::stdout().lock(), bot)
+    if owns_bot(credential, bot) {
+        write_access(&mut std::io::stdout().lock(), bot)
+    } else {
+        // The Space hides the owner's file access from another User, so the
+        // CLI says whose business it is rather than printing the mask as fact.
+        println!("  file access: the owner's");
+        Ok(())
+    }
+}
+
+/// Whether the saved account owns the Bot an answer carries.
+fn owns_bot(credential: &Credential, bot: &Value) -> bool {
+    bot["owner"].as_str() == Some(credential.account.id.to_string().as_str())
 }
 
 /// Writes one Bot's file access: its full-access state, then its grants.
@@ -2341,6 +2353,14 @@ async fn unshared_access(credential: &Credential, bot: Id, users: &[String]) -> 
         .map(|user| listed_user(&listed, user))
         .collect::<Result<Vec<_>>>()?;
     let shown = client::command(credential, CommandCall::BotShow { bot }).await?;
+    // An `everyone` list names no User to take out: naming who MAY use it is a
+    // new list, not a removal, and guessing would take the Bot from everyone.
+    if shown["bot"]["access"]["kind"].as_str() == Some("everyone") {
+        bail!(
+            "the Bot is shared with everyone: name the Users who MAY use it with \
+             `neha bot share {bot} --user <name|id>`"
+        );
+    }
     let remaining = shown["bot"]["access"]["users"]
         .as_array()
         .into_iter()
@@ -2371,12 +2391,12 @@ async fn space_users(credential: &Credential) -> Result<Vec<(Id, String)>> {
         .collect()
 }
 
-/// Resolves the User a `--user` option names.
+/// Resolves the User a `share --user` value names.
 ///
-/// An identifier that names a User the list holds wins, so a User is never read
-/// as a name. Otherwise the value is a display name, and a name several Users
-/// share names no one User: the refusal lists their identifiers instead of
-/// guessing which one was meant.
+/// A listed identifier wins, so a User is never read as a name; otherwise the
+/// value is a display name, and a name several Users share names no one User:
+/// the refusal lists their identifiers instead of guessing which one was
+/// meant.
 fn listed_user(users: &[(Id, String)], value: &str) -> Result<Id> {
     let parsed = value.parse::<Id>().ok();
     if let Some(id) = parsed
@@ -2715,7 +2735,7 @@ async fn bot(command: BotCommand) -> Result<()> {
         }
         BotCommand::Access { bot } => {
             let shown = client::command(&credential, CommandCall::BotShow { bot }).await?;
-            print_access(&shown["bot"])?;
+            print_access(&credential, &shown["bot"])?;
         }
         BotCommand::Grant { bot, path } => {
             let granted = checked_grant(&path)?;
@@ -2729,7 +2749,7 @@ async fn bot(command: BotCommand) -> Result<()> {
                 },
             )
             .await?;
-            print_access(&result)?;
+            print_access(&credential, &result)?;
         }
         BotCommand::Revoke { bot, path } => {
             // Which recorded grant this path names is read first; the change
@@ -2750,7 +2770,7 @@ async fn bot(command: BotCommand) -> Result<()> {
                 },
             )
             .await?;
-            print_access(&result)?;
+            print_access(&credential, &result)?;
         }
         BotCommand::FullAccess {
             bot,
@@ -2780,7 +2800,7 @@ async fn bot(command: BotCommand) -> Result<()> {
                 },
             )
             .await?;
-            print_access(&result)?;
+            print_access(&credential, &result)?;
         }
         BotCommand::Share {
             bot,
@@ -2837,8 +2857,13 @@ async fn bot(command: BotCommand) -> Result<()> {
             if !workspace.is_empty() {
                 println!("  Workspace: {workspace}");
             }
-            // `bot access` prints the same lines.
-            write_access(&mut std::io::stdout().lock(), &result["bot"])?;
+            // `bot access` prints the same lines. The Space hides another
+            // User's file access, so the panel says whose it is instead.
+            if owns_bot(&credential, &result["bot"]) {
+                write_access(&mut std::io::stdout().lock(), &result["bot"])?;
+            } else {
+                println!("  file access: the owner's");
+            }
             println!(
                 "  sharing: {}",
                 sharing_line(&credential, &result["bot"]["access"]).await?
