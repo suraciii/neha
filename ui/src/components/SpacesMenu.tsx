@@ -33,6 +33,14 @@ export default function SpacesMenu() {
   const [connecting, setConnecting] = createSignal(false);
   const [startingLocal, setStartingLocal] = createSignal(false);
 
+  // A Space that starts or stops waiting while the list is open changes the
+  // number on its row; the shell says so, and the picker reads the list again.
+  onSettled(() => {
+    if (!api) return;
+    const stop = api.onChanged(() => void load());
+    return stop;
+  });
+
   let root: HTMLDivElement | undefined;
   let addButton: HTMLButtonElement | undefined;
   let closeButton: HTMLButtonElement | undefined;

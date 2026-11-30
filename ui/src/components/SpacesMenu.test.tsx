@@ -48,6 +48,7 @@ function picker(listed: SpaceEntry[] = spaces) {
     remove: vi.fn().mockResolvedValue({ ok: true }),
     rename: vi.fn().mockResolvedValue({ ok: true }),
     close: vi.fn(),
+    onChanged: vi.fn(() => () => {}),
   };
   (window as Window).nehaSpaces = api;
   return api;
@@ -126,7 +127,7 @@ describe("the Spaces picker", () => {
     expect(api.open).toHaveBeenCalledWith("https://acme.example");
   });
 
-  it("asks before removing a Space, and says leaving signs the User out", async () => {
+  it("asks before removing a Space, and says it signs this computer out", async () => {
     const api = picker();
     const view = render(() => <SpacesMenu />);
     await waitFor(() => expect(rows(view)).toHaveLength(3));
@@ -134,14 +135,33 @@ describe("the Spaces picker", () => {
     flush(() => fireEvent.click(action(view, "Remove Acme")));
     // The first press only arms the row: nothing is removed yet.
     expect(api.remove).not.toHaveBeenCalled();
-    expect(view.container.querySelector(".spacelist__confirm")?.textContent).toContain(
-      "Remove Acme? You will be signed out of this Space.",
+    const confirm = view.container.querySelector(".spacelist__confirm");
+    expect(confirm?.querySelector(".spacelist__confirm-title")?.textContent).toBe(
+      "Remove Acme from this app?",
+    );
+    expect(confirm?.querySelector(".spacelist__confirm-text")?.textContent).toBe(
+      "This signs this computer out of the Space.",
     );
 
-    flush(() => fireEvent.click(button(view, "Remove Space")));
+    flush(() => fireEvent.click(button(view, "Remove from this app")));
     await waitFor(() => expect(api.remove).toHaveBeenCalledWith("https://acme.example"));
     // The row leaves with the answer.
     await waitFor(() => expect(rows(view)).toHaveLength(2));
+  });
+
+  it("offers neither Rename nor Remove on the Local Space", async () => {
+    picker();
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+    // The Local Space is this app's own: its row only opens it.
+    const localRow = rows(view)[0]!.parentElement!;
+    expect(localRow.querySelector(".spacelist__actions")).toBeNull();
+    expect(localRow.querySelector('[aria-label="Rename This computer"]')).toBeNull();
+    expect(localRow.querySelector('[aria-label="Remove This computer"]')).toBeNull();
+    // A Hosted Space still carries both actions.
+    expect(rows(view)[1]!.parentElement!.querySelector(".spacelist__actions")).toBeTruthy();
+    expect(action(view, "Rename Acme")).toBeTruthy();
   });
 
   it("renames a Space in the row it names", async () => {

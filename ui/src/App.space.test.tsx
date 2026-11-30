@@ -2,6 +2,7 @@
 // the User there, in the one shape the desktop shell parses. The browser client
 // names the host it was opened on.
 import { waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { space } from "./test/fakeSpace";
@@ -53,5 +54,59 @@ describe("the window title", () => {
     };
     renderApp();
     await waitFor(() => expect(document.title).toBe("Acme Studio — Neha"));
+  });
+
+  it("counts the Bots that wait, not their requests", async () => {
+    // One Bot waits on an approval and a credential request: the title names
+    // one Bot waiting, not two requests.
+    space.approvals.push({
+      approval: "a-r2",
+      run: "r2",
+      bot: "b1",
+      chat: "h1",
+      action: "act-r2",
+      step: 1,
+      tool: "shell",
+      summary: "printf hi > a.txt",
+      reason: "first_use_local",
+      rule: null,
+    });
+    space.vaultRequests.push({
+      request: "v-r2",
+      run: "r2",
+      chat: "h1",
+      bot: "b1",
+      kind: "secret",
+      name: "site-api-key",
+      label: "Site API key",
+      purpose: "Sign in to the site.",
+      replace: null,
+      saved: false,
+      declined: false,
+    });
+    renderApp();
+    await waitFor(() => expect(document.title).toBe("(1) localhost — Neha"));
+  });
+
+  it("takes a rename from the shell's attention channel", async () => {
+    // The App and the roster each subscribe; the shell tells both.
+    const listeners: ((attention: { waiting: number; label?: string }) => void)[] = [];
+    (window as Window).nehaDesktop = {
+      openSpaces: vi.fn(),
+      getSpaceLabel: vi.fn().mockResolvedValue("Acme Studio"),
+      onSpaceAttention: vi.fn(
+        (callback: (attention: { waiting: number; label?: string }) => void) => {
+          listeners.push(callback);
+          return () => {};
+        },
+      ),
+    };
+    renderApp();
+    await waitFor(() => expect(document.title).toBe("Acme Studio — Neha"));
+
+    flush(() => {
+      for (const listener of listeners) listener({ waiting: 0, label: "Renamed Studio" });
+    });
+    await waitFor(() => expect(document.title).toBe("Renamed Studio — Neha"));
   });
 });

@@ -4192,16 +4192,24 @@ html[lang="zh-CN"] .library__name h3 {
   background: var(--sunken);
 }
 
-/* The confirmation's legend is the row's sentence, on a control's line. */
-.spacelist__confirm-text {
+/* The confirmation asks its question first, then says what leaving costs. */
+.spacelist__confirm-title {
   padding: 0;
-  color: var(--ink-2);
+  color: var(--ink);
+  font-weight: 500;
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.spacelist__confirm-text {
+  color: var(--ink-3);
   font-size: var(--text-sm);
   line-height: 1.45;
 }
 
 .spacelist__confirm-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--sp-2);
 }
 

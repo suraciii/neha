@@ -43,6 +43,7 @@ function bridges(spaces: SpaceEntry[] = []) {
     remove: vi.fn().mockResolvedValue({ ok: true }),
     rename: vi.fn().mockResolvedValue({ ok: true }),
     close: vi.fn(),
+    onChanged: vi.fn(() => () => {}),
   };
   return { chooseLocal, connectRemote, list, open };
 }
@@ -122,14 +123,23 @@ describe("DesktopLauncher", () => {
     await waitFor(() => expect(shell.chooseLocal).toHaveBeenCalledWith(true));
   });
 
-  it("keeps the Local Computer consent out once a Local Space exists", async () => {
+  it("offers This computer while this computer has no Local Space, and not after", async () => {
+    // A computer with no Local Space starts one from Here.
+    bridges();
+    const without = render(() => <DesktopLauncher />);
+    await waitFor(() => expect(without.container.querySelector(".desktop__choice")).toBeTruthy());
+    expect(without.container.querySelector(".desktop__consent")).toBeTruthy();
+    cleanup();
+
+    // Once a Local Space is saved it opens from the list, so a second This
+    // computer action would only clear the consent the saved one made.
     bridges([local]);
-    const view = render(() => <DesktopLauncher />);
+    const withLocal = render(() => <DesktopLauncher />);
     await waitFor(() =>
-      expect(view.container.querySelectorAll(".spacelist__open")).toHaveLength(1),
+      expect(withLocal.container.querySelectorAll(".spacelist__open")).toHaveLength(1),
     );
-    expect(view.container.querySelector(".desktop__consent")).toBeNull();
-    expect(view.container.querySelector(".desktop__choice")).toBeTruthy();
+    expect(withLocal.container.querySelector(".desktop__choice")).toBeNull();
+    expect(withLocal.container.querySelector(".desktop__consent")).toBeNull();
   });
 
   it("connects a Space from an address it can read", async () => {

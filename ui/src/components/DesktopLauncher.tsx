@@ -81,11 +81,13 @@ export default function DesktopLauncher() {
   );
 
   function chooseLocal() {
-    if (!launcher || starting() || connecting() || opening() !== null) return;
+    // A Local Space that is already saved is opened from the list; this action
+    // only exists while there is none to open.
+    if (!launcher || hasLocal() || starting() || connecting() || opening() !== null) return;
     setLocalError(null);
     setStarting(true);
     void launcher
-      .chooseLocal(useLocalComputer() && !hasLocal())
+      .chooseLocal(useLocalComputer())
       .then((result) => {
         if (!result.ok) setLocalError(t("desktop.error.local"));
       })
@@ -251,7 +253,10 @@ export default function DesktopLauncher() {
               </Show>
             </Show>
 
-            <Show when={launcher}>
+            {/* A Local Space that is already saved opens from the list; this
+                action only shows while there is none, and only once the list
+                has said so. */}
+            <Show when={launcher && loaded() && !hasLocal()}>
               <div class="desktop__local">
                 <button
                   class="desktop__choice"
@@ -269,21 +274,19 @@ export default function DesktopLauncher() {
                     </span>
                   </span>
                 </button>
-                {/* The consent is the Local Computer's own choice, and a Local
-                    Space that already runs made it. */}
-                <Show when={!hasLocal()}>
-                  <label class="desktop__consent">
-                    <input
-                      type="checkbox"
-                      checked={useLocalComputer()}
-                      onChange={(event) => setUseLocalComputer(event.currentTarget.checked)}
-                    />
-                    <span>
-                      <span class="desktop__consent-title">{t("desktop.localComputer.title")}</span>
-                      <span class="desktop__consent-text">{localComputerText()}</span>
-                    </span>
-                  </label>
-                </Show>
+                {/* The consent is the Local Computer's own choice; the action
+                    only shows while no Local Space has made it. */}
+                <label class="desktop__consent">
+                  <input
+                    type="checkbox"
+                    checked={useLocalComputer()}
+                    onChange={(event) => setUseLocalComputer(event.currentTarget.checked)}
+                  />
+                  <span>
+                    <span class="desktop__consent-title">{t("desktop.localComputer.title")}</span>
+                    <span class="desktop__consent-text">{localComputerText()}</span>
+                  </span>
+                </label>
                 <Show when={localError()}>
                   <p class="form__error" role="alert">
                     {localError()}

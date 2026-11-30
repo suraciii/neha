@@ -5137,10 +5137,25 @@ export default function App() {
     );
   });
 
-  // The window's title names the Space it shows, with the count of what waits
-  // for the User there, in the one shape the desktop shell parses. The count is
-  // the attention list above, not a second copy of it. A Space page's bridge
-  // names the User's own label; the browser client has only the hostname.
+  // How many Bots wait on the User: one Bot with an approval and a credential
+  // request is one Bot waiting, not two requests. An entry the page cannot
+  // place in a Chat still counts once, because a Bot is behind it.
+  const waitingBots = createMemo(() => {
+    const bots = new Set<string>();
+    let unplaced = 0;
+    for (const entry of attentionEntries()) {
+      const chat: Chat | undefined = entry.chat;
+      if (chat === undefined) unplaced += 1;
+      else bots.add(chat.bot);
+    }
+    return bots.size + unplaced;
+  });
+
+  // The window's title names the Space it shows, with the count of the Bots that
+  // wait for the User there, in the one shape the desktop shell parses. The
+  // count comes from the attention list above, not a second copy of it. A Space
+  // page's bridge names the User's own label; the browser client has only the
+  // hostname.
   const [spaceName, setSpaceName] = createSignal<string | null>(null);
   onSettled(() => {
     const spaces = spacePageBridge();
@@ -5151,11 +5166,17 @@ export default function App() {
         if (label !== "") setSpaceName(label);
       })
       .catch(() => {});
+    // A rename reaches the title the same way a wait does.
+    return spaces.onSpaceAttention((attention) => {
+      if (attention.label !== undefined && attention.label !== "") {
+        setSpaceName(attention.label);
+      }
+    });
   });
   createEffect(
     () => {
       const label = spaceName() ?? location.hostname;
-      const waiting = attentionEntries().length;
+      const waiting = waitingBots();
       // The title's words, read in the tracked phase so a locale change reaches
       // the window too.
       return waiting > 0

@@ -139,9 +139,10 @@ export default function SpaceList(props: SpaceListProps) {
                   when={!removing()}
                   fallback={
                     <fieldset class="spacelist__confirm">
-                      <legend class="spacelist__confirm-text">
+                      <legend class="spacelist__confirm-title">
                         {t("spaces.remove.confirm", { label: nameOf(entry) })}
                       </legend>
+                      <p class="spacelist__confirm-text">{t("spaces.remove.confirmText")}</p>
                       <div class="spacelist__confirm-actions">
                         <button
                           class="btn btn--danger"
@@ -195,7 +196,9 @@ export default function SpaceList(props: SpaceListProps) {
                       </span>
                     </Show>
                   </button>
-                  <Show when={compact() && withActions()}>
+                  {/* The Local Space is this app's own: it offers neither
+                      Rename nor Remove, because neither can apply to it. */}
+                  <Show when={compact() && withActions() && entry.kind === "remote"}>
                     <span class="spacelist__actions">
                       <Show when={props.onStartRename}>
                         <button

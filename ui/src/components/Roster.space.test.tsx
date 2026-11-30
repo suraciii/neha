@@ -46,21 +46,23 @@ function roster() {
 function bridge(label = "Acme") {
   const openSpaces = vi.fn();
   const stop = vi.fn();
-  let attention: ((count: { waiting: number }) => void) | null = null;
+  let announce: ((attention: { waiting: number; label?: string }) => void) | null = null;
   const api = {
     openSpaces,
     getSpaceLabel: vi.fn().mockResolvedValue(label),
-    onSpaceAttention: vi.fn((callback: (count: { waiting: number }) => void) => {
-      attention = callback;
-      return stop;
-    }),
+    onSpaceAttention: vi.fn(
+      (callback: (attention: { waiting: number; label?: string }) => void) => {
+        announce = callback;
+        return stop;
+      },
+    ),
   };
   (window as Window).nehaDesktop = api;
   return {
     api,
     openSpaces,
     stop,
-    tell: (waiting: number) => attention?.({ waiting }),
+    tell: (attention: { waiting: number; label?: string }) => announce?.(attention),
   };
 }
 
@@ -98,11 +100,26 @@ describe("the roster's Space chip", () => {
     expect(chip(view).querySelector(".spacechip__count")).toBeNull();
 
     // The shell reports the waits in the other Spaces; the chip carries them.
-    flush(() => shell.tell(3));
+    flush(() => shell.tell({ waiting: 3 }));
     await waitFor(() =>
       expect(chip(view).querySelector(".spacechip__count")?.textContent).toBe("3"),
     );
     expect(chip(view).getAttribute("aria-label")).toBe("Spaces: Acme, 3 waiting in other Spaces");
+  });
+
+  it("takes a rename from the shell's attention channel", async () => {
+    const shell = bridge();
+    const view = render(roster);
+    flush();
+    await waitFor(() => expect(chip(view).textContent).toContain("Acme"));
+
+    // The shell reports a wait and the Space's new label together.
+    flush(() => shell.tell({ waiting: 2, label: "Acme Studio" }));
+    await waitFor(() => expect(chip(view).textContent).toContain("Acme Studio"));
+    expect(chip(view).getAttribute("aria-label")).toBe(
+      "Spaces: Acme Studio, 2 waiting in other Spaces",
+    );
+    expect(chip(view).querySelector(".spacemark")?.textContent).toBe("A");
   });
 
   it("asks the shell for the picker at the chip's own place", async () => {

@@ -205,10 +205,14 @@ export default function Roster(props: RosterProps) {
       })
       .catch(() => {});
     // The shell tells the page when the waits in the other Spaces change; the
-    // count comes from that one place, so a page does not ask for the list.
-    const stopAttention = spaces.onSpaceAttention((attention) =>
-      setOtherWaiting(attention.waiting),
-    );
+    // count comes from that one place, so a page does not ask for the list. A
+    // rename reaches the chip the same way: the payload carries the new label.
+    const stopAttention = spaces.onSpaceAttention((attention) => {
+      setOtherWaiting(attention.waiting);
+      if (attention.label !== undefined && attention.label !== "") {
+        setSpaceLabel(attention.label);
+      }
+    });
     // The chip opens a view of the shell's own. The page cannot see when it
     // closes, so the word comes back with the window's focus.
     const closeChip = () => setSpacesOpen(false);

@@ -41,6 +41,9 @@ export interface SpacesBridge {
   remove(key: string): Promise<BridgeResult>;
   rename(key: string, label: string): Promise<BridgeResult>;
   close(): void;
+  // Calls back when a Space's waiting count changes, so an open picker reads
+  // the list again instead of showing what it saw when it opened.
+  onChanged(callback: () => void): () => void;
 }
 
 // The trusted page's half of the shell: start a Space here, or connect one by
@@ -65,7 +68,9 @@ export interface SpaceRect {
 export interface SpacePageBridge {
   openSpaces(rect: SpaceRect): void;
   getSpaceLabel(): Promise<string>;
-  onSpaceAttention(callback: (attention: { waiting: number }) => void): () => void;
+  // The payload names how many waits the other Spaces hold; `label` rides along
+  // when the shell changed the name this computer uses for the Space.
+  onSpaceAttention(callback: (attention: { waiting: number; label?: string }) => void): () => void;
 }
 
 export type DesktopBridge = LauncherBridge | SpacePageBridge;

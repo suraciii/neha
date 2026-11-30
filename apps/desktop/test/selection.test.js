@@ -5,6 +5,8 @@ const {
   LOCAL_KEY,
   addressOf,
   emptyModel,
+  evictionVictim,
+  nextAfterRemoval,
   normalizeRemoteUrl,
   probeUrl,
   readModel,
@@ -98,23 +100,21 @@ test("forgets one Space and clears a last choice that named it", () => {
 test("settles a consumed invite against the canonical redirected origin", () => {
   const model = withRemote(emptyModel(), "http://127.0.0.1:7337/invite#secret");
   assert.equal(
-    settledRemoteUrl(model, "http://neha-abc.localhost:7337", "http://neha-abc.localhost:7337/"),
+    settledRemoteUrl(model, "http://neha-abc.localhost:7337/"),
     "http://neha-abc.localhost:7337/",
   );
+  // The invitation itself is one use, so it is never what an entry remembers.
   assert.equal(
-    settledRemoteUrl(model, "http://neha-abc.localhost:7337", "http://neha-abc.localhost:7337/invite#secret"),
+    settledRemoteUrl(model, "http://neha-abc.localhost:7337/invite#secret"),
     null,
   );
   // A page outside every saved Space settles nothing.
-  assert.equal(
-    settledRemoteUrl(model, "https://elsewhere.example", "https://elsewhere.example/"),
-    null,
-  );
+  assert.equal(settledRemoteUrl(model, "https://elsewhere.example/"), null);
 });
 
 test("settling the invite moves the one entry rather than adding a second", () => {
   const model = withRemote(emptyModel(), "http://127.0.0.1:7337/invite#secret");
-  const settled = settledRemoteUrl(model, "http://neha-abc.localhost:7337", "http://neha-abc.localhost:7337/");
+  const settled = settledRemoteUrl(model, "http://neha-abc.localhost:7337/");
   const after = withRemote(model, settled);
   assert.equal(after.remotes.length, 1);
   assert.equal(after.remotes[0].url, "http://neha-abc.localhost:7337/");
@@ -160,4 +160,28 @@ test("the list leads with the Local Space, then the remote ones in record order"
     entries.map((entry) => entry.kind),
     ["local", "remote", "remote"],
   );
+});
+
+test("the Space after a removal is the last choice, and otherwise the first left", () => {
+  const two = withRemote(withRemote(emptyModel(), "https://acme.example/"), "https://studio.example/");
+  assert.equal(nextAfterRemoval(withoutRemote(two, "https://acme.example")), "https://studio.example");
+  assert.equal(nextAfterRemoval(withoutRemote(two, "https://studio.example")), "https://acme.example");
+  // Nothing left, and no Local Space: the start page.
+  assert.equal(nextAfterRemoval(withoutRemote(withoutRemote(two, "https://acme.example"), "https://studio.example")), null);
+  // A Local Space is the fallback when it is all that remains.
+  const local = withLocal(withoutRemote(two, "https://studio.example"), { localComputer: false });
+  assert.equal(nextAfterRemoval(withoutRemote(local, "https://acme.example")), LOCAL_KEY);
+});
+
+test("eviction drops the least recently used Space, never the one on screen", () => {
+  const live = [
+    { key: LOCAL_KEY, lastUsed: 1 },
+    { key: "https://acme.example", lastUsed: 30 },
+    { key: "https://studio.example", lastUsed: 10 },
+  ];
+  assert.equal(evictionVictim(live, "https://acme.example"), "https://studio.example");
+  // The Local Space is never the victim, even when it is the oldest.
+  assert.equal(evictionVictim(live, "https://studio.example"), "https://acme.example");
+  assert.equal(evictionVictim([{ key: LOCAL_KEY, lastUsed: 1 }], LOCAL_KEY), null);
+  assert.equal(evictionVictim([], null), null);
 });

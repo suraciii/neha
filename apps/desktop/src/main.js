@@ -65,6 +65,7 @@ let launcherView;
 let pickerView;
 let localOrigin;
 let localUrl;
+let localListening;
 let activeKey = null;
 let pickerOpen = false;
 let pickerAnchor = null;
@@ -274,7 +275,7 @@ function createWindow() {
 }
 
 /** A view that runs one page, with the shell's preload and no Node. */
-function createView(url) {
+function createView(url, entry = null) {
   const view = new WebContentsView({
     webPreferences: {
       contextIsolation: true,
@@ -301,11 +302,57 @@ function createView(url) {
     if (!navigationAllowed(spaceKey, next)) {
       event.preventDefault();
       log(`blocked a redirect to ${logs.redactUrl(next)}`);
-      return;
     }
-    rememberSettled(spaceKey, next);
   });
+  if (entry) {
+    // The page a Space shows is what the shell remembers: the invitation it
+    // consumed, the canonical host a loopback address redirected to.
+    const shown = (_event, next) => notePage(entry, next);
+    contents.on("did-navigate", shown);
+    contents.on("did-navigate-in-page", shown);
+    contents.on("did-fail-load", (_event, _code, _text, _url, isMainFrame) => {
+      if (isMainFrame) setOnline(entry, false);
+    });
+  }
   return view;
+}
+
+/** Records the origin of the page a Space shows, and settles its saved address. */
+function notePage(entry, url) {
+  entry.origin = selection.originKey(url);
+  // Only a navigation that committed reaches here: the error page a failed load
+  // draws does not.
+  setOnline(entry, true);
+  const settled = selection.settledRemoteUrl(model, url);
+  if (settled) settleEntry(entry, settled);
+}
+
+/**
+ * Points a saved Space at the page it serves now.
+ *
+ * The key is the address's origin, so settling moves the entry: the same view
+ * answers to the new key, and the stored list and the active Space follow. The
+ * addresses the shell shows and signs out of are the ones that work.
+ */
+function settleEntry(entry, url) {
+  const nextKey = selection.originKey(url);
+  if (nextKey === null || nextKey === selection.LOCAL_KEY) return;
+  writeModel(selection.withRemote(model, url));
+  const wasActive = activeKey === entry.key;
+  spaces.delete(entry.key);
+  entry.key = nextKey;
+  entry.url = url;
+  spaces.set(nextKey, entry);
+  if (wasActive) activeKey = nextKey;
+  installMenu();
+  applyWindowTitle();
+}
+
+/** Records whether a Space's page answers. */
+function setOnline(entry, online) {
+  if (entry.online === online) return;
+  entry.online = online;
+  refreshPicker();
 }
 
 function isExternalHttp(value) {
@@ -329,15 +376,7 @@ function navigationAllowed(spaceKey, value) {
   return selection.canonicalLocalRedirect(spaceKey, next.href);
 }
 
-function rememberSettled(spaceKey, url) {
-  if (spaceKey === null) return;
-  const settled = selection.settledRemoteUrl(model, spaceKey, url);
-  if (!settled) return;
-  const next = selection.withRemote(model, settled);
-  writeModel(next);
-  const view = spaces.get(spaceKey);
-  if (view) view.url = settled;
-}
+
 
 /** Places the active view and the picker at the window's own size. */
 function layout() {
@@ -371,6 +410,7 @@ function activeView() {
 /** Shows one view alone, in front of the picker. */
 function attach(view) {
   if (!mainWindow || !view) return;
+  removeView(view);
   mainWindow.contentView.addChildView(view);
   for (const known of allViews()) {
     if (known !== view) removeView(known);
@@ -510,9 +550,23 @@ async function ensureLocalSpace(useLocalComputer) {
   const origin = await discoverOrigin(started.listening);
   log(`the browser origin is ${origin}`);
   localOrigin = origin;
+  localListening = started.listening;
   localUrl = started.invite ? (started.browser || started.invite) : `${origin}/`;
   if (useLocalComputer) watchForLocalLogin(origin, started.listening);
   return localUrl;
+}
+
+/**
+ * Starts the Local Computer again for a Local Space that already runs.
+ *
+ * The consent was recorded when the User chose it, so returning to this Space
+ * only resumes what that choice asked for; it never asks again and never
+ * forgets the answer.
+ */
+function resumeLocalComputer() {
+  if (!localComputerWanted() || loginWatcher || localComputer) return;
+  if (!localOrigin || !localListening) return;
+  watchForLocalLogin(localOrigin, localListening);
 }
 
 /** Shows the Space `key` names, loading it when no live view holds it. */
@@ -524,19 +578,33 @@ async function showSpace(key) {
   }
   const url = key === selection.LOCAL_KEY ? await ensureLocalSpace(localComputerWanted()) : address;
   let entry = spaces.get(key);
+  let fresh = false;
   if (!entry) {
-    entry = { view: createView(url ?? key), waiting: 0, lastUsed: 0, url: url ?? key };
-    watchTitle(key, entry);
+    entry = {
+      key,
+      view: null,
+      waiting: 0,
+      lastUsed: 0,
+      url: url ?? key,
+      origin: selection.originKey(url ?? key),
+      online: true,
+    };
+    entry.view = createView(entry.url, entry);
+    watchTitle(entry);
     spaces.set(key, entry);
+    fresh = true;
   }
   entry.lastUsed = Date.now();
   activeKey = key;
   attach(entry.view);
-  if (entry.view.webContents.getURL() !== entry.url) {
-    await entry.view.webContents.loadURL(entry.url);
-  }
+  // A live view keeps the page it reached. Loading its address again would
+  // revisit the invitation that page consumed, or drop what the User typed. A
+  // Space whose last load failed is the exception: coming back is the retry.
+  if (fresh || !entry.online) await entry.view.webContents.loadURL(entry.url);
   evictBeyondCap();
-  writeModel({ ...model, last: key });
+  // Loading the page may have settled the address to the host the Space serves,
+  // which moves the entry's key: the saved last choice follows the entry.
+  writeModel({ ...model, last: entry.key });
   applyWindowTitle();
   installMenu();
   pushAttention();
@@ -548,12 +616,12 @@ function localComputerWanted() {
 }
 
 /** Reads one Space's waiting count off the title it writes. */
-function watchTitle(key, entry) {
+function watchTitle(entry) {
   entry.view.webContents.on("page-title-updated", (event, title) => {
     event.preventDefault();
     const parsed = parseSpaceTitle(title);
     entry.waiting = parsed ? parsed.waiting : 0;
-    if (activeKey === key) applyWindowTitle();
+    if (activeKey === entry.key) applyWindowTitle();
     pushAttention();
     refreshPicker();
   });
@@ -576,12 +644,17 @@ function applyWindowTitle() {
 /** Tells the active Space how much work waits in the others. */
 function pushAttention() {
   const entry = spaces.get(activeKey);
-  if (!entry || !mainWindow) return;
+  if (!entry || !entry.view || !mainWindow) return;
   let waiting = 0;
   for (const [key, other] of spaces) {
     if (key !== activeKey) waiting += other.waiting;
   }
-  entry.view.webContents.send("desktop:space-attention", { waiting });
+  // The label rides along: a User who renames the Space on screen sees the chip
+  // and the window title change without the page reloading.
+  entry.view.webContents.send("desktop:space-attention", {
+    waiting,
+    label: labelFor(activeKey),
+  });
 }
 
 function refreshPicker() {
@@ -592,27 +665,26 @@ function refreshPicker() {
 /** Drops the least recently used Space beyond the cap, never the active one. */
 function evictBeyondCap() {
   while (spaces.size > MAX_RESIDENT) {
-    let victim = null;
-    for (const [key, entry] of spaces) {
-      if (key === activeKey) continue;
-      // The bundled Space holds the page its own invitation opened; a reload
-      // would ask again for a link that works once.
-      if (key === selection.LOCAL_KEY) continue;
-      if (!victim || entry.lastUsed < victim.entry.lastUsed) victim = { key, entry };
-    }
-    if (!victim) return;
-    log(`dropping the saved view for ${victim.key}`);
-    spaces.delete(victim.key);
-    victim.entry.view.webContents.close();
+    const live = [...spaces.values()].map((entry) => ({
+      key: entry.key,
+      lastUsed: entry.lastUsed,
+    }));
+    const key = selection.evictionVictim(live, activeKey);
+    if (key === null) return;
+    const entry = spaces.get(key);
+    if (!entry) return;
+    log(`dropping the saved view for ${key}`);
+    spaces.delete(key);
+    entry.view.webContents.close();
   }
 }
 
 async function spaceEntries() {
   const waiting = {};
   const online = {};
-  for (const [key, entry] of spaces) {
-    waiting[key] = entry.waiting;
-    online[key] = true;
+  for (const entry of spaces.values()) {
+    waiting[entry.key] = entry.waiting;
+    online[entry.key] = entry.online;
   }
   return {
     spaces: selection.spaceEntries(model, {
@@ -670,6 +742,7 @@ function wait(ms, signal) {
 }
 
 function watchForLocalLogin(origin, spaceUrl) {
+  if (loginWatcher) return;
   const cookieName = sessionCookieName(origin);
   const controller = new AbortController();
   loginWatcher = controller;
@@ -858,9 +931,15 @@ function showLocalStartFailure(error) {
 // -------------------------------------------------------------------- choices ---
 
 async function openLocalSpace(useLocalComputer) {
-  stopLocalComputer();
-  writeModel(selection.withLocal(model, { localComputer: useLocalComputer }));
+  // Returning to a Local Space that already runs keeps its daemon and the
+  // consent the User gave for it; only a fresh start picks the choice again.
+  const fresh = localUrl === null;
+  if (fresh) {
+    stopLocalComputer();
+    writeModel(selection.withLocal(model, { localComputer: useLocalComputer }));
+  }
   await showSpace(selection.LOCAL_KEY);
+  if (!fresh) resumeLocalComputer();
   log(`opened the local Space at ${localOrigin}`);
 }
 
@@ -903,10 +982,15 @@ async function removeSpace(key) {
   if (key === selection.LOCAL_KEY) {
     return { ok: false, message: "the Local Space cannot be removed from this app" };
   }
-  const cookie = await sessionCookieFor(key);
+  const entry = spaces.get(key);
+  // The session lives on the page the Space served, which is not always the
+  // address the User typed: a loopback address redirects to the Space's own
+  // host, and that host holds the cookie.
+  const origin = entry?.origin ?? key;
+  const cookie = await sessionCookieFor(origin);
   if (cookie) {
     try {
-      await fetch(`${spaceRoot(key)}/api/logout`, {
+      await fetch(`${spaceRoot(origin)}/api/logout`, {
         method: "POST",
         headers: { authorization: `Bearer ${cookie.value}` },
         signal: AbortSignal.timeout(5_000),
@@ -916,24 +1000,32 @@ async function removeSpace(key) {
     }
   }
   try {
-    const cookies = await session.defaultSession.cookies.get({ url: key });
-    for (const cookie of cookies) await session.defaultSession.cookies.remove(key, cookie.name);
+    const cookies = await session.defaultSession.cookies.get({ url: origin });
+    for (const cookie of cookies) await session.defaultSession.cookies.remove(origin, cookie.name);
   } catch (error) {
     log("could not clear the Space's cookies:", error.message);
   }
-  const entry = spaces.get(key);
   if (entry) {
-    spaces.delete(key);
+    const wasActive = activeKey === entry.key;
+    spaces.delete(entry.key);
     entry.view.webContents.close();
+    if (wasActive) activeKey = null;
   }
   writeModel(selection.withoutRemote(model, key));
-  if (activeKey === key) {
-    const next =
-      model.last ?? (model.remotes[0] ? selection.originKey(model.remotes[0].url) : null);
-    if (next) await showSpace(next);
-    else await showLauncher();
+  // Forgetting the Space is done here; showing the next one is not part of it,
+  // so a Space that cannot be reached leaves the removal reported as it is.
+  if (activeKey === null) {
+    const next = selection.nextAfterRemoval(model);
+    try {
+      if (next) await showSpace(next);
+      else await showLauncher();
+    } catch (error) {
+      log("the next Space did not open:", error.message);
+      await showLauncher();
+    }
   }
   applyWindowTitle();
+  installMenu();
   pushAttention();
   refreshPicker();
   return { ok: true };
@@ -942,14 +1034,21 @@ async function removeSpace(key) {
 function renameSpace(key, label) {
   if (key === selection.LOCAL_KEY) return { ok: false, message: "the Local Space has no name" };
   writeModel(selection.rename(model, key, label));
-  if (activeKey === key) applyWindowTitle();
+  if (activeKey === key) {
+    applyWindowTitle();
+    // The chip and the page's title read the label the shell holds, so the page
+    // hears the new one instead of asking for a reload.
+    pushAttention();
+  }
+  installMenu();
   refreshPicker();
   return { ok: true };
 }
 
 async function openSavedSpace() {
+  // The one read of the saved list; the menu and the picker read it from here.
   model = readModel();
-  const key = model.last ?? (model.remotes[0] ? selection.originKey(model.remotes[0].url) : null);
+  const key = selection.nextAfterRemoval(model);
   if (key === null) {
     await showLauncher();
     return;
@@ -1045,8 +1144,8 @@ function installMenu() {
 
 /** The Space key a webContents belongs to, or null when it is not one of ours. */
 function keyOf(sender) {
-  for (const [key, entry] of spaces) {
-    if (entry.view.webContents === sender) return key;
+  for (const entry of spaces.values()) {
+    if (entry.view.webContents === sender) return entry.key;
   }
   return null;
 }
@@ -1058,7 +1157,8 @@ function isTrustedPage(sender) {
 }
 
 function registerIpc() {
-  ipcMain.handle("desktop:choose-local", async (_event, useLocalComputer) => {
+  ipcMain.handle("desktop:choose-local", async (event, useLocalComputer) => {
+    if (!isTrustedPage(event.sender)) return { ok: false };
     const enabled = useLocalComputer === true;
     try {
       await openLocalSpace(enabled);
@@ -1075,7 +1175,8 @@ function registerIpc() {
     }
   });
 
-  ipcMain.handle("desktop:connect-remote", async (_event, url) => {
+  ipcMain.handle("desktop:connect-remote", async (event, url) => {
+    if (!isTrustedPage(event.sender)) return { ok: false };
     try {
       await addRemoteSpace(String(url));
       return { ok: true };

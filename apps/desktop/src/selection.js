@@ -292,32 +292,52 @@ function spaceEntries(model, state = {}) {
 }
 
 /**
- * Returns the settled page to remember after a navigation, or null when the
- * page is still an invitation or belongs to another origin.
- *
- * The current origin, not the saved invitation origin, is authoritative: a
- * loopback address may redirect to the Space's canonical `*.localhost` host
- * before the User joins, and the one-use invite must not survive that join.
+ * The Space to show after one is forgotten: the last choice, and otherwise the
+ * first the list still holds. Null means the start page.
  */
-function settledRemoteUrl(model, currentOrigin, url) {
-  if (!currentOrigin) return null;
-  // The page must belong to a saved Space: either its own origin, or the
-  // loopback address the Space redirects away from.
-  const saved = model.remotes.some((entry) => {
-    const key = originKey(entry.url);
-    return key === currentOrigin || canonicalLocalRedirect(key, currentOrigin);
-  });
-  if (!saved) return null;
+function nextAfterRemoval(model) {
+  if (model.last) return model.last;
+  const first = model.remotes[0];
+  return first ? originKey(first.url) : model.local ? LOCAL_KEY : null;
+}
+
+/**
+ * The Space whose view to drop, given each live view's last use.
+ *
+ * The Space on screen and the bundled Local Space stay: one is in use, and the
+ * other holds the page its own invitation opened. Null means nothing evicts.
+ */
+function evictionVictim(live, activeKey) {
+  let victim = null;
+  for (const { key, lastUsed } of live) {
+    if (key === activeKey) continue;
+    if (key === LOCAL_KEY) continue;
+    if (!victim || lastUsed < victim.lastUsed) victim = { key, lastUsed };
+  }
+  return victim ? victim.key : null;
+}
+
+/**
+ * Returns the address to remember after a page `url` proves, or null.
+ *
+ * A saved address settles to the page the Space actually serves: joining turns
+ * the invitation into the Space's own page, and a loopback address may redirect
+ * to the canonical `*.localhost` host. Either way one entry names where the
+ * Space lives now, so the cookies and the sign-out go to the right origin. The
+ * invitation itself is never remembered: it works once.
+ */
+function settledRemoteUrl(model, url) {
+  let next;
   try {
-    const next = new URL(url);
-    if (next.origin !== currentOrigin) return null;
-    if (next.pathname.startsWith("/invite")) return null;
-    const index = remoteIndexOf(model, next.href);
-    if (index >= 0 && model.remotes[index].url === next.href) return null;
-    return next.href;
+    next = new URL(url);
   } catch {
     return null;
   }
+  if (next.pathname.startsWith("/invite")) return null;
+  const index = remoteIndexOf(model, next.href);
+  if (index < 0) return null;
+  if (model.remotes[index].url === next.href) return null;
+  return next.href;
 }
 
 module.exports = {
@@ -325,7 +345,9 @@ module.exports = {
   addressOf,
   canonicalLocalRedirect,
   emptyModel,
+  evictionVictim,
   isLoopbackHost,
+  nextAfterRemoval,
   normalizeRemoteUrl,
   originKey,
   probeUrl,
