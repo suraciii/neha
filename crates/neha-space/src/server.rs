@@ -6726,7 +6726,6 @@ async fn catch_up(
     let mut cursor = cursor;
     let mut sent = false;
     loop {
-        let view = visibility();
         let page = reader
             .events_from(cursor, page_size)
             .await
@@ -6741,6 +6740,10 @@ async fn catch_up(
                 );
                 StreamError::Store
             })?;
+        // Read the access after the page, not before it: an event another
+        // socket wrote while this read was in flight is judged by the access
+        // that holds now, not by the one that held before the read.
+        let view = visibility();
         if page.events.is_empty() {
             if page.next > cursor {
                 cursor = page.next;
