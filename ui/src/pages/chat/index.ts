@@ -11,6 +11,8 @@ export * from "./model/panels";
 export * from "./model/panes";
 export * from "./model/reads";
 export * from "./model/runs";
+export type { ChatRouteScreen, ChatRuntimeDeps } from "./model/runtime";
+export { createChatRuntime } from "./model/runtime";
 export * from "./model/screen";
 export * from "./model/store";
 export * from "./model/uploads";

@@ -30,14 +30,21 @@ Computer and screen rules its components read; the library page owns the
 Integrations and Skills surfaces, their lists, commands, browse pages and the
 server sign-in they poll (`src/pages/library`). The app shell keeps the
 connection, the session, the route, and the record effects that decide what a
-page shows or re-reads. Every surface now lives in its page slice: `pages/chat` (the Chat, the Bot
-details panel and the chat rules), `pages/library`, `pages/settings` (with its
-`reach` and `vault` rules), `pages/search`, `pages/setup`, `pages/desktop` and
-`pages/spaces`; the shell's roster and notification setting live in `app/ui/`.
-The transitional `src/components/` and `src/lib/` directories are gone. Only
-`src/novnc.d.ts` (an ambient shim for the frame buffer client) and the
-cross-cutting style tests stay at the root, until the last shell cleanup moves
-the chat machinery out of `App.tsx`. The chat page's only remaining import from those directories is
+page shows or re-reads. Every surface now lives in its page slice: `pages/chat` (the Chat, its runtime,
+the Bot details panel and the chat rules), `pages/library`, `pages/settings`
+(with its `reach` and `vault` rules), `pages/search`, `pages/setup`,
+`pages/desktop` and `pages/spaces`; the shell's roster and notification setting
+live in `app/ui/`. The transitional `src/components/` and `src/lib/` directories
+are gone. Only `src/novnc.d.ts` (an ambient shim for the frame buffer client)
+and the cross-cutting style tests stay at the root.
+
+`pages/chat/model/runtime.ts` is the chat page's runtime: the Conversations, the
+runs the page follows, the record-event fold, the Cards that wait for an answer,
+the Vault reads, the Bot page, rules and memories, and the chat display
+selectors. The shell creates it in `App.tsx` with the stores, the route and the
+session it owns, and reaches the chat only through the object it returns; the
+page's public API exports that factory. `App.tsx` now keeps the connection, the
+session, the route and history, the viewport, the shortcuts and the rendering. The chat page's only remaining import from those directories is
 `SetupView` in `pages/chat/ui/ChatPage.tsx`, which moves with the setup page.
 `src/generated/` keeps its exact path because `just wire-types` compares it byte
 for byte.
