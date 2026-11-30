@@ -19,11 +19,15 @@ export function registerServiceWorker(
   if (!shouldRegisterServiceWorker(target.location) || !("serviceWorker" in navigator)) {
     return;
   }
-  target.addEventListener(
-    "load",
-    () => {
-      void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
-    },
-    { once: true },
-  );
+  const register = () => {
+    void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+  };
+  // This call sits at the end of the app module. A dependency with a top-level
+  // await (noVNC's WebCodecs probe) can suspend the module until after `load`,
+  // so waiting for `load` alone would never register the installed shell.
+  if (target.document.readyState === "complete") {
+    register();
+    return;
+  }
+  target.addEventListener("load", register, { once: true });
 }
