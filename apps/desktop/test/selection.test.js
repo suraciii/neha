@@ -185,3 +185,20 @@ test("eviction drops the least recently used Space, never the one on screen", ()
   assert.equal(evictionVictim([{ key: LOCAL_KEY, lastUsed: 1 }], LOCAL_KEY), null);
   assert.equal(evictionVictim([], null), null);
 });
+
+test("settles only the address that says where the Space lives", () => {
+  const saved = withRemote(emptyModel(), "https://acme.example/");
+  // The same page on the host the Space redirects to.
+  assert.equal(
+    settledRemoteUrl(withRemote(emptyModel(), "http://127.0.0.1:7337/"), "http://neha-abc.localhost:7337/"),
+    "http://neha-abc.localhost:7337/",
+  );
+  // A route inside the Space is not its address, so the entry keeps the root.
+  assert.equal(settledRemoteUrl(saved, "https://acme.example/chat/01a2"), null);
+  assert.equal(settledRemoteUrl(saved, "https://acme.example/?bot=writer"), null);
+  // The invitation becomes the Space itself.
+  const invited = withRemote(emptyModel(), "https://acme.example/invite#secret");
+  assert.equal(settledRemoteUrl(invited, "https://acme.example/"), "https://acme.example/");
+  // A join that lands somewhere other than the Space's root leaves the entry be.
+  assert.equal(settledRemoteUrl(invited, "https://acme.example/chat/01a2"), null);
+});

@@ -337,7 +337,11 @@ function notePage(entry, url) {
 function settleEntry(entry, url) {
   const nextKey = selection.originKey(url);
   if (nextKey === null || nextKey === selection.LOCAL_KEY) return;
-  writeModel(selection.withRemote(model, url));
+  // Only the Space the User left on keeps the last choice: a Space that moved
+  // in the background does not become the one a launch opens.
+  const wasLast = model.last === entry.key;
+  const settled = selection.withRemote(model, url);
+  writeModel({ ...settled, last: wasLast ? nextKey : model.last });
   const wasActive = activeKey === entry.key;
   spaces.delete(entry.key);
   entry.key = nextKey;
@@ -375,7 +379,6 @@ function navigationAllowed(spaceKey, value) {
   if (next.origin === spaceKey) return true;
   return selection.canonicalLocalRedirect(spaceKey, next.href);
 }
-
 
 
 /** Places the active view and the picker at the window's own size. */

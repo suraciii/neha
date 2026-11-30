@@ -336,8 +336,14 @@ function settledRemoteUrl(model, url) {
   if (next.pathname.startsWith("/invite")) return null;
   const index = remoteIndexOf(model, next.href);
   if (index < 0) return null;
-  if (model.remotes[index].url === next.href) return null;
-  return next.href;
+  const saved = new URL(model.remotes[index].url);
+  if (saved.href === next.href) return null;
+  // Two changes say where the Space lives: the same page served from the host
+  // it redirects to, and the invitation a join turned into the Space itself.
+  // Any other page is a route inside the Space, not its address.
+  const samePage = saved.pathname === next.pathname && saved.search === next.search;
+  const joined = saved.pathname.startsWith("/invite") && next.pathname === "/";
+  return samePage || joined ? next.href : null;
 }
 
 module.exports = {
