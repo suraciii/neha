@@ -1,0 +1,519 @@
+// The settings page's model: the reads and commands the dialog runs for the
+// Space's Providers, Models, Computers, Vault, People, Devices, catalog and
+// account, and the record events that ask it to read again. The shell owns the
+// dialog's route, its phone history and the session's sign-out; the page owns
+// everything the dialog does.
+import type { Accessor, StoreSetter } from "solid-js";
+import { createEffect } from "solid-js";
+import type {
+  Account,
+  CatalogRefreshResult,
+  CatalogStatus,
+  CatalogVendor,
+  Computer,
+  CreatedInvitation,
+  Invitation,
+  Model,
+  Provider,
+  Session,
+  ThinkingLevel,
+  User,
+  VaultEntry,
+  VaultReplaceResult,
+  VaultUpdate,
+  VaultUpdateResult,
+} from "@/shared/api/wire";
+import { type Commands, ProtocolError } from "@/shared/api/ws";
+import type { SettingsState } from "./store";
+
+// What the Settings dialog lists: the Providers, the Models, the Computers, the
+// Vault, the People, the Devices, the catalog, the reader's own account, or the
+// theme this browser draws. The dialog shows one list of sections, and the
+// chosen section beside it.
+export type SettingsSection =
+  | "providers"
+  | "models"
+  | "computers"
+  | "vault"
+  | "people"
+  | "devices"
+  | "catalog"
+  | "account"
+  | "appearance";
+
+// What the shell hands the page: its transport, the settings store it shares
+// with the shell's Bot panel, the account and the shell lists the handlers
+// update, the reads the chat page shares (Vault, Computers), the record-event
+// counters, and the dialog's route.
+export interface SettingsDeps {
+  commands: Commands;
+  setState: StoreSetter<SettingsState>;
+  account: Accessor<Account | null>;
+  setAccount: (account: Account) => void;
+  setComputers: (computers: Computer[]) => void;
+  setProvidersModels: (providers: Provider[], models: Model[]) => void;
+  refreshComputers: () => Promise<void>;
+  refreshVault: () => Promise<void>;
+  peopleEvents: Accessor<number>;
+  providerEvents: Accessor<number>;
+  open: Accessor<boolean>;
+  section: Accessor<SettingsSection | null>;
+}
+
+export function createSettings(deps: SettingsDeps) {
+  const {
+    commands,
+    setState,
+    account,
+    setAccount,
+    setComputers,
+    setProvidersModels,
+    refreshComputers,
+    refreshVault,
+  } = deps;
+
+  // Writes the fields one handler names into the settings slice.
+  function patch(values: Partial<SettingsState>) {
+    setState((draft) => Object.assign(draft, values));
+  }
+
+  async function loadSettings() {
+    patch({ managing: true, manageError: null });
+    try {
+      const [vendors, catalog, computers, users] = await Promise.all([
+        commands.command<CatalogVendor[]>("catalog_list"),
+        commands.command<CatalogStatus>("catalog_status"),
+        commands.command<Computer[]>("computer_list"),
+        commands.command<User[]>("user_list"),
+      ]);
+      // The directory decides whether this account still administers the
+      // Space; an invitation read belongs to the Space Owner and the Admins.
+      adoptUsers(users);
+      patch({ vendors, catalog, managing: false });
+      setComputers(computers);
+      // The Vault read is the section's own: the rest of the surface never
+      // waits for it, and the Vault fills in when the answer lands.
+      void refreshVault();
+      if (account()?.is_admin) {
+        try {
+          const invitations = await commands.command<Invitation[]>("invitation_list");
+          patch({ invitation: invitations[0] ?? null });
+        } catch {
+          // A role that changed between the two reads leaves no invitation to
+          // show; the directory answer above still stands.
+        }
+      } else {
+        patch({ invitation: null });
+      }
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+    }
+  }
+
+  function adoptUsers(users: User[]): void {
+    const me = account();
+    const self = me ? users.find((known) => known.id === me.id) : undefined;
+    if (me && self && (me.role !== self.role || me.is_admin !== (self.role !== "member"))) {
+      setAccount({
+        ...me,
+        role: self.role,
+        is_admin: self.role === "owner" || self.role === "admin",
+      });
+    }
+    patch({ users });
+  }
+
+  async function refreshPeople(): Promise<void> {
+    try {
+      const users = await commands.command<User[]>("user_list");
+      adoptUsers(users);
+      // The account's own role may have just changed, so the invitation read
+      // follows the role the Users list gave.
+      if (account()?.is_admin) {
+        const invitations = await commands.command<Invitation[]>("invitation_list");
+        patch({ invitation: invitations[0] ?? null });
+      } else {
+        patch({ invitation: null });
+      }
+    } catch {
+      // A failed read keeps the list the page already shows.
+    }
+  }
+
+  async function refreshSessions(): Promise<void> {
+    try {
+      const sessions = await commands.command<Session[]>("session_list");
+      patch({ sessions });
+    } catch (reason) {
+      // A failed read keeps the list the page already shows. A refused session
+      // leaves the workspace through the page's own check.
+      patch({ manageError: reason });
+    }
+  }
+
+  async function refreshProviders() {
+    try {
+      const [providers, models] = await Promise.all([
+        commands.command<Provider[]>("provider_list"),
+        commands.command<Model[]>("model_list"),
+      ]);
+      setProvidersModels(providers, models);
+    } catch {
+      // A failed read keeps the lists the page already shows.
+    }
+  }
+
+  async function connectVendor(input: {
+    vendor: string;
+    apiKey: string;
+    baseUrl: string | null;
+    protocol: string | null;
+    thinking: ThinkingLevel | null;
+  }): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      const args: Record<string, unknown> = { vendor: input.vendor, api_key: input.apiKey };
+      if (input.baseUrl) args.base_url = input.baseUrl;
+      if (input.protocol) args.protocol = input.protocol;
+      if (input.thinking) args.thinking = input.thinking;
+      await commands.command<unknown>("provider_connect", args);
+      await refreshProviders();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function refreshProviderModels(provider: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("provider_refresh", { provider });
+      await refreshProviders();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function makeDefaultModel(model: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("model_default", { model });
+      await refreshProviders();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function setModelThinking(
+    model: string,
+    levels: { level: ThinkingLevel; api: string | null }[] | null,
+  ): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      const args: Record<string, unknown> = { model };
+      if (levels !== null) {
+        // An enabled level with no value travels as null: the Space records
+        // the level as offered while sending no reasoning control for it.
+        args.levels = levels.map(({ level, api }) => ({ level, api }));
+      }
+      await commands.command("model_thinking_set", args);
+      await refreshProviders();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function refreshCatalog(): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      const answer = await commands.command<CatalogRefreshResult>("catalog_refresh");
+      patch({ catalog: answer.status, managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  function peopleRefusal(reason: unknown, what: "role" | "invitation"): unknown {
+    if (reason instanceof ProtocolError && reason.code === "forbidden") {
+      return {
+        key: what === "role" ? "settings.people.error.role" : "settings.people.error.invitation",
+      };
+    }
+    return reason;
+  }
+
+  async function createInvitation(): Promise<CreatedInvitation | null> {
+    patch({ managing: true, manageError: null });
+    try {
+      const answer = await commands.command<CreatedInvitation>("invitation_create");
+      patch({ invitation: answer.invitation, managing: false });
+      return answer;
+    } catch (reason) {
+      patch({ manageError: peopleRefusal(reason, "invitation"), managing: false });
+      return null;
+    }
+  }
+
+  async function revokeInvitation(invitation: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("invitation_revoke", { invitation });
+      patch({ invitation: null, managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: peopleRefusal(reason, "invitation"), managing: false });
+      return false;
+    }
+  }
+
+  async function setUserRole(user: string, role: "admin" | "member"): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      const answer = await commands.command<{ user: string; users: User[] }>("user_set_role", {
+        user,
+        role,
+      });
+      adoptUsers(answer.users);
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: peopleRefusal(reason, "role"), managing: false });
+      return false;
+    }
+  }
+
+  async function transferSpace(user: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      const answer = await commands.command<{ user: string; users: User[] }>("user_transfer", {
+        user,
+      });
+      adoptUsers(answer.users);
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: peopleRefusal(reason, "role"), managing: false });
+      return false;
+    }
+  }
+
+  async function revokeSession(session: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("session_revoke", { session });
+      await refreshSessions();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function changePassword(current: string, next: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("password_change", { current, new: next });
+      await refreshSessions();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function resetComputer(computer: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("computer_reset", { computer });
+      await refreshComputers();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function createComputer(input: {
+    name: string;
+    sharing: Computer["sharing"];
+  }): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command<Computer>("computer_create", input);
+      await refreshComputers();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function shareComputer(computer: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command<Computer>("computer_update", {
+        computer,
+        sharing: "shared",
+      });
+      await refreshComputers();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function addComputer(code: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command<Computer>("computer_add", { code });
+      await refreshComputers();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function approveDevice(code: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("device_approve", { code });
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function revokeComputer(computer: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("computer_revoke", { computer });
+      await refreshComputers();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function removeVaultEntry(entry: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("vault_remove", { entry });
+      await refreshVault();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function updateVaultEntry(input: VaultUpdate): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command<VaultUpdateResult>("vault_update", input);
+      await refreshVault();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function replaceVaultValue(entry: string, value: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command<VaultReplaceResult>("vault_replace", { entry, value });
+      await refreshVault();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  // The Account section reads the clients signed in as this User when it opens:
+  // the list is about sessions, not about the Space's configuration, and it
+  // changes whenever another client signs in or out.
+  createEffect(
+    () => (deps.open() ? (deps.section() ?? "providers") : null),
+    (shown) => {
+      if (shown === "account") void refreshSessions();
+    },
+  );
+
+  // The dialog reads what it lists when it opens, the way the shell's own
+  // openSettings did before the dialog had the handlers.
+  createEffect(
+    () => deps.open(),
+    (open, previous) => {
+      if (!open || previous === true) return;
+      patch({ manageError: null });
+      void loadSettings();
+    },
+  );
+
+  // The record's settings events ask the open lists to read again.
+  createEffect(
+    () => deps.peopleEvents(),
+    (count, previous) => {
+      if (previous !== undefined && count !== previous) void refreshPeople();
+    },
+  );
+  createEffect(
+    () => deps.providerEvents(),
+    (count, previous) => {
+      if (previous !== undefined && count !== previous) void refreshProviders();
+    },
+  );
+
+  return {
+    loadSettings,
+    createComputer,
+    shareComputer,
+    resetComputer,
+    addComputer,
+    revokeComputer,
+    approveDevice,
+    connectVendor,
+    refreshProviderModels,
+    makeDefaultModel,
+    setModelThinking,
+    refreshCatalog,
+    createInvitation,
+    revokeInvitation,
+    setUserRole,
+    transferSpace,
+    revokeSession,
+    removeVaultEntry,
+    updateVaultEntry,
+    replaceVaultValue,
+    changePassword,
+  };
+}

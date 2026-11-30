@@ -15,8 +15,6 @@ import Boot from "@/app/ui/Boot";
 import Offline from "@/app/ui/Offline";
 import Roster, { type ShellView } from "@/app/ui/Roster";
 import SearchDialog, { type SearchFilters } from "@/components/SearchDialog";
-import SettingsDialog, { type SettingsSection } from "@/components/SettingsDialog";
-import { sameVaultBots } from "@/lib/vault";
 import AuthView from "@/pages/auth";
 import {
   APPROVAL_EXPIRY_MS,
@@ -75,7 +73,14 @@ import {
   vaultRequested,
 } from "@/pages/chat";
 import { LibraryPage } from "@/pages/library";
-import { emptySettingsState, type SettingsState } from "@/pages/settings";
+import {
+  emptySettingsState,
+  mergeEntries,
+  SettingsPage,
+  type SettingsSection,
+  type SettingsState,
+  sameVaultBots,
+} from "@/pages/settings";
 import { ApiError, api } from "@/shared/api/client";
 import { MAX_FILE_BYTES, MAX_FILE_LABEL, mediaTypeFor } from "@/shared/api/files";
 import type {
@@ -293,6 +298,10 @@ export default function App() {
   // sessions: the page's effects compare against the previous value, so a new
   // page never reads on its first run.
   const [libraryOpenings, setLibraryOpenings] = createSignal(0);
+  // The shell raises these when the record says the Space's people or a
+  // provider's Models changed, so the settings page reads what it shows.
+  const [peopleEvents, setPeopleEvents] = createSignal(0);
+  const [providerEvents, setProviderEvents] = createSignal(0);
   let runGeneration = 0;
   let following = false;
   let refreshTimer: number | null = null;
@@ -1271,13 +1280,13 @@ export default function App() {
       event.kind === "neha.user.updated" ||
       event.kind === "neha.user.transferred"
     ) {
-      void refreshPeople();
+      setPeopleEvents((count) => count + 1);
       return;
     }
     // Another Admin made, rotated, or revoked the pending invitation: the
     // People section reads it again, so a stale link leaves the screen.
     if (event.kind === "neha.invitation.changed") {
-      void refreshPeople();
+      setPeopleEvents((count) => count + 1);
       return;
     }
     // Another client changed who may use a Computer: the Settings list and an
@@ -1325,7 +1334,7 @@ export default function App() {
       return;
     }
     if (event.kind === "neha.provider.models_updated") {
-      void refreshProviders();
+      setProviderEvents((count) => count + 1);
       return;
     }
     // An event that changed what a library holds or who may use it: the views
@@ -2687,10 +2696,7 @@ export default function App() {
     // The Settings dialog reads what it connects from when an entry opens it,
     // the way opening the dialog does.
     setSettingsOpen(shown.settings);
-    if (shown.settings) {
-      setSettingsSection(shown.section);
-      void loadSettings();
-    }
+    if (shown.settings) setSettingsSection(shown.section);
     // The search surface is a step of the phone's history too: Back and
     // Forward land on it the way they land on a dialog.
     setSearchOpen(shown.search);
@@ -2935,146 +2941,24 @@ export default function App() {
 
   // Clears a Hosted Computer's Workspace from the Computers list, which is
   // where an Admin finds one before they know which Bot works on it.
-  async function resetComputer(computer: string): Promise<boolean> {
-    updateSettings({ managing: true, manageError: null });
-    try {
-      await commands.command("computer_reset", { computer });
-      await refreshComputers();
-      updateSettings({ managing: false });
-      return true;
-    } catch (reason) {
-      updateSettings({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
   // Creates a Hosted Computer from the Computers list. Its owner names it and
   // chooses whether it takes any of their Bots or a single one.
-  async function createComputer(input: {
-    name: string;
-    sharing: Computer["sharing"];
-  }): Promise<boolean> {
-    updateSettings({ managing: true, manageError: null });
-    try {
-      await commands.command<Computer>("computer_create", input);
-      await refreshComputers();
-      updateSettings({ managing: false });
-      return true;
-    } catch (reason) {
-      updateSettings({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
   // Makes an exclusive Hosted Computer shared, so another of its owner's Bots
   // may use it.
-  async function shareComputer(computer: string): Promise<boolean> {
-    updateSettings({ managing: true, manageError: null });
-    try {
-      await commands.command<Computer>("computer_update", {
-        computer,
-        sharing: "shared",
-      });
-      await refreshComputers();
-      updateSettings({ managing: false });
-      return true;
-    } catch (reason) {
-      updateSettings({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
   // Adds a Local Computer whose machine printed a pairing code. The code is
   // entered on any signed-in client; the machine keeps polling until this
   // answer records its Computer.
-  async function addComputer(code: string): Promise<boolean> {
-    updateSettings({ managing: true, manageError: null });
-    try {
-      await commands.command<Computer>("computer_add", { code });
-      await refreshComputers();
-      updateSettings({ managing: false });
-      return true;
-    } catch (reason) {
-      updateSettings({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
   // Approves a terminal's device code, signing it in as this account.
-  async function approveDevice(code: string): Promise<boolean> {
-    updateSettings({ managing: true, manageError: null });
-    try {
-      await commands.command("device_approve", { code });
-      updateSettings({ managing: false });
-      return true;
-    } catch (reason) {
-      updateSettings({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
   // Revokes a Local Computer's credential. The machine's daemon stops on its
   // Revokes a Local Computer's credential. The machine's daemon stops on its
   // next answer, and the record stays listed offline until it pairs again.
-  async function revokeComputer(computer: string): Promise<boolean> {
-    updateSettings({ managing: true, manageError: null });
-    try {
-      await commands.command("computer_revoke", { computer });
-      await refreshComputers();
-      updateSettings({ managing: false });
-      return true;
-    } catch (reason) {
-      updateSettings({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
   // Removes one Vault entry the reader owns. The value is never read: the entry
   // leaves the list and the Space discards what it sealed.
-  async function removeVaultEntry(entry: string): Promise<boolean> {
-    updateSettings({ managing: true, manageError: null });
-    try {
-      await commands.command("vault_remove", { entry });
-      await refreshVault();
-      updateSettings({ managing: false });
-      return true;
-    } catch (reason) {
-      updateSettings({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
   // Changes the fields of one Vault entry the User owns. Only the fields the
   // User changed travel; the Space keeps the rest. The entry list is read again
   // so the row shows what the record holds.
-  async function updateVaultEntry(input: VaultUpdate): Promise<boolean> {
-    updateSettings({ managing: true, manageError: null });
-    try {
-      await commands.command<VaultUpdateResult>("vault_update", input);
-      await refreshVault();
-      updateSettings({ managing: false });
-      return true;
-    } catch (reason) {
-      updateSettings({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
   // Replaces one Vault entry's value. The value leaves with the command and is
   // never kept on this page, read back, or shown again.
-  async function replaceVaultValue(entry: string, value: string): Promise<boolean> {
-    updateSettings({ managing: true, manageError: null });
-    try {
-      await commands.command<VaultReplaceResult>("vault_replace", { entry, value });
-      await refreshVault();
-      updateSettings({ managing: false });
-      return true;
-    } catch (reason) {
-      updateSettings({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
   // Opens one Bot's details panel from its Chat header. The panel is a surface
   // of the main area, so closing it returns to the Chat whose name opened it.
   function openBotPanel(bot: Bot) {
@@ -3214,275 +3098,27 @@ export default function App() {
   // Reads the catalog's vendors and its cache state, which is what the Settings
   // surface connects from and shows, and the People section's Users and pending
   // invitation.
-  async function loadSettings() {
-    updateSettings({ managing: true, manageError: null });
-    try {
-      const [vendors, catalog, computers, users] = await Promise.all([
-        commands.command<CatalogVendor[]>("catalog_list"),
-        commands.command<CatalogStatus>("catalog_status"),
-        commands.command<Computer[]>("computer_list"),
-        commands.command<User[]>("user_list"),
-      ]);
-      // The directory decides whether this account still administers the
-      // Space; an invitation read belongs to the Space Owner and the Admins.
-      adoptUsers(users);
-      updateSettings({ vendors, catalog, managing: false });
-      updateChat({ computers });
-      // The Vault read is the section's own: the rest of the surface never
-      // waits for it, and the Vault fills in when the answer lands.
-      void refreshVault();
-      if (shellState.account?.is_admin) {
-        try {
-          const invitations = await commands.command<Invitation[]>("invitation_list");
-          updateSettings({ invitation: invitations[0] ?? null });
-        } catch {
-          // A role that changed between the two reads leaves no invitation to
-          // show; the directory answer above still stands.
-        }
-      } else {
-        updateSettings({ invitation: null });
-      }
-    } catch (reason) {
-      updateSettings({ manageError: reason, managing: false });
-    }
-  }
-
   // Takes the Space's Users as the record lists them. The signed-in account
   // takes its own role from the same answer, because the Space Owner may have
   // changed it while this client was open.
-  function adoptUsers(users: User[]): void {
-    const me = shellState.account;
-    const self = me ? users.find((known) => known.id === me.id) : undefined;
-    if (me && self && (me.role !== self.role || me.is_admin !== (self.role !== "member"))) {
-      updateShell({
-        account: {
-          ...me,
-          role: self.role,
-          is_admin: self.role === "owner" || self.role === "admin",
-        },
-      });
-    }
-    updateSettings({ users });
-  }
-
   // Reads the People the Settings surface shows again, after the record says
   // they changed. A Member reads the Users list alone.
-  async function refreshPeople(): Promise<void> {
-    try {
-      const users = await commands.command<User[]>("user_list");
-      adoptUsers(users);
-      // The account's own role may have just changed, so the invitation read
-      // follows the role the Users list gave.
-      if (shellState.account?.is_admin) {
-        const invitations = await commands.command<Invitation[]>("invitation_list");
-        updateSettings({ invitation: invitations[0] ?? null });
-      } else {
-        updateSettings({ invitation: null });
-      }
-    } catch {
-      // A failed read keeps the list the page already shows.
-    }
-  }
-
   // Reads the clients signed in as this User again. Every session command
   // changes the list, so it reads the list rather than guessing what it holds.
-  async function refreshSessions(): Promise<void> {
-    try {
-      const sessions = await commands.command<Session[]>("session_list");
-      updateSettings({ sessions });
-    } catch (reason) {
-      // A failed read keeps the list the page already shows. A refused session
-      // leaves the workspace through the page's own check.
-      updateSettings({ manageError: reason });
-    }
-  }
-
   // Reads the Providers and their Models again after a change to either.
-  async function refreshProviders() {
-    try {
-      const [providers, models] = await Promise.all([
-        commands.command<Provider[]>("provider_list"),
-        commands.command<Model[]>("model_list"),
-      ]);
-      updateShell({ providers, models });
-    } catch {
-      // A failed read keeps the lists the page already shows.
-    }
-  }
-
-  async function connectVendor(input: {
-    vendor: string;
-    apiKey: string;
-    baseUrl: string | null;
-    protocol: string | null;
-    thinking: ThinkingLevel | null;
-  }): Promise<boolean> {
-    updateSettings({ managing: true, manageError: null });
-    try {
-      const args: Record<string, unknown> = { vendor: input.vendor, api_key: input.apiKey };
-      if (input.baseUrl) args.base_url = input.baseUrl;
-      if (input.protocol) args.protocol = input.protocol;
-      if (input.thinking) args.thinking = input.thinking;
-      await commands.command<unknown>("provider_connect", args);
-      await refreshProviders();
-      updateSettings({ managing: false });
-      return true;
-    } catch (reason) {
-      updateSettings({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
-  async function refreshProviderModels(provider: string): Promise<boolean> {
-    updateSettings({ managing: true, manageError: null });
-    try {
-      await commands.command("provider_refresh", { provider });
-      await refreshProviders();
-      updateSettings({ managing: false });
-      return true;
-    } catch (reason) {
-      updateSettings({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
-  async function makeDefaultModel(model: string): Promise<boolean> {
-    updateSettings({ managing: true, manageError: null });
-    try {
-      await commands.command("model_default", { model });
-      await refreshProviders();
-      updateSettings({ managing: false });
-      return true;
-    } catch (reason) {
-      updateSettings({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
   // Replaces the values a manual Model sends for its thinking levels. The
   // Space records the Provider's whole Model list again, so the client reads
   // the Providers and Models back rather than patching one row.
-  async function setModelThinking(
-    model: string,
-    levels: { level: ThinkingLevel; api: string | null }[] | null,
-  ): Promise<boolean> {
-    updateSettings({ managing: true, manageError: null });
-    try {
-      const args: Record<string, unknown> = { model };
-      if (levels !== null) {
-        // An enabled level with no value travels as null: the Space records
-        // the level as offered while sending no reasoning control for it.
-        args.levels = levels.map(({ level, api }) => ({ level, api }));
-      }
-      await commands.command("model_thinking_set", args);
-      await refreshProviders();
-      updateSettings({ managing: false });
-      return true;
-    } catch (reason) {
-      updateSettings({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
-  async function refreshCatalog(): Promise<boolean> {
-    updateSettings({ managing: true, manageError: null });
-    try {
-      const answer = await commands.command<CatalogRefreshResult>("catalog_refresh");
-      updateSettings({ catalog: answer.status, managing: false });
-      return true;
-    } catch (reason) {
-      updateSettings({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
   // A People command the Space refuses says what the reader can do instead. The
   // generic permission line does not tell a former Owner why a role change
   // failed, or a stale Member which role an invitation needs.
-  function peopleRefusal(reason: unknown, what: "role" | "invitation"): unknown {
-    if (reason instanceof ProtocolError && reason.code === "forbidden") {
-      return {
-        key: what === "role" ? "settings.people.error.role" : "settings.people.error.invitation",
-      };
-    }
-    return reason;
-  }
-
   // Makes an invitation and answers it once, so its panel can show the link and
   // its QR code. The Space keeps only a hash of the secret afterwards.
-  async function createInvitation(): Promise<CreatedInvitation | null> {
-    updateSettings({ managing: true, manageError: null });
-    try {
-      const answer = await commands.command<CreatedInvitation>("invitation_create");
-      updateSettings({ invitation: answer.invitation, managing: false });
-      return answer;
-    } catch (reason) {
-      updateSettings({ manageError: peopleRefusal(reason, "invitation"), managing: false });
-      return null;
-    }
-  }
-
-  async function revokeInvitation(invitation: string): Promise<boolean> {
-    updateSettings({ managing: true, manageError: null });
-    try {
-      await commands.command("invitation_revoke", { invitation });
-      updateSettings({ invitation: null, managing: false });
-      return true;
-    } catch (reason) {
-      updateSettings({ manageError: peopleRefusal(reason, "invitation"), managing: false });
-      return false;
-    }
-  }
-
   // Changes another User's role. The answer carries the Users in their new
   // order, so the list moves with the Space's word.
-  async function setUserRole(user: string, role: "admin" | "member"): Promise<boolean> {
-    updateSettings({ managing: true, manageError: null });
-    try {
-      const answer = await commands.command<{ user: string; users: User[] }>("user_set_role", {
-        user,
-        role,
-      });
-      adoptUsers(answer.users);
-      updateSettings({ managing: false });
-      return true;
-    } catch (reason) {
-      updateSettings({ manageError: peopleRefusal(reason, "role"), managing: false });
-      return false;
-    }
-  }
-
   // Gives the Space to another User. The outgoing Owner becomes an Admin, so
   // the answer's Users also move the signed-in account's own role.
-  async function transferSpace(user: string): Promise<boolean> {
-    updateSettings({ managing: true, manageError: null });
-    try {
-      const answer = await commands.command<{ user: string; users: User[] }>("user_transfer", {
-        user,
-      });
-      adoptUsers(answer.users);
-      updateSettings({ managing: false });
-      return true;
-    } catch (reason) {
-      updateSettings({ manageError: peopleRefusal(reason, "role"), managing: false });
-      return false;
-    }
-  }
-
   // Ends one of the account's other sessions, then reads the list again.
-  async function revokeSession(session: string): Promise<boolean> {
-    updateSettings({ managing: true, manageError: null });
-    try {
-      await commands.command("session_revoke", { session });
-      await refreshSessions();
-      updateSettings({ managing: false });
-      return true;
-    } catch (reason) {
-      updateSettings({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
   // Leaves every session of this account signed out. The Space's sign-out route
   // ends them and clears the cookie. A Space that already ended this session
   // answers 401, which still signs the page out; a Space that cannot be reached
@@ -3520,29 +3156,6 @@ export default function App() {
 
   // Changes the password, which the Space applies to every future sign-in and
   // answers with the other sessions it ended, so the Account list reads again.
-  async function changePassword(current: string, next: string): Promise<boolean> {
-    updateSettings({ managing: true, manageError: null });
-    try {
-      await commands.command("password_change", { current, new: next });
-      await refreshSessions();
-      updateSettings({ managing: false });
-      return true;
-    } catch (reason) {
-      updateSettings({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
-  // The Account section reads the clients signed in as this User when it opens:
-  // the list is about sessions, not about the Space's configuration, and it
-  // changes whenever another client signs in or out.
-  createEffect(
-    () => (settingsOpen() ? (settingsSection() ?? "providers") : null),
-    (shown) => {
-      if (shown === "account") void refreshSessions();
-    },
-  );
-
   // The Chat header's name asks for the focus back once the Bot panel closes.
   // The Chat remounts as the panel leaves, so the focus is placed after the
   // render that puts the Chat back rather than while it is still gone.
@@ -3555,7 +3168,6 @@ export default function App() {
   function openSettings() {
     if (isMobile()) setSettingsSection(null);
     setSettingsOpen(true);
-    updateSettings({ manageError: null });
     // The phone's history gets the dialog, so its system Back closes it the way
     // its Close button does.
     remember({
@@ -3566,7 +3178,6 @@ export default function App() {
       section: settingsSection(),
       bot: pageBotId(),
     });
-    void loadSettings();
   }
 
   // Closes the Settings dialog and gives focus back to the account menu that
@@ -4165,85 +3776,32 @@ export default function App() {
                   onClose={() => closeSearch()}
                 />
               </Show>
-              <Show when={settingsOpen()}>
-                <SettingsDialog
-                  account={account()}
-                  providers={shellState.providers}
-                  models={shellState.models}
-                  computers={chatState.computers}
-                  bots={chatState.bots}
-                  vendors={settingsState.vendors}
-                  catalog={settingsState.catalog}
-                  users={settingsState.users}
-                  invitation={settingsState.invitation}
-                  sessions={settingsState.sessions}
-                  vault={settingsState.vault}
-                  section={settingsSection()}
-                  mobile={isMobile()}
-                  busy={settingsState.managing}
-                  error={manageErrorText()}
-                  onSection={(next) => chooseSettingsSection(next)}
-                  onClose={closeSettings}
-                  onCreate={(input) => createComputer(input)}
-                  onShare={(computer) => shareComputer(computer)}
-                  onReset={(computer) => resetComputer(computer)}
-                  onAdd={(code) => addComputer(code)}
-                  onRevoke={(computer) => revokeComputer(computer)}
-                  onApproveDevice={(code) => approveDevice(code)}
-                  onConnect={(input) => connectVendor(input)}
-                  onRefresh={(provider) => refreshProviderModels(provider)}
-                  onDefault={(model) => makeDefaultModel(model)}
-                  onThinking={(model, levels) => setModelThinking(model, levels)}
-                  onCatalog={() => refreshCatalog()}
-                  onInvite={() => createInvitation()}
-                  onRevokeInvitation={(invitation) => revokeInvitation(invitation)}
-                  onSetRole={(user, role) => setUserRole(user, role)}
-                  onTransfer={(user) => transferSpace(user)}
-                  onRevokeSession={(session) => revokeSession(session)}
-                  onSignOut={() => signOut()}
-                  onSignOutEverywhere={() => signOutEverywhere()}
-                  onChangePassword={(current, next) => changePassword(current, next)}
-                  onVaultRemove={(entry) => removeVaultEntry(entry)}
-                  onVaultUpdate={(input) => updateVaultEntry(input)}
-                  onVaultReplace={(entry, value) => replaceVaultValue(entry, value)}
-                />
-              </Show>
+              <SettingsPage
+                commands={commands}
+                state={settingsState}
+                setState={setSettingsState}
+                account={account}
+                setAccount={(next) => updateShell({ account: next })}
+                chat={{ computers: chatState.computers, bots: chatState.bots }}
+                shell={{ providers: shellState.providers, models: shellState.models }}
+                setComputers={(list) => updateChat({ computers: list })}
+                setProvidersModels={(providers, models) => updateShell({ providers, models })}
+                refreshComputers={refreshComputers}
+                refreshVault={refreshVault}
+                peopleEvents={peopleEvents}
+                providerEvents={providerEvents}
+                open={settingsOpen}
+                section={settingsSection}
+                mobile={isMobile}
+                onSection={(next) => chooseSettingsSection(next)}
+                onClose={closeSettings}
+                signOut={signOut}
+                signOutEverywhere={signOutEverywhere}
+              />
             </div>
           )}
         </Show>
       </Show>
     </Show>
   );
-}
-
-// The entries a Vault read keeps: the ones the page already shows, as long as
-// the read says the same about them. The Settings rows are index-keyed, so a
-// changed entry updates its row in place and an editor open on it keeps its
-// draft; an unchanged entry keeps its object, and so needs no update.
-// Whether two listings name the same last use. A Space written before the field
-// answers no use at all, which is not the same as "never used".
-function sameLastUse(left: VaultEntry["last_used"], right: VaultEntry["last_used"]): boolean {
-  // Only like compares equal: an absent field is not a recorded null, and
-  // neither is the same as a use that names a time.
-  if (left === undefined || right === undefined) return left === right;
-  if (left === null || right === null) return left === right;
-  return left.at === right.at && left.bot === right.bot && left.bot_name === right.bot_name;
-}
-
-function mergeEntries(listed: VaultEntry[], shown: VaultEntry[]): VaultEntry[] {
-  const known = new Map(shown.map((entry) => [entry.entry, entry]));
-  return listed.map((entry) => {
-    const current = known.get(entry.entry);
-    if (!current) return entry;
-    const same =
-      current.kind === entry.kind &&
-      current.name === entry.name &&
-      current.label === entry.label &&
-      current.hint === entry.hint &&
-      current.readable === entry.readable &&
-      sameLastUse(current.last_used, entry.last_used) &&
-      current.owner === entry.owner &&
-      sameVaultBots(current.bots, entry.bots);
-    return same ? current : entry;
-  });
 }

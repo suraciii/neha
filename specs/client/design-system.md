@@ -124,14 +124,14 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | --- | --- | --- | --- |
 | Auth card | Card, title, fields, error, locale switch | Join, sign in, working, error | [AuthView.tsx](../../ui/src/pages/auth/ui/AuthView.tsx) |
 | Setup | Two-step progress, provider and Bot panels | Step 1/2, working, error | [SetupView.tsx](../../ui/src/components/SetupView.tsx) |
-| Roster | Brand mark or the desktop app's Space chip, New Bot, Search entry, Bot rows, Plugins row, language and notification controls, account menu | Empty, selected, waiting, working, unread | [Roster.tsx](../../ui/src/components/Roster.tsx) |
-| Roster row | Bot picture, name, time, and one line: the Chat's state or the latest Message's preview | Idle, selected, waiting, working, unread | [Roster.tsx](../../ui/src/components/Roster.tsx) |
-| Search entry | Magnifier, placeholder, field-shaped pill | Closed, open | [Roster.tsx](../../ui/src/components/Roster.tsx) |
-| Account menu | Name, role, Settings, Sign out | Closed, open | [Roster.tsx](../../ui/src/components/Roster.tsx) |
+| Roster | Brand mark or the desktop app's Space chip, New Bot, Search entry, Bot rows, Plugins row, language and notification controls, account menu | Empty, selected, waiting, working, unread | [Roster.tsx](../../ui/src/app/ui/Roster.tsx) |
+| Roster row | Bot picture, name, time, and one line: the Chat's state or the latest Message's preview | Idle, selected, waiting, working, unread | [Roster.tsx](../../ui/src/app/ui/Roster.tsx) |
+| Search entry | Magnifier, placeholder, field-shaped pill | Closed, open | [Roster.tsx](../../ui/src/app/ui/Roster.tsx) |
+| Account menu | Name, role, Settings, Sign out | Closed, open | [Roster.tsx](../../ui/src/app/ui/Roster.tsx) |
 | Bot details panel | Compact head with Back, Bot picture and name; four quiet tab pills; label-value rows with hairlines | Activity, Computer, Info, Library; working, failed, loading | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
 | Details row | Label, optional explanation, value or control | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
-| Settings dialog | Small semibold title, quiet section list with icons, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/components/SettingsDialog.tsx) |
-| Appearance section | Heading, three theme choices with the chosen one marked | System, Light, Dark | [SettingsDialog.tsx](../../ui/src/components/SettingsDialog.tsx) |
+| Settings dialog | Small semibold title, quiet section list with icons, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
+| Appearance section | Heading, three theme choices with the chosen one marked | System, Light, Dark | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
 | Chat header | Bot picture and name, Computer kind, online state, state marks, Stop | Online, offline, working, waiting, failed | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Attention pill | Button, waiting label, compact icon | Waiting | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Chat empty | Bot picture, heading, body, prompt chips | No Messages | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |

@@ -1,0 +1,103 @@
+// The settings page's surface: the Settings dialog, gated by the shell's route,
+// with the page's model behind it. The shell keeps the dialog's phone history,
+// the focus it gives back, and the session's sign-out paths.
+import type { Accessor, StoreSetter } from "solid-js";
+import { Show } from "solid-js";
+
+import type { Account, Bot, Computer, Model, Provider } from "@/shared/api/wire";
+import type { Commands } from "@/shared/api/ws";
+import { messageFor } from "@/shared/lib/errors";
+import { createSettings, type SettingsSection } from "../model/settings";
+import type { SettingsState } from "../model/store";
+import SettingsDialog from "./SettingsDialog";
+
+export interface SettingsPageProps {
+  commands: Commands;
+  state: SettingsState;
+  setState: StoreSetter<SettingsState>;
+  account: Accessor<Account>;
+  setAccount: (account: Account) => void;
+  // The shell's values the dialog lists: the Chat store's Computers and Bots,
+  // and the shell's Providers and Models.
+  chat: { computers: Computer[]; bots: Bot[] };
+  shell: { providers: Provider[]; models: Model[] };
+  setComputers: (computers: Computer[]) => void;
+  setProvidersModels: (providers: Provider[], models: Model[]) => void;
+  refreshComputers: () => Promise<void>;
+  refreshVault: () => Promise<void>;
+  peopleEvents: Accessor<number>;
+  providerEvents: Accessor<number>;
+  // The route the shell owns: the dialog is open, the section it shows, and
+  // the narrow viewport's one-pane mode.
+  open: Accessor<boolean>;
+  section: Accessor<SettingsSection | null>;
+  mobile: Accessor<boolean>;
+  onSection: (section: SettingsSection | null) => void;
+  onClose: () => void;
+  signOut: () => void;
+  signOutEverywhere: () => Promise<boolean>;
+}
+
+export default function SettingsPage(props: SettingsPageProps) {
+  const { commands, setState, account, open, section, mobile } = props;
+  const settings = createSettings({
+    commands,
+    setState,
+    account,
+    setAccount: props.setAccount,
+    setComputers: props.setComputers,
+    setProvidersModels: props.setProvidersModels,
+    refreshComputers: props.refreshComputers,
+    refreshVault: props.refreshVault,
+    peopleEvents: props.peopleEvents,
+    providerEvents: props.providerEvents,
+    open,
+    section,
+  });
+
+  return (
+    <Show when={open()}>
+      <SettingsDialog
+        account={account()}
+        providers={props.shell.providers}
+        models={props.shell.models}
+        computers={props.chat.computers}
+        bots={props.chat.bots}
+        vendors={props.state.vendors}
+        catalog={props.state.catalog}
+        users={props.state.users}
+        invitation={props.state.invitation}
+        sessions={props.state.sessions}
+        vault={props.state.vault}
+        section={section()}
+        mobile={mobile()}
+        busy={props.state.managing}
+        error={props.state.manageError ? messageFor(props.state.manageError) : null}
+        onSection={props.onSection}
+        onClose={props.onClose}
+        onCreate={settings.createComputer}
+        onShare={settings.shareComputer}
+        onReset={settings.resetComputer}
+        onAdd={settings.addComputer}
+        onRevoke={settings.revokeComputer}
+        onApproveDevice={settings.approveDevice}
+        onConnect={settings.connectVendor}
+        onRefresh={settings.refreshProviderModels}
+        onDefault={settings.makeDefaultModel}
+        onThinking={settings.setModelThinking}
+        onCatalog={settings.refreshCatalog}
+        onInvite={settings.createInvitation}
+        onRevokeInvitation={settings.revokeInvitation}
+        onSetRole={settings.setUserRole}
+        onTransfer={settings.transferSpace}
+        onRevokeSession={settings.revokeSession}
+        onSignOut={props.signOut}
+        onSignOutEverywhere={props.signOutEverywhere}
+        onChangePassword={settings.changePassword}
+        onVaultRemove={settings.removeVaultEntry}
+        onVaultUpdate={settings.updateVaultEntry}
+        onVaultReplace={settings.replaceVaultValue}
+      />
+    </Show>
+  );
+}

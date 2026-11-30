@@ -24,23 +24,9 @@ import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import { setTheme, type ThemePreference, themePreference } from "@/shared/lib/theme";
 import Icon from "@/shared/ui/Icon";
-import { reachesOnlyLocally } from "../lib/reach";
-import { sameVaultBots } from "../lib/vault";
-
-// What the Settings dialog lists: the Providers, the Models, the Computers, the
-// Vault, the People, the Devices, the catalog, the reader's own account, or the
-// theme this browser draws. The dialog shows one list of sections, and the
-// chosen section beside it.
-export type SettingsSection =
-  | "providers"
-  | "models"
-  | "computers"
-  | "vault"
-  | "people"
-  | "devices"
-  | "catalog"
-  | "account"
-  | "appearance";
+import { reachesOnlyLocally } from "../model/reach";
+import type { SettingsSection } from "../model/settings";
+import { sameVaultBots } from "../model/vault";
 
 // What each section is called in the User's words, and the glyph its row shows.
 export const SETTINGS_SECTIONS: { section: SettingsSection; icon: string }[] = [
