@@ -1,7 +1,7 @@
 // The chat page's projection of a Chat's Runs, read from the record's
 // events: how far each Run has come, how it ended, and what it did.
 
-import type { PlanEntry, PlanProgress, RunActivity, RunView, ToolAction } from "@/shared/api/wire";
+import type { PlanEntry, PlanProgress, RunActivity, RunView, ToolAction } from "@/shared/api";
 
 // Where the followed Run is: in the queue, working, or waiting for an approval.
 export type RunStep = "queued" | "running" | "waiting";

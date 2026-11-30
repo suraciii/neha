@@ -1,5 +1,5 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
-import type { FileSummary, PlanState, RunActivity, ToolAction } from "@/shared/api/wire";
+import type { FileSummary, PlanState, RunActivity, ToolAction } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";

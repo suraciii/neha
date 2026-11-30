@@ -4,8 +4,8 @@ import { flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 
 import App from "@/app/App";
-import { api } from "@/shared/api/client";
-import type { Account, Author, EventKind } from "@/shared/api/wire";
+import type { Account, Author, EventKind } from "@/shared/api";
+import { api } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { setTheme, THEME_MEDIA_QUERY, THEME_STORAGE_KEY } from "@/shared/lib/theme";
 import { space } from "./fakeSpace";

@@ -4,8 +4,7 @@
 // to the shell, which navigates.
 import type { Accessor } from "solid-js";
 import { Show } from "solid-js";
-import type { Account, Bot, SearchKind, SearchResult, SearchResults } from "@/shared/api/wire";
-import type { Commands } from "@/shared/api/ws";
+import type { Account, Bot, Commands, SearchKind, SearchResult, SearchResults } from "@/shared/api";
 import SearchDialog, { type SearchFilters } from "./SearchDialog";
 
 export interface SearchPageProps {

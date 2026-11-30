@@ -36,13 +36,13 @@ import type {
   SearchResults,
   Session,
   Skill,
+  SubscriptionHandlers,
   ThinkingLevel,
   User,
   VaultEntry,
   VaultRequest,
   VaultUpdate,
-} from "@/shared/api/wire";
-import type { SubscriptionHandlers } from "@/shared/api/ws";
+} from "@/shared/api";
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
 
@@ -1400,8 +1400,8 @@ let commandShape: CommandShape | null = null;
 // reads it the way it reads the Space's refusal. The class arrives through the
 // same promise as the decoder rule: a static import would close a module cycle
 // between the fake and the mock that replaces it.
-let protocolError: typeof import("@/shared/api/ws").ProtocolError | null = null;
-const commandShapeReady: Promise<CommandShape> = import("@/shared/api/ws").then((ws) => {
+let protocolError: typeof import("@/shared/api").ProtocolError | null = null;
+const commandShapeReady: Promise<CommandShape> = import("@/shared/api").then((ws) => {
   commandShape = ws.commandPayload;
   protocolError = ws.ProtocolError;
   return ws.commandPayload;

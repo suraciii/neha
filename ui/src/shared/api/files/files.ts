@@ -1,4 +1,4 @@
-import type { FileSummary } from "./wire";
+import type { FileSummary } from "../wire";
 
 // The largest File a Space accepts; the Space refuses anything larger.
 export const MAX_FILE_LABEL = "32 MiB";

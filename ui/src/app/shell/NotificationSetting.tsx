@@ -1,5 +1,5 @@
 import { createSignal, createTrackedEffect, onSettled, Show } from "solid-js";
-import { api } from "@/shared/api/client";
+import { api } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
   currentPushEnvironment,

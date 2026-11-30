@@ -4,9 +4,8 @@ import { resolve } from "node:path";
 import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import { formatBytes } from "@/shared/api/files";
-import type { MemoryEntry, Model, Rule, ThinkingLevel } from "@/shared/api/wire";
-import { ProtocolError } from "@/shared/api/ws";
+import type { MemoryEntry, Model, Rule, ThinkingLevel } from "@/shared/api";
+import { formatBytes, ProtocolError } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { space } from "@/test/fakeSpace";
 import {
@@ -24,8 +23,8 @@ import {
   useView,
 } from "@/test/view";
 
-vi.mock("@/shared/api/ws", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/shared/api/ws")>()),
+vi.mock("@/shared/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/api")>()),
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
 

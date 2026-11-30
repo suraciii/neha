@@ -7,8 +7,8 @@ import { describe, expect, it, vi } from "vitest";
 import { space } from "@/test/fakeSpace";
 import { button, drain, element, record, renderApp, useView, type View } from "@/test/view";
 
-vi.mock("@/shared/api/ws", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/shared/api/ws")>()),
+vi.mock("@/shared/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/api")>()),
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
 

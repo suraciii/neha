@@ -10,9 +10,8 @@ import type { ChatState } from "@/pages/chat";
 import { emptyChatState } from "@/pages/chat";
 import type { SettingsState } from "@/pages/settings";
 import { emptySettingsState } from "@/pages/settings";
-import { ApiError, api } from "@/shared/api/client";
-import type { Account } from "@/shared/api/wire";
-import type { Commands } from "@/shared/api/ws";
+import type { Account, Commands } from "@/shared/api";
+import { ApiError, api } from "@/shared/api";
 import { refusedSession } from "@/shared/lib/session";
 import { forgetShortcutLayers } from "@/shared/lib/shortcuts";
 

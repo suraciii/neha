@@ -1,5 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
-import type { IndexEntryView, PackageBrowseView } from "@/shared/api/wire";
+import type { IndexEntryView, PackageBrowseView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 

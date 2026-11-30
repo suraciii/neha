@@ -1,5 +1,4 @@
 import { createSignal, createTrackedEffect, For, onSettled, Show, untrack } from "solid-js";
-import { formatBytes } from "@/shared/api/files";
 import type {
   Account,
   Bot,
@@ -17,7 +16,8 @@ import type {
   Skill,
   ThinkingLevel,
   User,
-} from "@/shared/api/wire";
+} from "@/shared/api";
+import { formatBytes } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";

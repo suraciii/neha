@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, api } from "@/shared/api/client";
+import { ApiError, api } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import AuthView from "./AuthView";
 

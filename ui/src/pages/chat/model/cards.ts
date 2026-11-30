@@ -1,5 +1,5 @@
-import { MAX_FILE_BYTES } from "@/shared/api/files";
-import type { Card, FileSummary } from "@/shared/api/wire";
+import type { Card, FileSummary } from "@/shared/api";
+import { MAX_FILE_BYTES } from "@/shared/api";
 import type { ResolvedTheme } from "@/shared/lib/theme";
 import { resolvedTheme } from "@/shared/lib/theme";
 

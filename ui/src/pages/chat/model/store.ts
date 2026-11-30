@@ -2,7 +2,6 @@
 // follows, the cards that wait for an answer, and the Bot details panel.
 
 import type { StoreSetter } from "solid-js";
-import { indexFiles } from "@/shared/api/files";
 import type {
   Approval,
   Bot,
@@ -19,7 +18,8 @@ import type {
   Skill,
   User,
   VaultRequest,
-} from "@/shared/api/wire";
+} from "@/shared/api";
+import { indexFiles } from "@/shared/api";
 import { sameJson } from "@/shared/lib/same-json";
 import { byApproval } from "./approvals";
 import { byRequest, isRequestAnswered, mergeCredentials } from "./credentials";

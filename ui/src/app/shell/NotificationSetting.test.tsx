@@ -1,7 +1,7 @@
 import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { api } from "@/shared/api/client";
+import { api } from "@/shared/api";
 import { isMuted } from "@/shared/lib/push";
 import { closeShortcutLayer, shortcutFor } from "@/shared/lib/shortcuts";
 import NotificationSetting from "./NotificationSetting";

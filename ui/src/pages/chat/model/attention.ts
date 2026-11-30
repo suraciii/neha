@@ -1,4 +1,4 @@
-import type { AttentionEntry } from "@/shared/api/wire";
+import type { AttentionEntry } from "@/shared/api";
 
 // The identifier of the item that waits: an approval's, a credential request's,
 // or a takeover request's. The attention list orders its entries by it, the way

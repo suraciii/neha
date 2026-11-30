@@ -2,9 +2,9 @@ import { createStore, onCleanup, onSettled, Show } from "solid-js";
 import { createRoute } from "@/app/model/route";
 import { createSession } from "@/app/model/session";
 import { emptyShellState, type ShellState } from "@/app/model/store";
-import Boot from "@/app/ui/Boot";
-import Offline from "@/app/ui/Offline";
-import Roster from "@/app/ui/Roster";
+import Boot from "@/app/shell/Boot";
+import Offline from "@/app/shell/Offline";
+import Roster from "@/app/shell/Roster";
 import AuthView from "@/pages/auth";
 import {
   BotPanel,
@@ -22,8 +22,7 @@ import {
   type SettingsState,
 } from "@/pages/settings";
 import { SetupPage } from "@/pages/setup";
-import { ApiError, api } from "@/shared/api/client";
-import { Commands } from "@/shared/api/ws";
+import { ApiError, api, Commands } from "@/shared/api";
 import { messageFor } from "@/shared/lib/errors";
 
 export default function App() {

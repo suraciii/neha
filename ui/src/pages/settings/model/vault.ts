@@ -1,6 +1,6 @@
 // The Vault's small rules the page keeps for itself. The Space owns the entry
 // and its value; these compare what a read says with what the page shows.
-import type { VaultBots, VaultEntry } from "@/shared/api/wire";
+import type { VaultBots, VaultEntry } from "@/shared/api";
 
 // Whether two Bots choices allow the same Bots. The Space keeps a chosen list
 // in the order it was given, so the two are compared as sets.
