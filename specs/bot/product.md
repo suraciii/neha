@@ -130,6 +130,8 @@ A User who is not allowed sees the Bot's name and picture in shared Groups and n
 
 The owner takes access away by setting the mode back to `owner_only` or by naming fewer Users. The Bot and its Chats leave that User's view at once, and the record keeps the Chat. Access that comes back returns the same Chat.
 
+Taking access away leaves no Run acting with nobody able to stop it: the User it acts for MAY stop it, and the Bot's owner MAY stop it once the access no longer covers that User.
+
 When the Bot's Computer is a Local Computer, the client states the machine risk where the owner changes its access: an allowed User makes the Bot act on that machine and approves those actions themselves. Nothing in the record limits that sharing, and the owner withdraws it at any time.
 
 ## Working

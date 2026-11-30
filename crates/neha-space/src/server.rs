@@ -6870,8 +6870,10 @@ pub(crate) struct Visibility {
     pub(crate) usable_bots: HashSet<Id>,
     /// The Chats the account owns and may still open.
     pub(crate) readable_chats: HashSet<Id>,
-    /// Whether `readable_chats` is the projection's answer rather than a test
-    /// hook's role-only filter.
+    /// The Runs whose Chat the account owns and may still open.
+    pub(crate) readable_runs: HashSet<Id>,
+    /// Whether `readable_chats` and `readable_runs` are the projection's answer
+    /// rather than a test hook's role-only filter.
     pub(crate) readable_chats_known: bool,
 }
 
@@ -6895,12 +6897,19 @@ fn visibility(server: &SpaceServer, account: Id) -> Visibility {
                 .filter(|chat| state.reads_chat(chat.id, account).is_some())
                 .map(|chat| chat.id)
                 .collect(),
+            readable_runs: state
+                .runs
+                .values()
+                .filter(|run| state.reads_chat(run.chat, account).is_some())
+                .map(|run| run.id)
+                .collect(),
             readable_chats_known: true,
         },
         Err(_) => Visibility {
             administers: false,
             usable_bots: HashSet::new(),
             readable_chats: HashSet::new(),
+            readable_runs: HashSet::new(),
             readable_chats_known: true,
         },
     }
@@ -6938,6 +6947,19 @@ fn visible_to(account: Id, event: &neha::record::Event, view: &Visibility) -> bo
             .and_then(Value::as_str)
             .and_then(|chat| chat.parse::<Id>().ok())
         && !view.readable_chats.contains(&chat)
+    {
+        return false;
+    }
+    // A Run's stream is the Chat's stream: its replies, steps, actions, and
+    // replies name work the reader only follows while the Chat is readable.
+    // The event carries the Run, and the projection maps it to that Chat.
+    if view.readable_chats_known
+        && let Some(run) = event
+            .data
+            .get("run")
+            .and_then(Value::as_str)
+            .and_then(|run| run.parse::<Id>().ok())
+        && !view.readable_runs.contains(&run)
     {
         return false;
     }
@@ -7917,6 +7939,7 @@ pub mod test_support {
             administers,
             usable_bots: std::collections::HashSet::new(),
             readable_chats: std::collections::HashSet::new(),
+            readable_runs: std::collections::HashSet::new(),
             readable_chats_known: false,
         };
         super::catch_up(reader, out, cursor, limit, account, capabilities, &allows)
@@ -8255,6 +8278,7 @@ mod tests {
             administers: false,
             usable_bots: HashSet::from([bot]),
             readable_chats: HashSet::from([chat]),
+            readable_runs: HashSet::new(),
             readable_chats_known: true,
         };
         assert!(super::visible_to(account, &message, &allowed));
@@ -8263,12 +8287,34 @@ mod tests {
             administers: false,
             usable_bots: HashSet::new(),
             readable_chats: HashSet::new(),
+            readable_runs: HashSet::new(),
             readable_chats_known: true,
         };
         assert!(
             !super::visible_to(account, &message, &revoked),
             "a revoked Chat's messages leave the reader's stream"
         );
+
+        // A Run's reply names work in a Chat; the reader follows it only while
+        // that Chat is readable, even though the event names the Run and it
+        // acts for the reader.
+        let run = Id::new();
+        let reply = event(
+            EventKind::RunReply,
+            Author::Bot(bot),
+            Some(account),
+            serde_json::json!({"run": run, "content": "the owner's private file says hi", "calls": []}),
+        );
+        let mut run_readable = super::Visibility {
+            administers: false,
+            usable_bots: HashSet::from([bot]),
+            readable_chats: HashSet::from([chat]),
+            readable_runs: HashSet::from([run]),
+            readable_chats_known: true,
+        };
+        assert!(super::visible_to(account, &reply, &run_readable));
+        run_readable.readable_runs.clear();
+        assert!(!super::visible_to(account, &reply, &run_readable));
 
         // The file access a run pinned is the Computer's, not a User's, event.
         let access = event(
@@ -8331,6 +8377,7 @@ mod tests {
             administers: admin.swap(false, Ordering::SeqCst),
             usable_bots: std::collections::HashSet::new(),
             readable_chats: std::collections::HashSet::new(),
+            readable_runs: std::collections::HashSet::new(),
             readable_chats_known: false,
         };
         super::catch_up(

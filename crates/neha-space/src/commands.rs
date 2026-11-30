@@ -11566,6 +11566,29 @@ async fn message_send(
 /// command that started it and wakes the Bot's pump for the queue behind it.
 /// The run's own loop holds the same gate, so it sees the end at its next
 /// step, action, or append and writes nothing after it.
+/// Whether the account may stop the Run.
+///
+/// The User the Run acts for always may: stopping ends work rather than
+/// widening access, so taking the Bot away must not leave their Run acting
+/// with nobody able to stop it. The Bot's owner may stop it once the new
+/// access no longer lets that User use the Bot; while the User may use it, its
+/// Run is theirs to stop, as the Chat contract says.
+fn may_stop_run(
+    state: &crate::state::State,
+    run: &crate::state::RunView,
+    account: Id,
+) -> Result<(), ApiError> {
+    let refused = || ApiError::not_found("no such run");
+    if run.acting == account {
+        return Ok(());
+    }
+    let bot = state.bots.get(&run.bot).ok_or_else(refused)?;
+    if bot.owner == account && !bot.access.allows(bot.owner, run.acting) {
+        return Ok(());
+    }
+    Err(refused())
+}
+
 async fn run_stop(
     context: &CommandContext<'_>,
     account: &Account,
@@ -11584,12 +11607,9 @@ async fn run_stop(
         let target = state
             .runs
             .get(&run)
-            .filter(|view| view.acting == account.id)
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such run"))?;
-        state
-            .can_use_bot(target.bot, account.id)
-            .ok_or_else(|| ApiError::not_found("no such run"))?;
+        may_stop_run(&state, &target, account.id)?;
         target
     };
     // The status read and the end it writes are one step under the Bot's gate:
@@ -11601,9 +11621,7 @@ async fn run_stop(
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
-        state
-            .can_use_bot(target.bot, account.id)
-            .ok_or_else(|| ApiError::not_found("no such run"))?;
+        may_stop_run(&state, &target, account.id)?;
         state
             .runs
             .get(&run)
@@ -22600,6 +22618,98 @@ mod tests {
             command: Some(Id::new()),
             data,
         }
+    }
+
+    #[test]
+    fn a_revoked_users_run_can_still_be_stopped() {
+        use super::may_stop_run;
+
+        let owner = Id::new();
+        let member = Id::new();
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let mut state = State::default();
+        state
+            .apply(&event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                None,
+                json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/workspace",
+                }),
+                1,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::BotCreated,
+                Author::User(owner),
+                None,
+                json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": Id::new(),
+                }),
+                2,
+            ))
+            .unwrap();
+        let sharing = |access: serde_json::Value, seq| {
+            event(
+                EventKind::BotAccessChanged,
+                Author::User(owner),
+                None,
+                json!({"bot": bot, "access": access}),
+                seq,
+            )
+        };
+        state
+            .apply(&sharing(json!({"kind": "everyone"}), 3))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::ChatCreated,
+                Author::User(member),
+                None,
+                json!({"chat": chat, "owner": member, "bot": bot}),
+                4,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                Some(member),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": Id::new(),
+                }),
+                5,
+            ))
+            .unwrap();
+        let queued = state.runs[&run].clone();
+        // While the member may use the Bot, the Run is theirs to stop and not
+        // the owner's.
+        assert!(may_stop_run(&state, &queued, member).is_ok());
+        assert!(may_stop_run(&state, &queued, owner).is_err());
+
+        // Taking the access away still leaves both able to end the work: the
+        // member stops their own Run, and the owner stops one their revoke
+        // left on their machine.
+        state
+            .apply(&sharing(json!({"kind": "owner_only"}), 6))
+            .unwrap();
+        assert!(may_stop_run(&state, &queued, member).is_ok());
+        assert!(may_stop_run(&state, &queued, owner).is_ok());
     }
 
     #[test]

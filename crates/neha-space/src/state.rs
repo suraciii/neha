@@ -4344,6 +4344,65 @@ mod tests {
         bot
     }
 
+    #[test]
+    fn a_chat_and_a_run_must_follow_their_bot_and_chat() {
+        let owner = Id::new();
+        let member = Id::new();
+        let mut state = State::default();
+        let bot = a_bot(&mut state, owner, 1);
+        let chat = Id::new();
+
+        // Another User's Chat needs the Bot shared with them.
+        let refused = state.apply(&event(
+            EventKind::ChatCreated,
+            Author::User(member),
+            serde_json::json!({"chat": chat, "owner": member, "bot": bot}),
+            3,
+        ));
+        assert!(refused.is_err(), "an owner-only Bot allows no other Chat");
+
+        // A Chat must name a Bot the record holds.
+        let missing = state.apply(&event(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            serde_json::json!({"chat": Id::new(), "owner": owner, "bot": Id::new()}),
+            3,
+        ));
+        assert!(missing.is_err(), "a Chat names an existing Bot");
+
+        state
+            .apply(&event(
+                EventKind::BotAccessChanged,
+                Author::User(owner),
+                serde_json::json!({"bot": bot, "access": {"kind": "everyone"}}),
+                3,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::ChatCreated,
+                Author::User(member),
+                serde_json::json!({"chat": chat, "owner": member, "bot": bot}),
+                4,
+            ))
+            .unwrap();
+
+        // A Run acts for the User whose Chat it works in.
+        let refused = state.apply(&event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            serde_json::json!({
+                "run": Id::new(),
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": Id::new(),
+            }),
+            5,
+        ));
+        assert!(refused.is_err(), "a Run acts for the Chat's User");
+    }
+
     fn file_added(file: Id, chat: Id) -> serde_json::Value {
         serde_json::json!({
             "file": file,

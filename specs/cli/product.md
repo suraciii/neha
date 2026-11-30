@@ -195,6 +195,8 @@ These commands are not `neha bot access`, which shows and changes the folders a 
 
 Sending the same stop again answers the stopped Run, so the command runs once. A `chat send` without a terminal names the Run when it waits for an Approval or Credential answer, and when the Run ends. While the Run only works, another client shows the id, so a caller stops a working Run by that id.
 
+A User whose access the owner took away MAY still stop their own Run, and the Bot's owner MAY stop it once the access no longer covers that User.
+
 `neha run plan <run>` prints the Run's [Plan](../bot/product.md#plan) and changes nothing.
 
 ```text
