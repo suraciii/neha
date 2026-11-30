@@ -15,8 +15,8 @@ import {
   useView,
 } from "@/test/view";
 
-vi.mock("@/shared/api/ws", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/shared/api/ws")>()),
+vi.mock("@/shared/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/api")>()),
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
 

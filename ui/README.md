@@ -18,17 +18,17 @@ created only when code is reused across pages and has a reason to change of its
 own. Imports run one way, `app → pages → shared`; a page never imports another
 page or `app`, and `shared` imports neither.
 
-`@/` is the alias for `src/`. Import a page through its `index.ts` and a shared
-UI component through its folder (`@/shared/ui/Icon`). Shared modules are
-imported by segment path (`@/shared/api/ws`, `@/shared/lib/theme`): the client
-builds three entries (`app`, `desktop`, `spaces`), so one segment barrel would
-pull unused code into the two smaller ones.
+`@/` is the alias for `src/`. Import a page through its `index.ts`, a shared
+UI component through its folder (`@/shared/ui/Icon`), the transport through its
+segment API (`@/shared/api`), and a shared rule through its module folder
+(`@/shared/lib/theme`). Each shared module has its own `index.ts` boundary so
+the three client entries (`app`, `desktop`, `spaces`) keep their own bundles.
 
 Every surface now lives in its page slice: `pages/chat` (the Chat, its
 runtime, the Bot details panel and the chat rules), `pages/library`,
 `pages/settings` (with its `reach` and `vault` rules), `pages/search`,
-`pages/setup`, `pages/desktop` and `pages/spaces`; the shell's roster and
-notification setting live in `app/ui/`. The transitional `src/components/` and
+`pages/setup`, `pages/desktop-launcher` and `pages/spaces`; the shell's roster and
+notification setting live in `app/shell/`. The transitional `src/components/` and
 `src/lib/` directories are gone; only `src/novnc.d.ts` (an ambient shim for the
 frame buffer client) and the cross-cutting style tests stay at the root.
 
@@ -51,11 +51,25 @@ session with the stores it owns and renders the shell over them.
 
 Each page's `index.ts` is its public API: the barrels export only what the
 shell or another surface reads (the page component, its root types and the
-runtime factory), not the slice's model internals. `shared/lib/session.ts`
+runtime factory), not the slice's model internals. `shared/lib/session/`
 holds the session helpers both the shell and the chat runtime need (the record
 cursor and what a refused session looks like), so a page never reads `app/`.
 `src/generated/` keeps its exact path because `just wire-types` compares it byte
 for byte.
+
+## Verify
+
+`pnpm --dir ui run fsd` runs the official FSD linter (Steiger) with the client's
+config (`ui/steiger.config.js`); `just ui-check` and `just ci` run it beside
+`check` and `build`. The config keeps the public-API and import rules for every
+slice; test files are excluded from the sidestep rule because a `vi.mock` has
+to name the concrete module it replaces.
+
+The tree stays at the minimal layers (`app`, `pages`, `shared`). No
+`features/` or `entities/` slice has been created: after the migration no
+cross-slice rule is duplicated or shared, so none of them earns the extraction
+rule yet. Add one only when the same focused code is used in several places
+now and has an independent reason to change.
 
 ## Develop
 

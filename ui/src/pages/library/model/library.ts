@@ -13,8 +13,8 @@ import type {
   PackageBrowseView,
   PackageView,
   Skill,
-} from "@/shared/api/wire";
-import { type Commands, ProtocolError } from "@/shared/api/ws";
+} from "@/shared/api";
+import { type Commands, ProtocolError } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 

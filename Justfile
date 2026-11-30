@@ -44,6 +44,7 @@ ui-deps:
 # Check and build the browser client.
 ui-check: ui-deps
     pnpm --dir ui run check
+    pnpm --dir ui run fsd
     pnpm --dir ui run build
 
 # Install the desktop shell's locked dependencies.

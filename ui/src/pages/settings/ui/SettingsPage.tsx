@@ -3,9 +3,7 @@
 // the focus it gives back, and the session's sign-out paths.
 import type { Accessor, StoreSetter } from "solid-js";
 import { Show } from "solid-js";
-
-import type { Account, Bot, Computer, Model, Provider } from "@/shared/api/wire";
-import type { Commands } from "@/shared/api/ws";
+import type { Account, Bot, Commands, Computer, Model, Provider } from "@/shared/api";
 import { messageFor } from "@/shared/lib/errors";
 import { createSettings, type SettingsSection } from "../model/settings";
 import type { SettingsState } from "../model/store";

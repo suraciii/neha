@@ -1,7 +1,5 @@
 import type { Accessor, Setter, StoreSetter } from "solid-js";
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
-import { ApiError, api } from "@/shared/api/client";
-import { MAX_FILE_BYTES, MAX_FILE_LABEL, mediaTypeFor } from "@/shared/api/files";
 import type {
   Account,
   Approval,
@@ -44,8 +42,16 @@ import type {
   VaultList,
   VaultRequest,
   VaultSubmitResult,
-} from "@/shared/api/wire";
-import { type Commands, ProtocolError } from "@/shared/api/ws";
+} from "@/shared/api";
+import {
+  ApiError,
+  api,
+  type Commands,
+  MAX_FILE_BYTES,
+  MAX_FILE_LABEL,
+  mediaTypeFor,
+  ProtocolError,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { readCursor, saveCursor } from "@/shared/lib/session";

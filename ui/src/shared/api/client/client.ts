@@ -5,7 +5,7 @@ import type {
   PushMute,
   PushStatus,
   PushSubscriptionBody,
-} from "./wire";
+} from "../wire";
 
 export class ApiError extends Error {
   readonly status: number;

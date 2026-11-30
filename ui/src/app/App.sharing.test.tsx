@@ -4,7 +4,7 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { Chat } from "@/shared/api/wire";
+import type { Chat } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
 import {
   anyPanelText,
@@ -23,8 +23,8 @@ import {
   useView,
 } from "@/test/view";
 
-vi.mock("@/shared/api/ws", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/shared/api/ws")>()),
+vi.mock("@/shared/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/api")>()),
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
 

@@ -1,5 +1,5 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
-import type { Approval, ApprovalScope, Caution } from "@/shared/api/wire";
+import type { Approval, ApprovalScope, Caution } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";

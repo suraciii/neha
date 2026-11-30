@@ -10,7 +10,7 @@ import type {
   PlanProgress,
   Preview,
   User,
-} from "@/shared/api/wire";
+} from "@/shared/api";
 import { spaceInitial, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { timeOfDay } from "@/shared/lib/format";

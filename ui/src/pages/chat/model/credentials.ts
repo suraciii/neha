@@ -1,7 +1,7 @@
 // A Chat's credential request cards: their order, the ones a read keeps,
 // and the event that asks.
 
-import type { RecordEvent, VaultRequest } from "@/shared/api/wire";
+import type { RecordEvent, VaultRequest } from "@/shared/api";
 
 // Whether the User answered this credential request.
 export function isRequestAnswered(request: VaultRequest): boolean {

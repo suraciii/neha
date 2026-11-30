@@ -8,7 +8,7 @@ import type {
   Session,
   User,
   VaultEntry,
-} from "@/shared/api/wire";
+} from "@/shared/api";
 
 export interface SettingsState {
   // The Settings surface: every vendor the catalog knows, the cache state, and

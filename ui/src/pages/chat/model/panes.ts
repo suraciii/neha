@@ -12,7 +12,7 @@ import type {
   RunProgress,
   RunWait,
   VaultRequest,
-} from "@/shared/api/wire";
+} from "@/shared/api";
 
 // What a ChatView renders. Most of it is the page's own state, which moves on
 // to the next Chat as soon as the reader switches; a Chat that leaves keeps the

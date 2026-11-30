@@ -4,8 +4,8 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { VaultEntry } from "@/shared/api/wire";
-import { ProtocolError } from "@/shared/api/ws";
+import type { VaultEntry } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { space } from "@/test/fakeSpace";
 import {
@@ -20,8 +20,8 @@ import {
   type View,
 } from "@/test/view";
 
-vi.mock("@/shared/api/ws", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/shared/api/ws")>()),
+vi.mock("@/shared/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/api")>()),
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
 

@@ -1,4 +1,4 @@
-import { ProtocolError } from "@/shared/api/ws";
+import { ProtocolError } from "@/shared/api";
 
 // The record cursor the client resumes from, and what a lost session looks
 // like on the command surface.

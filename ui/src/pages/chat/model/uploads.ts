@@ -1,4 +1,4 @@
-import { ApiError } from "@/shared/api/client";
+import { ApiError } from "@/shared/api";
 
 // What the composer reports when a File does not reach the Space.
 

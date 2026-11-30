@@ -5,7 +5,7 @@ import { fireEvent, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { PackageView } from "@/shared/api/wire";
+import type { PackageView } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { button, element, useView, type View } from "@/test/view";
 import PackageDetailView, { type PackageDetailViewProps } from "./PackageDetailView";

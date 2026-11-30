@@ -1,5 +1,5 @@
 import { createEffect, createSignal, onCleanup, onSettled, Show } from "solid-js";
-import type { Card, FileSummary, SendOutcome } from "@/shared/api/wire";
+import type { Card, FileSummary, SendOutcome } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import type { ResolvedTheme } from "@/shared/lib/theme";
 import { resolvedTheme } from "@/shared/lib/theme";

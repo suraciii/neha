@@ -1,5 +1,5 @@
 import { uuidv7 } from "@/shared/lib/uuid";
-import type { RecordEvent } from "./wire";
+import type { RecordEvent } from "../wire";
 
 /**
  * The protocol version this client speaks. It states the version in its hello

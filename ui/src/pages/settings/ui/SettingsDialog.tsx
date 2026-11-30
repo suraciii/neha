@@ -18,7 +18,7 @@ import type {
   VaultEntry,
   VaultKind,
   VaultUpdate,
-} from "@/shared/api/wire";
+} from "@/shared/api";
 import { locale, type MessageKey, t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";

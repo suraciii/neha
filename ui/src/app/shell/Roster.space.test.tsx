@@ -6,7 +6,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account } from "@/shared/api/wire";
+import type { Account } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import Roster from "./Roster";
 

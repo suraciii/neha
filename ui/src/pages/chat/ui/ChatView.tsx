@@ -1,5 +1,4 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
-import { formatBytes } from "@/shared/api/files";
 import type {
   Account,
   Approval,
@@ -13,7 +12,8 @@ import type {
   RunWait,
   SendOutcome,
   VaultRequest,
-} from "@/shared/api/wire";
+} from "@/shared/api";
+import { formatBytes } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import BotAvatar from "@/shared/ui/BotAvatar";
