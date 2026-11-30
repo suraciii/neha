@@ -1158,6 +1158,7 @@ describe("App management", () => {
 
   it("lists every Computer the browser client shows in Settings", async () => {
     space.bot.computer = "p1";
+    space.computersCapability.desktops = true;
     space.otherBot.computer = "p9";
     const view = await openSettings("Computers");
 
@@ -1192,6 +1193,7 @@ describe("App management", () => {
     space.computers = [space.hostedComputer];
     space.bot.computer = "p5";
     space.otherBot.computer = "p5";
+    space.computersCapability.desktops = true;
     const view = await openSettings("Computers");
 
     expect(view.container.querySelector(".side-empty__title")?.textContent).toBe(
@@ -1243,16 +1245,17 @@ describe("App management", () => {
   });
 
   it("creates a shared Hosted Computer from the Computers list", async () => {
+    space.computersCapability.desktops = true;
     const view = await openSettings("Computers");
 
     // The form asks for a name and who may use it, and waits for the name.
-    await waitFor(() => expect(button(view, "Create Computer").disabled).toBe(true));
+    await waitFor(() => expect(button(view, "Create Desktop").disabled).toBe(true));
 
     type(view, "computer_name", "Build Box");
     choose(view, "computer_sharing", "shared");
-    await waitFor(() => expect(button(view, "Create Computer").disabled).toBe(false));
+    await waitFor(() => expect(button(view, "Create Desktop").disabled).toBe(false));
 
-    press(view, "Create Computer");
+    press(view, "Create Desktop");
     await waitFor(() =>
       expect(space.computerCreates).toEqual([{ name: "Build Box", sharing: "shared" }]),
     );
@@ -1264,11 +1267,81 @@ describe("App management", () => {
       expect(created?.textContent).toContain("Hosted Computer");
       expect(created?.textContent).toContain("Shared");
     });
-    await waitFor(() =>
-      expect(element(view, ".dialog__note").textContent).toBe("Computer created"),
-    );
+    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Desktop created"));
     // The form starts over, so a second Computer needs a name of its own.
     expect(field<HTMLInputElement>(view, "computer_name").value).toBe("");
+  });
+
+  it("hides Desktop creation when this Space runs no managed Desktops", async () => {
+    space.computers = [space.hostedComputer];
+    const view = await openSettings("Computers");
+
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("This Space does not run managed Desktops"),
+    );
+    expect(view.container.textContent).toContain(
+      "Pair a Computer when a Bot needs its own machine.",
+    );
+    expect(view.container.textContent).not.toContain(
+      "Create a Hosted Computer when a Bot needs its own.",
+    );
+    expect(view.container.textContent).not.toContain("Create Desktop");
+    expect(view.container.textContent).not.toContain("Desktops used");
+  });
+
+  it("wakes, stops, and deletes an empty Desktop", async () => {
+    const desktop = {
+      ...space.hostedComputer,
+      id: "d1",
+      name: "Build Box",
+      space: false,
+      screen: true,
+      online: false,
+      asleep: true,
+      starting: false,
+    };
+    space.computers = [desktop];
+    space.computersCapability = { desktops: true, limit: 3, used: 0 };
+    const view = await openSettings("Computers");
+
+    await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("Asleep"));
+    expect(anyPanelText(view, "Computers")).toContain("1 of 3 Desktops used");
+
+    press(view, "Wake");
+    await waitFor(() => expect(space.computerWakes).toEqual(["d1"]));
+    await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("Setting up"));
+
+    press(view, "Stop");
+    await waitFor(() => expect(space.computerStops).toEqual(["d1"]));
+    await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("Asleep"));
+
+    // Deleting a Desktop is not reversible, so it arms on the first press.
+    press(view, "Delete");
+    await waitFor(() => expect(button(view, "Delete Build Box?")).toBeTruthy());
+    expect(space.computerDeletes).toEqual([]);
+    press(view, "Delete Build Box?");
+    await waitFor(() => expect(space.computerDeletes).toEqual(["d1"]));
+    await waitFor(() => expect(anyPanelText(view, "Computers")).not.toContain("Build Box"));
+  });
+
+  it("shows an awake Desktop with Stop", async () => {
+    const desktop = {
+      ...space.hostedComputer,
+      id: "d2",
+      name: "Build Box",
+      space: false,
+      screen: true,
+      online: true,
+      asleep: false,
+      starting: false,
+    };
+    space.computers = [desktop];
+    space.computersCapability = { desktops: true, limit: 3, used: 0 };
+    const view = await openSettings("Computers");
+
+    await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("Awake"));
+    expect(button(view, "Stop")).toBeTruthy();
+    expect(view.container.textContent).not.toContain("Wake");
   });
 
   it("makes an exclusive Hosted Computer shared", async () => {

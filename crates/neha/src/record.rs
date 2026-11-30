@@ -76,6 +76,9 @@ pub enum EventKind {
     /// A Computer's owner changed its sharing.
     #[serde(rename = "neha.computer.updated")]
     ComputerUpdated,
+    /// A Desktop was deleted.
+    #[serde(rename = "neha.computer.deleted")]
+    ComputerDeleted,
     /// A Chat was created.
     #[serde(rename = "neha.chat.created")]
     ChatCreated,
@@ -232,6 +235,7 @@ impl EventKind {
             Self::BotAccessChanged => "neha.bot.access.changed",
             Self::ComputerCreated => "neha.computer.created",
             Self::ComputerUpdated => "neha.computer.updated",
+            Self::ComputerDeleted => "neha.computer.deleted",
             Self::ChatCreated => "neha.chat.created",
             Self::MessageAdded => "neha.message.added",
             Self::FileAdded => "neha.file.added",
@@ -366,6 +370,7 @@ impl EventKind {
             | Self::BotUpdated
             | Self::ComputerCreated
             | Self::ComputerUpdated
+            | Self::ComputerDeleted
             | Self::ChatCreated => EventClass::Authority,
         }
     }
@@ -390,6 +395,7 @@ impl FromStr for EventKind {
             "neha.bot.access.changed" => Ok(Self::BotAccessChanged),
             "neha.computer.created" => Ok(Self::ComputerCreated),
             "neha.computer.updated" => Ok(Self::ComputerUpdated),
+            "neha.computer.deleted" => Ok(Self::ComputerDeleted),
             "neha.chat.created" => Ok(Self::ChatCreated),
             "neha.message.added" => Ok(Self::MessageAdded),
             "neha.file.added" => Ok(Self::FileAdded),
@@ -947,6 +953,7 @@ mod tests {
             EventKind::BotAccessChanged,
             EventKind::ComputerCreated,
             EventKind::ComputerUpdated,
+            EventKind::ComputerDeleted,
             EventKind::ChatCreated,
             EventKind::MessageAdded,
             EventKind::FileAdded,
@@ -3666,6 +3673,8 @@ pub enum EventData {
     ComputerCreated(ComputerCreated),
     /// A Computer's owner changed its sharing.
     ComputerUpdated(ComputerUpdated),
+    /// A Desktop was deleted.
+    ComputerDeleted(ComputerDeleted),
     /// A Chat was created.
     ChatCreated(ChatCreated),
     /// A Message was added.
@@ -3796,6 +3805,7 @@ impl EventKind {
             }
             Self::ComputerCreated => EventData::ComputerCreated(decode(data)?),
             Self::ComputerUpdated => EventData::ComputerUpdated(decode(data)?),
+            Self::ComputerDeleted => EventData::ComputerDeleted(decode(data)?),
             Self::ChatCreated => EventData::ChatCreated(decode(data)?),
             Self::MessageAdded => {
                 let data: MessageAdded = decode(data)?;
@@ -3956,6 +3966,7 @@ impl EventKind {
             | Self::BotAccessChanged
             | Self::ComputerCreated
             | Self::ComputerUpdated
+            | Self::ComputerDeleted
             | Self::ChatCreated
             | Self::SkillAdded
             | Self::SkillRemoved
@@ -4545,6 +4556,15 @@ pub struct ComputerUpdated {
     pub computer: Id,
     /// Who may use it now.
     pub sharing: ComputerSharing,
+}
+
+/// The data of `neha.computer.deleted`.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ComputerDeleted {
+    /// The Desktop.
+    pub computer: Id,
 }
 
 /// The data of `neha.chat.created`.

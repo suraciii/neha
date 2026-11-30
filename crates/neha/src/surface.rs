@@ -180,6 +180,23 @@ pub enum CommandCall {
         /// The Local Computer to revoke.
         computer: Id,
     },
+    /// Reads whether this Space runs managed Desktops and how many it allows.
+    ComputerCapabilities,
+    /// Wakes a worker-backed Desktop.
+    ComputerWake {
+        /// The Desktop.
+        computer: Id,
+    },
+    /// Stops a worker-backed Desktop.
+    ComputerStop {
+        /// The Desktop.
+        computer: Id,
+    },
+    /// Deletes an empty worker-backed Desktop.
+    ComputerDelete {
+        /// The Desktop.
+        computer: Id,
+    },
     /// Approves a CLI's device code as the signed-in User.
     DeviceApprove {
         /// The device code the CLI showed.

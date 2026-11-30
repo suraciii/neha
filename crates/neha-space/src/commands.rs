@@ -73,6 +73,7 @@ use crate::state::{
 use crate::store::{
     AppendRequest, AppendResult, CommandRecord, ContinuationWrite, Projection, Store,
 };
+use crate::workers::{WorkerPhase, WorkerRuntime};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use neha_computer::{
@@ -236,6 +237,8 @@ pub struct CommandContext<'a> {
     /// changes how a Hosted Computer is created and how its online state is
     /// reported, not the record.
     pub workers: bool,
+    /// The worker runtime, when this Space runs managed Desktops.
+    pub worker: Option<&'a crate::workers::WorkerRuntime>,
     /// Serializes Provider writes: a refresh reads the record's default before
     /// its HTTP call and writes after it, so nothing else may write a Provider
     /// in between.
@@ -394,7 +397,7 @@ pub async fn execute(
             computer_add(context, account, command_id, fingerprint, code).await
         }
         CommandCall::ComputerList => read(context.state, |state| {
-            list_computers(state, context.links, account.id)
+            list_computers(state, context.links, context.worker, account.id)
         }),
         CommandCall::ComputerCreate(arguments) => {
             computer_create(context, account, command_id, fingerprint, arguments).await
@@ -407,6 +410,35 @@ pub async fn execute(
         }
         CommandCall::ComputerRevoke { computer } => {
             computer_revoke(context, account, computer).await
+        }
+        CommandCall::ComputerCapabilities => read(context.state, |state| {
+            let (limit, _) = context
+                .worker
+                .map(|worker| worker.limits())
+                .unwrap_or((0, 0));
+            // A Space without workers runs no Desktop, so nothing counts
+            // against a quota it does not have.
+            let used = if context.worker.is_some() {
+                state
+                    .computers
+                    .values()
+                    .filter(|computer| {
+                        computer.owner == account.id && computer.kind == "hosted" && !computer.space
+                    })
+                    .count()
+            } else {
+                0
+            };
+            Ok(json!({
+                "desktops": context.worker.is_some(),
+                "limit": limit,
+                "used": used,
+            }))
+        }),
+        CommandCall::ComputerWake { computer } => computer_wake(context, account, computer).await,
+        CommandCall::ComputerStop { computer } => computer_stop(context, account, computer).await,
+        CommandCall::ComputerDelete { computer } => {
+            computer_delete(context, account, command_id, fingerprint, computer).await
         }
         CommandCall::DeviceApprove { code } => {
             device_approve(context, account, command_id, fingerprint, code).await
@@ -447,7 +479,13 @@ pub async fn execute(
                 .map_err(json_error)?;
             Ok(json!({
                 "bot": viewed_bot(state, bot, account.id)?,
-                "computer": viewed_computer_for(computer, context.links, bot.owner, account.id),
+                "computer": viewed_computer_for(
+                    computer,
+                    context.links,
+                    context.worker,
+                    bot.owner,
+                    account.id,
+                ),
                 "chat": chat,
             }))
         }),
@@ -11105,14 +11143,19 @@ async fn bot_create(
                     "there is no Local Computer; run `neha computer pair` on this machine",
                 )
             })?;
-            (view.id, viewed_computer(&view, context.links), None, None)
+            (
+                view.id,
+                viewed_computer(&view, context.links, context.worker),
+                None,
+                None,
+            )
         }
         Some(BotComputer::Hosted) => {
             let (view, draft) = fresh_hosted(context, account)?;
             let workspace = std::path::PathBuf::from(&view.workspace);
             (
                 view.id,
-                viewed_computer(&view, context.links),
+                viewed_computer(&view, context.links, context.worker),
                 Some(draft),
                 Some(workspace),
             )
@@ -11138,7 +11181,12 @@ async fn bot_create(
                 }
                 view
             };
-            (computer, viewed_computer(&view, context.links), None, None)
+            (
+                computer,
+                viewed_computer(&view, context.links, context.worker),
+                None,
+                None,
+            )
         }
         None => {
             let (view, draft) = ensure_space_computer(context, account)?;
@@ -11147,7 +11195,7 @@ async fn bot_create(
                 .map(|_| std::path::PathBuf::from(&view.workspace));
             (
                 view.id,
-                viewed_computer(&view, context.links),
+                viewed_computer(&view, context.links, context.worker),
                 draft,
                 workspace,
             )
@@ -11288,7 +11336,7 @@ pub async fn welcome_bot(
             "thinking": null,
             "model": null,
         },
-        "computer": viewed_computer(&computer, context.links),
+        "computer": viewed_computer(&computer, context.links, context.worker),
         "chat": {"id": chat, "owner": account.id, "bot": bot},
         "user": account.id,
     });
@@ -11414,8 +11462,8 @@ async fn bot_move(
     moved.computer = computer;
     let result = json!({
         "bot": moved,
-        "from": viewed_computer(&from_view, context.links),
-        "to": viewed_computer(&to_view, context.links),
+        "from": viewed_computer(&from_view, context.links, context.worker),
+        "to": viewed_computer(&to_view, context.links, context.worker),
     });
     let draft = EventDraft::new(
         EventKind::BotMoved,
@@ -12011,11 +12059,13 @@ async fn computer_add(
         // A Local Computer's screen is the machine's own desktop, not a
         // screen the Space can stream.
         screen: false,
+        asleep: false,
+        starting: false,
         supports_grants: true,
         supports_full_access: true,
         sandboxed: None,
     };
-    let result = json!(viewed_computer(&added, context.links));
+    let result = json!(viewed_computer(&added, context.links, context.worker));
     let appended = match append(
         context.store,
         context.state,
@@ -12097,13 +12147,18 @@ async fn approve_pairing(
 }
 
 /// Returns the Computers a User owns, in creation order.
-fn list_computers(state: &State, links: &ComputerLinks, owner: Id) -> Result<Value, ApiError> {
+fn list_computers(
+    state: &State,
+    links: &ComputerLinks,
+    worker: Option<&WorkerRuntime>,
+    owner: Id,
+) -> Result<Value, ApiError> {
     let computers: Vec<ComputerView> = state
         .computer_order
         .iter()
         .filter_map(|computer| state.computers.get(computer))
         .filter(|computer| computer.owner == owner)
-        .map(|computer| viewed_computer(computer, links))
+        .map(|computer| viewed_computer(computer, links, worker))
         .collect();
     serde_json::to_value(computers).map_err(json_error)
 }
@@ -12192,6 +12247,9 @@ fn new_hosted(
         // A record does not know how this Space runs Hosted Computers; the
         // view projection sets the Chat's screen capability.
         screen: false,
+        // The projection does not know a worker's phase; the view overlays it.
+        asleep: false,
+        starting: false,
         // A Hosted Computer serves neither granted folders nor full access.
         supports_grants: false,
         supports_full_access: false,
@@ -12222,6 +12280,7 @@ fn fresh_hosted(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<(ComputerView, EventDraft), ApiError> {
+    check_desktop_quota(context, account)?;
     let view = new_hosted(
         context,
         account,
@@ -12231,6 +12290,45 @@ fn fresh_hosted(
     )?;
     let draft = computer_created(account.id, &view);
     Ok((view, draft))
+}
+
+/// Checks the Space's Desktop quota before a non-space Hosted Computer is made.
+///
+/// Only a worker-backed Space creates Desktops; a process-local Hosted
+/// Computer is not listed as one and its creation keeps no quota.
+fn check_desktop_quota(context: &CommandContext<'_>, account: &Account) -> Result<(), ApiError> {
+    let Some(worker) = context.worker else {
+        return Ok(());
+    };
+    let (per_user, per_space) = worker.limits();
+    let (used_user, used_space) = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let mut used_user = 0;
+        let mut used_space = 0;
+        for computer in state.computers.values() {
+            if computer.kind == "hosted" && !computer.space {
+                used_space += 1;
+                if computer.owner == account.id {
+                    used_user += 1;
+                }
+            }
+        }
+        (used_user, used_space)
+    };
+    if used_user >= per_user {
+        return Err(ApiError::quota(format!(
+            "this User may have {per_user} Desktops"
+        )));
+    }
+    if used_space >= per_space {
+        return Err(ApiError::quota(format!(
+            "this Space may have {per_space} Desktops"
+        )));
+    }
+    Ok(())
 }
 
 /// Returns a User's Space Computer, creating it on first use.
@@ -12275,13 +12373,22 @@ async fn computer_create(
     {
         return Ok(outcome);
     }
+    // Serialize with Bot creation and moves, so the quota count and the new
+    // Computer cannot race another one.
+    let _assignment = context.computer_assignments.lock().await;
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
     let name = arguments.name.trim().to_owned();
     if name.is_empty() {
         return Err(ApiError::invalid_argument("a Computer needs a name"));
     }
+    check_desktop_quota(context, account)?;
     let view = new_hosted(context, account, name, arguments.sharing, false)?;
     let workspace = std::path::PathBuf::from(&view.workspace);
-    let result = json!(viewed_computer(&view, context.links));
+    let result = json!(viewed_computer(&view, context.links, context.worker));
     let draft = computer_created(account.id, &view);
     let appended = match append(
         context.store,
@@ -12371,7 +12478,7 @@ async fn computer_update(
     };
     let mut updated = current.clone();
     updated.sharing = arguments.sharing;
-    let result = json!(viewed_computer(&updated, context.links));
+    let result = json!(viewed_computer(&updated, context.links, context.worker));
     let draft = EventDraft::new(
         EventKind::ComputerUpdated,
         Author::User(account.id),
@@ -12790,9 +12897,212 @@ async fn computer_revoke(
 
     Ok(Outcome {
         committed: None,
-        result: json!(viewed_computer(&view, context.links)),
+        result: json!(viewed_computer(&view, context.links, context.worker)),
         queued: None,
         events: Vec::new(),
+    })
+}
+
+/// Returns one of the caller's Hosted Computers, or the refusal every Desktop
+/// action shares.
+fn owned_hosted_computer(
+    context: &CommandContext<'_>,
+    account: &Account,
+    computer: Id,
+) -> Result<ComputerView, ApiError> {
+    let state = context
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let view = state
+        .computers
+        .get(&computer)
+        .cloned()
+        .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+    if view.owner != account.id {
+        return Err(ApiError::not_found("no such Computer"));
+    }
+    if view.kind != "hosted" {
+        return Err(ApiError::invalid_argument(
+            "only a Hosted Computer has a Desktop",
+        ));
+    }
+    Ok(view)
+}
+
+/// Wakes a worker-backed Desktop.
+async fn computer_wake(
+    context: &CommandContext<'_>,
+    account: &Account,
+    computer: Id,
+) -> Result<Outcome, ApiError> {
+    let view = owned_hosted_computer(context, account, computer)?;
+    let worker = context
+        .worker
+        .ok_or_else(|| ApiError::invalid_argument("this Space does not run managed Desktops"))?;
+    worker
+        .wake(computer)
+        .await
+        .map_err(|error| ApiError::unavailable(format!("the Desktop could not start: {error}")))?;
+
+    Ok(Outcome {
+        committed: None,
+        result: json!({"computer": viewed_computer(&view, context.links, context.worker)}),
+        queued: None,
+        events: Vec::new(),
+    })
+}
+
+/// Stops a worker-backed Desktop that has no work or watcher.
+async fn computer_stop(
+    context: &CommandContext<'_>,
+    account: &Account,
+    computer: Id,
+) -> Result<Outcome, ApiError> {
+    let view = owned_hosted_computer(context, account, computer)?;
+    let worker = context
+        .worker
+        .ok_or_else(|| ApiError::invalid_argument("this Space does not run managed Desktops"))?;
+    if worker.always_on() {
+        return Err(ApiError::invalid_argument(
+            "this Space keeps Desktops awake",
+        ));
+    }
+    {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let busy = state.runs.values().any(|run| {
+            matches!(
+                run.status,
+                crate::state::RunStatus::Queued
+                    | crate::state::RunStatus::Running
+                    | crate::state::RunStatus::Waiting
+            ) && run
+                .computer
+                .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer))
+                == Some(computer)
+        });
+        if busy {
+            return Err(ApiError::invalid_argument(
+                "a Desktop with work or a watcher cannot sleep",
+            ));
+        }
+    }
+    let watched = context
+        .screens
+        .watched_bots()
+        .iter()
+        .any(|(known, _)| *known == computer)
+        || context
+            .screens
+            .held()
+            .iter()
+            .any(|(known, _)| *known == computer);
+    if watched {
+        return Err(ApiError::invalid_argument(
+            "a Desktop with work or a watcher cannot sleep",
+        ));
+    }
+    worker
+        .stop(computer)
+        .await
+        .map_err(|error| ApiError::unavailable(format!("the Desktop could not stop: {error}")))?;
+
+    Ok(Outcome {
+        committed: None,
+        result: json!({"computer": viewed_computer(&view, context.links, context.worker)}),
+        queued: None,
+        events: Vec::new(),
+    })
+}
+
+/// Deletes an empty Desktop and its Workspace.
+async fn computer_delete(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    computer: Id,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    // A Bot create or move takes this lock too, so a Bot cannot join the
+    // Desktop between the emptiness check and the deletion.
+    let _assignment = context.computer_assignments.lock().await;
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let view = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .computers
+            .get(&computer)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+        if view.owner != account.id {
+            return Err(ApiError::not_found("no such Computer"));
+        }
+        if view.kind != "hosted" {
+            return Err(ApiError::invalid_argument(
+                "only a Hosted Computer can be deleted",
+            ));
+        }
+        if view.space {
+            return Err(ApiError::invalid_argument(
+                "the Space Computer cannot be deleted",
+            ));
+        }
+        if bots_on(&state, computer) > 0 {
+            return Err(ApiError::invalid_argument(
+                "move its Bots off the Desktop before deleting it",
+            ));
+        }
+        view
+    };
+    if let Some(worker) = context.worker {
+        worker.delete(computer).await.map_err(|error| {
+            ApiError::unavailable(format!("the Desktop could not be deleted: {error}"))
+        })?;
+    }
+    let draft = EventDraft::new(
+        EventKind::ComputerDeleted,
+        Author::User(account.id),
+        json!({"computer": computer}),
+    );
+    let result = json!({"computer": computer, "owner": account.id});
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    // The worker is gone and the record no longer names the Desktop, so its
+    // Workspace is a leftover. A failure to remove it leaves a directory but
+    // must not undo the deletion.
+    let _ = std::fs::remove_dir_all(&view.workspace);
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: None,
+        events: appended.events,
     })
 }
 
@@ -12872,10 +13182,11 @@ fn viewed_bot(state: &State, bot: &BotView, viewer: Id) -> Result<Value, ApiErro
 fn viewed_computer_for(
     computer: &ComputerView,
     links: &ComputerLinks,
+    worker: Option<&WorkerRuntime>,
     owner: Id,
     viewer: Id,
 ) -> ComputerView {
-    let mut view = viewed_computer(computer, links);
+    let mut view = viewed_computer(computer, links, worker);
     if viewer != owner {
         view.workspace = String::new();
     }
@@ -12910,7 +13221,11 @@ fn checked_bot_access(state: &State, owner: Id, access: BotAccess) -> Result<Bot
     }
 }
 
-fn viewed_computer(computer: &ComputerView, links: &ComputerLinks) -> ComputerView {
+fn viewed_computer(
+    computer: &ComputerView,
+    links: &ComputerLinks,
+    worker: Option<&WorkerRuntime>,
+) -> ComputerView {
     let mut computer = computer.clone();
     // A process-local Hosted Computer is online whenever the Space is; a
     // worker-backed one is online only while its channel is up.
@@ -12920,6 +13235,17 @@ fn viewed_computer(computer: &ComputerView, links: &ComputerLinks) -> ComputerVi
     // worker-backed Hosted Computer has a desktop to show. A process-local
     // Hosted Computer runs no display, and a Local Computer has no screen yet.
     computer.screen = links.offers_screen(&computer.kind);
+    // A worker-backed Desktop's list entry says what its runtime is doing:
+    // asleep until a start is asked for, starting while the channel is on its
+    // way, and awake once the channel is up. A process-local Hosted Computer
+    // and a Local Computer have no worker phase and keep both flags false.
+    if computer.kind == "hosted" && links.hosted_workers() {
+        let phase = worker
+            .map(|worker| worker.phase(computer.id))
+            .unwrap_or(WorkerPhase::Asleep);
+        computer.starting = !computer.online && phase == WorkerPhase::Starting;
+        computer.asleep = !computer.online && phase != WorkerPhase::Starting;
+    }
     // A real Computer declares which access its machine can serve. The links
     // keep the last declaration after it disconnects, so an offline machine
     // does not show a control its runtime refuses. Before the first handshake
@@ -21722,6 +22048,7 @@ mod tests {
                 computer_assignments: &self.computer_assignments,
                 provider_writes: &self.provider_writes,
                 workers: false,
+                worker: None,
                 library: &self.library,
                 roles: &self.roles,
                 runs: &self.runs,
@@ -24571,6 +24898,8 @@ mod tests {
             sharing: neha::record::ComputerSharing::Shared,
             space: true,
             screen: false,
+            asleep: false,
+            starting: false,
             supports_grants: false,
             supports_full_access: false,
             sandboxed: None,

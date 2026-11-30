@@ -8,9 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt as _, StreamExt as _};
+use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::surface::{
-    BotCreate, ClientFrame, CommandCall, MessageSend, PROTOCOL_VERSION, ServerFrame,
+    BotComputer, BotCreate, ClientFrame, CommandCall, MessageSend, PROTOCOL_VERSION, ServerFrame,
 };
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
@@ -90,6 +91,32 @@ async fn command(socket: &mut Socket, command: CommandCall) -> Value {
     }
 }
 
+async fn try_command(socket: &mut Socket, command: CommandCall) -> Result<Value, ErrorCode> {
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Command {
+                id: Id::new(),
+                command,
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    loop {
+        match next_frame(socket).await {
+            ServerFrame::Confirmed { result, .. } => return Ok(result),
+            ServerFrame::Error { code, .. } => return Err(code),
+            ServerFrame::Heartbeat { .. }
+            | ServerFrame::Accepted { .. }
+            | ServerFrame::Committed { .. }
+            | ServerFrame::Event { .. }
+            | ServerFrame::Snapshot { .. } => {}
+            other => panic!("unexpected frame {other:?}"),
+        }
+    }
+}
+
 async fn fake_supervisor() -> (String, Arc<Mutex<Vec<Call>>>, tokio::task::JoinHandle<()>) {
     fake_supervisor_with(false).await
 }
@@ -99,12 +126,13 @@ async fn fake_supervisor_with(
 ) -> (String, Arc<Mutex<Vec<Call>>>, tokio::task::JoinHandle<()>) {
     use axum::Json;
     use axum::Router;
-    use axum::routing::post;
+    use axum::routing::{delete, post};
 
     let calls = Arc::new(Mutex::new(Vec::new()));
     let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let recorded = Arc::clone(&calls);
     let second = Arc::clone(&calls);
+    let deleted = Arc::clone(&calls);
     let starts_for_action = Arc::clone(&starts);
     let app = Router::new()
         .route(
@@ -157,6 +185,27 @@ async fn fake_supervisor_with(
                     }
                 },
             ),
+        )
+        .route(
+            "/v1/workers/{computer}",
+            delete(
+                move |axum::extract::Path(computer): axum::extract::Path<String>,
+                      headers: axum::http::HeaderMap| {
+                    let recorded = Arc::clone(&deleted);
+                    async move {
+                        recorded.lock().unwrap().push(Call {
+                            path: format!("/v1/workers/{computer}"),
+                            authorization: headers
+                                .get("authorization")
+                                .and_then(|value| value.to_str().ok())
+                                .unwrap_or_default()
+                                .to_owned(),
+                            body: None,
+                        });
+                        axum::http::StatusCode::NO_CONTENT
+                    }
+                },
+            ),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -203,6 +252,41 @@ fn worker_home(directory: &tempfile::TempDir) -> Home {
         directory.path().join("config"),
     )
     .unwrap()
+}
+
+async fn worker_owner(
+    directory: &tempfile::TempDir,
+    supervisor: String,
+    limits: (u32, u32),
+) -> (neha_space::Running, Socket) {
+    let config = WorkerConfig::for_test(
+        supervisor,
+        "supervisor-secret",
+        false,
+        Duration::from_secs(3600),
+    )
+    .with_desktop_limits(limits.0, limits.1);
+    let running = start_with_worker_config(worker_home(directory), 0, Some(config))
+        .await
+        .unwrap();
+    let invite = running.invite.clone().expect("a fresh Space invites");
+    let secret = invite.split_once('#').unwrap().1;
+    let session: Value = reqwest::Client::new()
+        .post(format!("{}/api/join", running.url()))
+        .json(&json!({
+            "secret": secret,
+            "display_name": "Ada",
+            "password": "correct horse battery",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = session["token"].as_str().unwrap().to_owned();
+    let socket = open_socket(&running.url(), &token).await;
+    (running, socket)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -431,6 +515,194 @@ async fn a_worker_removed_outside_the_manager_is_created_again() {
         "the retried worker got an empty token"
     );
     assert!(!std::fs::read_to_string(&token_path).unwrap().is_empty());
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn desktops_have_a_lifecycle() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task) = fake_supervisor().await;
+    let (running, mut socket) = worker_owner(&dir, supervisor, (3, 10)).await;
+
+    let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
+    assert_eq!(
+        capabilities,
+        json!({"desktops": true, "limit": 3, "used": 0})
+    );
+    let created = command(
+        &mut socket,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Work".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    assert_eq!(created["asleep"], true);
+    let workspace = running.test_fields().home.workspace_dir(computer);
+    assert!(workspace.is_dir());
+    let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
+    assert_eq!(capabilities["used"], 1);
+    let listed = command(&mut socket, CommandCall::ComputerList).await;
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["asleep"], true);
+    // Wake before the manager has created the worker: the hold makes the
+    // manager create and start it, so the command itself cannot race a start
+    // of a container that does not exist yet.
+    let woken = command(&mut socket, CommandCall::ComputerWake { computer }).await;
+    assert_eq!(woken["computer"]["starting"], true);
+    assert_eq!(woken["computer"]["asleep"], false);
+    wait_for_call(&calls, &format!("/v1/workers/{computer}/start")).await;
+
+    let stopped = command(&mut socket, CommandCall::ComputerStop { computer }).await;
+    assert_eq!(stopped["computer"]["asleep"], true);
+    wait_for_call(&calls, &format!("/v1/workers/{computer}/stop")).await;
+
+    let deleted = command(&mut socket, CommandCall::ComputerDelete { computer }).await;
+    assert_eq!(deleted["computer"], json!(computer));
+    wait_for_call(&calls, &format!("/v1/workers/{computer}")).await;
+    assert!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|call| call.path == format!("/v1/workers/{computer}")),
+        "the Space did not delete the worker"
+    );
+    let listed = command(&mut socket, CommandCall::ComputerList).await;
+    assert!(listed.as_array().unwrap().is_empty());
+    assert!(!workspace.exists());
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_desktop_with_a_bot_is_not_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, _calls, _supervisor_task) = fake_supervisor().await;
+    let (running, mut socket) = worker_owner(&dir, supervisor, (3, 10)).await;
+
+    let created = command(
+        &mut socket,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Work".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: Some(BotComputer::Id(computer)),
+            thinking: None,
+            model: None,
+        }),
+    )
+    .await;
+
+    let error = try_command(&mut socket, CommandCall::ComputerDelete { computer })
+        .await
+        .expect_err("a Desktop with a Bot cannot be deleted");
+    assert_eq!(error, ErrorCode::InvalidArgument);
+    let bots = command(&mut socket, CommandCall::BotList).await;
+    assert_eq!(bots.as_array().unwrap().len(), 1);
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn desktop_quota_refuses_the_next_desktop() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, _calls, _supervisor_task) = fake_supervisor().await;
+    let (running, mut socket) = worker_owner(&dir, supervisor, (1, 2)).await;
+
+    command(
+        &mut socket,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "One".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let error = try_command(
+        &mut socket,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Two".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await
+    .expect_err("the per-User Desktop quota is full");
+    assert_eq!(error, ErrorCode::Quota);
+
+    // Creating a Bot on a fresh Hosted Computer makes the same Desktop and
+    // must not bypass the quota.
+    let error = try_command(
+        &mut socket,
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: Some(BotComputer::Hosted),
+            thinking: None,
+            model: None,
+        }),
+    )
+    .await
+    .expect_err("a Bot cannot bypass the Desktop quota");
+    assert_eq!(error, ErrorCode::Quota);
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_process_local_space_has_no_desktops() {
+    let dir = tempfile::tempdir().unwrap();
+    let running = start_with_worker_config(worker_home(&dir), 0, None)
+        .await
+        .unwrap();
+    let invite = running.invite.clone().expect("a fresh Space invites");
+    let secret = invite.split_once('#').unwrap().1;
+    let session: Value = reqwest::Client::new()
+        .post(format!("{}/api/join", running.url()))
+        .json(&json!({
+            "secret": secret,
+            "display_name": "Ada",
+            "password": "correct horse battery",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = session["token"].as_str().unwrap().to_owned();
+    let mut socket = open_socket(&running.url(), &token).await;
+
+    let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
+    assert_eq!(
+        capabilities,
+        json!({"desktops": false, "limit": 0, "used": 0})
+    );
+    let created = command(
+        &mut socket,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Work".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
+    assert_eq!(
+        capabilities,
+        json!({"desktops": false, "limit": 0, "used": 0})
+    );
+    let error = try_command(&mut socket, CommandCall::ComputerWake { computer })
+        .await
+        .expect_err("a process-local Space has no worker to wake");
+    assert_eq!(error, ErrorCode::InvalidArgument);
 
     running.shutdown().await;
 }

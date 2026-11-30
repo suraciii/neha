@@ -446,11 +446,13 @@ A User who is neither the Space Owner nor an Admin sees no Invitations section.
 
 The browser client lists the Computers the User added or created: Local Computers and Hosted Computers. It does not list the built-in Space Computer and offers no control for it: every User has one, Bots run on it by default, and it needs no setup. [Computer](../computer/product.md) owns what a Computer is.
 
-Each listed Computer shows its name, kind, sharing, and whether it is online. A Computer also says what a Bot's shell runs as on it, and one that has not answered the Space yet says it waits.
+Each listed Computer shows its name, kind, sharing, and status. A Computer also says what a Bot's shell runs as on it, and one that has not answered the Space yet says it waits.
 
-The product names five Computer states: Offline, Asleep, Awake, Setting up, and Take control. Neha reaches Offline and Online (the product's Awake), waits as Setting up until a Computer answers, and offers Take control and I'm done on a live screen. Asleep needs a sleep capability Neha does not have, so the client never shows it.
+The client shows a Desktop as Asleep, Setting up, or Awake; a Computer without a screen shows Online or Offline. A live screen also offers Take control and I'm done. [Computer](../computer/product.md#desktops) owns what a Desktop is.
 
-The owner creates a Hosted Computer from that list, choosing a name and whether it is shared or exclusive. The owner makes an exclusive Computer shared there.
+On a Space that runs Desktops, a User creates one there, naming it and choosing its sharing. The form shows the per-User quota and stops at the limit. A Space that runs none shows no create form; its empty list says to pair a Computer, and the section says Bots run on the Space Computer or a paired Computer.
+
+Each Desktop row offers Wake while the Desktop is asleep and Stop while it is starting or awake. A Hosted Computer the User created with no Bot offers Delete, which asks for confirmation; on a Desktop this removes its worker and its Workspace. The owner makes an exclusive Computer shared there.
 
 The owner resets a Hosted Computer from that list. The reset asks for confirmation and names what it deletes. [Computer](../computer/product.md#keeping-files) covers the reset.
 

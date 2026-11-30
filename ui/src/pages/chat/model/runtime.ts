@@ -1141,7 +1141,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
     // Another client changed who may use a Computer: the Settings list and an
     // open Bot's page both show its sharing.
-    if (event.kind === "neha.computer.updated") {
+    if (event.kind === "neha.computer.updated" || event.kind === "neha.computer.deleted") {
       void refreshComputers();
       const opened = pageBotId();
       if (opened) void reloadPageBot(opened);

@@ -38,6 +38,8 @@ const computer: Computer = {
   sharing: "exclusive",
   space: false,
   screen: false,
+  asleep: false,
+  starting: false,
   supports_grants: true,
   supports_full_access: false,
 };

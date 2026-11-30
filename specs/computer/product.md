@@ -10,7 +10,7 @@ Owned by computer. A Computer depends on [Space](../space/product.md) to be reac
 2. A Local Computer runs Neha and connects out to the Space.
 3. A Bot does what its Computer can do.
 4. Where Neha cannot set up an isolated environment, a Space has no Hosted Computer.
-5. A Hosted Computer MAY be asleep, and work wakes it.
+5. A Desktop MAY be asleep, and work or its User wakes it.
 
 ## Kinds
 
@@ -20,6 +20,8 @@ Owned by computer. A Computer depends on [Space](../space/product.md) to be reac
 | Hosted | Neha, on the Space's own machine | An isolated environment Neha sets up, with files of its own, a terminal, and a browser |
 
 A User owns each Hosted Computer they create or receive. The Space Computer is the Hosted Computer every User receives by default: it needs no creation step, it is shared and cannot become exclusive, and the browser client offers no reset or sharing step for it.
+
+On a worker-backed deployment, a Hosted Computer is a Desktop: it has a screen, and its worker starts and stops. A Hosted Computer the Space runs in its own process has no screen and is not a Desktop.
 
 A Bot's loop and record live in its Space; its actions run on its Computer.
 
@@ -71,6 +73,16 @@ A Computer that is offline keeps its Bots and their memory, and its Bots work ag
 A Message sent to a Bot waits while the Computer assigned to it is offline. Waiting work starts when that Computer is online, including after a move to another online Computer, and a Message wakes a worker-backed Hosted Computer.
 
 A run that already started keeps the Computer it started on; [design](design.md#moving-a-bot) covers the move, and the Chat shows the offline Computer.
+
+## Desktops
+
+A Desktop is a worker-backed Hosted Computer. Every User MAY create one, up to the Space's per-User and per-Space quotas, which the operator sets. A process-local Hosted Computer is not a Desktop.
+
+A Desktop is asleep, starting, or awake. A run wakes it, and its owner MAY wake or stop it from the Computers list. A Wake holds a Desktop awake without work for ten minutes; the idle period applies after the hold.
+
+A Desktop with a run or a watcher cannot sleep, and a Space that keeps Desktops awake refuses Stop.
+
+A Hosted Computer with no Bot MAY be deleted. On a Desktop deletion removes its worker and its Workspace; a Hosted Computer with a Bot is not deleted until its owner moves the Bots off it. The Space Computer is never deleted.
 
 ## The panel
 
@@ -167,8 +179,8 @@ The Computer record stays. It is shown offline, its Bots stay assigned and wait,
 
 ## Gaps
 
-- There is no User control to start, stop, or wake a Hosted Computer. A containerized deployment wakes a worker from work and stops it when idle; a process-local Hosted Computer is always awake.
-- Deleting a Hosted Computer is not yet specified.
+- Renaming a Desktop is not yet specified.
+- A process-local Hosted Computer has no on-demand stop; it is always awake.
 - Removing the last Bot from a Hosted Computer does not remove its worker or Workspace root.
 - Saving a Workspace and restoring one are not yet specified.
 - A Local Computer has no screen yet: its machine will declare one at its greeting, and its panel, Take control, and its own keyboard and mouse arriving as control come with that work.

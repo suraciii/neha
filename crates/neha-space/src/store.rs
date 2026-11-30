@@ -1074,6 +1074,11 @@ mod tests {
                     "sharing": "shared",
                 }),
             ),
+            EventKind::ComputerDeleted => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"computer": Id::new()}),
+            ),
             EventKind::ChatCreated => EventDraft::new(
                 kind,
                 Author::User(user),

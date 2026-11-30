@@ -68,6 +68,10 @@ _Avoid_: real Computer, user Computer, local machine
 A Computer the Space provides on its own machine, isolated from the record and from other Computers. A User owns the Hosted Computers they create or receive. It runs in the Space process in a Local Space and in a worker container in a containerized Hosted Space.
 _Avoid_: managed Computer, sandbox Computer, cloud Computer
 
+**Desktop**:
+A worker-backed Hosted Computer. It has a screen, a worker the Space starts and stops, and a per-User and per-Space quota; a Hosted Computer the Space runs in its own process is not a Desktop.
+_Avoid_: virtual machine, remote desktop, sandbox Computer
+
 **Space Computer**:
 The Hosted Computer a User receives by default. Every Hosted Bot the User owns starts on it, and several of those Bots may share it.
 _Avoid_: default Computer, personal Computer, team Computer
