@@ -1,6 +1,6 @@
 # Client
 
-[product.md](product.md) states what the browser client shows. This page states the boundaries the Space and the client keep. [design-system.md](design-system.md) states the UI/UX design that implements that behavior.
+[product.md](product.md) states what the client shows. This page states the boundaries the Space and the client keep. [design-system.md](design-system.md) states the UI/UX design that implements that behavior.
 
 ## Authority
 
@@ -28,7 +28,7 @@ The Space sends HSTS on the public origin, a Content Security Policy limited to 
 
 Without a public origin, the browser client uses its local hostname over `http`. An Origin is accepted only when it names the request's own host with the scheme the Space serves.
 
-A path that does not name a file returns `index.html`, the browser entry point. The build also carries `desktop.html`, the desktop chooser entry point. A missing or escaping entry point is a start error, not a partial page.
+A path that does not name a file returns `index.html`, the browser entry point. The build also carries `desktop.html` and `spaces.html`, the desktop host's pages. A missing or escaping entry point is a start error, not a partial page.
 
 The Space does not serve its home directory or any file outside the client directory, except a File's bytes from the File store. A client directory that contains the Space home, or sits inside it, is a start error.
 
@@ -55,22 +55,50 @@ The Space's mute applies to the whole Space and every device, for the time the c
 ## Desktop host
 
 The desktop shell serves the same built client. A private `neha://ui` protocol
-serves the chooser from the client directory; no remote content is loaded there.
+serves the start page and the Spaces page from the client directory; no remote
+content is loaded there. Those two pages are the only trusted pages.
 
-The launcher is the only page with a preload bridge to the shell. A Space page
-loads over its own origin with the same sandbox, no Node integration, and no
-desktop bridge.
+Only a trusted page reads or changes the saved Space list. A Space page loads
+over its own origin with the same sandbox and no Node integration. It gets three
+methods and never the list:
 
-The Local Space choice starts the bundled Space. The Hosted Space choice does
-not start a sidecar and loads only the chosen `https://` origin, or a loopback
-`http://` origin for development. The window MUST NOT navigate outside the chosen
-origin, except the narrow loopback-to-canonical-`*.localhost` redirect a local
-Space uses for its browser host.
+| Method | What the Space page gets |
+| --- | --- |
+| `openSpaces(rect)` | Opens the Spaces page beside the chip, whose rectangle `rect` is in CSS pixels |
+| `getSpaceLabel()` | Resolves the label of the Space on this computer |
+| `onSpaceAttention(callback)` | Calls back with the number of Bots waiting in the other Spaces, and returns a function that ends the subscription |
+
+The shell exposes these methods only to a page whose origin belongs to a saved
+Space. A Space page learns no other Space's name or address. Until the saved
+list loads, `getSpaceLabel()` resolves the Space's host.
+
+At most four views stay alive. Each Space the shell opens gets a view of its own,
+and a view other than the active one is detached from the window. Its page keeps
+running.
+
+A fifth Space destroys the view used longest ago, other than the active one. A
+destroyed Space loads again when the User returns to it, and its session cookie
+keeps the sign-in.
+
+A Space page writes its waiting count into `document.title` in the shape
+[product.md](product.md#the-desktop-entry) states for the window title. The
+shell parses the count and keeps it for the chip and the Spaces page.
+
+The shell starts the bundled Space only for the Local Space. Every other Space
+loads over its own `https://` origin, or a loopback `http://` origin for
+development. The shell opens no sidecar for them.
+
+A Space page MUST NOT navigate outside its Space's origin, except the narrow
+loopback-to-canonical-`*.localhost` redirect a local Space uses for its browser
+host.
+
+**Remove** sends `POST /api/logout` with that Space's session cookie, removes the
+saved entry, and clears that origin's cookies. A Space that does not answer does
+not stop the removal. The session the Space still holds lasts until it expires.
 
 The shell MAY read the local Space's `HttpOnly` cookie from its own Electron
 session to ask the Space for a Local Computer ticket after sign-in. It sends the
-ticket to the bundled CLI over loopback; it MUST NOT expose the token to the
-launcher or to a Hosted Space page.
+ticket to the bundled CLI over loopback. It MUST NOT expose the token to a page.
 
 ## Sessions
 

@@ -1,8 +1,14 @@
 # Neha Desktop
 
-The local-first desktop shell. It asks where the Space lives, starts a bundled
-Space only for the local choice, and then loads the existing browser client. The
-launcher and the Space share one UI build, one design system, and one sign-in.
+The local-first desktop shell. It keeps the Spaces saved on this computer and
+shows one at a time. A Local Space runs a bundled Space; every other Space loads
+its own browser client. The start page, the Spaces page, and the Space share one
+UI build, one design system, and one sign-in.
+
+Each Space gets a view of its own, so switching keeps every Space's session and
+every page keeps reporting the work it waits on through its title. At most four
+views stay alive; a Space beyond that loads again from its cookie when the User
+returns to it.
 
 The shell uses the local `target/debug/neha` or an explicit `NEHA_BIN`; the
 packaged Windows build stages a release `neha.exe` under `resources`.
@@ -16,8 +22,8 @@ pnpm install
 pnpm start
 ```
 
-The shell needs a built browser client at `ui/dist` with both `index.html` and
-`desktop.html`. Build it with the repository UI command, or set `NEHA_UI_DIR`
+The shell needs a built browser client at `ui/dist` with `index.html`,
+`desktop.html`, and `spaces.html`. Build it with the repository UI command, or set `NEHA_UI_DIR`
 to an existing `ui/dist`.
 
 Environment:
@@ -28,26 +34,42 @@ Environment:
 - `NEHA_DESKTOP_HOME` — the app's user-data directory, useful in tests.
 - `NEHA_DESKTOP_CAPTURE` — write a screenshot of the loaded page and quit.
 
-## Choose a Space
+## Your Spaces
 
-The first launch shows **Choose a Space**:
+The first launch shows **Your Spaces**:
 
+- A saved Space shows that Space in the window.
+- **Add a Space** takes an `https://` address (loopback `http://` is allowed for
+  development) or an invitation link, checks it, and loads that Space page: a
+  normal sign-in, or the invitation page when the address is an invitation link.
 - **This computer** starts a private bundled Space and opens its normal
   first-run invitation; the User creates the Space Owner account and signs in
-  there.
-- **Existing Space** takes an `https://` address (loopback `http://` is allowed
-  for development), checks it, and loads that Space page: a normal sign-in, or
-  the invitation page when the address is an invitation link.
+  there. The entry disappears once this computer has a Local Space.
 
-The choice is saved in `desktop-space.json` under the app's user data. Later
-launches open that Space directly. A missing or expired session shows the
+The list is saved in `desktop-space.json` under the app's user data. A later
+launch opens the Space it showed last. A missing or expired session shows the
 Space's own sign-in page; the shell never signs in for the User. A Hosted Space
 must be served over `https`, normally by a trusted TLS proxy in front of its
-loopback listener with `NEHA_PUBLIC_URL` set; see [Quick start](../../docs/quickstart.md#connect-a-client-over-the-network). **Neha →
-Change Space…** (`Ctrl/Cmd+Shift+K`) clears the choice, stops the local Space,
-and returns to the chooser.
+loopback listener with `NEHA_PUBLIC_URL` set; see [Quick start](../../docs/quickstart.md#connect-a-client-over-the-network).
 
-A Hosted Space never starts the bundled Space or the local Computer daemon.
+**Neha → Spaces…** (`Ctrl/Cmd+Shift+K`) opens the Spaces page: the same list,
+beside the Space chip, without forgetting anything. The roster's top line holds
+that chip in the desktop app: the Space's label, and how many Bots wait in the
+other Spaces. Choosing it opens the Spaces page too.
+
+A Space's label is its host until the User renames it on this computer. The label
+stays in the app's own list and never changes the Space's record.
+
+**Remove from this app** asks first, then sends `POST /api/logout` with that
+Space's session cookie, removes the entry, and clears that origin's cookies. The
+Space ends the session when it answers; an unreachable Space keeps the session
+until it expires. The Local Space entry offers no Remove and no rename.
+
+The window title names the Space: `Acme — Neha`, and `(2) Acme — Neha` while two
+Bots in it wait on the User.
+
+Opening a Hosted Space never starts the bundled Space or the local Computer
+daemon.
 
 ## Local Computer
 
@@ -95,7 +117,8 @@ The script builds the release sidecar (`x86_64-pc-windows-gnu` on Linux,
 pnpm test
 ```
 
-The unit tests cover startup-line parsing, Space-address validation, and the
+The unit tests cover startup-line parsing, Space-address validation, the saved
+Space list and its first shape, the title a Space page and the shell share, and the
 launcher's consent and remote choices. The nightly Windows installer job installs
 the app, captures the chooser, opens the local invitation page, and opens a
 remote invitation page. Windows runtime tests cover the Local Computer fence. A GUI

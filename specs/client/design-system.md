@@ -1,6 +1,6 @@
 # Client design system
 
-[product.md](product.md) states what the browser client shows. [design.md](design.md) states its technical boundaries. This page states the UI/UX design that makes those surfaces one product.
+[product.md](product.md) states what the client shows. [design.md](design.md) states its technical boundaries. This page states the UI/UX design that makes those surfaces one product.
 
 ## Authority
 
@@ -124,7 +124,7 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | --- | --- | --- | --- |
 | Auth card | Card, title, fields, error, locale switch | Join, sign in, working, error | [AuthView.tsx](../../ui/src/components/AuthView.tsx) |
 | Setup | Two-step progress, provider and Bot panels | Step 1/2, working, error | [SetupView.tsx](../../ui/src/components/SetupView.tsx) |
-| Roster | Brand mark, New Bot, Search entry, Bot rows, Plugins row, language and notification controls, account menu | Empty, selected, waiting, working, unread | [Roster.tsx](../../ui/src/components/Roster.tsx) |
+| Roster | Brand mark or the desktop app's Space chip, New Bot, Search entry, Bot rows, Plugins row, language and notification controls, account menu | Empty, selected, waiting, working, unread | [Roster.tsx](../../ui/src/components/Roster.tsx) |
 | Roster row | Bot picture, name, time, and one line: the Chat's state or the latest Message's preview | Idle, selected, waiting, working, unread | [Roster.tsx](../../ui/src/components/Roster.tsx) |
 | Search entry | Magnifier, placeholder, field-shaped pill | Closed, open | [Roster.tsx](../../ui/src/components/Roster.tsx) |
 | Account menu | Name, role, Settings, Sign out | Closed, open | [Roster.tsx](../../ui/src/components/Roster.tsx) |
@@ -153,6 +153,22 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Browse list | Tabs, search, index warning, category groups, entry rows | Loading, empty, no match, index unavailable | [PluginBrowseView.tsx](../../ui/src/components/PluginBrowseView.tsx) |
 
 The Approval Card's fields and answers are owned by [the message specification](../messaging/message/product.md). This page owns their visual presentation.
+
+#### The Space chip
+
+The Space chip takes the roster's brand position in the desktop app, where the
+browser client draws the Neha mark. It names the Space on screen and opens
+**Spaces**.
+
+| Part | What it shows |
+| --- | --- |
+| Space mark | A rounded square carrying the first letter of the label; it is ink on the Space on screen and sunken on every other Space |
+| Label | The Space's label, cut to one line before the caret |
+| Caret | The fold that says the chip opens a list |
+| Count | The number of Bots waiting in the other Spaces, as one ink pill; it is absent while none waits |
+
+The chip is one control for a pointer and a keyboard, and its accessible name
+gives the Space's label and the waits in the other Spaces.
 
 #### Conversation geometry
 
@@ -199,7 +215,7 @@ The reference's roster values the client applies:
 | Roster picture | A solid saturated product shape carrying the same pair of eyes: 32px in a row, 26px in a Chat header, 42px in the Bot details panel |
 | Roster type | A 14px medium name over one 13px line: the state at medium, or the preview in tertiary grey; the time in quaternary grey |
 | Search entry | A field-shaped pill, 34px tall (44px at 900px and narrower), 8px corner, `--sunken` fill, magnifier and placeholder in quaternary grey |
-| Roster top | One line with the brand mark and the `+` New Bot action (44px at 900px and narrower); New Bot keeps the name for a reader |
+| Roster top | The browser client's one line holds the brand mark, and the desktop app's holds the Space chip, beside the `+` New Bot action (44px at 900px and narrower); New Bot keeps the name for a reader |
 | Roster foot | The Plugins row and the account row as quiet label rows; the language and notification controls sit beside Plugins as quiet glyph buttons; no rule above them |
 
 The reference's phone composition values the client applies at 900px and narrower:

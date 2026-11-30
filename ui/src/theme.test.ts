@@ -283,8 +283,8 @@ describe("the theme's palette", () => {
   });
 
   it("keeps the installed client's launch colours on the measured ground", () => {
-    // Three places carry the launch colour before the client paints: the two
-    // HTML documents, the pre-paint script's runtime meta, and the manifest.
+    // Three places carry the launch colour before the client paints: the HTML
+    // documents, the pre-paint script's runtime meta, and the manifest.
     // A stale static meta flashes the old white on every launch.
     const manifest = JSON.parse(read("public", "manifest.webmanifest")) as {
       background_color: string;
@@ -292,7 +292,7 @@ describe("the theme's palette", () => {
     };
     expect(manifest.background_color).toBe(LIGHT_THEME_COLOR);
     expect(manifest.theme_color).toBe(LIGHT_THEME_COLOR);
-    for (const page of ["index.html", "desktop.html"]) {
+    for (const page of ["index.html", "desktop.html", "spaces.html"]) {
       const html = read(page);
       expect(html, `${page} carries the launch colour`).toContain(
         `<meta name="theme-color" content="${LIGHT_THEME_COLOR}" />`,
@@ -599,8 +599,8 @@ function prePaint(stored: string | null, prefersDark: boolean, storageBlocked = 
 }
 
 describe("the theme before the first paint", () => {
-  it("loads as a classic script before the module graph, on both pages", () => {
-    for (const page of ["index.html", "desktop.html"]) {
+  it("loads as a classic script before the module graph, on every page", () => {
+    for (const page of ["index.html", "desktop.html", "spaces.html"]) {
       const html = read(page);
       const boot = html.indexOf('<script src="/theme-boot.js">');
       expect(boot, `${page} loads the pre-paint script`).toBeGreaterThan(-1);
