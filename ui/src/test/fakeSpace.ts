@@ -53,6 +53,19 @@ type DesktopCapability = {
   always_on: boolean;
 };
 
+type AdminComputer = {
+  id: string;
+  owner: string;
+  owner_name: string;
+  name: string;
+  space: boolean;
+  online: boolean;
+  screen: boolean;
+  asleep: boolean;
+  starting: boolean;
+  bots: { id: string; name: string }[];
+};
+
 const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
 
 // The Users the Space lists, in the order they joined: the Owner, an Admin, and
@@ -961,6 +974,8 @@ export const space = {
   }[],
   computerWakes: [] as string[],
   computerStops: [] as string[],
+  adminComputers: [] as AdminComputer[],
+  adminStops: [] as string[],
   computerDeletes: [] as string[],
   computerUpdates: [] as { computer: string; sharing: Computer["sharing"] }[],
   // The rules the Space was asked to add and to remove.
@@ -1125,6 +1140,8 @@ export const space = {
     space.spaceQuotasUpdates = [];
     space.computerWakes = [];
     space.computerStops = [];
+    space.adminComputers = [];
+    space.adminStops = [];
     space.computerDeletes = [];
     space.computerUpdates = [];
     space.ruleAdds = [];
@@ -1562,6 +1579,45 @@ export class FakeCommands {
         ).length;
         return { ...space.computersCapability, used, space_used } as T;
       }
+      case "computer_admin_inventory": {
+        if (!space.account.is_admin) {
+          throw refuseCommand(
+            "forbidden",
+            "only the Space Owner or an Admin lists managed Computers",
+          );
+        }
+        const computers = space.computersCapability.desktops
+          ? space.adminComputers.map((known) => ({
+              ...known,
+              bots: known.bots.map((bot) => ({ ...bot })),
+            }))
+          : [];
+        return { computers } as T;
+      }
+      case "computer_admin_stop": {
+        if (!space.account.is_admin) {
+          throw refuseCommand(
+            "forbidden",
+            "only the Space Owner or an Admin stops managed Computers",
+          );
+        }
+        if (!space.computersCapability.desktops) {
+          throw refuseCommand("invalid_argument", "this Space does not run managed Computers");
+        }
+        if (space.computersCapability.always_on) {
+          throw refuseCommand("invalid_argument", "this Space keeps Desktops awake");
+        }
+        const asked = args as { computer: string };
+        const known = space.adminComputers.find((entry) => entry.id === asked.computer);
+        if (known === undefined) throw refuseCommand("not_found", "no such Computer");
+        known.online = false;
+        known.starting = false;
+        known.asleep = true;
+        space.adminStops.push(asked.computer);
+        return {
+          computer: { ...known, bots: known.bots.map((bot) => ({ ...bot })) },
+        } as T;
+      }
       case "computer_wake": {
         const asked = args as { computer: string };
         if (!space.computersCapability.desktops) {
@@ -1573,6 +1629,12 @@ export class FakeCommands {
         known.asleep = false;
         known.starting = true;
         known.online = false;
+        const admin = space.adminComputers.find((entry) => entry.id === known.id);
+        if (admin) {
+          admin.asleep = false;
+          admin.starting = true;
+          admin.online = false;
+        }
         return { computer: { ...known } } as T;
       }
       case "computer_stop": {
@@ -1586,6 +1648,12 @@ export class FakeCommands {
         known.asleep = true;
         known.starting = false;
         known.online = false;
+        const admin = space.adminComputers.find((entry) => entry.id === known.id);
+        if (admin) {
+          admin.asleep = true;
+          admin.starting = false;
+          admin.online = false;
+        }
         return { computer: { ...known } } as T;
       }
       case "computer_delete": {
@@ -1594,6 +1662,7 @@ export class FakeCommands {
         if (!known) throw refuseCommand("not_found", "no such Computer");
         space.computerDeletes.push(asked.computer);
         space.computers = space.computers.filter((entry) => entry.id !== asked.computer);
+        space.adminComputers = space.adminComputers.filter((entry) => entry.id !== asked.computer);
         return { computer: asked.computer } as T;
       }
       case "computer_create": {
@@ -1620,6 +1689,21 @@ export class FakeCommands {
           sandboxed: true,
         };
         space.computers = [...space.computers, created];
+        space.adminComputers = [
+          ...space.adminComputers,
+          {
+            id: created.id,
+            owner: created.owner,
+            owner_name: space.account.display_name,
+            name: created.name,
+            space: created.space,
+            online: created.online,
+            screen: created.screen,
+            asleep: created.asleep,
+            starting: created.starting,
+            bots: [],
+          },
+        ];
         emit("neha.computer.created", {
           computer: created.id,
           owner: created.owner,
@@ -1646,6 +1730,8 @@ export class FakeCommands {
         if (!known) throw refuseCommand("not_found", "no such Computer");
         space.computerRenames.push(asked);
         known.name = asked.name;
+        const admin = space.adminComputers.find((entry) => entry.id === known.id);
+        if (admin) admin.name = asked.name;
         emit("neha.computer.renamed", { computer: known.id, name: known.name });
         return { ...known } as T;
       }

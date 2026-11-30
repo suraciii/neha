@@ -199,6 +199,13 @@ pub enum CommandCall {
         /// The Desktop.
         computer: Id,
     },
+    /// Lists every Hosted Computer in the Space for its Owner or an Admin.
+    ComputerAdminInventory,
+    /// Stops any Hosted Computer's worker for the Space Owner or an Admin.
+    ComputerAdminStop {
+        /// The Computer.
+        computer: Id,
+    },
     /// Deletes an empty worker-backed Desktop.
     ComputerDelete {
         /// The Desktop.

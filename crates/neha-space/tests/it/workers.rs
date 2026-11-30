@@ -300,6 +300,15 @@ async fn worker_owner_with(
 
 /// Adds a Member through the Space's invitation and returns its socket.
 async fn join_member(running: &neha_space::Running, owner: &mut Socket, name: &str) -> Socket {
+    join_member_with_token(running, owner, name).await.0
+}
+
+/// Adds a Member and returns its socket and session token.
+async fn join_member_with_token(
+    running: &neha_space::Running,
+    owner: &mut Socket,
+    name: &str,
+) -> (Socket, String) {
     let invitation = command(owner, CommandCall::InvitationCreate).await;
     let secret = invitation["secret"].as_str().unwrap();
     let session: Value = reqwest::Client::new()
@@ -316,7 +325,30 @@ async fn join_member(running: &neha_space::Running, owner: &mut Socket, name: &s
         .await
         .unwrap();
     let token = session["token"].as_str().unwrap().to_owned();
-    open_socket(&running.url(), &token).await
+    (open_socket(&running.url(), &token).await, token)
+}
+
+/// Opens a viewer's connection to one Bot's screen.
+async fn open_viewer(running: &neha_space::Running, bot: Id, token: &str) -> Socket {
+    let mut request = format!("ws://{}/api/screens/{bot}", running.addr)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    tokio_tungstenite::connect_async(request).await.unwrap().0
+}
+
+/// Waits until the Space has registered the viewer's screen session.
+async fn wait_for_watcher(running: &neha_space::Running) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while running.test_fields().screens.watched_bots().is_empty() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the Space did not register the screen watcher"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -841,6 +873,210 @@ async fn desktop_space_quota_counts_every_user() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn admin_inventory_lists_every_managed_computer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, _calls, _supervisor_task) = fake_supervisor().await;
+    let (running, mut socket) = worker_owner(&dir, supervisor, (3, 10)).await;
+
+    let created = command(
+        &mut socket,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Ada Box".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let ada_box: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    let bot = command(
+        &mut socket,
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: Some(BotComputer::Id(ada_box)),
+            thinking: None,
+            model: None,
+        }),
+    )
+    .await;
+    let scout: Id = serde_json::from_value(bot["bot"]["id"].clone()).unwrap();
+    let bot = command(
+        &mut socket,
+        CommandCall::BotCreate(BotCreate {
+            name: "Ada Home".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+        }),
+    )
+    .await;
+    let home: Id = serde_json::from_value(bot["bot"]["id"].clone()).unwrap();
+
+    let mut eve = join_member(&running, &mut socket, "Eve").await;
+    let created = command(
+        &mut eve,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Eve Box".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let eve_box: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    let bot = command(
+        &mut eve,
+        CommandCall::BotCreate(BotCreate {
+            name: "Quill".to_owned(),
+            computer: Some(BotComputer::Id(eve_box)),
+            thinking: None,
+            model: None,
+        }),
+    )
+    .await;
+    let quill: Id = serde_json::from_value(bot["bot"]["id"].clone()).unwrap();
+
+    // A Local Computer is not a managed Desktop and never enters the Admin's
+    // inventory, even when its owner administers the Space.
+    let owner = running
+        .test_fields()
+        .identity
+        .owner_account()
+        .await
+        .unwrap()
+        .expect("the Space has an Owner")
+        .id;
+    let local = neha_space::ComputerView {
+        id: Id::new(),
+        owner,
+        kind: "local".to_owned(),
+        online: true,
+        workspace: "/local".to_owned(),
+        name: "Laptop".to_owned(),
+        sharing: neha::record::ComputerSharing::Shared,
+        space: false,
+        screen: false,
+        asleep: false,
+        starting: false,
+        supports_grants: true,
+        supports_full_access: true,
+        sandboxed: None,
+    };
+    running
+        .test_fields()
+        .state
+        .lock()
+        .unwrap()
+        .computers
+        .insert(local.id, local.clone());
+
+    let inventory = command(&mut socket, CommandCall::ComputerAdminInventory).await;
+    let rows = inventory["computers"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    let row = |name: &str| {
+        rows.iter()
+            .find(|row| row["name"] == name)
+            .unwrap_or_else(|| panic!("no {name} in the inventory"))
+    };
+    let ada_box = row("Ada Box");
+    assert_eq!(ada_box["owner_name"], "Ada");
+    assert_eq!(ada_box["bots"], json!([{"id": scout, "name": "Scout"}]));
+    assert!(ada_box.get("workspace").is_none());
+    let space_row = rows
+        .iter()
+        .find(|row| row["space"] == true)
+        .expect("the owner's Space Computer is listed");
+    assert_eq!(space_row["owner_name"], "Ada");
+    assert_eq!(space_row["bots"], json!([{"id": home, "name": "Ada Home"}]));
+    let eve_box = row("Eve Box");
+    assert_eq!(eve_box["owner_name"], "Eve");
+    assert_eq!(eve_box["bots"], json!([{"id": quill, "name": "Quill"}]));
+    assert!(rows.iter().all(|row| row["name"] != "Laptop"));
+    let error = try_command(&mut eve, CommandCall::ComputerAdminInventory)
+        .await
+        .expect_err("a Member cannot read the inventory");
+    assert_eq!(error, ErrorCode::Forbidden);
+    let error = try_command(
+        &mut socket,
+        CommandCall::ComputerAdminStop { computer: local.id },
+    )
+    .await
+    .expect_err("a Local Computer runs no worker");
+    assert_eq!(error, ErrorCode::InvalidArgument);
+
+    eve.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admin_force_stops_another_users_desktop() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task) = fake_supervisor().await;
+    let (running, mut socket) = worker_owner(&dir, supervisor, (3, 10)).await;
+    let (mut eve, eve_token) = join_member_with_token(&running, &mut socket, "Eve").await;
+    let created = command(
+        &mut eve,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Eve Box".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    let bot = command(
+        &mut eve,
+        CommandCall::BotCreate(BotCreate {
+            name: "Quill".to_owned(),
+            computer: Some(BotComputer::Id(computer)),
+            thinking: None,
+            model: None,
+        }),
+    )
+    .await;
+    let bot: Id = serde_json::from_value(bot["bot"]["id"].clone()).unwrap();
+    let mut watcher = open_viewer(&running, bot, &eve_token).await;
+    wait_for_watcher(&running).await;
+
+    command(&mut eve, CommandCall::ComputerWake { computer }).await;
+    wait_for_call(&calls, &format!("/v1/workers/{computer}/start")).await;
+    let error = try_command(&mut eve, CommandCall::ComputerStop { computer })
+        .await
+        .expect_err("a watcher protects the Desktop from its owner's Stop");
+    assert_eq!(error, ErrorCode::InvalidArgument);
+    let stopped = command(&mut socket, CommandCall::ComputerAdminStop { computer }).await;
+    assert_eq!(stopped["computer"]["asleep"], true);
+    wait_for_call(&calls, &format!("/v1/workers/{computer}/stop")).await;
+
+    let error = try_command(&mut eve, CommandCall::ComputerAdminStop { computer })
+        .await
+        .expect_err("a Member cannot force-stop a Desktop");
+    assert_eq!(error, ErrorCode::Forbidden);
+
+    watcher.close(None).await.unwrap();
+    eve.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn admin_force_stop_respects_always_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, _calls, _supervisor_task) = fake_supervisor().await;
+    let (running, mut socket) = worker_owner_with(&dir, supervisor, (3, 10), true).await;
+    let created = command(
+        &mut socket,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Always On".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
+
+    let error = try_command(&mut socket, CommandCall::ComputerAdminStop { computer })
+        .await
+        .expect_err("an always-on Space refuses a forced stop");
+    assert_eq!(error, ErrorCode::InvalidArgument);
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn desktops_can_be_renamed() {
     let dir = tempfile::tempdir().unwrap();
     let (supervisor, _calls, _supervisor_task) = fake_supervisor().await;
@@ -1121,6 +1357,12 @@ async fn a_process_local_space_has_no_desktops() {
     let error = try_command(&mut socket, CommandCall::ComputerWake { computer })
         .await
         .expect_err("a process-local Space has no worker to wake");
+    assert_eq!(error, ErrorCode::InvalidArgument);
+    let inventory = command(&mut socket, CommandCall::ComputerAdminInventory).await;
+    assert_eq!(inventory, json!({"computers": []}));
+    let error = try_command(&mut socket, CommandCall::ComputerAdminStop { computer })
+        .await
+        .expect_err("a process-local Space has no worker to stop");
     assert_eq!(error, ErrorCode::InvalidArgument);
 
     running.shutdown().await;

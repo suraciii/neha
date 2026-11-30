@@ -23,7 +23,7 @@ import type {
   VaultUpdateResult,
 } from "@/shared/api";
 import { type Commands, ProtocolError } from "@/shared/api";
-import type { DesktopCapability, SettingsState } from "./store";
+import type { AdminComputer, DesktopCapability, SettingsState } from "./store";
 
 // What the Settings dialog lists: the Providers, the Models, the Computers, the
 // Vault, the People, the Devices, the catalog, the reader's own account, or the
@@ -56,6 +56,7 @@ export interface SettingsDeps {
   refreshVault: () => Promise<void>;
   peopleEvents: Accessor<number>;
   providerEvents: Accessor<number>;
+  computerEvents: Accessor<number>;
   open: Accessor<boolean>;
   section: Accessor<SettingsSection | null>;
 }
@@ -361,6 +362,29 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
+  // The Admin's read-only inventory. A Member never asks for it, and a failed
+  // read keeps the rows the page already shows.
+  async function refreshAdminComputers(): Promise<void> {
+    if (!account()?.is_admin) {
+      patch({ adminComputers: [] });
+      return;
+    }
+    try {
+      const answer = await commands.command<{ computers: AdminComputer[] }>(
+        "computer_admin_inventory",
+      );
+      patch({ adminComputers: answer.computers });
+    } catch {
+      // The next opening reads it again.
+    }
+  }
+
+  // The two lists a Computer change affects: the caller's own list and the
+  // Admin's inventory. A Member's inventory read keeps nothing.
+  async function refreshComputerLists(): Promise<void> {
+    await Promise.all([refreshComputers(), refreshAdminComputers()]);
+  }
+
   async function changePassword(current: string, next: string): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
@@ -378,7 +402,7 @@ export function createSettings(deps: SettingsDeps) {
     patch({ managing: true, manageError: null });
     try {
       await commands.command("computer_reset", { computer });
-      await refreshComputers();
+      await refreshComputerLists();
       patch({ managing: false });
       return true;
     } catch (reason) {
@@ -394,7 +418,7 @@ export function createSettings(deps: SettingsDeps) {
     patch({ managing: true, manageError: null });
     try {
       await commands.command<Computer>("computer_create", input);
-      await refreshComputers();
+      await refreshComputerLists();
       await refreshDesktopCapability();
       patch({ managing: false });
       return true;
@@ -408,7 +432,7 @@ export function createSettings(deps: SettingsDeps) {
     patch({ managing: true, manageError: null });
     try {
       await commands.command<{ computer: Computer }>("computer_wake", { computer });
-      await refreshComputers();
+      await refreshComputerLists();
       patch({ managing: false });
       return true;
     } catch (reason) {
@@ -421,7 +445,7 @@ export function createSettings(deps: SettingsDeps) {
     patch({ managing: true, manageError: null });
     try {
       await commands.command<Computer>("computer_rename", { computer, name });
-      await refreshComputers();
+      await refreshComputerLists();
       patch({ managing: false });
       return true;
     } catch (reason) {
@@ -450,7 +474,20 @@ export function createSettings(deps: SettingsDeps) {
     patch({ managing: true, manageError: null });
     try {
       await commands.command<{ computer: Computer }>("computer_stop", { computer });
-      await refreshComputers();
+      await refreshComputerLists();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function stopAdminComputer(computer: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("computer_admin_stop", { computer });
+      await Promise.all([refreshAdminComputers(), refreshDesktopCapability()]);
       patch({ managing: false });
       return true;
     } catch (reason) {
@@ -463,7 +500,7 @@ export function createSettings(deps: SettingsDeps) {
     patch({ managing: true, manageError: null });
     try {
       await commands.command("computer_delete", { computer });
-      await refreshComputers();
+      await refreshComputerLists();
       await refreshDesktopCapability();
       patch({ managing: false });
       return true;
@@ -480,7 +517,7 @@ export function createSettings(deps: SettingsDeps) {
         computer,
         sharing: "shared",
       });
-      await refreshComputers();
+      await refreshComputerLists();
       patch({ managing: false });
       return true;
     } catch (reason) {
@@ -493,7 +530,7 @@ export function createSettings(deps: SettingsDeps) {
     patch({ managing: true, manageError: null });
     try {
       await commands.command<Computer>("computer_add", { code });
-      await refreshComputers();
+      await refreshComputerLists();
       patch({ managing: false });
       return true;
     } catch (reason) {
@@ -587,6 +624,25 @@ export function createSettings(deps: SettingsDeps) {
     },
   );
 
+  // The Computers section reads the Admin inventory when it opens, including
+  // when the dialog opened on its list and the User then chose Computers.
+  createEffect(
+    () => deps.open() && deps.section() === "computers" && account()?.is_admin === true,
+    (shown) => {
+      if (shown) void refreshAdminComputers();
+    },
+  );
+
+  // Another client's Computer change reaches an open Admin inventory, even
+  // though the caller's own row list already refreshes in the runtime.
+  createEffect(
+    () => deps.computerEvents(),
+    (count, previous) => {
+      if (previous === undefined || count === previous) return;
+      if (deps.open() && deps.section() === "computers") void refreshAdminComputers();
+    },
+  );
+
   // The record's settings events ask the open lists to read again.
   createEffect(
     () => deps.peopleEvents(),
@@ -606,6 +662,8 @@ export function createSettings(deps: SettingsDeps) {
     createComputer,
     renameComputer,
     setDesktopQuotas,
+    refreshAdminComputers,
+    stopAdminComputer,
     wakeComputer,
     stopComputer,
     deleteComputer,

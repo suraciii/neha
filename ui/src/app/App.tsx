@@ -77,6 +77,7 @@ export default function App() {
     libraryOpenings,
     peopleEvents,
     providerEvents,
+    computerEvents,
     selectView,
     isAdmin,
     restoreScreen,
@@ -111,6 +112,7 @@ export default function App() {
     setLibraryEvents: route.setLibraryEvents,
     setPeopleEvents: route.setPeopleEvents,
     setProviderEvents: route.setProviderEvents,
+    setComputerEvents: route.setComputerEvents,
     account: () => shellState.account,
     providers: () => shellState.providers,
     adoptVaultEntries: (entries) => {
@@ -516,6 +518,7 @@ export default function App() {
                 refreshVault={refreshVault}
                 peopleEvents={peopleEvents}
                 providerEvents={providerEvents}
+                computerEvents={computerEvents}
                 open={settingsOpen}
                 section={settingsSection}
                 mobile={isMobile}

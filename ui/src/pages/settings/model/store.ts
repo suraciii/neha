@@ -20,6 +20,20 @@ export interface DesktopCapability {
   always_on: boolean;
 }
 
+/** One Hosted Computer as the Space Owner or an Admin sees it. */
+export interface AdminComputer {
+  id: string;
+  owner: string;
+  owner_name: string;
+  name: string;
+  space: boolean;
+  online: boolean;
+  screen: boolean;
+  asleep: boolean;
+  starting: boolean;
+  bots: { id: string; name: string }[];
+}
+
 export interface SettingsState {
   // The Settings surface: every vendor the catalog knows, the cache state, and
   // the Vault entries the signed-in User holds.
@@ -35,6 +49,8 @@ export interface SettingsState {
   welcomeBot: boolean;
   // Whether this Space runs managed Desktops and how many the caller may hold.
   computersCapability: DesktopCapability;
+  // Every Hosted Computer, for the Space Owner or an Admin.
+  adminComputers: AdminComputer[];
   // The Account section: the clients signed in as this User.
   sessions: Session[];
   // A management read or write is in flight.
@@ -59,6 +75,7 @@ export function emptySettingsState(): SettingsState {
       space_used: 0,
       always_on: false,
     },
+    adminComputers: [],
     sessions: [],
     managing: false,
     manageError: null,

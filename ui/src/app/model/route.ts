@@ -98,10 +98,12 @@ export function createRoute(deps: RouteDeps) {
   // sessions: the page's effects compare against the previous value, so a new
   // page never reads on its first run.
   const [libraryOpenings, setLibraryOpenings] = createSignal(0);
-  // The shell raises these when the record says the Space's people or a
-  // provider's Models changed, so the settings page reads what it shows.
+  // The shell raises these when the record says the Space's people, a
+  // provider's Models, or a Computer changed, so the settings page reads what
+  // it shows.
   const [peopleEvents, setPeopleEvents] = createSignal(0);
   const [providerEvents, setProviderEvents] = createSignal(0);
+  const [computerEvents, setComputerEvents] = createSignal(0);
   let mediaQuery: MediaQueryList | null = null;
   let onMediaChange: ((event: MediaQueryListEvent) => void) | null = null;
   let wideQuery: MediaQueryList | null = null;
@@ -604,6 +606,8 @@ export function createRoute(deps: RouteDeps) {
     setPeopleEvents,
     providerEvents,
     setProviderEvents,
+    computerEvents,
+    setComputerEvents,
     selectView,
     showView,
     isAdmin,

@@ -25,6 +25,7 @@ export interface SettingsPageProps {
   refreshVault: () => Promise<void>;
   peopleEvents: Accessor<number>;
   providerEvents: Accessor<number>;
+  computerEvents: Accessor<number>;
   // The route the shell owns: the dialog is open, the section it shows, and
   // the narrow viewport's one-pane mode.
   open: Accessor<boolean>;
@@ -51,6 +52,7 @@ export default function SettingsPage(props: SettingsPageProps) {
     refreshVault: props.refreshVault,
     peopleEvents: props.peopleEvents,
     providerEvents: props.providerEvents,
+    computerEvents: props.computerEvents,
     open,
     section,
   });
@@ -69,6 +71,7 @@ export default function SettingsPage(props: SettingsPageProps) {
         invitation={props.state.invitation}
         welcomeBot={props.state.welcomeBot}
         computersCapability={props.state.computersCapability}
+        adminComputers={props.state.adminComputers}
         sessions={props.state.sessions}
         vault={props.state.vault}
         section={section()}
@@ -80,6 +83,7 @@ export default function SettingsPage(props: SettingsPageProps) {
         onCreate={settings.createComputer}
         onRename={settings.renameComputer}
         onSetDesktopQuotas={settings.setDesktopQuotas}
+        onStopAdminComputer={settings.stopAdminComputer}
         onOpenDesktop={props.onOpenDesktop}
         onWake={settings.wakeComputer}
         onStop={settings.stopComputer}
