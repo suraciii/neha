@@ -10,6 +10,9 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { readCursor, refusedSession, saveCursor } from "@/app/model/connection";
+import Boot from "@/app/ui/Boot";
+import Offline from "@/app/ui/Offline";
 import BotPanel from "@/components/BotPanel";
 import ChatView from "@/components/ChatView";
 import ComputerPanel, { COMPUTER_PANEL_MEDIA } from "@/components/ComputerPanel";
@@ -21,18 +24,53 @@ import SearchDialog, { type SearchFilters } from "@/components/SearchDialog";
 import SettingsDialog, { type SettingsSection } from "@/components/SettingsDialog";
 import SetupView from "@/components/SetupView";
 import SkillsView from "@/components/SkillsView";
-import { isWaitingApproval, knownCautions, legacyCautions } from "@/lib/approvals";
+import { isWaitingApproval } from "@/lib/approvals";
 import { attentionId } from "@/lib/attention";
 import { readCard } from "@/lib/cards";
 import { planProgress } from "@/lib/run";
 import { sameVaultBots } from "@/lib/vault";
 import AuthView from "@/pages/auth";
+import {
+  APPROVAL_EXPIRY_MS,
+  actionOf,
+  actionStatusOf,
+  approvalRequested,
+  byApproval,
+  byRequest,
+  CHAT_HANDOFF_MS,
+  type ChatPane,
+  type ChatRuns,
+  EXPIRY_TICK_MS,
+  emptyMemories,
+  ended,
+  type FrozenChat,
+  failActivity,
+  isRequestAnswered,
+  LIVE_CARD_LIMIT,
+  LIVE_CHAT_LIMIT,
+  LIVE_MESSAGE_LIMIT,
+  liveRetained,
+  mergeApprovals,
+  mergeCredentials,
+  outcomeFrom,
+  outcomeOf,
+  planEntriesOf,
+  preserveMessages,
+  previewOf,
+  type RunOutcome,
+  type RunStep,
+  rank,
+  stepOf,
+  stopActivity,
+  toolOf,
+  uploadFailure,
+  vaultRequested,
+} from "@/pages/chat";
 import { ApiError, api } from "@/shared/api/client";
 import { indexFiles, MAX_FILE_BYTES, MAX_FILE_LABEL, mediaTypeFor } from "@/shared/api/files";
 import type {
   Account,
   Approval,
-  ApprovalScope,
   AttentionEntry,
   Bot,
   BotCreateResult,
@@ -93,6 +131,7 @@ import { Commands, ProtocolError } from "@/shared/api/ws";
 import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
+import { sameJson } from "@/shared/lib/same-json";
 import {
   closeShortcutLayer,
   forgetShortcutLayers,
@@ -129,142 +168,6 @@ interface Screen {
 // The answer a full-access switch carries: the version of the risk the owner
 // agreed to. A client that names an older one cannot widen a Bot's access.
 const FULL_ACCESS_CONSENT = 1;
-
-// Where the followed Run is: in the queue, working, or waiting for an approval.
-type RunStep = "queued" | "running" | "waiting";
-
-// How far a Run has come. It only moves up, until a decision lets it work again.
-function rank(step: RunStep): number {
-  return step === "queued" ? 0 : step === "running" ? 1 : 2;
-}
-
-// How the followed Run ended: whether it failed or was stopped, and why it
-// failed.
-interface RunOutcome {
-  failed: boolean;
-  stopped: boolean;
-  error: string | null;
-}
-
-// What the page knows about the Runs of one Chat: the Runs that still hold it
-// (queued, running, or waiting for an approval) and how the latest Run to end
-// ended. Every run and approval event merges into this one projection, so a
-// sibling Run that ends never takes the Chat's state with it.
-interface ChatRuns {
-  active: Record<string, RunStep>;
-  last: "succeeded" | "failed" | "stopped" | null;
-}
-
-function outcomeOf(status: RunView["status"], error: string | null): RunOutcome {
-  return {
-    failed: status === "failed",
-    stopped: status === "cancelled",
-    error: status === "failed" ? error : null,
-  };
-}
-
-// How the record says a Run ended, from the events that name it.
-function outcomeFrom(data: Record<string, unknown>): RunOutcome {
-  const error = typeof data.error === "string" ? data.error : null;
-  return {
-    failed: data.status === "failed",
-    stopped: data.status === "cancelled",
-    error: data.status === "failed" ? error : null,
-  };
-}
-
-// How the record says one action ended. An action that ran past its time limit
-// failed; one whose result never returned is unknown.
-function actionStatusOf(status: unknown): ToolAction["status"] {
-  if (status === "succeeded") return "succeeded";
-  if (status === "failed" || status === "timed_out") return "failed";
-  if (status === "unknown") return "unknown";
-  return "unknown";
-}
-
-// The plan entries a `neha.run.planned` event carries. The record writes the
-// whole list each time, so the caller replaces what it held; each entry the page
-// cannot read is left out rather than guessed at.
-function planEntriesOf(data: Record<string, unknown>): PlanEntry[] | null {
-  if (!Array.isArray(data.entries)) return null;
-  const entries: PlanEntry[] = [];
-  for (const entry of data.entries) {
-    if (typeof entry !== "object" || entry === null) continue;
-    const row = entry as Record<string, unknown>;
-    if (typeof row.title !== "string") continue;
-    if (row.state !== "pending" && row.state !== "doing" && row.state !== "done") continue;
-    entries.push({ title: row.title, state: row.state });
-  }
-  return entries;
-}
-
-// Whether an action's status says it is over, so a later word may replace it.
-function ended(status: ToolAction["status"]): boolean {
-  return status === "succeeded" || status === "failed";
-}
-
-// The step an event names, when it names one.
-function stepOf(data: Record<string, unknown>): number {
-  return typeof data.step === "number" ? data.step : 0;
-}
-
-// The action an event names, when it names one.
-function actionOf(data: Record<string, unknown>): string {
-  return typeof data.action === "string" ? data.action : "";
-}
-
-// The tool an event names, when it names one.
-function toolOf(data: Record<string, unknown>): string {
-  return typeof data.tool === "string" ? data.tool : "";
-}
-
-// The failed Run's activity: what it did, the plan it held, and why it failed.
-function failActivity(
-  current: RunActivity | null,
-  run: string,
-  error: string | null,
-  plan: PlanEntry[] = [],
-): RunActivity {
-  const mine = current && current.run === run ? current : null;
-  return {
-    run,
-    step: mine?.step ?? 0,
-    actions: mine ? mine.actions.map((action) => ({ ...action })) : [],
-    plan: (mine ? mine.plan : plan).map((entry) => ({ ...entry })),
-    files: mine ? [...mine.files] : [],
-    error,
-  };
-}
-
-// A stopped Run keeps one quiet row in the stream, so its end is visible and
-// never a silent reset. It has no error: nothing failed.
-function stopActivity(
-  current: RunActivity | null,
-  run: string,
-  plan: PlanEntry[] = [],
-): RunActivity {
-  const mine = current && current.run === run ? current : null;
-  return {
-    run,
-    step: mine?.step ?? 0,
-    actions: mine ? mine.actions.map((action) => ({ ...action })) : [],
-    plan: (mine ? mine.plan : plan).map((entry) => ({ ...entry })),
-    files: mine ? [...mine.files] : [],
-    error: null,
-    stopped: true,
-  };
-}
-
-// A Bot's memory before a page reads one: no entry, and no room to show. A page
-// reads the entries and the limits together, so it never renders this.
-function emptyMemories(): MemoryList {
-  return { entries: [], used: { rule: 0, note: 0 }, limits: { rule: 0, note: 0 } };
-}
-
-// Whether a failure says the Space no longer accepts this client's session.
-function refusedSession(reason: unknown): boolean {
-  return reason instanceof ProtocolError && reason.code === "unauthorized";
-}
 
 interface State {
   account: Account | null;
@@ -400,50 +303,6 @@ function emptyState(): State {
   };
 }
 
-// What a ChatView renders. Most of it is the page's own state, which moves on
-// to the next Chat as soon as the reader switches; a Chat that leaves keeps the
-// values it showed, so its view — and the apps' frames inside it — is frozen
-// rather than remounted while they answer the host's teardown request.
-interface FrozenChat {
-  bot: Bot | null;
-  computer: Computer | null;
-  messages: Message[];
-  files: Record<string, FileSummary>;
-  approvals: Approval[];
-  credentials: VaultRequest[];
-  submitting: boolean;
-  stopping: boolean;
-  status: ChatStatus;
-  queue: RunProgress | null;
-  busy: boolean;
-  canStop: boolean;
-  activity: RunActivity | null;
-  stopped: RunActivity | null;
-  deciding: string | null;
-  answering: string | null;
-  expired: Record<string, boolean>;
-  waiting: RunWait | null;
-  waitingRun: string | null;
-  takeoverPending: boolean;
-  error: string | null;
-}
-
-// One ChatView the page renders. The entry keeps its identity for as long as its
-// view is mounted: a Chat that leaves is the same entry, so <For> freezes its
-// view instead of remounting it.
-interface ChatPane {
-  id: string;
-}
-
-// How long a waiting Approval's offer stands on this page. The record holds no
-// time, so the page keeps the moment it first saw a card; past the period the
-// Space allows an unattended request by default, the page closes the offer and
-// offers no answer for it.
-const APPROVAL_EXPIRY_MS = 30 * 60 * 1_000;
-// How often the page looks at the cards it holds, so one that ran out of time
-// closes without anything else happening.
-const EXPIRY_TICK_MS = 30 * 1_000;
-
 // How often the page asks what became of a started browser sign-in, and how
 // long it keeps asking: the Space forgets a sign-in after five minutes.
 const SIGN_IN_POLL_MS = 1_000;
@@ -473,59 +332,6 @@ function isLibraryEvent(kind: string): boolean {
     kind.startsWith("neha.plugin.") ||
     kind.startsWith("neha.bot.")
   );
-}
-
-// How many live Messages and Cards a page keeps for reads still on their way,
-// and how many Chats it may keep them for. The newest events are the only ones
-// a read in flight can miss; older ones would only grow a map no answer
-// retires.
-const LIVE_MESSAGE_LIMIT = 100;
-const LIVE_CARD_LIMIT = 100;
-const LIVE_CHAT_LIMIT = 16;
-
-// How long a Chat the reader left may keep its view — and the apps' frames
-// inside it — alive while its cards answer the host's teardown request. A
-// document that never answers must not hold the view forever.
-const CHAT_HANDOFF_MS = 600;
-
-// What the newest page still keeps for a read on its way. A test hook: the test
-// that proves a settled read retires what it merged reads this, because the
-// view shows the same row whether or not the copy is still held.
-export const liveRetained = { messages: 0, chats: 0 };
-
-// Whether two record values are the same JSON. A Message is plain data from the
-// Space, so comparing its shape is how a refresh tells an unchanged row from a
-// changed one.
-function sameJson(left: unknown, right: unknown): boolean {
-  if (left === right) return true;
-  if (typeof left !== "object" || typeof right !== "object") return false;
-  if (left === null || right === null) return false;
-  if (Array.isArray(left) !== Array.isArray(right)) return false;
-  if (Array.isArray(left) && Array.isArray(right)) {
-    return (
-      left.length === right.length && left.every((value, index) => sameJson(value, right[index]))
-    );
-  }
-  const leftRecord = left as Record<string, unknown>;
-  const rightRecord = right as Record<string, unknown>;
-  const keys = Object.keys(leftRecord);
-  if (keys.length !== Object.keys(rightRecord).length) return false;
-  return keys.every(
-    (key) => Object.hasOwn(rightRecord, key) && sameJson(leftRecord[key], rightRecord[key]),
-  );
-}
-
-// Keeps the row identity of every Message a read did not change. Solid's <For>
-// keys rows by object identity, so a refresh that rebuilt equal Messages would
-// remount each row — and an open app's frame would lose its state. Only a row
-// whose content changed gets a new object.
-function preserveMessages(previous: Message[], next: Message[]): Message[] {
-  if (previous.length === 0) return next;
-  const known = new Map(previous.map((message) => [message.id, message]));
-  return next.map((message) => {
-    const old = known.get(message.id);
-    return old && sameJson(old, message) ? old : message;
-  });
 }
 
 export default function App() {
@@ -5754,77 +5560,6 @@ export default function App() {
   );
 }
 
-function Offline(props: { onRetry: () => void }) {
-  return (
-    <div class="offline" role="alert">
-      <span class="boot__mark">
-        <svg viewBox="0 0 32 32" aria-hidden="true">
-          <path d="M16 4.5 27 16 16 27.5 5 16Z" />
-          <path d="M16 11.4 20.6 16 16 20.6 11.4 16Z" />
-        </svg>
-      </span>
-      <h1 class="offline__title">{t("boot.offline.title")}</h1>
-      <p class="offline__text">{t("boot.offline.text")}</p>
-      <button class="btn btn--quiet" type="button" onClick={props.onRetry}>
-        {t("boot.retry")}
-      </button>
-    </div>
-  );
-}
-
-function Boot() {
-  return (
-    <div class="boot">
-      <span class="boot__mark">
-        <svg viewBox="0 0 32 32" aria-hidden="true">
-          <path d="M16 4.5 27 16 16 27.5 5 16Z" />
-          <path d="M16 11.4 20.6 16 16 20.6 11.4 16Z" />
-        </svg>
-      </span>
-      <span>{t("boot.opening")}</span>
-    </div>
-  );
-}
-
-// What the roster shows for a Chat's last Message.
-function previewOf(message: Message): Preview {
-  return {
-    text: message.text,
-    file: message.file !== null,
-    card: message.card != null,
-    at: message.at,
-  };
-}
-
-// Approvals arrive in order of their identifiers, which carry the time.
-function byApproval(left: Approval, right: Approval): number {
-  return left.approval.localeCompare(right.approval);
-}
-
-// The cards a refresh keeps: what the Space still lists, and the ones this
-// page answered, which the Space no longer lists.
-function mergeApprovals(listed: Approval[], shown: Approval[]): Approval[] {
-  const merged = new Map<string, Approval>();
-  for (const approval of shown) {
-    if (!isWaitingApproval(approval)) merged.set(approval.approval, approval);
-  }
-  for (const approval of listed) {
-    if (!merged.has(approval.approval)) merged.set(approval.approval, approval);
-  }
-  return [...merged.values()].sort(byApproval);
-}
-
-// Whether the User answered this credential request.
-function isRequestAnswered(request: VaultRequest): boolean {
-  return request.saved === true || request.declined === true;
-}
-
-// Credential requests arrive in order of their identifiers, which carry the
-// time.
-function byRequest(left: VaultRequest, right: VaultRequest): number {
-  return left.request.localeCompare(right.request);
-}
-
 // The entries a Vault read keeps: the ones the page already shows, as long as
 // the read says the same about them. The Settings rows are index-keyed, so a
 // changed entry updates its row in place and an editor open on it keeps its
@@ -5855,176 +5590,4 @@ function mergeEntries(listed: VaultEntry[], shown: VaultEntry[]): VaultEntry[] {
       sameVaultBots(current.bots, entry.bots);
     return same ? current : entry;
   });
-}
-
-// The Cards one Chat's read keeps: what the Space lists, and the ones this page
-// already holds. A read sent before an answer describes the record as it was
-// then, so a verdict the page watched land wins over the listed Card. A Card the
-// read answers the same way it was already known keeps its object, so the view
-// keeps its element: a re-read must not refocus the User away from the Card a
-// notification brought them to.
-function mergeCredentials(listed: VaultRequest[], shown: VaultRequest[]): VaultRequest[] {
-  const merged = new Map<string, VaultRequest>();
-  for (const request of shown) merged.set(request.request, request);
-  for (const request of listed) {
-    const current = merged.get(request.request);
-    if (!current) {
-      merged.set(request.request, request);
-      continue;
-    }
-    // The answer this page watched is newer than the read's.
-    if (isRequestAnswered(current) && !isRequestAnswered(request)) continue;
-    // The Card answers the same way: keep the object the element is keyed by.
-    if (current.saved === request.saved && current.declined === request.declined) continue;
-    merged.set(request.request, request);
-  }
-  return [...merged.values()].sort(byRequest);
-}
-
-// The approval a `neha.approval.requested` event carries, when it is whole.
-// The event's optional fields keep their three states: a string, null, or absent.
-function approvalRequested(event: RecordEvent): Approval | null {
-  const data = event.data;
-  const text = (key: string): string | null => {
-    const value = data[key];
-    return typeof value === "string" ? value : null;
-  };
-  const approval = text("approval");
-  const run = text("run");
-  const bot = text("bot");
-  const chat = text("chat");
-  const action = text("action");
-  const tool = text("tool");
-  const summary = text("summary");
-  const reason = data.reason;
-  if (!approval || !run || !bot || !chat || !action || !tool || !summary) return null;
-  if (
-    reason !== "first_use_local" &&
-    reason !== "first_screen_use" &&
-    reason !== "first_script_run" &&
-    reason !== "first_mcp_call" &&
-    reason !== "rule" &&
-    reason !== "grant"
-  )
-    return null;
-  const card: Approval = {
-    approval,
-    run,
-    bot,
-    chat,
-    action,
-    step: typeof data.step === "number" ? data.step : 0,
-    tool,
-    summary,
-    reason,
-    ambiguous: data.ambiguous === true,
-    rule: text("rule"),
-  };
-  const arguments_ = data.arguments;
-  if (arguments_ !== null && typeof arguments_ === "object" && !Array.isArray(arguments_)) {
-    card.arguments = arguments_ as Record<string, unknown>;
-  }
-  // The cautions the Space named. A record written before the cautions list
-  // carried `undoable` instead, and a catch-up replay can still send one: the
-  // old `no` is the not-undoable caution and `unknown` names none. A caution
-  // this client does not know is dropped.
-  const cautions = knownCautions(data.cautions);
-  card.cautions = cautions.length > 0 ? cautions : legacyCautions(data.undoable);
-  card.cwd = text("cwd");
-  // The Space names the server by identifier; a card treats a tool as the
-  // server's when the record says so, whatever the tool is called.
-  card.server = text("server");
-  // A null here is the Space saying that no lasting rule can come from the
-  // action. It must not read as silence, or the page would offer what the
-  // Space refuses. The named range is data, so the card words it.
-  if (data.lasting_scope === null) card.lasting_scope = null;
-  else if (typeof data.lasting_scope === "string") card.lasting_scope = data.lasting_scope;
-  else if (typeof data.lasting_scope === "object")
-    card.lasting_scope = data.lasting_scope as ApprovalScope;
-  card.computer = text("computer");
-  card.acting = text("acting");
-  card.call = text("call");
-  card.index = typeof data.index === "number" ? data.index : null;
-
-  return card;
-}
-
-// The credential request a `neha.vault.requested` event carries, when it is
-// whole. The kind is passed through: only the Space decides which kind it asks
-// for, and a kind the record does not hold is no request at all.
-function vaultRequested(event: RecordEvent): VaultRequest | null {
-  const data = event.data;
-  const text = (key: string): string | null => {
-    const value = data[key];
-    return typeof value === "string" ? value : null;
-  };
-  const request = text("request");
-  const run = text("run");
-  const chat = text("chat");
-  const bot = text("bot");
-  const name = text("name");
-  const label = text("label");
-  const purpose = text("purpose");
-  const kind = data.kind;
-  if (!request || !run || !chat || !bot || !name || !label || !purpose) return null;
-  if (
-    kind !== "key" &&
-    kind !== "login" &&
-    kind !== "card" &&
-    kind !== "contact" &&
-    kind !== "secret"
-  )
-    return null;
-  const card: VaultRequest = {
-    request,
-    run,
-    chat,
-    bot,
-    kind,
-    name,
-    label,
-    purpose,
-    saved: false,
-    declined: false,
-  };
-  // A null here is the Space saying that no entry is replaced, which is not the
-  // same as saying nothing.
-  if ("replace" in data) card.replace = text("replace");
-  return card;
-}
-
-// Names an upload failure the Space or the network reported.
-function uploadFailure(reason: unknown): unknown {
-  if (reason instanceof ApiError && reason.code !== "unauthorized" && reason.code !== "not_found") {
-    return { key: "error.upload" };
-  }
-  return reason;
-}
-
-const CURSOR_KEY = "neha.record.cursor";
-const MAX_CURSOR = "9223372036854775807";
-
-function isCursor(value: string | null): value is string {
-  if (!value || !/^(0|[1-9][0-9]*)$/.test(value)) return false;
-  return (
-    value.length < MAX_CURSOR.length || (value.length === MAX_CURSOR.length && value <= MAX_CURSOR)
-  );
-}
-
-function readCursor(): string | null {
-  try {
-    const value = localStorage.getItem(CURSOR_KEY);
-    return isCursor(value) ? value : null;
-  } catch {
-    return null;
-  }
-}
-
-function saveCursor(cursor: string) {
-  if (!isCursor(cursor)) return;
-  try {
-    localStorage.setItem(CURSOR_KEY, cursor);
-  } catch {
-    // A browser that blocks storage still follows events for this page.
-  }
 }
