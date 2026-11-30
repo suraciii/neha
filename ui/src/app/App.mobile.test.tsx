@@ -12,9 +12,11 @@ import {
   button,
   element,
   mobile,
+  openSettingsSurface,
   panelText,
   renderApp,
   rosterRow,
+  settingsSection,
   setViewWidth,
   useView,
 } from "@/test/view";
@@ -67,6 +69,45 @@ describe("the mobile client", () => {
     expect(history.state?.chat).toBe(space.chat.id);
     expect(history.length).toBe(before);
     await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Scout"));
+  });
+
+  it("opens a Desktop's Chat and Screen without Back returning to Settings", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.hostedComputer.space = false;
+    space.hostedComputer.screen = true;
+    space.hostedComputer.online = true;
+    space.bot.computer = "p5";
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      always_on: false,
+    };
+    const view = renderApp();
+
+    await openSettingsSurface(view);
+    flush(() => fireEvent.click(settingsSection(view, "Computers")));
+    await waitFor(() => expect(panelText(view, "Computers")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.container.querySelector('button[aria-label="Open Scout desktop"]')).toBeTruthy(),
+    );
+    const chip = view.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open Scout desktop"]',
+    );
+    if (chip === null) throw new Error("no Open Scout desktop button");
+    fireEvent.click(chip);
+
+    // The Settings entry became the Chat entry, so the system Back leaves the
+    // Chat for the screen before Settings rather than reopening the dialog.
+    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(element(view, ".chat__name").textContent).toBe("Scout"));
+    await waitFor(() => expect(view.container.querySelector(".chat__screen--open")).toBeTruthy());
+    expect(history.state?.settings).toBe(false);
+
+    history.back();
+    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeNull());
+    expect(view.container.querySelector(".settings")).toBeNull();
   });
 
   it("opens the Chat and Message a notification names", async () => {

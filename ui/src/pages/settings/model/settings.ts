@@ -416,6 +416,19 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
+  async function renameComputer(computer: string, name: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command<Computer>("computer_rename", { computer, name });
+      await refreshComputers();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
   async function stopComputer(computer: string): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
@@ -574,6 +587,7 @@ export function createSettings(deps: SettingsDeps) {
   return {
     loadSettings,
     createComputer,
+    renameComputer,
     wakeComputer,
     stopComputer,
     deleteComputer,

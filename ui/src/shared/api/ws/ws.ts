@@ -95,6 +95,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "computer_reset",
   "computer_revoke",
   "computer_create",
+  "computer_rename",
   "computer_wake",
   "computer_stop",
   "computer_delete",

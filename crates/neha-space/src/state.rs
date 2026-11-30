@@ -2721,6 +2721,26 @@ impl Projection for State {
                     .ok_or("an updated Computer must exist")?;
                 computer.sharing = data.sharing;
             }
+            EventData::ComputerRenamed(data) => {
+                let computer = self
+                    .computers
+                    .get(&data.computer)
+                    .ok_or("a renamed Desktop must exist")?;
+                if !matches!(event.author, Author::User(author) if author == computer.owner) {
+                    return Err("a Desktop rename comes from its owner".to_owned());
+                }
+                if computer.kind != "hosted" {
+                    return Err("only a Hosted Computer is renamed".to_owned());
+                }
+                if computer.space {
+                    return Err("the Space Computer cannot be renamed".to_owned());
+                }
+                let computer = self
+                    .computers
+                    .get_mut(&data.computer)
+                    .ok_or("a renamed Desktop must exist")?;
+                computer.name = data.name;
+            }
             EventData::ComputerDeleted(data) => {
                 let computer = self
                     .computers

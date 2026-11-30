@@ -405,6 +405,9 @@ pub async fn execute(
         CommandCall::ComputerUpdate(arguments) => {
             computer_update(context, account, command_id, fingerprint, arguments).await
         }
+        CommandCall::ComputerRename { computer, name } => {
+            computer_rename(context, account, command_id, fingerprint, computer, name).await
+        }
         CommandCall::ComputerReset { computer } => {
             computer_reset(context, account, command_id, fingerprint, computer).await
         }
@@ -433,6 +436,7 @@ pub async fn execute(
                 "desktops": context.worker.is_some(),
                 "limit": limit,
                 "used": used,
+                "always_on": context.worker.is_some_and(|worker| worker.always_on()),
             }))
         }),
         CommandCall::ComputerWake { computer } => computer_wake(context, account, computer).await,
@@ -12385,6 +12389,11 @@ async fn computer_create(
     if name.is_empty() {
         return Err(ApiError::invalid_argument("a Computer needs a name"));
     }
+    if name.chars().count() > 64 {
+        return Err(ApiError::invalid_argument(
+            "a Computer name is at most 64 characters",
+        ));
+    }
     check_desktop_quota(context, account)?;
     let view = new_hosted(context, account, name, arguments.sharing, false)?;
     let workspace = std::path::PathBuf::from(&view.workspace);
@@ -12483,6 +12492,84 @@ async fn computer_update(
         EventKind::ComputerUpdated,
         Author::User(account.id),
         json!({"computer": arguments.computer, "sharing": arguments.sharing}),
+    );
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: None,
+        events: appended.events,
+    })
+}
+
+/// Renames one of the caller's Desktops.
+async fn computer_rename(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    computer: Id,
+    name: String,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let name = name.trim().to_owned();
+    if name.is_empty() {
+        return Err(ApiError::invalid_argument("a Desktop needs a name"));
+    }
+    if name.chars().count() > 64 {
+        return Err(ApiError::invalid_argument(
+            "a Desktop name is at most 64 characters",
+        ));
+    }
+    let current = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .computers
+            .get(&computer)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+        if view.owner != account.id {
+            return Err(ApiError::not_found("no such Computer"));
+        }
+        if view.kind != "hosted" {
+            return Err(ApiError::invalid_argument(
+                "only a Hosted Computer can be renamed",
+            ));
+        }
+        if view.space {
+            return Err(ApiError::invalid_argument(
+                "the Space Computer cannot be renamed",
+            ));
+        }
+        view
+    };
+    let mut updated = current.clone();
+    updated.name = name.clone();
+    let result = json!(viewed_computer(&updated, context.links, context.worker));
+    let draft = EventDraft::new(
+        EventKind::ComputerRenamed,
+        Author::User(account.id),
+        json!({"computer": computer, "name": name}),
     );
     let appended = append(
         context.store,

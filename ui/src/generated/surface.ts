@@ -165,7 +165,15 @@ levels?: Array<ThinkingLevelInput> | null, } } | { "name": "computer_add", "args
 /**
  * The pairing code the machine showed.
  */
-code: string, } } | { "name": "computer_list" } | { "name": "computer_create", "args": ComputerCreate } | { "name": "computer_update", "args": ComputerUpdate } | { "name": "computer_reset", "args": { 
+code: string, } } | { "name": "computer_list" } | { "name": "computer_create", "args": ComputerCreate } | { "name": "computer_update", "args": ComputerUpdate } | { "name": "computer_rename", "args": { 
+/**
+ * The Desktop.
+ */
+computer: string, 
+/**
+ * Its new name.
+ */
+name: string, } } | { "name": "computer_reset", "args": { 
 /**
  * The Hosted Computer to reset.
  */

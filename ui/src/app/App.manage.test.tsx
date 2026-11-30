@@ -1301,7 +1301,12 @@ describe("App management", () => {
       starting: false,
     };
     space.computers = [desktop];
-    space.computersCapability = { desktops: true, limit: 3, used: 0 };
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      always_on: false,
+    };
     const view = await openSettings("Computers");
 
     await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("Asleep"));
@@ -1336,12 +1341,144 @@ describe("App management", () => {
       starting: false,
     };
     space.computers = [desktop];
-    space.computersCapability = { desktops: true, limit: 3, used: 0 };
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      always_on: false,
+    };
     const view = await openSettings("Computers");
 
     await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("Awake"));
     expect(button(view, "Stop")).toBeTruthy();
     expect(view.container.textContent).not.toContain("Wake");
+  });
+
+  it("hides Stop when the Space keeps Desktops awake", async () => {
+    const desktop = {
+      ...space.hostedComputer,
+      id: "d3",
+      name: "Build Box",
+      space: false,
+      screen: true,
+      online: true,
+      asleep: false,
+      starting: false,
+    };
+    space.computers = [desktop];
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      always_on: true,
+    };
+    const view = await openSettings("Computers");
+
+    await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("Awake"));
+    expect(anyPanelText(view, "Computers")).not.toContain("Stop");
+  });
+
+  it("renames a Desktop in its row", async () => {
+    const desktop = {
+      ...space.hostedComputer,
+      id: "d4",
+      name: "Work",
+      space: false,
+      screen: true,
+      online: false,
+      asleep: true,
+      starting: false,
+    };
+    space.computers = [desktop];
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      always_on: false,
+    };
+    const view = await openSettings("Computers");
+
+    await waitFor(() => expect(button(view, "Rename")).toBeTruthy());
+    press(view, "Rename");
+    await waitFor(() =>
+      expect(view.container.querySelector('[name="computer_rename"]')).toBeTruthy(),
+    );
+    expect(field<HTMLInputElement>(view, "computer_rename").value).toBe("Work");
+
+    type(view, "computer_rename", "   ");
+    await waitFor(() => expect(button(view, "Save").disabled).toBe(true));
+    type(view, "computer_rename", "Work 2");
+    await waitFor(() => expect(button(view, "Save").disabled).toBe(false));
+
+    fireEvent.keyDown(field<HTMLInputElement>(view, "computer_rename"), {
+      key: "Enter",
+    });
+    await waitFor(() =>
+      expect(space.computerRenames).toEqual([{ computer: "d4", name: "Work 2" }]),
+    );
+    await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("Work 2"));
+    expect(view.container.querySelector('[name="computer_rename"]')).toBeNull();
+  });
+
+  it("cancels a Desktop rename with Escape and keeps Settings open", async () => {
+    const desktop = {
+      ...space.hostedComputer,
+      id: "d5",
+      name: "Work",
+      space: false,
+      screen: true,
+      online: false,
+      asleep: true,
+      starting: false,
+    };
+    space.computers = [desktop];
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      always_on: false,
+    };
+    const view = await openSettings("Computers");
+
+    await waitFor(() => expect(button(view, "Rename")).toBeTruthy());
+    press(view, "Rename");
+    await waitFor(() =>
+      expect(view.container.querySelector('[name="computer_rename"]')).toBeTruthy(),
+    );
+    fireEvent.keyDown(field<HTMLInputElement>(view, "computer_rename"), {
+      key: "Escape",
+    });
+
+    await waitFor(() =>
+      expect(view.container.querySelector('[name="computer_rename"]')).toBeNull(),
+    );
+    expect(element(view, ".settings")).toBeTruthy();
+    expect(space.computerRenames).toEqual([]);
+  });
+
+  it("opens a Bot's Chat and Screen from its Desktop row", async () => {
+    space.hostedComputer.space = false;
+    space.bot.computer = "p5";
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      always_on: false,
+    };
+    const view = await openSettings("Computers");
+
+    await waitFor(() =>
+      expect(view.container.querySelector('button[aria-label="Open Scout desktop"]')).toBeTruthy(),
+    );
+    const chip = view.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open Scout desktop"]',
+    );
+    if (chip === null) throw new Error("no Open Scout desktop button");
+    fireEvent.click(chip);
+
+    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(element(view, ".chat__name").textContent).toBe("Scout"));
+    await waitFor(() => expect(view.container.querySelector(".chat__screen--open")).toBeTruthy());
   });
 
   it("makes an exclusive Hosted Computer shared", async () => {
