@@ -80,16 +80,17 @@ export function createSettings(deps: SettingsDeps) {
   async function loadSettings() {
     patch({ managing: true, manageError: null });
     try {
-      const [vendors, catalog, computers, users] = await Promise.all([
+      const [vendors, catalog, computers, users, space] = await Promise.all([
         commands.command<CatalogVendor[]>("catalog_list"),
         commands.command<CatalogStatus>("catalog_status"),
         commands.command<Computer[]>("computer_list"),
         commands.command<User[]>("user_list"),
+        commands.command<{ welcome_bot: boolean }>("space_settings"),
       ]);
       // The directory decides whether this account still administers the
       // Space; an invitation read belongs to the Space Owner and the Admins.
       adoptUsers(users);
-      patch({ vendors, catalog, managing: false });
+      patch({ vendors, catalog, welcomeBot: space.welcome_bot, managing: false });
       setComputers(computers);
       // The Vault read is the section's own: the rest of the surface never
       // waits for it, and the Vault fills in when the answer lands.
@@ -125,8 +126,12 @@ export function createSettings(deps: SettingsDeps) {
 
   async function refreshPeople(): Promise<void> {
     try {
-      const users = await commands.command<User[]>("user_list");
+      const [users, space] = await Promise.all([
+        commands.command<User[]>("user_list"),
+        commands.command<{ welcome_bot: boolean }>("space_settings"),
+      ]);
       adoptUsers(users);
+      patch({ welcomeBot: space.welcome_bot });
       // The account's own role may have just changed, so the invitation read
       // follows the role the Users list gave.
       if (account()?.is_admin) {
@@ -306,6 +311,20 @@ export function createSettings(deps: SettingsDeps) {
       return true;
     } catch (reason) {
       patch({ manageError: peopleRefusal(reason, "role"), managing: false });
+      return false;
+    }
+  }
+
+  async function setWelcomeBot(value: boolean): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      const answer = await commands.command<{ welcome_bot: boolean }>("space_update", {
+        welcome_bot: value,
+      });
+      patch({ welcomeBot: answer.welcome_bot, managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
       return false;
     }
   }
@@ -510,6 +529,7 @@ export function createSettings(deps: SettingsDeps) {
     revokeInvitation,
     setUserRole,
     transferSpace,
+    setWelcomeBot,
     revokeSession,
     removeVaultEntry,
     updateVaultEntry,

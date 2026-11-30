@@ -898,6 +898,8 @@ export const space = {
   users: defaultUsers() as User[],
   invitations: [] as Invitation[],
   invitationSeq: 0,
+  // Whether a joining User receives My Bot, like `space_settings` answers.
+  welcomeBot: true,
   // The clients signed in as the account, and the one the caller reads through.
   // The session commands answer from the list, and only that id reads current.
   sessions: defaultSessions() as Session[],
@@ -1094,6 +1096,7 @@ export const space = {
     space.users = defaultUsers();
     space.invitations = [];
     space.invitationSeq = 0;
+    space.welcomeBot = true;
     space.sessions = defaultSessions();
     space.sessionId = "s2";
     space.loggedOut = null;
@@ -2642,6 +2645,19 @@ export class FakeCommands {
       case "user_list":
         // Like the Space's answer, each row is its own copy, in join order.
         return space.users.map((known) => ({ ...known })) as T;
+      case "space_settings":
+        return { welcome_bot: space.welcomeBot } as T;
+      case "space_update": {
+        if (!space.account.is_admin) {
+          throw refuseCommand(
+            "forbidden",
+            "only the Space Owner or an Admin changes the Space's settings",
+          );
+        }
+        const asked = args as { welcome_bot: boolean };
+        space.welcomeBot = asked.welcome_bot;
+        return { welcome_bot: space.welcomeBot } as T;
+      }
       case "invitation_create": {
         if (!space.account.is_admin) {
           throw refuseCommand("forbidden", "only the Space Owner or an Admin invites a User");

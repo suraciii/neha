@@ -275,7 +275,7 @@ target/debug/neha invitation revoke <invitation-id>
 
 The invited person opens the link in an app or a browser, sets a display name and a password, and joins as a Member. A used or revoked invitation admits no one. In a Local Space, the link works only from a device that can reach the machine that runs the Space.
 
-On a Space that already has a default Model, the join also creates My Bot on the Member's own Space Computer, with a Chat the browser opens on a wide viewport. Rename it from its details panel, or with `neha bot rename`.
+On a Space that already has a default Model, the join also creates My Bot on the Member's own Space Computer, with a Chat the browser opens on a wide viewport. Rename it from its details panel, or with `neha bot rename`. The Space Owner or an Admin can turn First Bot off in Settings → Members, so joining creates no Bot.
 
 The Space Owner can make the new Member an Admin in Settings → Members, or from the CLI:
 

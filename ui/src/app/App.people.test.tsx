@@ -46,6 +46,13 @@ function userRow(view: View, name: string): HTMLElement {
   return row;
 }
 
+// The First Bot checkbox the Members section shows an Admin.
+function firstBot(view: View): HTMLInputElement {
+  const input = view.container.querySelector<HTMLInputElement>('input[name="welcome_bot"]');
+  if (!input) throw new Error("no First Bot checkbox in the view");
+  return input;
+}
+
 // The button the test names inside one row.
 function rowButton(row: HTMLElement, text: string): HTMLButtonElement {
   const found = Array.from(row.querySelectorAll<HTMLButtonElement>("button")).find(
@@ -76,6 +83,34 @@ describe("Settings Members and Invitations", () => {
     expect(userRow(view, "Linus").textContent).toContain("Member");
     // Every signed-in User reads the list.
     expect(space.asked).toContain("user_list");
+  });
+
+  it("turns the first Bot off for joining Users", async () => {
+    const view = await openSettings("Members");
+
+    // Every Admin reads the setting with the Space's answer, and it starts on.
+    expect(space.asked).toContain("space_settings");
+    expect(firstBot(view).checked).toBe(true);
+    expect(panelText(view, "Members")).toContain("First Bot");
+
+    fireEvent.click(firstBot(view));
+    await waitFor(() =>
+      expect(space.frames).toContainEqual({
+        name: "space_update",
+        args: { welcome_bot: false },
+      }),
+    );
+    await waitFor(() => expect(firstBot(view).checked).toBe(false));
+  });
+
+  it("reads the First Bot setting again when another Admin changes it", async () => {
+    const view = await openSettings("Members");
+    expect(firstBot(view).checked).toBe(true);
+
+    space.welcomeBot = false;
+    record("neha.space.updated", { welcome_bot: false });
+
+    await waitFor(() => expect(firstBot(view).checked).toBe(false));
   });
 
   it("makes an invitation and shows its link and QR code once", async () => {
@@ -328,6 +363,9 @@ describe("Settings Members and Invitations", () => {
     expect(() => button(view, "Create invitation")).toThrow();
     expect(() => button(view, "Revoke")).toThrow();
     expect(space.asked).toContain("user_list");
+    // A Member reads the setting but is offered no control for it.
+    expect(space.asked).toContain("space_settings");
+    expect(view.container.querySelector('input[name="welcome_bot"]')).toBeNull();
     expect(space.asked).not.toContain("invitation_list");
     expect(space.asked).not.toContain("invitation_create");
   });

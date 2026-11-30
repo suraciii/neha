@@ -79,6 +79,7 @@ const UNIT_COMMAND_NAMES = [
   "mcp_list",
   "plugin_list",
   "user_list",
+  "space_settings",
   "invitation_create",
   "invitation_list",
   "session_list",
@@ -149,6 +150,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "invitation_revoke",
   "user_set_role",
   "user_transfer",
+  "space_update",
   "session_revoke",
   "password_change",
 ] as const;

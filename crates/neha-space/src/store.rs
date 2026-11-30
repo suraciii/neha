@@ -980,6 +980,11 @@ mod tests {
                 Author::User(user),
                 serde_json::json!({}),
             ),
+            EventKind::SpaceUpdated => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"welcome_bot": false}),
+            ),
             EventKind::ProviderAdded => {
                 let provider = Id::new();
                 let model = Id::new();

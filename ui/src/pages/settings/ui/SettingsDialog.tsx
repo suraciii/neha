@@ -111,6 +111,9 @@ interface SettingsDialogProps {
   // Admins read the invitation.
   users: User[];
   invitation: Invitation | null;
+  // Whether a User who joins receives My Bot. Every User reads it; only the
+  // Space Owner and the Admins change it.
+  welcomeBot: boolean;
   // The clients signed in as this User, which the Account section lists.
   sessions: Session[];
   // The signed-in User's Vault entries. A value is never part of one.
@@ -166,6 +169,8 @@ interface SettingsDialogProps {
   onSetRole: (user: string, role: "admin" | "member") => Promise<boolean>;
   // Gives the Space to another User; only the Space Owner may.
   onTransfer: (user: string) => Promise<boolean>;
+  // Turns the First Bot setting on or off; only the Space Owner or an Admin may.
+  onWelcomeBot: (value: boolean) => Promise<boolean>;
   // Ends one of the User's other sessions.
   onRevokeSession: (session: string) => Promise<boolean>;
   // Signs this client out, or every client of the User out.
@@ -930,6 +935,16 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // transfers the Space.
   const administers = () => props.account.is_admin;
   const owns = () => props.account.role === "owner";
+  // The switch shows the value the Admin just chose while the write is on its
+  // way: a switch that snapped back would say the press did nothing. When the
+  // answer lands, the Space's value is the one it shows again.
+  const [welcomeWanted, setWelcomeWanted] = createSignal<boolean | null>(null);
+  const welcomeOn = () => welcomeWanted() ?? props.welcomeBot;
+  async function chooseWelcomeBot(value: boolean) {
+    setWelcomeWanted(value);
+    await props.onWelcomeBot(value);
+    setWelcomeWanted(null);
+  }
   // The one-time link the page last created. A second create replaces it, a
   // reload forgets it, and a revoke or a used invitation takes it away: the
   // link only lives while it is the pending invitation.
@@ -1880,6 +1895,21 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               <Show when={shown() === "members"}>
                 <section class="settings-section">
                   <h2 class="settings-section__title">{t("settings.section.members")}</h2>
+                  <Show when={administers()}>
+                    <div class="field">
+                      <label class="check">
+                        <input
+                          type="checkbox"
+                          name="welcome_bot"
+                          checked={welcomeOn()}
+                          disabled={props.busy}
+                          onChange={(event) => void chooseWelcomeBot(event.currentTarget.checked)}
+                        />
+                        <span>{t("settings.people.firstBot")}</span>
+                      </label>
+                      <p class="panel__note">{t("settings.people.firstBot.hint")}</p>
+                    </div>
+                  </Show>
                   <p class="panel__note">{t("settings.people.hint")}</p>
                   <Show
                     when={props.users.length > 0}

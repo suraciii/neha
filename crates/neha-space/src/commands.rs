@@ -797,6 +797,12 @@ pub async fn execute(
             )
             .await
         }
+        CommandCall::SpaceSettings => read(context.state, |state| {
+            Ok(json!({"welcome_bot": state.welcome_bot()}))
+        }),
+        CommandCall::SpaceUpdate { welcome_bot } => {
+            space_update(context, account, command_id, fingerprint, welcome_bot).await
+        }
         CommandCall::UserList => read(context.state, |state| {
             serde_json::to_value(members(state)).map_err(json_error)
         }),
@@ -6577,6 +6583,58 @@ async fn user_transfer(
     })
 }
 
+/// Changes the Space's settings; only the Space Owner or an Admin may.
+async fn space_update(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    welcome_bot: bool,
+) -> Result<Outcome, ApiError> {
+    // Role changes take this lock too, so an Admin's demotion cannot land
+    // between the check and the append: the projection must accept what the
+    // command writes.
+    let _roles = context.roles.lock().await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    // The account's role was read before this lock; the role that admits the
+    // command must be the role that writes it, so a demotion that landed
+    // while the lock was taken refuses here rather than records an event the
+    // projection would reject on the next start.
+    require_still_administers(
+        context,
+        account,
+        "only the Space Owner or an Admin changes the Space's settings",
+    )?;
+    let draft = EventDraft::new(
+        EventKind::SpaceUpdated,
+        Author::User(account.id),
+        json!({"welcome_bot": welcome_bot}),
+    );
+    let result = json!({"welcome_bot": welcome_bot, "user": account.id});
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: None,
+        events: appended.events,
+    })
+}
+
 /// Returns whether a memory entry applies to one request.
 ///
 /// An owner entry applies in every Chat of the owner; a user entry applies in
@@ -11180,6 +11238,11 @@ pub async fn welcome_bot(
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
+        // The Space may have turned the first Bot off; a joining User then
+        // starts from the ordinary first-run setup.
+        if !state.welcome_bot() {
+            return Ok(None);
+        }
         if state.default_model().is_none() {
             return Ok(None);
         }

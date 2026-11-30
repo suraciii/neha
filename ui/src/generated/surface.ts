@@ -478,7 +478,11 @@ value: string, } } | { "name": "user_list" } | { "name": "invitation_create" } |
 /**
  * The invitation.
  */
-invitation: string, } } | { "name": "user_set_role", "args": { 
+invitation: string, } } | { "name": "space_settings" } | { "name": "space_update", "args": { 
+/**
+ * Whether a User who joins receives their first Bot.
+ */
+welcome_bot: boolean, } } | { "name": "user_set_role", "args": { 
 /**
  * The User.
  */

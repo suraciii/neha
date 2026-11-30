@@ -67,6 +67,12 @@ Whoever runs a Space can read its record and what passes through it from a Compu
 
 Users join a Space as [Identity](../identity/product.md) describes.
 
+## Settings
+
+The Space Owner or an Admin changes the Space's settings. Every User reads the settings.
+
+First Bot decides whether a User who joins receives My Bot; it is on by default. [Bot](../bot/product.md#creating-a-bot) covers what a join creates.
+
 ## Model providers
 
 An Admin connects the Space's model providers. [Model](../model/product.md) covers connecting one, what a Model can do, and how a Bot chooses.

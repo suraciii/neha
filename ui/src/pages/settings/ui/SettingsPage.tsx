@@ -65,6 +65,7 @@ export default function SettingsPage(props: SettingsPageProps) {
         catalog={props.state.catalog}
         users={props.state.users}
         invitation={props.state.invitation}
+        welcomeBot={props.state.welcomeBot}
         sessions={props.state.sessions}
         vault={props.state.vault}
         section={section()}
@@ -88,6 +89,7 @@ export default function SettingsPage(props: SettingsPageProps) {
         onRevokeInvitation={settings.revokeInvitation}
         onSetRole={settings.setUserRole}
         onTransfer={settings.transferSpace}
+        onWelcomeBot={settings.setWelcomeBot}
         onRevokeSession={settings.revokeSession}
         onSignOut={props.signOut}
         onSignOutEverywhere={props.signOutEverywhere}

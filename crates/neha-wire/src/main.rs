@@ -77,6 +77,7 @@ fn main() {
         neha::record::SkippedCall,
         neha::record::ScreenControl,
         neha::record::ScreenControlAction,
+        neha::record::SpaceUpdated,
         neha::record::TakeoverAnswer,
         neha::record::UserJoined,
         neha::record::UserUpdated,
