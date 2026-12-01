@@ -45,7 +45,7 @@ Neha's clients, its Computers, Model providers, and MCP servers talk to the Spac
 
 ### Command surface
 
-The command surface carries typed commands and events between the Space and each client, GUI, CLI, or Bot, over one WebSocket; files travel over HTTP. [CLI](../specs/cli/design.md) states the Laws, including versioning and capability negotiation.
+The command surface carries typed commands and events between the Space and each client, GUI, CLI, or Bot, over one WebSocket; files travel over HTTP. [Space](../specs/space/design.md#the-command-surface) states the Laws, including versioning and capability negotiation.
 
 The Rust types are the single source of the client's wire types. [`crates/neha-wire`](../crates/neha-wire/src/main.rs) writes them into [`ui/src/generated`](../ui/src/generated), [`ui/src/shared/api/wire/wire.ts`](../ui/src/shared/api/wire/wire.ts) re-exports them under the names the client reads, and `just wire-types` in `just ci` fails when the committed files drift. A wire change starts in Rust; the generated files are not edited by hand.
 
@@ -142,9 +142,8 @@ A Hosted Space can run in a container instead of directly on its machine. The Sp
 | Model | [product](../specs/model/product.md) | [design](../specs/model/design.md) |
 | CLI | [product](../specs/cli/product.md) | [design](../specs/cli/design.md) |
 | Board | [product](../specs/board/product.md) | |
-| Library | [product](../specs/library/product.md) | |
-| Page | [product](../specs/page/product.md) | |
-| Messaging | [chat](../specs/messaging/chat/product.md), [group](../specs/messaging/group/product.md), [message](../specs/messaging/message/product.md), [notification](../specs/messaging/notification/product.md), [search](../specs/messaging/search/product.md) | |
+| Page, Library | [product](../specs/page/product.md) | |
+| Messaging | [product](../specs/messaging/product.md): [chat](../specs/messaging/chat/product.md), [group](../specs/messaging/group/product.md), [message](../specs/messaging/message/product.md), [notification](../specs/messaging/notification/product.md), [search](../specs/messaging/search/product.md) | |
 | Client | [product](../specs/client/product.md) | [design](../specs/client/design.md), [design system](../specs/client/design-system.md) |
 
 ## Ownership

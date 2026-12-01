@@ -2,7 +2,7 @@
 
 ## Authority
 
-Owned by client. Every client reaches a Space through the [CLI](../cli/design.md) command surface. Identity owns the session token, and messaging owns the record a Chat shows.
+Owned by client. Every client reaches a Space through the command surface that [Space](../space/design.md#the-command-surface) owns. Identity owns the session token, and messaging owns the record a Chat shows.
 
 The **browser client** is the Space-served client a User reaches over HTTP and one WebSocket. It joins a Space, signs in, and carries one-to-one Chat.
 
@@ -245,7 +245,7 @@ A Message that carries a File shows a file card with the File's name and size. C
 
 The Chat header names the Bot with its picture in one quiet line, with no rule under it. On a phone the picture and name ride in one floating pill. The Computer kind (Local Computer or Hosted Computer) and whether the Computer is online stay in the Bot's details panel, which the name opens, and in the Computer panel.
 
-The header shows the Chat's [state](../space/design.md#chat-state): working, waiting for an Approval or a Credential request, or failed. The Approval Card and the Credential request Card remain in the stream while the Run waits.
+The header shows the Chat's [state](../messaging/product.md#state): working, waiting for an Approval or a Credential request, or failed. The Approval Card and the Credential request Card remain in the stream while the Run waits.
 
 The page holds a waiting card's offer for 30 minutes, the unattended default [Bot product](../bot/product.md#asking-before-an-action) states. After that the card shows Approval expired and takes no answer. The Space has not expired the request, so the Run still waits and the header still reads Waiting.
 
@@ -340,7 +340,7 @@ An action appears when it starts and updates with its result when it completes. 
 
 ## Needs attention
 
-The client has no Needs attention view. A waiting Approval or Credential request shows on the Bot's roster row and in the Chat header; [Needs attention](../messaging/notification/product.md#needs-attention) owns what waits and when the wait ends.
+The client has no Needs attention view. A waiting Approval or Credential request shows on the Bot's roster row and in the Chat header; [Messaging](../messaging/product.md#waiting) owns what waits and when the wait ends.
 
 ## Bots
 
@@ -410,7 +410,7 @@ Rules & memory offers no control that adds or changes an entry. A User adds and 
 
 ### Library
 
-The Library tab lists the Pages the reader can read and the Files the Bot delivered in Chats the reader can read. [Library](../library/product.md) owns the rows, filters, pins, grouping, and states.
+The Library tab lists the Pages the reader can read and the Files the Bot delivered in Chats the reader can read. [Page](../page/product.md#library) owns the Library's rows, filters, pins, grouping, and states.
 
 A Page row opens the Page viewer at its current version. A File row downloads the File. The tab offers no search, upload, rename, delete, or older Page version.
 

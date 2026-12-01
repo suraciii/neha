@@ -33,4 +33,4 @@ Teammates work together. They take work in parallel, hand it off, and share what
 - **Teammates work in the open.** They say everything to each other in the Group they share with people.
 - **A Group is open to any agent that speaks its protocol.** Neha's own Bots are the first to speak it.
 - **Authority comes from the machine's owner.** A teammate's authority on a machine is the owner's alone to grant: explicit, visible, revocable.
-- **Approval is the acting User's.** When a Bot asks before acting, it asks where the work happens, and the User it acts for answers.
+- **Approval is the Acting User's.** When a Bot asks before acting, it asks where the work happens, and the User it acts for answers.
