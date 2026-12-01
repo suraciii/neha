@@ -460,6 +460,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
                 model: None,
                 skills: Vec::new(),
                 mcps: Vec::new(),
+                picture: None,
             },
         );
         state.chats.insert(
@@ -646,6 +647,7 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
                 model: None,
                 skills: Vec::new(),
                 mcps: Vec::new(),
+                picture: None,
             },
         );
         state.chats.insert(
@@ -828,6 +830,7 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
                 model: None,
                 skills: Vec::new(),
                 mcps: Vec::new(),
+                picture: None,
             },
         );
         state.chats.insert(
@@ -2780,8 +2783,8 @@ async fn a_chat_round_trip_writes_messages_and_a_run() {
             name: "Scout".to_owned(),
             computer: None,
             thinking: None,
-
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -2825,6 +2828,7 @@ async fn a_bot_without_a_provider_cannot_work() {
             thinking: None,
 
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -2860,6 +2864,7 @@ async fn the_same_command_id_is_not_run_twice() {
         thinking: None,
 
         model: None,
+        picture: None,
     });
 
     let (first_seq, first) = try_command(&mut socket, command_id, create.clone())
@@ -2871,6 +2876,39 @@ async fn the_same_command_id_is_not_run_twice() {
     assert_eq!(first_seq, second_seq);
     let bots = command(&mut socket, Id::new(), CommandCall::BotList).await;
     assert_eq!(bots.as_array().unwrap().len(), 1);
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_created_bot_keeps_the_chosen_picture() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: Some(neha::surface::BotPicture {
+                shape: neha::surface::BotPictureShape::Sparkle,
+                colour: neha::surface::BotPictureColour::Violet,
+            }),
+        }),
+    )
+    .await;
+
+    assert_eq!(
+        created["bot"]["picture"],
+        serde_json::json!({"shape": "sparkle", "colour": "violet"})
+    );
+    let listed = command(&mut socket, Id::new(), CommandCall::BotList).await;
+    assert_eq!(
+        listed[0]["picture"],
+        serde_json::json!({"shape": "sparkle", "colour": "violet"})
+    );
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
@@ -2889,8 +2927,11 @@ async fn a_restart_keeps_the_record_and_the_sign_in() {
             name: "Scout".to_owned(),
             computer: None,
             thinking: None,
-
             model: None,
+            picture: Some(neha::surface::BotPicture {
+                shape: neha::surface::BotPictureShape::Heart,
+                colour: neha::surface::BotPictureColour::Magenta,
+            }),
         }),
     )
     .await;
@@ -2920,6 +2961,10 @@ async fn a_restart_keeps_the_record_and_the_sign_in() {
     assert_eq!(messages.as_array().unwrap().len(), 0);
     let bots = command(&mut socket, Id::new(), CommandCall::BotList).await;
     assert_eq!(bots.as_array().unwrap().len(), 1);
+    assert_eq!(
+        bots[0]["picture"],
+        serde_json::json!({"shape": "heart", "colour": "magenta"})
+    );
     socket.close(None).await.unwrap();
     second.shutdown().await;
 }
@@ -2939,6 +2984,7 @@ async fn chat_list_projects_a_working_chat_and_an_idle_one() {
             thinking: None,
 
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -3284,6 +3330,7 @@ async fn a_cursor_skips_the_events_it_already_holds() {
             thinking: None,
 
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -3621,6 +3668,7 @@ async fn every_command_gets_accepted_committed_and_confirmed() {
                     thinking: None,
 
                     model: None,
+                    picture: None,
                 }),
             })
             .unwrap()
@@ -3665,6 +3713,7 @@ async fn the_same_command_with_new_parameters_conflicts() {
             thinking: None,
 
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -3677,6 +3726,7 @@ async fn the_same_command_with_new_parameters_conflicts() {
             thinking: None,
 
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -3745,6 +3795,7 @@ async fn the_next_message_sees_the_previous_one() {
             thinking: None,
 
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -3796,6 +3847,7 @@ async fn replaying_create_commands_has_no_side_effects() {
         thinking: None,
 
         model: None,
+        picture: None,
     });
     let first = command(&mut socket, create, bot_command.clone()).await;
     let second = command(&mut socket, create, bot_command).await;
@@ -3892,6 +3944,7 @@ async fn a_message_send_replay_changes_nothing() {
             thinking: None,
 
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -3947,6 +4000,7 @@ async fn a_retry_while_the_run_works_waits_for_the_first_result() {
             thinking: None,
 
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -4045,6 +4099,7 @@ async fn a_failed_provider_leaves_a_failure_message_and_run() {
             thinking: None,
 
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -4089,6 +4144,7 @@ async fn a_missing_provider_key_is_rejected_before_the_record_changes() {
             thinking: None,
 
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -4198,6 +4254,7 @@ async fn a_subscription_streams_live_events_and_resumes() {
             thinking: None,
 
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -4352,6 +4409,7 @@ async fn a_long_history_streams_in_pages_without_gaps() {
             thinking: None,
 
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -4381,6 +4439,7 @@ async fn a_long_history_streams_in_pages_without_gaps() {
                     thinking: None,
 
                     model: None,
+                    picture: None,
                 }),
             })
             .unwrap()
@@ -4638,6 +4697,7 @@ async fn an_oversized_live_event_is_reported_to_the_subscriber() {
             thinking: None,
 
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -4714,6 +4774,7 @@ async fn hosted_bot(socket: &mut Socket) -> (Id, Id, Id) {
             thinking: None,
 
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -5239,6 +5300,7 @@ async fn a_bot_sends_its_thinking_level_to_each_protocol() {
             thinking: Some(ThinkingLevel::Low),
 
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -6298,6 +6360,7 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
             computer: None,
             thinking: Some(ThinkingLevel::High),
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -6441,6 +6504,7 @@ async fn a_provider_add_that_would_strand_a_bot_is_refused() {
             computer: None,
             thinking: Some(ThinkingLevel::High),
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -6651,6 +6715,7 @@ async fn a_provider_refresh_checks_a_kept_models_capabilities() {
             computer: None,
             thinking: Some(ThinkingLevel::High),
             model: Some(model),
+            picture: None,
         }),
     )
     .await;
@@ -7360,6 +7425,7 @@ async fn removing_a_provider_a_bot_uses_is_refused() {
             computer: None,
             thinking: None,
             model: Some(beta),
+            picture: None,
         }),
     )
     .await;
@@ -7887,6 +7953,7 @@ async fn a_legacy_provider_record_replays_its_five_levels() {
             computer: None,
             thinking: Some(ThinkingLevel::Off),
             model: Some(every),
+            picture: None,
         }),
     )
     .await;
@@ -7903,6 +7970,7 @@ async fn a_legacy_provider_record_replays_its_five_levels() {
             computer: None,
             thinking: Some(ThinkingLevel::Max),
             model: Some(every),
+            picture: None,
         }),
     )
     .await;
@@ -8066,7 +8134,7 @@ async fn subscribe_events(socket: &mut Socket, cursor: Seq) -> Vec<neha::record:
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn event_payloads_follow_the_readers_thinking_capability() {
+async fn event_payloads_follow_the_readers_capabilities() {
     let (_dir, running, invite) = running().await;
     let (mut admin_socket, token) = admin(&running, &invite).await;
     let before = running.test_fields().store.last_seq().await.unwrap();
@@ -8076,8 +8144,15 @@ async fn event_payloads_follow_the_readers_thinking_capability() {
     // the shape written before mappings and `off` existed. Both catch up from
     // the same cursor afterwards.
     let mut legacy = open_socket(&running, &token).await;
-    let mut current =
-        open_socket_with(&running, &token, &[neha::surface::THINKING_CAPABILITY]).await;
+    let mut current = open_socket_with(
+        &running,
+        &token,
+        &[
+            neha::surface::THINKING_CAPABILITY,
+            neha::surface::BOT_PICTURE_CAPABILITY,
+        ],
+    )
+    .await;
     assert!(subscribe_events(&mut legacy, before).await.is_empty());
     assert!(subscribe_events(&mut current, before).await.is_empty());
     let mut legacy_live: Vec<neha::record::Event> = Vec::new();
@@ -8179,6 +8254,10 @@ async fn event_payloads_follow_the_readers_thinking_capability() {
             computer: None,
             thinking: Some(ThinkingLevel::High),
             model: Some(thinker),
+            picture: Some(neha::surface::BotPicture {
+                shape: neha::surface::BotPictureShape::Sparkle,
+                colour: neha::surface::BotPictureColour::Violet,
+            }),
         }),
     )
     .await;
@@ -8186,9 +8265,17 @@ async fn event_payloads_follow_the_readers_thinking_capability() {
     let event = next_live_event(&mut legacy, neha::record::EventKind::BotCreated).await;
     let legacy_bot: LegacyBotCreated = legacy_data(&event);
     assert_eq!(legacy_bot.thinking, Some(LegacyThinkingLevel::High));
+    assert!(
+        event.data.get("picture").is_none(),
+        "the legacy shape has no picture"
+    );
     legacy_live.push(event);
     let event = next_live_event(&mut current, neha::record::EventKind::BotCreated).await;
     assert_eq!(event.data["thinking"], json!("high"));
+    assert_eq!(
+        event.data["picture"],
+        json!({"shape": "sparkle", "colour": "violet"})
+    );
     current_live.push(event);
 
     // The Admin sets the Bot to Off: the legacy reader must see the clear its
@@ -8310,8 +8397,15 @@ async fn event_payloads_follow_the_readers_thinking_capability() {
     );
     assert_eq!(legacy_update.thinking, None);
     assert!(legacy_update.reset_thinking);
-    let mut late_current =
-        open_socket_with(&running, &token, &[neha::surface::THINKING_CAPABILITY]).await;
+    let mut late_current = open_socket_with(
+        &running,
+        &token,
+        &[
+            neha::surface::THINKING_CAPABILITY,
+            neha::surface::BOT_PICTURE_CAPABILITY,
+        ],
+    )
+    .await;
     let current_snapshot = subscribe_events(&mut late_current, before).await;
     for event in &current_live {
         let delivered = current_snapshot
@@ -8466,6 +8560,7 @@ async fn an_admin_sets_a_manual_models_thinking_values() {
             computer: None,
             thinking: Some(ThinkingLevel::Low),
             model: Some(thinker),
+            picture: None,
         }),
     )
     .await;
@@ -8482,6 +8577,7 @@ async fn an_admin_sets_a_manual_models_thinking_values() {
             computer: None,
             thinking: Some(ThinkingLevel::High),
             model: Some(thinker),
+            picture: None,
         }),
     )
     .await;
@@ -8547,6 +8643,7 @@ async fn a_thinking_edit_refuses_bad_levels_and_stranded_bots() {
             computer: None,
             thinking: Some(ThinkingLevel::High),
             model: Some(thinker),
+            picture: None,
         }),
     )
     .await;
@@ -9170,6 +9267,7 @@ async fn a_bot_uses_the_model_and_thinking_its_owner_chose() {
             computer: None,
             thinking: Some(ThinkingLevel::High),
             model: Some(thinker),
+            picture: None,
         }),
     )
     .await;
@@ -9241,6 +9339,7 @@ async fn a_bot_uses_the_model_and_thinking_its_owner_chose() {
             computer: None,
             thinking: None,
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -9267,6 +9366,7 @@ async fn a_bot_uses_the_model_and_thinking_its_owner_chose() {
             computer: None,
             thinking: None,
             model: Some(plain),
+            picture: None,
         }),
     )
     .await;
@@ -10326,6 +10426,7 @@ async fn two_clients_on_one_chat_take_turns() {
             thinking: None,
 
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -10594,6 +10695,7 @@ async fn runs_of_different_bots_run_in_parallel() {
                 thinking: None,
 
                 model: None,
+                picture: None,
             }),
         )
         .await;
@@ -10835,6 +10937,7 @@ async fn a_replayed_command_does_not_hold_the_queue() {
             thinking: None,
 
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -11047,6 +11150,7 @@ async fn a_shutdown_rejects_a_late_command() {
             thinking: None,
 
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -11723,6 +11827,7 @@ async fn create_bot(socket: &mut Socket) -> (Id, Id, Id) {
             thinking: None,
 
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -12080,6 +12185,7 @@ async fn a_file_stays_with_the_account_of_its_chat() {
             thinking: None,
 
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -13007,6 +13113,7 @@ fn add_bot_on(name: &str, computer: Option<BotComputer>) -> CommandCall {
         thinking: None,
 
         model: None,
+        picture: None,
     })
 }
 
@@ -15674,6 +15781,7 @@ async fn a_default_model_change_keeps_every_inheriting_bot_runnable() {
             computer: None,
             thinking: Some(ThinkingLevel::High),
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -15687,6 +15795,7 @@ async fn a_default_model_change_keeps_every_inheriting_bot_runnable() {
             computer: None,
             thinking: Some(ThinkingLevel::High),
             model: Some(thinker),
+            picture: None,
         }),
     )
     .await;
@@ -17296,6 +17405,7 @@ async fn a_reset_follows_the_run_not_the_bot() {
             computer: None,
             thinking: None,
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -28827,6 +28937,7 @@ async fn a_bot_owner_resets_its_model_and_thinking() {
             computer: None,
             thinking: Some(ThinkingLevel::Low),
             model: Some(thinker),
+            picture: None,
         }),
     )
     .await;
@@ -28985,6 +29096,7 @@ async fn a_model_reset_checks_the_inherited_model_can_call_tools() {
             computer: None,
             thinking: None,
             model: Some(good),
+            picture: None,
         }),
     )
     .await;
@@ -29065,6 +29177,7 @@ async fn a_model_reset_keeps_a_thinking_level_its_next_model_can_use() {
             computer: None,
             thinking: Some(ThinkingLevel::High),
             model: Some(thinker),
+            picture: None,
         }),
     )
     .await;
@@ -29148,6 +29261,7 @@ async fn a_model_reset_checks_the_default_models_thinking_levels() {
             computer: None,
             thinking: Some(ThinkingLevel::High),
             model: Some(thinker),
+            picture: None,
         }),
     )
     .await;
@@ -38864,6 +38978,7 @@ fn bot_create() -> CommandCall {
         computer: None,
         thinking: None,
         model: None,
+        picture: None,
     })
 }
 

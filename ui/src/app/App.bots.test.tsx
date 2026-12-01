@@ -443,6 +443,65 @@ describe("App bots", () => {
     await drain();
   });
 
+  it("offers the reference's create picture and sends the chosen shape and colour", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.chats = [];
+    const view = await openBotsList();
+    flush(() => fireEvent.click(pressed(view, "New Bot")));
+    await waitFor(() => expect(view.container.querySelector(".roster__form--create")).toBeTruthy());
+
+    // The create page offers the desktop's curated thirteen shapes and eleven
+    // colours, and opens on its sparkle/violet starting picture.
+    expect(view.container.querySelectorAll(".create-bot__shape")).toHaveLength(13);
+    expect(view.container.querySelectorAll(".create-bot__colour")).toHaveLength(11);
+    const preview = () => view.container.querySelector(".create-bot__preview .bav");
+    expect(preview()?.classList.contains("bav-shape--sparkle")).toBe(true);
+    expect(preview()?.classList.contains("bav-c--violet")).toBe(true);
+
+    type(view, "bot_name", "Nova");
+    await readyToCreate(view);
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(view, '.create-bot__shape[aria-label="Star"]')),
+    );
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(view, '.create-bot__colour[aria-label="Green"]')),
+    );
+    expect(preview()?.classList.contains("bav-shape--star")).toBe(true);
+    expect(preview()?.classList.contains("bav-c--green")).toBe(true);
+
+    flush(() => fireEvent.click(pressed(view, "Create Bot")));
+    await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
+    expect(frames("bot_create")[0]?.args).toMatchObject({
+      name: "Nova",
+      picture: { shape: "star", colour: "green" },
+    });
+    expect(space.creates.at(-1)).toMatchObject({
+      name: "Nova",
+      picture: { shape: "star", colour: "green" },
+    });
+  });
+
+  it("pins both chosen fields when only the colour is picked", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.chats = [];
+    const view = await openBotsList();
+    flush(() => fireEvent.click(pressed(view, "New Bot")));
+    await waitFor(() => expect(view.container.querySelector(".roster__form--create")).toBeTruthy());
+    type(view, "bot_name", "Nova");
+    await readyToCreate(view);
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(view, '.create-bot__colour[aria-label="Green"]')),
+    );
+    flush(() => fireEvent.click(pressed(view, "Create Bot")));
+    await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
+    expect(frames("bot_create")[0]?.args).toMatchObject({
+      name: "Nova",
+      picture: { shape: "star", colour: "green" },
+    });
+  });
+
   it("reads the Computers when the naming form opens", async () => {
     // A Bot is made on a Computer the User may choose, so the form reads the
     // Computers a new Bot can work on before it offers them.

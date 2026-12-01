@@ -579,14 +579,21 @@ export default function ChatView(props: ChatViewProps) {
             wrapper generates no box above the narrow breakpoint. */}
         <div class="chat__identity">
           <Show when={props.bot} fallback={<BotAvatar name={title()} size="sm" />}>
-            <button
-              class="chat__avatar"
-              type="button"
-              aria-label={t("chat.openBot", { name: title() })}
-              onClick={props.onBot}
-            >
-              <BotAvatar name={title()} size="sm" />
-            </button>
+            {(bot) => (
+              <button
+                class="chat__avatar"
+                type="button"
+                aria-label={t("chat.openBot", { name: title() })}
+                onClick={props.onBot}
+              >
+                <BotAvatar
+                  name={title()}
+                  size="sm"
+                  shape={bot().picture?.shape}
+                  colour={bot().picture?.colour}
+                />
+              </button>
+            )}
           </Show>
           <div class="chat__titles">
             <h1>
@@ -697,7 +704,12 @@ export default function ChatView(props: ChatViewProps) {
               <Show when={props.bot}>
                 {(bot) => (
                   <div class="chat__empty-avatar">
-                    <BotAvatar name={bot().name} size="lg" />
+                    <BotAvatar
+                      name={bot().name}
+                      size="lg"
+                      shape={bot().picture?.shape}
+                      colour={bot().picture?.colour}
+                    />
                   </div>
                 )}
               </Show>
@@ -853,6 +865,7 @@ export default function ChatView(props: ChatViewProps) {
               <ApprovalCard
                 approval={approval}
                 botName={botName()}
+                botPicture={props.bot?.picture ?? undefined}
                 pending={false}
                 expired={props.expired[approval.approval] === true}
                 onDecide={props.onDecide}
@@ -877,6 +890,7 @@ export default function ChatView(props: ChatViewProps) {
               <CredentialCard
                 request={request}
                 botName={botName()}
+                botPicture={props.bot?.picture ?? undefined}
                 pending={props.answering === request.request}
                 onSave={props.onSaveCredential}
                 onDecline={props.onDeclineCredential}
@@ -891,6 +905,7 @@ export default function ChatView(props: ChatViewProps) {
               <ApprovalCard
                 approval={approval()}
                 botName={botName()}
+                botPicture={props.bot?.picture ?? undefined}
                 canLasting={props.bot === null || props.bot.owner === props.account.id}
                 pending={props.deciding === approval().approval}
                 stack={waiting()}
@@ -907,6 +922,7 @@ export default function ChatView(props: ChatViewProps) {
               <ActivityCard
                 activity={stopped()}
                 botName={botName()}
+                botPicture={props.bot?.picture ?? undefined}
                 files={props.files}
                 failed={false}
                 stopped={true}
@@ -919,6 +935,7 @@ export default function ChatView(props: ChatViewProps) {
               <ActivityCard
                 activity={activity()}
                 botName={botName()}
+                botPicture={props.bot?.picture ?? undefined}
                 files={props.files}
                 failed={failed()}
                 stopped={false}

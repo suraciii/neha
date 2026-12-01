@@ -84,9 +84,9 @@ describe("the roster", () => {
     // The row's picture takes the component's medium default (App.roster asserts
     // the row's mark), so this checks the size that default names.
     expect(declaration(rule(avatar, ".bav--md"), "--bav-size")).toBe("32px");
-    // The eyes are drawn by the one shape system, not by a muted initial.
-    expect(declaration(rule(avatar, ".bav-c--blue"), "--bav-fill")).toContain("var(--bav-c-blue");
-    expect(declaration(rule(avatar, ".bav__eyes"), "fill")).toBe("var(--bav-eye)");
+    // The extracted desktop still is inline SVG, not a muted initial or a photo.
+    expect(declaration(rule(avatar, ".bav-c--blue"), "--bav-fill")).toBe("var(--bav-c-blue)");
+    expect(declaration(rule(avatar, ".bav__art > svg"), "width")).toBe("100%");
   });
 
   it("sets name, preview, and time on the reference's steps", () => {

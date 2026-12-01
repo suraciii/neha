@@ -967,6 +967,7 @@ mod tests {
                 model: None,
                 skills: Vec::new(),
                 mcps: Vec::new(),
+                picture: None,
             },
         );
         state.chats.insert(

@@ -344,7 +344,17 @@ export default function SearchDialog(props: SearchDialogProps) {
                                     />
                                   }
                                 >
-                                  {(name) => <BotAvatar name={name()} size="sm" />}
+                                  {(name) => {
+                                    const known = props.bots.find((bot) => bot.name === name());
+                                    return (
+                                      <BotAvatar
+                                        name={name()}
+                                        shape={known?.picture?.shape}
+                                        colour={known?.picture?.colour}
+                                        size="sm"
+                                      />
+                                    );
+                                  }}
                                 </Show>
                                 <span class="search__row-title">
                                   {result.title ?? result.snippet ?? ""}

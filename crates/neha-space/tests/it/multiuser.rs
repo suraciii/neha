@@ -1331,6 +1331,7 @@ async fn bot_of(socket: &mut Socket, name: &str) -> (Id, Id) {
             computer: None,
             thinking: None,
             model: None,
+            picture: None,
         }),
     )
     .await;

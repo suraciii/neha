@@ -7,6 +7,7 @@ import type {
   Bot,
   BotAccess,
   BotCreateResult,
+  BotPicture,
   BotResult,
   Card,
   Chat,
@@ -2298,7 +2299,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // that fails is never a reason to make another one. It answers what the Space
   // said when it made no Bot, so the form that asked can say it in its own
   // words, and nothing when the Bot is there.
-  async function createBot(name: string, computer?: string): Promise<string | null> {
+  async function createBot(
+    name: string,
+    computer?: string,
+    picture?: BotPicture,
+  ): Promise<string | null> {
     // A Space with no Provider has no Model for a Bot to work with, so the
     // client makes none.
     if (providers().length === 0) return t("bots.new.noProvider");
@@ -2308,6 +2313,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       created = await commands.command<BotCreateResult>("bot_create", {
         name,
         ...(computer === undefined ? {} : { computer }),
+        ...(picture === undefined ? {} : { picture }),
       });
     } catch (reason) {
       // The Space never confirmed the Bot, so the form may ask again.

@@ -226,7 +226,7 @@ The signed-in client shows your Bots in one roster. The field at the top of the 
 
 Settings → Appearance offers System, Light, and Dark for this browser. System follows the device's light or dark setting and follows it when it changes; Light and Dark pin the client. The choice applies at once, applies before the client paints when it opens again, and stays in the browser without changing the record.
 
-The roster offers New Bot. Name the Bot there and pick its Computer: the choice defaults to your built-in Space Computer and lists the Local Computers you paired; one that is offline cannot be picked.
+The roster offers New Bot. Name the Bot there, choose its shape and colour if you want more than the name's picture, and pick its Computer: the choice defaults to your built-in Space Computer and lists the Local Computers you paired; one that is offline cannot be picked.
 
 The client opens the new Bot's Chat when it is made, and a roster with no Bot offers the same action. The CLI makes one the same way:
 
@@ -235,7 +235,7 @@ target/debug/neha bot create "Scout Two"
 target/debug/neha bot create Runner --computer local
 ```
 
-The panel shows the Bot's name, its picture drawn from that name, its Computer with its name, kind, sharing, and whether it is online, its Model and thinking level, and its access. Change the name in the Info tab. Choose another Model or thinking level for the Bot; without one it uses the Space's default, and clearing one puts it back on that default. Move the Bot to another Computer you own from the Computer tab.
+The panel shows the Bot's name, its picture (chosen at creation or drawn from its name), its Computer with its name, kind, sharing, and whether it is online, its Model and thinking level, and its access. Change the name in the Info tab. Choose another Model or thinking level for the Bot; without one it uses the Space's default, and clearing one puts it back on that default. Move the Bot to another Computer you own from the Computer tab.
 
 For a Bot on a Local Computer, the Computer tab shows the folders the Bot may write and whether it has full access. Grant a folder there, or turn full access on: the panel states the risk and asks you to confirm before anything changes. The Rules & memory tab lists the Bot's Ask and Allow rules, and you can add and remove them there.
 
@@ -400,6 +400,6 @@ The terminal's session lasts until it signs out; closing the terminal does not e
 - Removing a User or leaving a Space, resetting a forgotten password, and managing devices and sessions come later.
 - The browser client covers joining, first-run setup, and one-to-one Chat with its live state, tool activity, and the Approvals that wait, plus search, the Bot details panel, the Settings dialog, and the Computers section. It does not show Groups or Tasks, and a search returns no Group result because the record holds no Groups. Notifications are available in an installed browser client on a public HTTPS origin; see [Notifications](notifications.md).
 - The browser client downloads a File and opens no preview of it. Choosing a file card downloads the File.
-- The Bot's details panel shows a Bot's picture and who can use it. The picture is drawn from the Bot's name and a User cannot replace it.
+- The Bot's details panel shows a Bot's picture and who can use it. The picture is chosen at creation, or drawn from the name; a User cannot replace it in this version.
 - A Bot on a worker-backed Hosted Computer asks before only the first use of its screen, and that answer writes the screen rules; its details panel adds no rule for those. It still lists and removes its rules for a skill's script or an MCP server's tool, which ask on either Computer.
 - The browser client does not stream a reply. It shows a working state while the Run works, and one activity card starts collapsed. A Run with a plan shows a progress bar and the count of done lines in its title row, and the plan appears when the card expands. A Run without a plan keeps the state, the step, and the tools in use in its title row. An action appears when it starts and updates with its result, and a failed Run expands the card to its reason.

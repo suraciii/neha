@@ -112,6 +112,9 @@ fn main() {
         neha::vault::VaultKind,
         // The command surface.
         neha::surface::BotCreate,
+        neha::surface::BotPicture,
+        neha::surface::BotPictureColour,
+        neha::surface::BotPictureShape,
         neha::surface::BotSharing,
         neha::surface::BotUpdate,
         neha::surface::ComputerCreate,

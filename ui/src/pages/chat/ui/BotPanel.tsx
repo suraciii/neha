@@ -633,7 +633,12 @@ export default function BotPanel(props: BotPanelProps) {
         <Show when={props.bot}>
           {(bot) => (
             <div class="page__identity">
-              <BotAvatar name={bot().name} size="lg" />
+              <BotAvatar
+                name={bot().name}
+                size="lg"
+                shape={bot().picture?.shape}
+                colour={bot().picture?.colour}
+              />
               <div class="page__titles">
                 <h1>{bot().name}</h1>
                 <p class="page__sub">
@@ -1064,7 +1069,12 @@ export default function BotPanel(props: BotPanelProps) {
                       </Show>
                     </Row>
                     <Row label={t("bot.info.picture")} note={t("bot.info.picture.note")}>
-                      <BotAvatar name={bot().name} size="sm" />
+                      <BotAvatar
+                        name={bot().name}
+                        size="sm"
+                        shape={bot().picture?.shape}
+                        colour={bot().picture?.colour}
+                      />
                     </Row>
                     <Row label={t("bot.info.owner")} note={t("bot.info.owner.note")}>
                       <span>{ownerName()}</span>

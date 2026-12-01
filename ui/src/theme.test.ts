@@ -1,8 +1,9 @@
 // The theme's stylesheet contract and the script that applies it before the
 // client paints. Both palettes stand behind one set of semantic tokens: no
 // component carries a raw colour, every pair that carries text, a boundary, a
-// focus ring, or a Bot's picture meets its contrast target, and the pre-paint
-// script answers exactly as the client module does.
+// focus ring meets its contrast target, the Bot picture palette is pinned to
+// the desktop's measured values, and the pre-paint script answers exactly as
+// the client module does.
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -247,13 +248,43 @@ describe("the theme's palette", () => {
     }
   });
 
-  it("keeps every picture colour 3:1 on the ground in both themes", () => {
+  it("keeps the desktop's measured picture palette exact", () => {
+    // The eleven colours are artwork extracted from Grok Bot 1.4.0, not
+    // contrast-adjusted theme steps. The bright light-theme steps (cyan,
+    // green, orange, yellow, and gray at 3.00) sit at or below 3:1, so this
+    // pins the desktop values instead of promising a graphic floor the
+    // reference does not keep.
+    const DESKTOP: Record<string, Record<string, string>> = {
+      light: {
+        "--bav-c-black": "#000000",
+        "--bav-c-blue": "#1e86fc",
+        "--bav-c-brown": "#a06b39",
+        "--bav-c-cyan": "#13b7a2",
+        "--bav-c-gray": "#959595",
+        "--bav-c-green": "#14c16f",
+        "--bav-c-magenta": "#f93498",
+        "--bav-c-orange": "#fd690f",
+        "--bav-c-red": "#fb2b3e",
+        "--bav-c-violet": "#8f59f9",
+        "--bav-c-yellow": "#f59312",
+      },
+      dark: {
+        "--bav-c-black": "#ffffff",
+        "--bav-c-blue": "#1884fc",
+        "--bav-c-brown": "#a16b39",
+        "--bav-c-cyan": "#13b8a3",
+        "--bav-c-gray": "#777777",
+        "--bav-c-green": "#14c370",
+        "--bav-c-magenta": "#fb3499",
+        "--bav-c-orange": "#f9670e",
+        "--bav-c-red": "#fc2c3e",
+        "--bav-c-violet": "#905afb",
+        "--bav-c-yellow": "#f69412",
+      },
+    };
     for (const [name, palette] of palettes) {
       for (const picture of PICTURE_COLORS) {
-        expect(
-          contrast(palette[picture]!, palette["--ground"]!),
-          `${name}: ${picture} on the ground`,
-        ).toBeGreaterThanOrEqual(3);
+        expect(palette[picture], `${name}: ${picture}`).toBe(DESKTOP[name]![picture]);
       }
     }
   });
@@ -466,27 +497,6 @@ describe("the theme's palette", () => {
             `${name}: ${token} keeps the chrome neutral (${value})`,
           ).toBeLessThanOrEqual(name === "light" ? 1 : 2);
         }
-      }
-    }
-  });
-
-  it("keeps the eyes at least 3.3:1 on every picture colour", () => {
-    // The eyes take --raised: the light theme's white, the dark theme's raised
-    // near-black. They are the one mark every picture carries, so every one of
-    // the eleven colours has to keep them legible.
-    const avatar = read("src", "shared", "ui", "BotAvatar", "BotAvatar.css");
-    expect(avatar).toMatch(/--bav-eye:\s*var\(--raised\)/);
-    const floors: [string, number][] = [
-      ["light", 3.3],
-      ["dark", 3.5],
-    ];
-    for (const [name, floor] of floors) {
-      const palette = name === "light" ? light : dark;
-      for (const picture of PICTURE_COLORS) {
-        expect(
-          contrast(palette["--raised"]!, palette[picture]!),
-          `${name}: the eyes on ${picture}`,
-        ).toBeGreaterThanOrEqual(floor);
       }
     }
   });

@@ -41,6 +41,13 @@ pub const PACKAGE_REPORT_CAPABILITY: &str = "package_report";
 /// existed: a Provider event carries no mapping on its Model entries, and a
 /// Bot set to `off` arrives as the level clear an older vocabulary knows.
 pub const THINKING_CAPABILITY: &str = "thinking";
+
+/// The capability a caller names to read the picture a Bot was created with.
+///
+/// A caller that does not name it receives the create shape written before the
+/// field existed: the event's `picture` key is removed for that reader alone.
+/// The recorded event keeps it either way.
+pub const BOT_PICTURE_CAPABILITY: &str = "bot_picture";
 /// The capability a caller names to receive the Vault event kinds.
 pub const VAULT_CAPABILITY: &str = "vault";
 
@@ -1152,6 +1159,74 @@ pub struct BotCreate {
     /// The Bot's Model; absent uses the Space's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<Id>,
+    /// The picture the User chose, if any.
+    ///
+    /// An absent value leaves the picture to the client, which derives it from
+    /// the Bot's name. A picture set here is kept with the Bot and wins over
+    /// that derivation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<BotPicture>,
+}
+
+/// A Bot's picture: one of the product's shapes and colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct BotPicture {
+    /// The body shape.
+    pub shape: BotPictureShape,
+    /// The body colour.
+    pub colour: BotPictureColour,
+}
+
+/// The body shapes a Bot's picture may use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "lowercase")]
+pub enum BotPictureShape {
+    Arch,
+    Bean,
+    Blob,
+    Capsule,
+    Cloud,
+    Clover,
+    Crystal,
+    Cylinder,
+    Dome,
+    Egg,
+    Flower,
+    Gem,
+    Heart,
+    Hex,
+    House,
+    Leaf,
+    Pebble,
+    Pumpkin,
+    Shield,
+    Sparkle,
+    Square,
+    Squircle,
+    Star,
+    Tablet,
+    Teardrop,
+    Wedge,
+}
+
+/// The colours a Bot's picture may use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "lowercase")]
+pub enum BotPictureColour {
+    Black,
+    Blue,
+    Brown,
+    Cyan,
+    Gray,
+    Green,
+    Magenta,
+    Orange,
+    Red,
+    Violet,
+    Yellow,
 }
 
 /// The parameters of `computer_create`.
@@ -1469,12 +1544,12 @@ pub enum ServerFrame {
 #[cfg(test)]
 mod tests {
     use super::{
-        BotComputer, BotCreate, BotUpdate, COMPACTION_CAPABILITY, ClientFrame, CommandCall,
-        MEMORY_CAPABILITY, McpSignInStart, MessageSend, ModelSpec, PACKAGE_REPORT_CAPABILITY,
-        PLAN_CAPABILITY, PROTOCOL_VERSION, ProviderAdd, ProviderConnect, ProviderProtocol,
-        SCREEN_CAPABILITY, ServerFrame, Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput,
-        ThinkingOption, VAULT_CAPABILITY, VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet,
-        VaultUpdate, event_capability,
+        BotComputer, BotCreate, BotPicture, BotPictureColour, BotPictureShape, BotUpdate,
+        COMPACTION_CAPABILITY, ClientFrame, CommandCall, MEMORY_CAPABILITY, McpSignInStart,
+        MessageSend, ModelSpec, PACKAGE_REPORT_CAPABILITY, PLAN_CAPABILITY, PROTOCOL_VERSION,
+        ProviderAdd, ProviderConnect, ProviderProtocol, SCREEN_CAPABILITY, ServerFrame, Thinking,
+        ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, VAULT_CAPABILITY,
+        VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultUpdate, event_capability,
     };
     use crate::error::ErrorCode;
     use crate::id::Id;
@@ -1492,6 +1567,7 @@ mod tests {
 
                 thinking: None,
                 model: None,
+                picture: None,
             }),
         };
 
@@ -1523,6 +1599,7 @@ mod tests {
 
             thinking: None,
             model: None,
+            picture: None,
         });
         let text = serde_json::to_string(&command).unwrap();
         assert!(
@@ -1562,6 +1639,7 @@ mod tests {
 
                 thinking: None,
                 model: None,
+                picture: None,
             });
             let text = serde_json::to_string(&command).unwrap();
             assert!(text.contains(&format!("\"computer\":\"{wire}\"")), "{text}");
@@ -1583,9 +1661,43 @@ mod tests {
 
             thinking: None,
             model: None,
+            picture: None,
         });
         let text = serde_json::to_string(&command).unwrap();
         assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
+    }
+
+    #[test]
+    fn bot_create_carries_a_picture_and_an_old_create_still_decodes() {
+        let command = CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: Some(BotPicture {
+                shape: BotPictureShape::Sparkle,
+                colour: BotPictureColour::Violet,
+            }),
+        });
+        let text = serde_json::to_string(&command).unwrap();
+        assert!(
+            text.contains("\"picture\":{\"shape\":\"sparkle\",\"colour\":\"violet\"}"),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
+
+        let old: CommandCall =
+            serde_json::from_str("{\"name\":\"bot_create\",\"args\":{\"name\":\"Scout\"}}")
+                .unwrap();
+        let CommandCall::BotCreate(old) = old else {
+            panic!("bot_create decodes to its parameters");
+        };
+        assert!(old.picture.is_none());
+
+        let unknown: Result<CommandCall, _> = serde_json::from_str(
+            "{\"name\":\"bot_create\",\"args\":{\"name\":\"Scout\",\"picture\":{\"shape\":\"dodecahedron\",\"colour\":\"violet\"}}}",
+        );
+        assert!(unknown.is_err(), "an unknown shape is refused");
     }
 
     #[test]

@@ -76,7 +76,12 @@ export default function ComputerPanel(props: ComputerPanelProps) {
         <Show when={props.bot}>
           {(bot) => (
             <span class="computer__bot">
-              <BotAvatar name={bot().name} size="sm" />
+              <BotAvatar
+                name={bot().name}
+                size="sm"
+                shape={bot().picture?.shape}
+                colour={bot().picture?.colour}
+              />
               <span class="computer__bot-name">{bot().name}</span>
             </span>
           )}

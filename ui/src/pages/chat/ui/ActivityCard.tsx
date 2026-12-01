@@ -1,7 +1,7 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { FileSummary, PlanState, RunActivity, ToolAction } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import BotAvatar from "@/shared/ui/BotAvatar";
+import BotAvatar, { type BotColour, type BotShape } from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import { planProgress, runFailure, usedTools } from "../model/runs";
 import FileCard from "./FileCard";
@@ -10,6 +10,7 @@ import "./ActivityCard.css";
 interface ActivityCardProps {
   activity: RunActivity;
   botName: string;
+  botPicture?: { shape: BotShape; colour: BotColour };
   // The Chat's Files, so a produced File can name itself.
   files: Record<string, FileSummary>;
   // The Run failed; the card opens itself, because the reason is why it failed
@@ -90,7 +91,12 @@ export default function ActivityCard(props: ActivityCardProps) {
         {/* The picture is decorative: the row sits inside the Bot's Chat, whose
             header names the Bot, and this button's own name is the Run's
             state. The picture never carries the Bot's identity alone. */}
-        <BotAvatar name={props.botName} size="sm" />
+        <BotAvatar
+          name={props.botName}
+          shape={props.botPicture?.shape}
+          colour={props.botPicture?.colour}
+          size="sm"
+        />
         <Show when={!props.failed && !props.stopped}>
           <span class="work-bars" aria-hidden="true">
             <i />

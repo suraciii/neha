@@ -374,6 +374,7 @@ export class Commands {
               "compaction",
               "plan",
               "thinking",
+              "bot_picture",
               "vault",
               "vault_update",
               "page",
