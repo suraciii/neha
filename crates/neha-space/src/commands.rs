@@ -15072,7 +15072,7 @@ pub async fn finish_run(
         neha::usage::Usage::default(),
         None,
         attempted,
-        Some(offered),
+        offered,
         runs,
     )
     .await
@@ -15332,7 +15332,7 @@ pub async fn resume_run(
             base_usage,
             None,
             std::sync::Arc::new(AtomicBool::new(false)),
-            Some(offered),
+            offered,
             runs,
         )
         .await;
@@ -15476,7 +15476,7 @@ pub async fn resume_run(
                 std::sync::Arc::new(AtomicBool::new(false)),
                 // The plan named every call with this catalog; the resumed
                 // loop uses the same one instead of discovering again.
-                Some(recovered_offered),
+                recovered_offered,
                 runs,
             )
             .await
@@ -15836,7 +15836,7 @@ async fn finish_run_with(
     base_usage: neha::usage::Usage,
     recovery: Option<(u32, Option<crate::state::ActionView>)>,
     attempted: std::sync::Arc<AtomicBool>,
-    prebuilt: Option<OfferedTools>,
+    offered: OfferedTools,
     runs: &RunQueue,
 ) -> Result<Finished, ApiError> {
     let mut history = history;
@@ -15934,21 +15934,6 @@ async fn finish_run_with(
                     return finish_completion(store, state, pending, outcome, runs).await;
                 }
             }
-        }
-    };
-    let offered = match prebuilt {
-        Some(offered) => offered,
-        None => {
-            offered_tools(
-                state,
-                home,
-                secrets,
-                pending.bot.id,
-                pending.acting,
-                instructions_only,
-                screens_offered(state, &pending.model, pending.computer, links),
-            )
-            .await
         }
     };
     let log = RunLog {

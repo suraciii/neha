@@ -934,11 +934,7 @@ where
                 // screen: an input action cannot run on what the User left
                 // behind. It is skipped the same way, and the next request
                 // can take the screenshot the run needs.
-                if observing
-                    && call.recorded.refused.is_none()
-                    && matches!(&call.parsed, Ok(tools::Call::Computer(_)))
-                    && tools::is_screen_input(&call.recorded.tool)
-                {
+                if observing && call.recorded.refused.is_none() && screen_input(&call.parsed) {
                     skipped.push(neha::record::SkippedCall {
                         call: call.recorded.call.clone(),
                         text: HANDOFF_INPUT_REFUSED.to_owned(),
@@ -960,8 +956,7 @@ where
                 // no card. A skill script is a Computer action too, even
                 // though the Space delivers it: it waits for a held screen
                 // like every other action on the Computer.
-                let screen_input = matches!(&call.parsed, Ok(tools::Call::Computer(_)))
-                    && tools::is_screen_input(&call.recorded.tool);
+                let screen_input = screen_input(&call.parsed);
                 if call.recorded.refused.is_none()
                     && runs_on_computer(&call.parsed)
                     && let Some(reason) = runtime.yield_point(screen_input).await
@@ -1596,6 +1591,20 @@ pub fn call_id(id: &str, step: u32, index: usize) -> String {
     } else {
         id.to_owned()
     }
+}
+
+/// Whether a parsed call is a screen action that sends input.
+///
+/// The Computer's own `ScreenCommand` decides: a screenshot, the pointer's
+/// position, and a wait observe the screen; every other screen command moves
+/// the pointer, clicks, or types, and acts on the picture the Bot last saw.
+/// The same rule refuses an input action after a handoff and tells the
+/// runtime that this action must wait for a free screen.
+fn screen_input(parsed: &Result<tools::Call, String>) -> bool {
+    matches!(
+        parsed,
+        Ok(tools::Call::Computer(neha_computer::Action::Screen { command })) if command.is_input()
+    )
 }
 
 /// What the record keeps of a call's arguments.

@@ -1893,14 +1893,9 @@ fn read_skills(files: &BTreeMap<String, Vec<u8>>, skipped: &mut Vec<String>) -> 
             }
         };
         // §7.1 defers the skill format to the Agent Skills specification, whose
-        // `name` rules bind the frontmatter to the directory that holds it.
-        if !valid_skill_name(&document.name) {
-            skipped.push(format!(
-                "{key}: a skill name is 1 to 64 lowercase letters, digits, or hyphens, with no \
-                 leading, trailing, or doubled hyphen"
-            ));
-            continue;
-        }
+        // `name` rules bind the frontmatter to the directory that holds it. The
+        // parser has already refused a malformed name; what remains is the
+        // binding of a well-formed one to its directory.
         if document.name != directory {
             skipped.push(format!(
                 "{key}: the `name` field does not match the skill directory `{directory}`"
@@ -2346,21 +2341,6 @@ fn valid_plugin_name(name: &str) -> bool {
         && bytes[bytes.len() - 1].is_ascii_alphanumeric()
         && !name.contains("--")
         && !name.contains("..")
-}
-
-/// Whether the name is one the Agent Skills specification allows.
-///
-/// The name is a skill's directory name: 1 to 64 lowercase letters, digits, or
-/// hyphens, not beginning or ending with one and with no doubled hyphen.
-fn valid_skill_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    (1..=64).contains(&bytes.len())
-        && bytes
-            .iter()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
-        && bytes[0] != b'-'
-        && bytes[bytes.len() - 1] != b'-'
-        && !name.contains("--")
 }
 
 /// Whether the URL is one a server may be reached at: §7.2.1.

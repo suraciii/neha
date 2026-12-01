@@ -200,29 +200,6 @@ pub fn is_screen(name: &str) -> bool {
     SCREEN_NAMES.contains(&name)
 }
 
-/// Returns whether a screen tool sends input to the screen.
-///
-/// A screenshot, the pointer's position, and a wait observe the screen; every
-/// other screen tool moves the pointer, clicks, scrolls, or types, and acts on
-/// the coordinates the Bot last saw.
-#[must_use]
-pub fn is_screen_input(name: &str) -> bool {
-    matches!(
-        name,
-        LEFT_CLICK
-            | DOUBLE_CLICK
-            | TRIPLE_CLICK
-            | RIGHT_CLICK
-            | MOUSE_MOVE
-            | LEFT_CLICK_DRAG
-            | LEFT_MOUSE_DOWN
-            | LEFT_MOUSE_UP
-            | TYPE
-            | KEY
-            | SCROLL
-    )
-}
-
 /// Returns the tools every Bot has.
 #[must_use]
 pub fn specs() -> Vec<ToolSpec> {

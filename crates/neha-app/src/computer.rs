@@ -1244,43 +1244,8 @@ async fn serve_channel(
                     _ = stopped.changed() => break,
                     frame = incoming.recv() => {
                         let Some((frame, size)) = frame else { break; };
-                        let frame = match frame {
-                            // A screen frame asks for a connection of its own,
-                            // so it is answered there rather than here.
-                            HostFrame::ScreenOpen { session, bot } => {
-                                release_bytes(&inbound_bytes, size);
-                                open_screen(
-                                    FrameContext {
-                                        config: &config,
-                                        hidden: &hidden,
-                                        denied: &denied,
-                                        runtimes: &runtimes,
-                                        current: &current,
-                                        desktops: &desktops,
-                                        screens: &screens,
-                                        controls: &controls,
-                                        activities: &activities,
-                                        draining: &draining,
-                                        stop: None,
-                                        worker,
-                                    },
-                                    &screens,
-                                    &draining,
-                                    &answers,
-                                    &outbound_bytes,
-                                    &stop.subscribe(),
-                                    session,
-                                    bot,
-                                );
-                                continue;
-                            }
-                            HostFrame::ScreenClose { session } => {
-                                release_bytes(&inbound_bytes, size);
-                                close_screen(&screens, &session);
-                                continue;
-                            }
-                            frame => frame,
-                        };
+                        // The reader handles screen open and close frames before
+                        // work enters the queue.
                         let stop_rx = stop.subscribe();
                         let executing = execute_frame(
                             FrameContext {
