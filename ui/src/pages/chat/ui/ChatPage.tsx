@@ -11,6 +11,9 @@ import type {
   Bot,
   ChatStatus,
   Commands,
+  Group,
+  GroupApproval,
+  MessageRoute,
   RunActivity,
   RunWait,
   SendOutcome,
@@ -35,6 +38,10 @@ export interface ChatPageProps {
   pageEvents: number;
   // The chat page's own state and setter; the page writes through them.
   chat: ChatState;
+  group: Group | null;
+  groupApprovals: GroupApproval[];
+  activities: RunActivity[];
+  groupWaitingOn: string | null | undefined;
   setChat: ChatSetter;
   // What the app shell's route says about the surface on screen.
   showManage: Accessor<boolean>;
@@ -71,7 +78,12 @@ export interface ChatPageProps {
   isMobile: Accessor<boolean>;
   isWide: Accessor<boolean>;
   // The user actions the surface starts.
-  sendMessage: (text: string, file: File | null) => Promise<SendOutcome>;
+  sendMessage: (text: string, file: File | null, route?: MessageRoute) => Promise<SendOutcome>;
+  changeGroupMember: (
+    group: Group,
+    member: Group["members"][number]["member"],
+    add: boolean,
+  ) => Promise<string | null>;
   stopRun: () => Promise<void>;
   decideApproval: (approval: Approval, allow: boolean, lasting: boolean) => Promise<void>;
   saveCredential: (request: VaultRequest, value: string) => Promise<void>;
@@ -118,6 +130,7 @@ export default function ChatPage(props: ChatPageProps) {
     isMobile,
     isWide,
     sendMessage,
+    changeGroupMember,
     stopRun,
     decideApproval,
     saveCredential,
@@ -152,6 +165,22 @@ export default function ChatPage(props: ChatPageProps) {
           const bot = shown(
             () => chat.activeBot,
             (values) => values.bot,
+          );
+          const group = shown(
+            () => chat.activeGroup,
+            (values) => values.group,
+          );
+          const groupApprovals = shown(
+            () => (chat.activeGroup ? (chat.groupApprovals[chat.activeGroup.id] ?? []) : []),
+            (values) => values.groupApprovals,
+          );
+          const activities = shown(
+            () => props.activities,
+            (values) => values.activities.filter((entry): entry is RunActivity => entry !== null),
+          );
+          const groupWaitingOn = shown(
+            () => props.groupWaitingOn,
+            (values) => values.groupWaitingOn,
           );
           const computer = shown(
             () => chat.activeComputer,
@@ -252,6 +281,11 @@ export default function ChatPage(props: ChatPageProps) {
                 commands={commands}
                 pageEvents={props.pageEvents}
                 bot={bot()}
+                group={group()}
+                bots={chat.bots}
+                groupApprovals={groupApprovals()}
+                activities={activities()}
+                groupWaitingOn={groupWaitingOn()}
                 computer={computer()}
                 messages={messages()}
                 files={files()}
@@ -283,9 +317,14 @@ export default function ChatPage(props: ChatPageProps) {
                 edits={chat.draftEdits[pane.id] ?? 0}
                 onDraft={(text) => setDraft(setChat, pane.id, text)}
                 onEdit={(text) => setDraft(setChat, pane.id, text, true)}
-                onSend={(text, file) =>
-                  retiring() ? Promise.resolve("failed") : sendMessage(text, file)
+                onSend={(text, file, route) =>
+                  retiring() ? Promise.resolve("failed") : sendMessage(text, file, route)
                 }
+                onChangeMember={(member, add) => {
+                  const shownGroup = group();
+                  if (retiring() || shownGroup === null) return Promise.resolve(null);
+                  return changeGroupMember(shownGroup, member, add);
+                }}
                 onDecide={(approval, allow, lasting) => {
                   if (!retiring()) decideApproval(approval, allow, lasting);
                 }}
@@ -330,7 +369,7 @@ export default function ChatPage(props: ChatPageProps) {
             viewport adds beside the roster and the conversation. It
             shows the visible Chat's Computer and work, and its
             placeholder says what the client does not show yet. */}
-      <Show when={chatSurface() && isWide()}>
+      <Show when={chatSurface() && chat.activeBot !== null && isWide()}>
         <ComputerPanel
           bot={chat.activeBot}
           computer={chat.activeComputer}

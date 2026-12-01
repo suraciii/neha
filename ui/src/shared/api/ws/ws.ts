@@ -5,7 +5,7 @@ import type { CommandCall, RecordEvent } from "../wire";
  * The protocol version this client speaks. It states the version in its hello
  * frame, and the Space refuses a session that greets with another version.
  */
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 export class ProtocolError extends Error {
   readonly code: string;
@@ -84,6 +84,8 @@ const UNIT_COMMAND_NAMES = [
   "computer_admin_inventory",
   "bot_list",
   "chat_list",
+  "conversation_list",
+  "group_list",
   "mcp_list",
   "plugin_list",
   "user_list",
@@ -118,6 +120,10 @@ const ARGUMENT_COMMAND_NAMES = [
   "bot_move",
   "bot_show",
   "chat_open",
+  "group_create",
+  "group_show",
+  "group_member_add",
+  "group_member_remove",
   "file_list",
   "page_show",
   "page_library",
@@ -125,6 +131,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "page_sharing",
   "page_delete",
   "chat_read",
+  "conversation_read",
   "search",
   "message_send",
   "run_show",

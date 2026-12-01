@@ -12,7 +12,7 @@ A Group is a conversation among any number of Users and Bots, created by a User;
 
 Everything members say to each other in a Group is in the Group, and a handoff is a Message.
 
-A User addresses a Bot with `@`, and everyone with `@all`; a Message that addresses nobody lets the Bots decide who answers.
+A User addresses a Bot with `@`, and every Bot with `@all`. A Bot listens to unaddressed Messages only when its owner chooses that mode.
 
 An approval appears in the Group, and the User the Bot acts for gives it.
 
@@ -28,7 +28,7 @@ Approvals stay in the Group because that is where the work was given, and the Us
 
 - **Members alike.** A User and a Bot join a Group the same way and read the same record.
 - **Everything in the open.** Bots say everything to each other in the Group; a handoff is a Message everyone sees.
-- **Addressed or self-judged.** A Bot acts when addressed or when it judges a Message is its to answer.
+- **Addressed or listening.** A Bot acts when addressed, or when its owner lets it listen to unaddressed Messages.
 - **Approval where the work was given.** An approval appears in the Group, and the User the Bot acts for gives it.
 
 ## What this enables

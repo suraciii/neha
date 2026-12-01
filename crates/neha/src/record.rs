@@ -94,6 +94,18 @@ pub enum EventKind {
     /// A Chat was created.
     #[serde(rename = "neha.chat.created")]
     ChatCreated,
+    /// A Group was created.
+    #[serde(rename = "neha.group.created")]
+    GroupCreated,
+    /// A User or Bot joined a Group.
+    #[serde(rename = "neha.group.member_added")]
+    GroupMemberAdded,
+    /// A User or Bot left a Group.
+    #[serde(rename = "neha.group.member_removed")]
+    GroupMemberRemoved,
+    /// A Group's aggregate state changed without exposing a Run.
+    #[serde(rename = "neha.group.state_changed")]
+    GroupStateChanged,
     /// A Message was added to a Chat or Group.
     #[serde(rename = "neha.message.added")]
     MessageAdded,
@@ -268,6 +280,10 @@ impl EventKind {
             Self::ComputerRenamed => "neha.computer.renamed",
             Self::ComputerDeleted => "neha.computer.deleted",
             Self::ChatCreated => "neha.chat.created",
+            Self::GroupCreated => "neha.group.created",
+            Self::GroupMemberAdded => "neha.group.member_added",
+            Self::GroupMemberRemoved => "neha.group.member_removed",
+            Self::GroupStateChanged => "neha.group.state_changed",
             Self::MessageAdded => "neha.message.added",
             Self::FileAdded => "neha.file.added",
             Self::PageCreated => "neha.page.created",
@@ -416,7 +432,11 @@ impl EventKind {
             | Self::ComputerUpdated
             | Self::ComputerRenamed
             | Self::ComputerDeleted
-            | Self::ChatCreated => EventClass::Authority,
+            | Self::ChatCreated
+            | Self::GroupCreated
+            | Self::GroupMemberAdded
+            | Self::GroupMemberRemoved => EventClass::Authority,
+            Self::GroupStateChanged => EventClass::Presentation,
         }
     }
 }
@@ -446,6 +466,10 @@ impl FromStr for EventKind {
             "neha.computer.renamed" => Ok(Self::ComputerRenamed),
             "neha.computer.deleted" => Ok(Self::ComputerDeleted),
             "neha.chat.created" => Ok(Self::ChatCreated),
+            "neha.group.created" => Ok(Self::GroupCreated),
+            "neha.group.member_added" => Ok(Self::GroupMemberAdded),
+            "neha.group.member_removed" => Ok(Self::GroupMemberRemoved),
+            "neha.group.state_changed" => Ok(Self::GroupStateChanged),
             "neha.message.added" => Ok(Self::MessageAdded),
             "neha.file.added" => Ok(Self::FileAdded),
             "neha.page.created" => Ok(Self::PageCreated),
@@ -572,7 +596,7 @@ mod tests {
         APP_CARD_KIND, ActionFinished, ActionStatus, Author, BotAccess, BotAccessChanged, BotMoved,
         BotRenamed, BotUpdated, CardData, Compacted, ComputerKind, ComputerSharing,
         ComputerUpdated, EventData, EventDataError, EventDraft, EventKind, FileAdded, FileError,
-        MAX_CARD_CSP_BYTES, MAX_CARD_VALUE_BYTES, MAX_MCP_ARG_BYTES, MAX_MCP_ARGS,
+        GroupMemberRef, MAX_CARD_CSP_BYTES, MAX_CARD_VALUE_BYTES, MAX_MCP_ARG_BYTES, MAX_MCP_ARGS,
         MAX_MCP_ARGS_BYTES, MAX_MCP_COMMAND_BYTES, MAX_MCP_ENV, MAX_MCP_ENV_VALUE_BYTES,
         MAX_PAGE_BYTES, MAX_PAGE_TITLE_BYTES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES,
         MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES, MAX_RESUME_INSTRUCTION_BYTES,
@@ -1239,6 +1263,7 @@ mod tests {
             bot: Id::new(),
             command: Id::new(),
             message: Id::new(),
+            settles_command: true,
         };
         let value = serde_json::json!({
             "run": data.run,
@@ -1256,6 +1281,64 @@ mod tests {
         let mut unknown = value.clone();
         unknown["position"] = serde_json::json!(1);
         assert!(EventKind::RunQueued.decode(&unknown).is_err());
+    }
+
+    #[test]
+    fn group_members_and_events_keep_their_wire_shape() {
+        let user = Id::new();
+        let bot = Id::new();
+        let member = GroupMemberRef::Bot { id: bot };
+        assert_eq!(
+            serde_json::to_value(member).unwrap(),
+            serde_json::json!({"kind": "bot", "id": bot})
+        );
+        assert_eq!(
+            serde_json::from_value::<GroupMemberRef>(serde_json::json!({
+                "kind": "user", "id": user
+            }))
+            .unwrap(),
+            GroupMemberRef::User { id: user }
+        );
+        for kind in [
+            EventKind::GroupCreated,
+            EventKind::GroupMemberAdded,
+            EventKind::GroupMemberRemoved,
+        ] {
+            assert_eq!(kind.class(), EventClass::Authority);
+        }
+    }
+
+    #[test]
+    fn an_old_message_and_run_decode_without_group_fields() {
+        let message = EventKind::MessageAdded
+            .decode(&serde_json::json!({
+                "message": Id::new(),
+                "chat": Id::new(),
+                "text": "hello",
+                "run": null,
+            }))
+            .unwrap();
+        let EventData::MessageAdded(message) = message else {
+            panic!("the old Message still decodes");
+        };
+        assert!(message.runs.is_empty());
+        assert!(message.mentions.is_empty());
+        assert!(!message.all_bots);
+        assert_eq!(message.reply_to, None);
+
+        let queued = EventKind::RunQueued
+            .decode(&serde_json::json!({
+                "run": Id::new(),
+                "chat": Id::new(),
+                "bot": Id::new(),
+                "command": Id::new(),
+                "message": Id::new(),
+            }))
+            .unwrap();
+        let EventData::RunQueued(queued) = queued else {
+            panic!("the old queued Run still decodes");
+        };
+        assert!(queued.settles_command);
     }
 
     #[test]
@@ -3843,6 +3926,14 @@ pub enum EventData {
     ComputerDeleted(ComputerDeleted),
     /// A Chat was created.
     ChatCreated(ChatCreated),
+    /// A Group was created.
+    GroupCreated(GroupCreated),
+    /// A User or Bot joined a Group.
+    GroupMemberAdded(GroupMemberAdded),
+    /// A User or Bot left a Group.
+    GroupMemberRemoved(GroupMemberRemoved),
+    /// A Group's aggregate state changed.
+    GroupStateChanged(GroupStateChanged),
     /// A Message was added.
     MessageAdded(MessageAdded),
     /// A File was added.
@@ -3987,6 +4078,10 @@ impl EventKind {
             Self::ComputerRenamed => EventData::ComputerRenamed(decode(data)?),
             Self::ComputerDeleted => EventData::ComputerDeleted(decode(data)?),
             Self::ChatCreated => EventData::ChatCreated(decode(data)?),
+            Self::GroupCreated => EventData::GroupCreated(decode(data)?),
+            Self::GroupMemberAdded => EventData::GroupMemberAdded(decode(data)?),
+            Self::GroupMemberRemoved => EventData::GroupMemberRemoved(decode(data)?),
+            Self::GroupStateChanged => EventData::GroupStateChanged(decode(data)?),
             Self::MessageAdded => {
                 let data: MessageAdded = decode(data)?;
                 data.validate()?;
@@ -4177,6 +4272,9 @@ impl EventKind {
             | Self::ComputerRenamed
             | Self::ComputerDeleted
             | Self::ChatCreated
+            | Self::GroupCreated
+            | Self::GroupMemberAdded
+            | Self::GroupMemberRemoved
             | Self::SkillAdded
             | Self::SkillRemoved
             | Self::BotSkillEnabled
@@ -4196,6 +4294,7 @@ impl EventKind {
                     return Err(EventDataError::Author);
                 }
             }
+            Self::GroupStateChanged => {}
             Self::MessageAdded | Self::FileAdded => match (author, acting) {
                 (Author::User(_), None) | (Author::Bot(_), Some(_)) => {}
                 _ => return Err(EventDataError::Author),
@@ -4844,6 +4943,75 @@ pub struct ChatCreated {
     pub bot: Id,
 }
 
+/// A User or Bot member of a Group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GroupMemberRef {
+    /// A User member.
+    User { id: Id },
+    /// A Bot member.
+    Bot { id: Id },
+}
+
+impl GroupMemberRef {
+    /// Returns the member id whichever kind it names.
+    #[must_use]
+    pub const fn id(self) -> Id {
+        match self {
+            Self::User { id } | Self::Bot { id } => id,
+        }
+    }
+}
+
+/// The data of `neha.group.created`.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct GroupCreated {
+    /// The Group identifier.
+    pub group: Id,
+    /// The User who owns the Group.
+    pub owner: Id,
+    /// The Group's name.
+    pub name: String,
+}
+
+/// The data of `neha.group.member_added`.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct GroupMemberAdded {
+    /// The Group.
+    pub group: Id,
+    /// The User or Bot that joined.
+    pub member: GroupMemberRef,
+    /// The User who added the member.
+    pub added_by: Id,
+}
+
+/// The data of `neha.group.member_removed`.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct GroupMemberRemoved {
+    /// The Group.
+    pub group: Id,
+    /// The User or Bot that left.
+    pub member: GroupMemberRef,
+    /// The User who removed the member.
+    pub removed_by: Id,
+}
+
+/// The data of the wire-only `neha.group.state_changed` projection.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct GroupStateChanged {
+    /// The Group whose aggregate state changed.
+    pub group: Id,
+}
+
 /// The data of `neha.message.added`.
 #[derive(Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -4861,6 +5029,18 @@ pub struct MessageAdded {
     /// The run it belongs to.
     #[serde(default)]
     pub run: Option<Id>,
+    /// Every run this Message started, for a Message addressed to several Bots.
+    #[serde(default)]
+    pub runs: Vec<Id>,
+    /// The User or Bot members the Message explicitly addresses.
+    #[serde(default)]
+    pub mentions: Vec<Id>,
+    /// Whether the structured address names every Bot.
+    #[serde(default)]
+    pub all_bots: bool,
+    /// The Message this one replies to, within the same Conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<Id>,
     /// The Card it carries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<CardData>,
@@ -5328,6 +5508,14 @@ pub struct RunQueued {
     pub command: Id,
     /// The Message that started it.
     pub message: Id,
+    /// Whether this Run's completion settles the command that queued it.
+    #[serde(default = "default_true")]
+    pub settles_command: bool,
+}
+
+/// The default for record fields written before command snapshots existed.
+const fn default_true() -> bool {
+    true
 }
 
 /// The data of `neha.run.started`.

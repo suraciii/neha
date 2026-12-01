@@ -8,6 +8,8 @@ import type {
   Chat,
   Computer,
   FileSummary,
+  Group,
+  GroupApproval,
   McpServer,
   MemoryList,
   Message,
@@ -33,16 +35,23 @@ export type ChatSetter = StoreSetter<ChatState>;
 export interface ChatState {
   bots: Bot[];
   chats: Chat[];
+  // The User's Groups, in record order.
+  groups: Group[];
   // The Space's Users: a roster row names the owner of a shared Bot, and the
   // owner's details page names the Users a Bot may be shared with.
   users: User[];
   previews: Record<string, Preview>;
   activeChat: Chat | null;
+  // A Group is a distinct Conversation kind. Only one of these is open.
+  activeGroup: Group | null;
   messages: Message[];
   files: Record<string, FileSummary>;
   // The active Chat's approval cards, oldest first: those still waiting and
   // the ones answered on this page.
   approvals: Approval[];
+  // Every Group Approval this page knows, including the bounded projections
+  // shown to members who are not the Acting User.
+  groupApprovals: Record<string, GroupApproval[]>;
   // The active Chat's credential request cards, oldest first: those still
   // waiting and the ones answered on this page.
   credentials: VaultRequest[];
@@ -100,12 +109,15 @@ export function emptyChatState(): ChatState {
   return {
     bots: [],
     chats: [],
+    groups: [],
     users: [],
     previews: {},
     activeChat: null,
+    activeGroup: null,
     messages: [],
     files: {},
     approvals: [],
+    groupApprovals: {},
     credentials: [],
     activeBot: null,
     activeComputer: null,

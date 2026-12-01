@@ -216,9 +216,25 @@ Each entry prints its state in brackets before its title, and a line break or a 
 
 `neha chat read <chat>` prints the Chat's Messages oldest first. Where a compacted span ends, it marks that earlier Messages were compacted and prints no summary.
 
+`neha chat read --group <group>` prints the Group's Messages oldest first.
+
 `neha chat send --bot <bot>` sends to that Bot, and it opens the caller's Chat with the Bot when the caller has none. `neha chat files --bot <bot>` reads the Files of that same Chat. [Chat](../messaging/chat/product.md#opening-a-chat) owns when a Chat is created.
 
+| Command | What it does |
+| --- | --- |
+| `neha group create <name> --user <id-or-name>... --bot <id-or-name>...` | Creates a Group |
+| `neha group list` | Lists the caller's Groups |
+| `neha group show <group>` | Prints the Group's members |
+| `neha group member add <group> --user <id-or-name>` or `--bot <id-or-name>` | Adds one member |
+| `neha group member remove <group> --user <id-or-name>` or `--bot <id-or-name>` | Removes one member |
+
+`neha chat send --group <group>` sends to a Group. `--bot <id-or-name>` repeats for explicit Bot addresses, `--user <id-or-name>` names a User, and `--all-bots` names every Bot. `--reply-to <message>` supplies a Reply within that Group.
+
+A Group send refuses `--cwd` and `--file` until Group working directories and Files are available.
+
 `neha chat send` follows its Run and prints the Bot's reply. A Run that waits for the User's screen keeps the command following until the User acts, even when no terminal can answer it.
+
+A Group send follows every Run it started. Without a terminal, a waiting Approval prints all Run ids and the waiting Approval ids, then exits while the Runs continue. With a terminal, it handles each waiting Approval in turn.
 
 A `neha chat send` while the Bot works or waits redirects the work: the Run in progress ends stopped, and the new Message becomes the Bot's Run. The redirecting command prints its own Run and the Bot's reply.
 
@@ -307,7 +323,7 @@ At a terminal, `neha chat send` shows a waiting approval with the cautions the S
 
 An ambiguous form gives the reason `a form no rule can judge`, not a rule the User set. When the action cannot make a lasting rule, the card shows no Always allow and no scope.
 
-It offers Allow, Always allow, Deny, or leaving it waiting; without a terminal it prints the run and approval ids and exits, for `neha approval allow` to answer.
+It offers Allow, Always allow, Deny, or leaving it waiting; without a terminal it prints the run and approval ids and exits, for `neha approval allow` to answer. A Group Approval offers no Always allow.
 
 ## Gaps
 

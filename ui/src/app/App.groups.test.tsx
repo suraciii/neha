@@ -1,0 +1,474 @@
+import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { describe, expect, it, vi } from "vitest";
+import type { Approval, Group, Message } from "@/shared/api";
+import { space } from "@/test/fakeSpace";
+import {
+  button,
+  desktop,
+  drain,
+  element,
+  openChat,
+  record,
+  renderApp,
+  rosterRow,
+  setViewWidth,
+  useView,
+  type View,
+} from "@/test/view";
+
+vi.mock("@/shared/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/api")>()),
+  Commands: (await import("@/test/fakeSpace")).FakeCommands,
+}));
+
+useView();
+
+function groupFixture(): Group {
+  return {
+    id: "g1",
+    owner: "u1",
+    name: "Launch",
+    members: [
+      { member: { kind: "user", id: "u1" } },
+      { member: { kind: "user", id: "u3" } },
+      { member: { kind: "bot", id: "b1" }, added_by: "u1" },
+      { member: { kind: "bot", id: "b2" }, added_by: "u1" },
+    ],
+    status: "idle",
+    active_runs: [],
+  };
+}
+
+function groupMessage(
+  id: string,
+  text: string,
+  author: "user" | "bot",
+  member: string,
+  at = "2026-01-01T09:00:00.000Z",
+): Message {
+  return {
+    id,
+    chat: "g1",
+    author: { kind: author, id: member },
+    acting: author === "bot" ? "u1" : null,
+    text,
+    at,
+    seq: id,
+    run: null,
+    runs: [],
+    mentions: [],
+    all_bots: false,
+    file: null,
+  };
+}
+
+async function openGroup(messages: Message[] = [], group = groupFixture()): Promise<View> {
+  space.extraBots = [space.otherBot];
+  space.groups = [group];
+  space.groupMessages = messages;
+  const view = await openChat();
+  flush(() => fireEvent.click(rosterRow(view, "Launch")));
+  await waitFor(() => expect(element(view, ".chat__name--group").textContent).toContain("Launch"));
+  await drain();
+  return view;
+}
+
+function rowState(view: View): string {
+  return rosterRow(view, "Launch").querySelector(".roster__state")?.textContent ?? "";
+}
+
+describe("App Groups", () => {
+  it("opens a Users-only Group even when the Space lists no Bots", async () => {
+    space.chats = [];
+    space.extraBots = [];
+    const view = renderApp();
+    await waitFor(() => expect(view.container.querySelector(".roster__new-group")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".roster__new-group")));
+    const sheet = view.container.querySelector<HTMLElement>(".group-sheet");
+    if (!sheet) throw new Error("no New Group sheet");
+    flush(() =>
+      fireEvent.input(sheet.querySelector<HTMLInputElement>("input[type=text]")!, {
+        target: { value: "People" },
+      }),
+    );
+    fireEvent.submit(sheet.querySelector<HTMLFormElement>("form")!);
+    await waitFor(() =>
+      expect(element(view, ".chat__name--group").textContent).toContain("People"),
+    );
+    expect(space.groupCreates).toEqual([{ name: "People", users: [], bots: [] }]);
+  });
+
+  it("creates a Group from the sheet and opens it", async () => {
+    const view = await openChat();
+    flush(() => fireEvent.click(element(view, ".roster__new-group")));
+    const sheet = view.container.querySelector<HTMLElement>(".group-sheet");
+    if (!sheet) throw new Error("no New Group sheet");
+    expect(sheet.getAttribute("role")).toBe("dialog");
+    expect(sheet.getAttribute("aria-modal")).toBe("true");
+
+    flush(() =>
+      fireEvent.input(sheet.querySelector<HTMLInputElement>("input[type=text]")!, {
+        target: { value: "Launch crew" },
+      }),
+    );
+    const choices = [...sheet.querySelectorAll<HTMLLabelElement>(".group-sheet__choice")];
+    const scout = choices.find((choice) => choice.textContent?.includes("Scout"));
+    const grace = choices.find((choice) => choice.textContent?.includes("Grace"));
+    if (!scout || !grace) throw new Error("the member picker does not offer Scout and Grace");
+    flush(() => fireEvent.click(scout.querySelector("input")!));
+    flush(() => fireEvent.click(grace.querySelector("input")!));
+    fireEvent.submit(sheet.querySelector<HTMLFormElement>("form")!);
+
+    await waitFor(() =>
+      expect(element(view, ".chat__name--group").textContent).toContain("Launch crew"),
+    );
+    expect(space.groupCreates).toEqual([{ name: "Launch crew", users: ["u2"], bots: ["b1"] }]);
+    await waitFor(() => expect(view.container.querySelector(".group-sheet")).toBeNull());
+  });
+
+  it("sends resolved all-Bots addresses and carries every queued Run", async () => {
+    const view = await openGroup();
+    const input = element<HTMLTextAreaElement>(view, ".composer__input");
+    expect(view.container.querySelector("input[type=file]")).toBeNull();
+
+    flush(() => fireEvent.input(input, { target: { value: "@" } }));
+    expect(element(view, ".mention")).toBeTruthy();
+    flush(() => fireEvent.click(button(view, "All Bots")));
+    flush(() => fireEvent.input(input, { target: { value: "@all research" } }));
+    fireEvent.submit(element<HTMLFormElement>(view, ".composer"));
+
+    await waitFor(() => expect(space.sent).toHaveLength(1));
+    expect(space.sent[0]).toEqual({
+      chat: "g1",
+      text: "@all research",
+      all_bots: true,
+    });
+    await waitFor(() => expect(element(view, ".chat__state").textContent).toContain("Working"));
+    expect(Object.keys(space.runs)).toHaveLength(2);
+    expect(view.container.querySelector(".composer__attach")?.getAttribute("aria-label")).toBe(
+      "Mention a User or Bot",
+    );
+  });
+
+  it("names each real author and routes a Reply to the Bot Message", async () => {
+    const view = await openGroup([
+      groupMessage("gm1", "I will review it.", "user", "u3"),
+      groupMessage("gm2", "Send it over.", "bot", "b2", "2026-01-01T09:01:00.000Z"),
+      groupMessage("gm3", "On it.", "user", "u1", "2026-01-01T09:02:00.000Z"),
+    ]);
+    expect(
+      [...view.container.querySelectorAll(".chat__author")].map((node) => node.textContent),
+    ).toEqual(["Linus", "Quill", "Ada"]);
+    expect(element(view, '[data-message="gm1"] .chat__bubble').className).toContain(
+      "chat__bubble--bot",
+    );
+    expect(element(view, '[data-message="gm3"] .chat__bubble').className).toContain(
+      "chat__bubble--user",
+    );
+
+    flush(() => fireEvent.click(element(view, '[data-message="gm2"] .chat__reply')));
+    expect(element(view, ".composer__reply").textContent).toContain("Reply to Quill");
+    const input = element<HTMLTextAreaElement>(view, ".composer__input");
+    flush(() => fireEvent.input(input, { target: { value: "Follow up" } }));
+    fireEvent.submit(element<HTMLFormElement>(view, ".composer"));
+    await waitFor(() => expect(space.sent).toHaveLength(1));
+    expect(space.sent[0]).toEqual({ chat: "g1", text: "Follow up", reply_to: "gm2" });
+  });
+
+  it("sends User mentions as ids without starting a Bot", async () => {
+    const view = await openGroup();
+    const input = element<HTMLTextAreaElement>(view, ".composer__input");
+    flush(() => fireEvent.input(input, { target: { value: "@" } }));
+    const linus = [...view.container.querySelectorAll<HTMLButtonElement>(".mention__row")].find(
+      (row) => row.textContent?.includes("Linus"),
+    );
+    if (!linus) throw new Error("no Linus mention");
+    flush(() => fireEvent.click(linus));
+    flush(() => fireEvent.input(input, { target: { value: "@Linus please review" } }));
+    fireEvent.submit(element<HTMLFormElement>(view, ".composer"));
+    await waitFor(() => expect(space.sent).toHaveLength(1));
+    expect(space.sent[0]).toEqual({
+      chat: "g1",
+      text: "@Linus please review",
+      mentions: ["u3"],
+    });
+    expect(Object.keys(space.runs)).toHaveLength(0);
+  });
+
+  it("drops a selected mention when its text is removed", async () => {
+    const view = await openGroup();
+    const input = element<HTMLTextAreaElement>(view, ".composer__input");
+    flush(() => fireEvent.input(input, { target: { value: "@" } }));
+    const scout = [...view.container.querySelectorAll<HTMLButtonElement>(".mention__row")].find(
+      (row) => row.textContent?.includes("Scout"),
+    );
+    if (!scout) throw new Error("no Scout mention");
+    flush(() => fireEvent.click(scout));
+    flush(() => fireEvent.input(input, { target: { value: "work" } }));
+    fireEvent.submit(element<HTMLFormElement>(view, ".composer"));
+    await waitFor(() => expect(space.sent).toHaveLength(1));
+    expect(space.sent[0]).toEqual({ chat: "g1", text: "work" });
+  });
+
+  it("manages Group members from the header sheet", async () => {
+    const view = await openGroup();
+    const trigger = element<HTMLButtonElement>(view, ".chat__name--group");
+    trigger.focus();
+    flush(() => fireEvent.click(trigger));
+    const sheet = view.container.querySelector<HTMLElement>(".group-sheet");
+    if (!sheet) throw new Error("no Group members sheet");
+    const users = sheet.querySelector("#group-members-users")?.closest(".group-members__section");
+    if (!users) throw new Error("no User members section");
+    flush(() =>
+      fireEvent.change(users.querySelector<HTMLSelectElement>("select")!, {
+        target: { value: "u2" },
+      }),
+    );
+    const addUser = [...users.querySelectorAll<HTMLButtonElement>("button")].find(
+      (known) => known.textContent === "Add",
+    );
+    if (!addUser) throw new Error("no Add User control");
+    flush(() => fireEvent.click(addUser));
+    await waitFor(() => expect(space.groupMemberAdds).toHaveLength(1));
+    expect(space.groupMemberAdds[0]).toEqual({ group: "g1", member: { kind: "user", id: "u2" } });
+
+    await waitFor(() => expect(sheet.querySelectorAll(".group-members__row")).toHaveLength(5));
+    await waitFor(() =>
+      expect(
+        sheet.querySelector<HTMLButtonElement>('button[aria-label="Remove Quill"]')?.disabled,
+      ).toBe(false),
+    );
+    const removeQuill = sheet.querySelector<HTMLButtonElement>(
+      'button[aria-label="Remove Quill"]',
+    )!;
+    flush(() => fireEvent.click(removeQuill));
+    await waitFor(() => expect(space.groupMemberRemoves).toHaveLength(1));
+    expect(space.groupMemberRemoves[0]).toEqual({
+      group: "g1",
+      member: { kind: "bot", id: "b2" },
+    });
+    const close = sheet.querySelector<HTMLButtonElement>(
+      'button[aria-label="Close Group members"]',
+    );
+    if (!close) throw new Error("no close Group members control");
+    flush(() => fireEvent.click(close));
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("navigates from a spectator Approval to the Acting User's card", async () => {
+    space.groups = [{ ...groupFixture(), status: "waiting" }];
+    space.groupApprovals = [
+      {
+        approval: "a-1-other",
+        conversation: "g1",
+        bot: "b1",
+        tool: "shell",
+        cautions: [],
+        waiting_on: "u2",
+        decided: null,
+        can_answer: false,
+      },
+      {
+        approval: "a-2-mine",
+        run: "r1",
+        bot: "b2",
+        chat: "g1",
+        action: "act1",
+        step: 1,
+        tool: "write_file",
+        summary: "write notes",
+        reason: "rule",
+        rule: null,
+        acting: "u1",
+      },
+    ];
+    const view = await openGroup([], { ...groupFixture(), status: "waiting" });
+    expect(element(view, ".approval--group")).toBeTruthy();
+    flush(() => fireEvent.click(button(view, "Next approval")));
+    await waitFor(() => expect(button(view, "Allow once")).toBeTruthy());
+  });
+
+  it("keeps the Chat Computer panel out of a wide Group", async () => {
+    desktop();
+    flush(() => setViewWidth(1280));
+    const view = await openGroup();
+    expect(view.container.querySelector(".computer")).toBeNull();
+  });
+
+  it("shows a spectator a read-only Group Approval with no private action details", async () => {
+    space.groups = [{ ...groupFixture(), status: "waiting" }];
+    space.groupApprovals = [
+      {
+        approval: "a1",
+        conversation: "g1",
+        bot: "b1",
+        tool: "shell",
+        cautions: ["shares_data"],
+        waiting_on: "u2",
+        decided: null,
+        can_answer: false,
+      },
+    ];
+    const view = await openGroup([], { ...groupFixture(), status: "waiting" });
+    const card = element(view, ".approval--group");
+    expect(card.textContent).toContain("Scout");
+    expect(card.textContent).toContain("shell");
+    expect(card.textContent).toContain("Waiting for Grace");
+    expect(card.textContent).toContain("shares your data");
+    expect(card.querySelector(".approval__actions")).toBeNull();
+    expect(card.textContent).not.toContain("Always allow");
+    expect(element(view, ".chat__attention").textContent).toContain("Waiting for Grace");
+    expect(rowState(view)).toBe("Waiting for Grace");
+  });
+
+  it("lets the Acting User answer once and never offers Always allow", async () => {
+    space.groups = [{ ...groupFixture(), status: "waiting" }];
+    const approval: Approval = {
+      approval: "a1",
+      run: "r1",
+      bot: "b1",
+      chat: "g1",
+      action: "act1",
+      step: 1,
+      tool: "shell",
+      summary: "printf secret",
+      reason: "rule",
+      rule: "rule1",
+      lasting_scope: { shell: { prefix: "printf" } },
+      acting: "u1",
+    };
+    space.groupApprovals = [approval];
+    const view = await openGroup([], { ...groupFixture(), status: "waiting" });
+    expect(element(view, ".chat__attention").textContent).toContain("Waiting for you");
+    expect(rowState(view)).toBe("Waiting for you");
+    expect(view.container.querySelector(".approval__actions")).toBeTruthy();
+    expect(view.container.textContent).not.toContain("Always allow");
+    fireEvent.click(button(view, "Allow once"));
+    await waitFor(() => expect(space.decisions).toHaveLength(1));
+    expect(space.decisions[0]).toEqual({ approval: "a1", allow: true, lasting: false });
+  });
+
+  it("keeps Waiting over Working over Unread and prefers the viewer's wait", async () => {
+    space.groups = [{ ...groupFixture(), status: "working" }];
+    const view = await openChat();
+    expect(rowState(view)).toBe("Working");
+
+    record("neha.message.added", {
+      chat: "g1",
+      message: "gm9",
+      text: "A Bot answered",
+      run: null,
+      runs: [],
+      mentions: [],
+      all_bots: false,
+    });
+    await waitFor(() => expect(rowState(view)).toBe("Working"));
+    record("neha.approval.requested", {
+      approval: "a-other",
+      conversation: "g1",
+      bot: "b1",
+      tool: "shell",
+      cautions: [],
+      waiting_on: "u2",
+      decided: null,
+      can_answer: false,
+    });
+    await waitFor(() => expect(rowState(view)).toBe("Waiting for Grace"));
+
+    record("neha.approval.requested", {
+      approval: "a-mine",
+      run: "r9",
+      bot: "b2",
+      chat: "g1",
+      acting: "u1",
+      action: "act9",
+      step: 1,
+      call: "c9",
+      tool: "write_file",
+      arguments: { path: "notes.txt" },
+      summary: "write_file: notes.txt",
+      reason: "rule",
+      rule: null,
+    });
+    await waitFor(() => expect(rowState(view)).toBe("Waiting for you"));
+  });
+
+  it("marks another User's Group Message unread but not the viewer's own", async () => {
+    space.groups = [groupFixture()];
+    const view = await openChat();
+    record(
+      "neha.message.added",
+      { chat: "g1", message: "gm-user", text: "Grace said this", run: null, runs: [] },
+      { kind: "user", id: "u3" },
+    );
+    await waitFor(() => expect(rowState(view)).toContain("Unread"));
+    flush(() => fireEvent.click(rosterRow(view, "Launch")));
+    await drain();
+    record(
+      "neha.message.added",
+      { chat: "g1", message: "gm-mine", text: "I said this", run: null, runs: [] },
+      { kind: "user", id: "u1" },
+    );
+    await drain();
+    expect(rowState(view)).not.toBe("Unread");
+  });
+
+  it("refreshes authoritative Group status and approvals on a state change", async () => {
+    space.groups = [{ ...groupFixture(), status: "waiting" }];
+    space.groupApprovals = [
+      {
+        approval: "a-cancelled",
+        conversation: "g1",
+        bot: "b1",
+        tool: "shell",
+        cautions: [],
+        waiting_on: "u2",
+        decided: null,
+        can_answer: false,
+      },
+    ];
+    const view = await openChat();
+    expect(rowState(view)).toContain("Waiting");
+    space.groups = [groupFixture()];
+    space.groupApprovals = [];
+    record("neha.group.state_changed", { group: "g1" });
+    await waitFor(() => expect(rowState(view)).not.toContain("Waiting"));
+  });
+
+  it("shows one activity row per Run in a multi-Bot Group", async () => {
+    const view = await openGroup();
+    const input = element<HTMLTextAreaElement>(view, ".composer__input");
+    flush(() => fireEvent.input(input, { target: { value: "@" } }));
+    flush(() => fireEvent.click(button(view, "All Bots")));
+    flush(() => fireEvent.input(input, { target: { value: "@all work" } }));
+    fireEvent.submit(element<HTMLFormElement>(view, ".composer"));
+    await waitFor(() => expect(Object.keys(space.runs)).toHaveLength(2));
+    const runs = Object.keys(space.runs);
+    space.groups = [
+      {
+        ...groupFixture(),
+        status: "working",
+        active_runs: runs.map((run, index) => ({
+          run,
+          bot: index === 0 ? "b1" : "b2",
+          status: "running",
+          position: 1,
+        })),
+      },
+    ];
+    for (const [index, run] of runs.entries()) {
+      record("neha.run.started", { chat: "g1", run, bot: index === 0 ? "b1" : "b2" });
+      record("neha.action.started", {
+        run,
+        step: 1,
+        action: `act-${index}`,
+        tool: index === 0 ? "shell" : "write_file",
+      });
+    }
+    await waitFor(() => expect(view.container.querySelectorAll(".activity")).toHaveLength(2));
+    expect(
+      [...view.container.querySelectorAll(".activity__bot")].map((node) => node.textContent),
+    ).toEqual(["Scout", "Quill"]);
+  });
+});

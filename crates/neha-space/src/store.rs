@@ -1235,6 +1235,34 @@ mod tests {
                 Author::User(user),
                 serde_json::json!({"chat": Id::new(), "owner": user, "bot": Id::new()}),
             ),
+            EventKind::GroupCreated => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"group": Id::new(), "owner": user, "name": "Group"}),
+            ),
+            EventKind::GroupMemberAdded => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({
+                    "group": Id::new(),
+                    "member": {"kind": "user", "id": Id::new()},
+                    "added_by": user,
+                }),
+            ),
+            EventKind::GroupMemberRemoved => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({
+                    "group": Id::new(),
+                    "member": {"kind": "user", "id": Id::new()},
+                    "removed_by": user,
+                }),
+            ),
+            EventKind::GroupStateChanged => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"group": Id::new()}),
+            ),
             EventKind::MessageAdded => EventDraft::new(
                 kind,
                 Author::User(user),

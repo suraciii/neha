@@ -533,7 +533,7 @@ async fn work(
                         "run",
                         run_id = %pending.run,
                         bot_id = %pending.bot.id,
-                        chat_id = %pending.chat.id,
+                        chat_id = %pending.chat.id(),
                         resumed = false,
                         otel.kind = "internal",
                     );
@@ -543,7 +543,7 @@ async fn work(
                             event = "run.start",
                             run_id = %pending.run,
                             bot_id = %pending.bot.id,
-                            chat_id = %pending.chat.id,
+                            chat_id = %pending.chat.id(),
                             resumed = false,
                             "a run started"
                         );

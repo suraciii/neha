@@ -1,0 +1,116 @@
+import { For, Show } from "solid-js";
+import type { ApprovalAudienceView, Caution } from "@/shared/api";
+import { type MessageKey, t } from "@/shared/i18n";
+import BotAvatar, { type BotColour, type BotShape } from "@/shared/ui/BotAvatar";
+import Icon from "@/shared/ui/Icon";
+import { escapeControls, knownCautions } from "../model/approvals";
+import "./ApprovalCard.css";
+
+const CAUTIONS: Record<Caution, MessageKey> = {
+  not_undoable: "approval.caution.notUndoable",
+  changes_security: "approval.caution.changesSecurity",
+  shares_data: "approval.caution.sharesData",
+};
+
+interface GroupApprovalCardProps {
+  approval: ApprovalAudienceView;
+  botName: string;
+  botPicture?: { shape: BotShape; colour: BotColour; value?: number | null };
+  waitingName: string;
+  expired?: boolean;
+  position?: number;
+  total?: number;
+  onNavigate?: (position: number) => void;
+}
+
+// The Group audience projection: the Bot, tool, cautions, and waiting User. It
+// intentionally has no action details, answer controls, or lasting scope.
+export default function GroupApprovalCard(props: GroupApprovalCardProps) {
+  const tool = () => escapeControls(props.approval.tool);
+  const cautions = () => knownCautions(props.approval.cautions);
+  const outcome = () => {
+    if (props.approval.decided === true) return t("approval.outcome.allowed");
+    if (props.approval.decided === false) return t("approval.outcome.denied");
+    return props.expired ? t("approval.outcome.expired") : null;
+  };
+  const total = () => props.total ?? 0;
+  const place = () => (props.position ?? 0) + 1;
+
+  return (
+    <article
+      class="approval approval--group"
+      aria-live="polite"
+      data-approval={props.approval.approval}
+    >
+      <header class="approval__head">
+        <BotAvatar
+          name={props.botName}
+          shape={props.botPicture?.shape}
+          colour={props.botPicture?.colour}
+          value={props.botPicture?.value ?? undefined}
+          size="sm"
+        />
+        <div class="approval__head-text">
+          <h3>{t("group.approval.headline", { name: props.botName, tool: tool() })}</h3>
+        </div>
+      </header>
+      <div class="approval__action">
+        <p class="approval__tool mono">{tool()}</p>
+      </div>
+      <Show when={cautions().length > 0}>
+        <ul class="approval__cautions">
+          <For each={cautions()}>
+            {(caution) => <li class="approval__caution">{t(CAUTIONS[caution])}</li>}
+          </For>
+        </ul>
+      </Show>
+      <Show
+        when={outcome()}
+        fallback={
+          <p class="approval__reason" role="status">
+            {t("group.approval.waiting", { name: props.waitingName })}
+          </p>
+        }
+      >
+        {(said) => (
+          <p class="approval__outcome" role="status">
+            <Icon
+              name={
+                props.approval.decided === false
+                  ? "x"
+                  : props.approval.decided === true
+                    ? "check"
+                    : "clock"
+              }
+              size="sm"
+            />
+            {said()}
+          </p>
+        )}
+      </Show>
+      <Show when={total() > 1 && outcome() === null}>
+        <div class="approval__stack">
+          <span class="approval__stack-place" role="status">
+            {t("approval.stack.position", { position: place(), total: total() })}
+          </span>
+          <button
+            class="btn btn--quiet"
+            type="button"
+            disabled={place() <= 1}
+            onClick={() => props.onNavigate?.(place() - 2)}
+          >
+            {t("approval.stack.previous")}
+          </button>
+          <button
+            class="btn btn--quiet"
+            type="button"
+            disabled={place() >= total()}
+            onClick={() => props.onNavigate?.(place())}
+          >
+            {t("approval.stack.next")}
+          </button>
+        </div>
+      </Show>
+    </article>
+  );
+}

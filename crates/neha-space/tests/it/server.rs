@@ -484,6 +484,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
                 bot,
                 acting: account,
                 command: Id::new(),
+                settles_command: true,
                 message: Id::new(),
                 seq: neha::seq::Seq::ZERO,
                 started: None,
@@ -671,6 +672,7 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
                 bot,
                 acting: account,
                 command: Id::new(),
+                settles_command: true,
                 message: Id::new(),
                 seq: neha::seq::Seq::ZERO,
                 started: None,
@@ -854,6 +856,7 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
                 bot,
                 acting: account,
                 command: Id::new(),
+                settles_command: true,
                 message: Id::new(),
                 seq: neha::seq::Seq::ZERO,
                 started: None,
@@ -2857,6 +2860,9 @@ async fn a_bot_without_a_provider_cannot_work() {
 
             cwd: None,
             cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
         }),
     )
     .await;
@@ -4063,6 +4069,9 @@ async fn a_message_send_replay_changes_nothing() {
 
         cwd: None,
         cwd_writable: None,
+        mentions: Vec::new(),
+        all_bots: false,
+        reply_to: None,
     });
 
     let first = command(&mut socket, send, message.clone()).await;
@@ -4122,6 +4131,9 @@ async fn a_retry_while_the_run_works_waits_for_the_first_result() {
 
             cwd: None,
             cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
         }),
     )
     .await;
@@ -4142,6 +4154,9 @@ async fn a_retry_while_the_run_works_waits_for_the_first_result() {
 
                     cwd: None,
                     cwd_writable: None,
+                    mentions: Vec::new(),
+                    all_bots: false,
+                    reply_to: None,
                 }),
             })
             .unwrap()
@@ -4273,6 +4288,9 @@ async fn a_missing_provider_key_is_rejected_before_the_record_changes() {
 
             cwd: None,
             cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
         }),
     )
     .await;
@@ -4395,6 +4413,9 @@ async fn a_subscription_streams_live_events_and_resumes() {
 
                     cwd: None,
                     cwd_writable: None,
+                    mentions: Vec::new(),
+                    all_bots: false,
+                    reply_to: None,
                 }),
             })
             .unwrap()
@@ -4453,6 +4474,9 @@ async fn a_subscription_streams_live_events_and_resumes() {
 
             cwd: None,
             cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
         }),
     )
     .await;
@@ -4480,33 +4504,10 @@ async fn a_long_history_streams_in_pages_without_gaps() {
 
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
-    let store = Store::open(&home).await.unwrap();
-    let author = Id::new();
-    let chat = Id::new();
-    let drafts = (0..259)
-        .map(|index| {
-            EventDraft::new(
-                EventKind::MessageAdded,
-                Author::User(author),
-                json!({
-                    "message": Id::new(),
-                    "chat": chat,
-                    "text": format!("old {index}"),
-                    "run": null,
-                }),
-            )
-        })
-        .collect();
-    store
-        .append(AppendRequest::new(Id::new(), "seed", drafts))
-        .await
-        .unwrap();
-    store.close().await.unwrap();
-
     let running = crate::start(home, 0).await.unwrap();
     let invite = running.invite.clone().unwrap();
     let (mut socket, _token) = admin(&running, &invite).await;
-    command(
+    let scout = command(
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
@@ -4519,9 +4520,58 @@ async fn a_long_history_streams_in_pages_without_gaps() {
         }),
     )
     .await;
+    let computer: Id = serde_json::from_value(scout["bot"]["computer"].clone()).unwrap();
+    let author = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let mut drafts = vec![
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(author),
+            json!({"bot": bot, "owner": author, "name": "Orphan", "computer": computer, "chat": chat}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(author),
+            json!({"chat": chat, "owner": author, "bot": bot}),
+        ),
+    ];
+    drafts.extend((0..259).map(|index| {
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(author),
+            json!({
+                "message": Id::new(),
+                "chat": chat,
+                "text": format!("old {index}"),
+                "run": null,
+            }),
+        )
+    }));
+    let appended = running
+        .test_fields()
+        .store
+        .append(AppendRequest::new(Id::new(), "seed", drafts))
+        .await
+        .unwrap();
+    for event in appended.events {
+        running
+            .test_fields()
+            .state
+            .lock()
+            .unwrap()
+            .apply(&event)
+            .unwrap();
+    }
     // The first create also records the owner's Space Computer; a later
     // create joins it and writes only the Bot and its Chat.
-    let history = 1 + 259 + 3;
+    let history = running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap()
+        .as_i64();
 
     socket
         .send(Message::Text(
@@ -4834,6 +4884,9 @@ async fn an_oversized_live_event_is_reported_to_the_subscriber() {
 
                     cwd: None,
                     cwd_writable: None,
+                    mentions: Vec::new(),
+                    all_bots: false,
+                    reply_to: None,
                 }),
             })
             .unwrap()
@@ -4953,6 +5006,9 @@ async fn submit(socket: &mut Socket, chat: Id, text: &str, file: Option<Id>) -> 
 
             cwd: None,
             cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
         }),
     )
     .await
@@ -4970,6 +5026,9 @@ async fn submit_in(socket: &mut Socket, chat: Id, text: &str, cwd: &str) -> Valu
 
             cwd: Some(cwd.to_owned()),
             cwd_writable: Some(true),
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
         }),
     )
     .await
@@ -10965,6 +11024,9 @@ async fn concurrent_requests_keep_their_recorded_order() {
 
                     cwd: None,
                     cwd_writable: None,
+                    mentions: Vec::new(),
+                    all_bots: false,
+                    reply_to: None,
                 }),
             )
             .await
@@ -11060,6 +11122,9 @@ async fn a_replayed_command_does_not_hold_the_queue() {
 
             cwd: None,
             cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
         }),
     )
     .await;
@@ -11079,6 +11144,9 @@ async fn a_replayed_command_does_not_hold_the_queue() {
 
                     cwd: None,
                     cwd_writable: None,
+                    mentions: Vec::new(),
+                    all_bots: false,
+                    reply_to: None,
                 }),
             })
             .unwrap()
@@ -11131,6 +11199,9 @@ async fn a_replayed_command_does_not_hold_the_queue() {
 
                 cwd: None,
                 cwd_writable: None,
+                mentions: Vec::new(),
+                all_bots: false,
+                reply_to: None,
             }),
         ),
     )
@@ -11186,6 +11257,9 @@ async fn a_queued_run_that_cannot_resume_is_failed() {
 
             cwd: None,
             cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
         }),
     )
     .await;
@@ -11226,6 +11300,9 @@ async fn a_queued_run_that_cannot_resume_is_failed() {
 
             cwd: None,
             cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
         }),
     )
     .await;
@@ -11278,6 +11355,9 @@ async fn a_shutdown_rejects_a_late_command() {
 
                     cwd: None,
                     cwd_writable: None,
+                    mentions: Vec::new(),
+                    all_bots: false,
+                    reply_to: None,
                 }),
             })
             .unwrap()
@@ -12308,6 +12388,9 @@ async fn a_file_stays_with_the_account_of_its_chat() {
 
                 cwd: None,
                 cwd_writable: None,
+                mentions: Vec::new(),
+                all_bots: false,
+                reply_to: None,
             }),
         )
         .await,
@@ -27910,6 +27993,9 @@ async fn a_working_directory_needs_the_requests_write_authorization() {
                 file: None,
                 cwd: Some("/var/tmp/legacy-logs /.".to_owned()),
                 cwd_writable: consent,
+                mentions: Vec::new(),
+                all_bots: false,
+                reply_to: None,
             }),
         )
         .await;
@@ -27949,6 +28035,9 @@ async fn a_working_directory_needs_the_requests_write_authorization() {
             file: None,
             cwd: Some("/var/tmp/legacy-logs /.".to_owned()),
             cwd_writable: Some(true),
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
         }),
     )
     .await;
@@ -28312,6 +28401,9 @@ async fn a_runs_directory_is_normalized_and_cannot_climb() {
             file: None,
             cwd_writable: cwd.is_some().then_some(true),
             cwd: cwd.map(ToOwned::to_owned),
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
         })
     };
 
@@ -40456,6 +40548,9 @@ async fn a_redirect_records_one_command_for_the_stop_and_the_new_message() {
             file: None,
             cwd: None,
             cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
         }),
     )
     .await;
@@ -40566,6 +40661,9 @@ async fn a_redirect_holds_the_bot_gate_until_its_transaction_commits() {
                     file: None,
                     cwd: None,
                     cwd_writable: None,
+                    mentions: Vec::new(),
+                    all_bots: false,
+                    reply_to: None,
                 }),
             )
             .await;

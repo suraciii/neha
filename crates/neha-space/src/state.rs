@@ -534,6 +534,74 @@ pub struct ChatView {
     pub waiting: Option<RunWaitView>,
 }
 
+/// A User or Bot member of a Group.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct GroupMemberView {
+    /// The member.
+    pub member: neha::record::GroupMemberRef,
+    /// The User who added a Bot; absent for the Group Owner and User members.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_by: Option<Id>,
+}
+
+/// One Run a Group displays.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct GroupRunSummary {
+    /// The Run.
+    pub run: Id,
+    /// The Bot.
+    pub bot: Id,
+    /// The Run's state.
+    pub status: RunStatus,
+    /// The Run's plan progress, when it holds a plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<PlanProgress>,
+}
+
+/// A Group.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct GroupView {
+    /// The Group identifier.
+    pub id: Id,
+    /// The Group Owner.
+    pub owner: Id,
+    /// The Group's name.
+    pub name: String,
+    /// The Group's members in record order.
+    pub members: Vec<GroupMemberView>,
+    /// The Group's projected state.
+    #[serde(default)]
+    pub status: ChatStatus,
+    /// The Runs the Group currently follows.
+    #[serde(default)]
+    pub active_runs: Vec<GroupRunSummary>,
+}
+
+/// A Conversation a client can open.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConversationView {
+    /// A one-to-one Chat.
+    Chat(ChatView),
+    /// A Group.
+    Group(GroupView),
+}
+
+impl ConversationView {
+    /// Returns the Chat or Group identifier.
+    #[must_use]
+    pub const fn id(&self) -> Id {
+        match self {
+            Self::Chat(chat) => chat.id,
+            Self::Group(group) => group.id,
+        }
+    }
+}
+
 /// The runs one Chat follows, for the state the projection shows.
 ///
 /// The index holds what the state needs and nothing per run that ended: the
@@ -602,6 +670,18 @@ pub struct MessageView {
     pub seq: Seq,
     /// The run it belongs to, when it is part of one.
     pub run: Option<Id>,
+    /// Every run this Message started.
+    #[serde(default)]
+    pub runs: Vec<Id>,
+    /// The members this Message explicitly addresses.
+    #[serde(default)]
+    pub mentions: Vec<Id>,
+    /// Whether the structured address names every Bot.
+    #[serde(default)]
+    pub all_bots: bool,
+    /// The Message this one replies to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<Id>,
     /// Whether this is the Message the Chat's current compaction ends at.
     ///
     /// A Chat reads every Message; only the one at the boundary is marked, so
@@ -766,6 +846,9 @@ pub struct RunView {
     pub acting: Id,
     /// The command that started it.
     pub command: Id,
+    /// Whether this Run settles the command that queued it.
+    #[serde(skip)]
+    pub settles_command: bool,
     /// The Message that started it.
     pub message: Id,
     /// The cursor of the event that queued it.
@@ -892,6 +975,28 @@ pub struct ApprovalView {
     pub handoff: bool,
     /// The cursor of `approval.requested`.
     pub seq: Seq,
+}
+
+/// The Approval fields a Group member may read without answering it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct ApprovalAudienceView {
+    /// The Approval.
+    pub approval: Id,
+    /// The Conversation that holds it.
+    pub conversation: Id,
+    /// The Bot that asked.
+    pub bot: Id,
+    /// The tool the Bot would call.
+    pub tool: String,
+    /// The cautions the Space recorded.
+    pub cautions: Vec<Caution>,
+    /// The User whose answer the Approval waits for.
+    pub waiting_on: Id,
+    /// The answer, once it was given.
+    pub decided: Option<bool>,
+    /// Whether this viewer may answer the waiting Approval.
+    pub can_answer: bool,
 }
 
 /// A lasting rule a User gave a Bot.
@@ -1151,6 +1256,10 @@ pub struct State {
     pub computer_order: Vec<Id>,
     /// The Chats, by identifier.
     pub chats: HashMap<Id, ChatView>,
+    /// The Groups, by identifier.
+    pub groups: HashMap<Id, GroupView>,
+    /// The Groups in the order the record created them.
+    pub group_order: Vec<Id>,
     /// The runs each Chat follows, so its state is projected from an index
     /// instead of a scan of the record's runs.
     chat_runs: HashMap<Id, ChatRuns>,
@@ -1330,6 +1439,48 @@ impl State {
             .filter(|chat| chat.owner == account && self.can_use_bot(chat.bot, account).is_some())
     }
 
+    /// Returns whether a User belongs to a Group.
+    #[must_use]
+    pub fn user_in_group(&self, group: Id, account: Id) -> bool {
+        self.groups.get(&group).is_some_and(|group| {
+            group.members.iter().any(|member| {
+                matches!(member.member, neha::record::GroupMemberRef::User { id } if id == account)
+            })
+        })
+    }
+
+    /// Returns a Group the User currently belongs to.
+    #[must_use]
+    pub fn reads_group(&self, group: Id, account: Id) -> Option<&GroupView> {
+        self.groups
+            .get(&group)
+            .filter(|_| self.user_in_group(group, account))
+    }
+
+    /// Returns whether an Account may read a Chat or Group.
+    #[must_use]
+    pub fn reads_conversation(&self, conversation: Id, account: Id) -> bool {
+        self.reads_chat(conversation, account).is_some()
+            || self.reads_group(conversation, account).is_some()
+    }
+
+    /// Returns whether a User may start work for a Bot in a Conversation.
+    #[must_use]
+    pub fn can_act_in_conversation(&self, conversation: Id, bot: Id, account: Id) -> bool {
+        if self.can_use_bot(bot, account).is_none() {
+            return false;
+        }
+        if let Some(chat) = self.chats.get(&conversation) {
+            return chat.owner == account && chat.bot == bot;
+        }
+        self.groups.get(&conversation).is_some_and(|group| {
+            self.user_in_group(conversation, account)
+                && group.members.iter().any(|member| {
+                    matches!(member.member, neha::record::GroupMemberRef::Bot { id } if id == bot)
+                })
+        })
+    }
+
     /// Returns a Page by identifier.
     #[must_use]
     pub fn page(&self, page: Id) -> Option<&PageView> {
@@ -1431,6 +1582,37 @@ impl State {
                 self.runs.get(&view.run).is_some_and(|run| {
                     run.status == RunStatus::Waiting && run.approval == Some(view.approval)
                 })
+            })
+            .collect()
+    }
+
+    /// Returns the Approval projections visible in a Conversation.
+    #[must_use]
+    pub fn approvals_visible_in(&self, conversation: Id, account: Id) -> Vec<ApprovalAudienceView> {
+        if !self.reads_conversation(conversation, account) {
+            return Vec::new();
+        }
+        self.approvals
+            .iter()
+            .filter(|view| view.chat == conversation)
+            .filter(|view| {
+                self.runs.get(&view.run).is_some_and(|run| {
+                    run.status == RunStatus::Waiting && run.approval == Some(view.approval)
+                })
+            })
+            .map(|view| ApprovalAudienceView {
+                approval: view.approval,
+                conversation,
+                bot: view.bot,
+                tool: view.tool.clone(),
+                cautions: view.cautions.clone(),
+                waiting_on: view.acting,
+                decided: view.decided,
+                can_answer: view.acting == account
+                    && view.decided.is_none()
+                    && self.runs.get(&view.run).is_some_and(|run| {
+                        run.status == RunStatus::Waiting && run.approval == Some(view.approval)
+                    }),
             })
             .collect()
     }
@@ -2271,6 +2453,37 @@ impl State {
         view.waiting = waiting;
     }
 
+    /// Shows the Runs a Group currently follows.
+    fn project_group_view(&mut self, group: Id) {
+        let status = match self.chat_runs.get(&group) {
+            Some(runs) if runs.waiting.first().is_some() => ChatStatus::Waiting,
+            Some(runs) if runs.working.first().is_some() => ChatStatus::Working,
+            Some(runs) if runs.failed => ChatStatus::Idle,
+            _ => ChatStatus::Idle,
+        };
+        let active_runs = self
+            .chat_active_runs(group)
+            .into_iter()
+            .map(|run| GroupRunSummary {
+                run: run.id,
+                bot: run.bot,
+                status: run.status,
+                plan: (!run.plan.is_empty()).then(|| PlanProgress {
+                    done: run
+                        .plan
+                        .iter()
+                        .filter(|entry| entry.state == PlanState::Done)
+                        .count(),
+                    total: run.plan.len(),
+                }),
+            })
+            .collect();
+        if let Some(view) = self.groups.get_mut(&group) {
+            view.status = status;
+            view.active_runs = active_runs;
+        }
+    }
+
     /// Follows a run that just began; a new run clears the Chat's failure.
     fn begin_run(&mut self, run: Id) {
         self.project_run_status(run, true);
@@ -2287,15 +2500,16 @@ impl State {
             return;
         };
         let (chat, seq, status) = (view.chat, view.seq, view.status);
-        if !self.chats.contains_key(&chat) {
-            return;
-        }
         let runs = self.chat_runs.entry(chat).or_default();
         if clears_failure {
             runs.failed = false;
         }
         runs.follow(run, seq, status);
-        self.project_chat_view(chat);
+        if self.chats.contains_key(&chat) {
+            self.project_chat_view(chat);
+        } else if self.groups.contains_key(&chat) {
+            self.project_group_view(chat);
+        }
     }
 
     /// Builds the Model history for a Chat between two cursors.
@@ -2727,9 +2941,155 @@ impl Projection for State {
                 );
                 self.chat_runs.insert(data.chat, ChatRuns::default());
             }
+            EventData::GroupCreated(data) => {
+                let Author::User(owner) = event.author else {
+                    return Err("a Group must be created by a User".to_owned());
+                };
+                if owner != data.owner || !self.users.contains_key(&owner) {
+                    return Err("a Group's creator is its Group Owner".to_owned());
+                }
+                if data.name.is_empty()
+                    || data.name.len() > 80
+                    || data.name.chars().any(char::is_control)
+                {
+                    return Err(
+                        "a Group needs a bounded name without control characters".to_owned()
+                    );
+                }
+                if self.groups.contains_key(&data.group) {
+                    return Err("a Group is created once".to_owned());
+                }
+                self.groups.insert(
+                    data.group,
+                    GroupView {
+                        id: data.group,
+                        owner,
+                        name: data.name,
+                        members: vec![GroupMemberView {
+                            member: neha::record::GroupMemberRef::User { id: owner },
+                            added_by: None,
+                        }],
+                        status: ChatStatus::Idle,
+                        active_runs: Vec::new(),
+                    },
+                );
+                self.group_order.push(data.group);
+            }
+            EventData::GroupMemberAdded(data) => {
+                let Author::User(adder) = event.author else {
+                    return Err("a Group member is added by a User".to_owned());
+                };
+                if data.added_by != adder {
+                    return Err("a Group member's adder is its author".to_owned());
+                }
+                let group = self
+                    .groups
+                    .get(&data.group)
+                    .cloned()
+                    .ok_or("a Group member joins an existing Group")?;
+                if !self.user_in_group(data.group, adder) || !self.users.contains_key(&adder) {
+                    return Err("only a Group member adds a member".to_owned());
+                }
+                if group
+                    .members
+                    .iter()
+                    .any(|member| member.member == data.member)
+                {
+                    return Err("a Group member is added once".to_owned());
+                }
+                let added_by = match data.member {
+                    neha::record::GroupMemberRef::User { id } => {
+                        if adder != group.owner {
+                            return Err("only the Group Owner adds a User".to_owned());
+                        }
+                        if !self.users.contains_key(&id) {
+                            return Err("a Group User must exist".to_owned());
+                        }
+                        for member in &group.members {
+                            if let neha::record::GroupMemberRef::Bot { id: bot } = member.member
+                                && self.can_use_bot(bot, id).is_none()
+                            {
+                                return Err(
+                                    "every Group User must be allowed to use every Bot".to_owned()
+                                );
+                            }
+                        }
+                        None
+                    }
+                    neha::record::GroupMemberRef::Bot { id } => {
+                        let bot = self.bots.get(&id).ok_or("a Group Bot must exist")?;
+                        if group
+                            .members
+                            .iter()
+                            .filter(|member| {
+                                matches!(member.member, neha::record::GroupMemberRef::Bot { .. })
+                            })
+                            .count()
+                            >= 10
+                        {
+                            return Err("a Group holds at most ten Bots".to_owned());
+                        }
+                        for member in &group.members {
+                            if let neha::record::GroupMemberRef::User { id: user } = member.member
+                                && !bot.access.allows(bot.owner, user)
+                            {
+                                return Err(
+                                    "every Group User must be allowed to use every Bot".to_owned()
+                                );
+                            }
+                        }
+                        Some(adder)
+                    }
+                };
+                if let Some(group) = self.groups.get_mut(&data.group) {
+                    group.members.push(GroupMemberView {
+                        member: data.member,
+                        added_by,
+                    });
+                }
+            }
+            EventData::GroupMemberRemoved(data) => {
+                let Author::User(remover) = event.author else {
+                    return Err("a Group member is removed by a User".to_owned());
+                };
+                if data.removed_by != remover {
+                    return Err("a Group member's remover is its author".to_owned());
+                }
+                let group = self
+                    .groups
+                    .get(&data.group)
+                    .cloned()
+                    .ok_or("a Group member leaves an existing Group")?;
+                let removed = group
+                    .members
+                    .iter()
+                    .find(|member| member.member == data.member)
+                    .cloned()
+                    .ok_or("a removed member must belong to the Group")?;
+                match data.member {
+                    neha::record::GroupMemberRef::User { id } => {
+                        if remover != group.owner || id == group.owner {
+                            return Err("only the Group Owner removes a User member".to_owned());
+                        }
+                    }
+                    neha::record::GroupMemberRef::Bot { id } => {
+                        let bot = self.bots.get(&id).ok_or("a Group Bot must exist")?;
+                        if remover != group.owner
+                            && removed.added_by != Some(remover)
+                            && bot.owner != remover
+                        {
+                            return Err("this User cannot remove the Group Bot".to_owned());
+                        }
+                    }
+                }
+                if let Some(group) = self.groups.get_mut(&data.group) {
+                    group.members.retain(|member| member.member != data.member);
+                }
+            }
+            EventData::GroupStateChanged(_) => {}
             EventData::FileAdded(data) => {
-                if !self.chats.contains_key(&data.chat) {
-                    return Err("a File must belong to an existing Chat".to_owned());
+                if !self.chats.contains_key(&data.chat) && !self.groups.contains_key(&data.chat) {
+                    return Err("a File must belong to an existing Conversation".to_owned());
                 }
                 self.files.push(FileView {
                     id: data.file,
@@ -2750,6 +3110,16 @@ impl Projection for State {
             EventData::PageAccessChanged(data) => pages::apply_access_changed(self, event, data)?,
             EventData::PageDeleted(data) => pages::apply_deleted(self, event, data)?,
             EventData::MessageAdded(data) => {
+                if !self.chats.contains_key(&data.chat) && !self.groups.contains_key(&data.chat) {
+                    return Err("a Message must belong to an existing Conversation".to_owned());
+                }
+                if data.reply_to.is_some_and(|reply| {
+                    self.messages
+                        .iter()
+                        .all(|message| message.id != reply || message.chat != data.chat)
+                }) {
+                    return Err("a Reply must name a Message in the same Conversation".to_owned());
+                }
                 if data
                     .file
                     .is_some_and(|file| self.file_of(data.chat, file).is_none())
@@ -2791,6 +3161,10 @@ impl Projection for State {
                     at: event.at,
                     seq: event.seq,
                     run: data.run,
+                    runs: data.runs,
+                    mentions: data.mentions,
+                    all_bots: data.all_bots,
+                    reply_to: data.reply_to,
                     compacted: Some(false),
                     compacted_summary: None,
                 });
@@ -2800,15 +3174,12 @@ impl Projection for State {
                 if !self.bots.contains_key(&data.bot) {
                     return Err("a queued run must belong to an existing Bot".to_owned());
                 }
-                let chat = self
-                    .chats
-                    .get(&data.chat)
-                    .ok_or("a queued run must belong to an existing Chat")?;
-                if chat.bot != data.bot {
-                    return Err("a queued run's Chat is with its Bot".to_owned());
-                }
-                if chat.owner != acting {
-                    return Err("a queued run acts for the Chat's User".to_owned());
+                if let Some(chat) = self.chats.get(&data.chat) {
+                    if chat.bot != data.bot || chat.owner != acting {
+                        return Err("a queued Chat run acts for its User with its Bot".to_owned());
+                    }
+                } else if !self.can_act_in_conversation(data.chat, data.bot, acting) {
+                    return Err("a queued Group run needs a member and its Bot Access".to_owned());
                 }
                 self.runs.insert(
                     data.run,
@@ -2818,6 +3189,7 @@ impl Projection for State {
                         bot: data.bot,
                         acting,
                         command: data.command,
+                        settles_command: data.settles_command,
                         message: data.message,
                         seq: event.seq,
                         started: None,
@@ -2858,6 +3230,7 @@ impl Projection for State {
                             bot: data.bot,
                             acting,
                             command: data.command,
+                            settles_command: true,
                             message: data.message,
                             seq: event.seq,
                             started: Some(event.seq),
@@ -2980,6 +3353,7 @@ impl Projection for State {
                     .runs
                     .get_mut(&data.run)
                     .ok_or("an action must belong to a started run")?;
+                let group = self.groups.contains_key(&run.chat);
                 run.once_grant = None;
                 // The action start checkpoints the calls the step already
                 // skipped before it: a restart before the step completes reads
@@ -2988,12 +3362,13 @@ impl Projection for State {
                 if !data.skipped.is_empty() {
                     self.wait_skips.insert(data.run, data.skipped.clone());
                 }
-                if let (Some(skill), Some(script), Some(acting)) =
-                    (data.skill, data.script.clone(), acting)
+                if !group
+                    && let (Some(skill), Some(script), Some(acting)) =
+                        (data.skill, data.script.clone(), acting)
                 {
                     self.script_runs.insert((run.bot, acting, skill, script));
                 }
-                if let (Some(server), Some(acting)) = (data.server, acting) {
+                if !group && let (Some(server), Some(acting)) = (data.server, acting) {
                     self.mcp_calls
                         .insert((run.bot, acting, server, data.tool.clone()));
                 }
@@ -3210,7 +3585,7 @@ impl Projection for State {
                 {
                     return Err("an approval is answered by its acting User".to_owned());
                 }
-                let (allow, reason, bot, acting, computer, scope) = {
+                let (allow, reason, bot, acting, computer, scope, chat) = {
                     let approval = &mut self.approvals[position];
                     approval.decided = Some(data.allow);
 
@@ -3221,8 +3596,10 @@ impl Projection for State {
                         approval.acting,
                         approval.computer,
                         approval.grant_folder.clone(),
+                        approval.chat,
                     )
                 };
+                let group = self.groups.contains_key(&chat);
                 let run = self
                     .runs
                     .get_mut(&data.run)
@@ -3232,10 +3609,10 @@ impl Projection for State {
                 }
                 if allow {
                     run.status = RunStatus::Running;
-                    if reason == ApprovalReason::FirstUseLocal {
+                    if !group && reason == ApprovalReason::FirstUseLocal {
                         self.first_use_allowed.insert((bot, acting, computer));
                     }
-                    if reason == ApprovalReason::FirstScreenUse {
+                    if !group && reason == ApprovalReason::FirstScreenUse {
                         // The answer covers every later screen action of the
                         // run it was given in, whether or not it also lasts.
                         // A lasting answer's rules carry the consent for
@@ -3246,7 +3623,9 @@ impl Projection for State {
                         // The owner answered a grant card, which names the
                         // Bot, the folder, and the machine: that also answers
                         // the first use of this machine.
-                        self.first_use_allowed.insert((bot, acting, computer));
+                        if !group {
+                            self.first_use_allowed.insert((bot, acting, computer));
+                        }
                         // The folder is allowed for the action this answer
                         // resumed, whether or not the answer also lasts for
                         // later runs. A lasting answer updates the Bot, which
@@ -4349,6 +4728,17 @@ mod tests {
         serde_json::json!({"chat": chat, "owner": owner, "bot": bot})
     }
 
+    fn a_user(state: &mut State, id: Id, seq: i64) {
+        state
+            .apply(&event(
+                EventKind::UserJoined,
+                Author::User(id),
+                serde_json::json!({"display_name": id.to_string(), "is_admin": false}),
+                seq,
+            ))
+            .unwrap();
+    }
+
     /// Adds a Computer and a Bot its owner may use, and returns the Bot.
     fn a_bot(state: &mut State, owner: Id, seq: i64) -> Id {
         let computer = Id::new();
@@ -4440,6 +4830,68 @@ mod tests {
             5,
         ));
         assert!(refused.is_err(), "a Run acts for the Chat's User");
+    }
+
+    #[test]
+    fn a_group_keeps_its_members_and_bot_access_invariant() {
+        let owner = Id::new();
+        let member = Id::new();
+        let outsider = Id::new();
+        let mut state = State::default();
+        a_user(&mut state, owner, 1);
+        a_user(&mut state, member, 2);
+        a_user(&mut state, outsider, 3);
+        let bot = a_bot(&mut state, owner, 4);
+        let group = Id::new();
+        state
+            .apply(&event(
+                EventKind::GroupCreated,
+                Author::User(owner),
+                serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+                7,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::GroupMemberAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "group": group,
+                    "member": {"kind": "user", "id": member},
+                    "added_by": owner,
+                }),
+                8,
+            ))
+            .unwrap();
+        assert!(state.reads_group(group, member).is_some());
+        assert!(state.reads_group(group, outsider).is_none());
+        let refused = state.apply(&event(
+            EventKind::GroupMemberAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "group": group,
+                "member": {"kind": "bot", "id": bot},
+                "added_by": owner,
+            }),
+            9,
+        ));
+        assert!(
+            refused.is_err(),
+            "a private Bot cannot join a Group with another User"
+        );
+        state
+            .apply(&event(
+                EventKind::GroupMemberRemoved,
+                Author::User(owner),
+                serde_json::json!({
+                    "group": group,
+                    "member": {"kind": "user", "id": member},
+                    "removed_by": owner,
+                }),
+                10,
+            ))
+            .unwrap();
+        assert!(state.reads_group(group, member).is_none());
     }
 
     fn file_added(file: Id, chat: Id) -> serde_json::Value {

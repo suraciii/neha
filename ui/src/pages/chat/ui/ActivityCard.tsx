@@ -19,6 +19,8 @@ interface ActivityCardProps {
   // The acting User stopped the Run. The row says so and takes no answer: a
   // stop is a recorded end, not a silent reset.
   stopped: boolean;
+  // A Group holds several Bots' Runs, so each activity row names its own Bot.
+  showBot?: boolean;
 }
 
 // How one action ended, in the reader's language.
@@ -98,6 +100,9 @@ export default function ActivityCard(props: ActivityCardProps) {
           value={props.botPicture?.value ?? undefined}
           size="sm"
         />
+        <Show when={props.showBot}>
+          <span class="activity__bot">{props.botName}</span>
+        </Show>
         <Show when={!props.failed && !props.stopped}>
           <span class="work-bars" aria-hidden="true">
             <i />

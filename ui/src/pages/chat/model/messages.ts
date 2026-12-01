@@ -5,6 +5,28 @@ import type { Message, Preview } from "@/shared/api";
 
 import { sameJson } from "@/shared/lib/same-json";
 
+// Routing fields arrived with Group Messages. Older Chat records and fixtures
+// omit them, so equality treats their absent form as the empty route rather
+// than replacing an open app's frame on every refresh.
+function sameMessage(left: Message, right: Message): boolean {
+  return sameJson(
+    {
+      ...left,
+      runs: left.runs ?? (left.run ? [left.run] : []),
+      mentions: left.mentions ?? [],
+      all_bots: left.all_bots ?? false,
+      reply_to: left.reply_to ?? null,
+    },
+    {
+      ...right,
+      runs: right.runs ?? (right.run ? [right.run] : []),
+      mentions: right.mentions ?? [],
+      all_bots: right.all_bots ?? false,
+      reply_to: right.reply_to ?? null,
+    },
+  );
+}
+
 // Keeps the row identity of every Message a read did not change. Solid's <For>
 // keys rows by object identity, so a refresh that rebuilt equal Messages would
 // remount each row — and an open app's frame would lose its state. Only a row
@@ -14,7 +36,7 @@ export function preserveMessages(previous: Message[], next: Message[]): Message[
   const known = new Map(previous.map((message) => [message.id, message]));
   return next.map((message) => {
     const old = known.get(message.id);
-    return old && sameJson(old, message) ? old : message;
+    return old && sameMessage(old, message) ? old : message;
   });
 }
 

@@ -1,6 +1,6 @@
 # Share a Space with other people
 
-A Space can serve one person or a group of people. This guide shows the three roles in a Space, how an Admin invites someone, how the Space Owner changes who administers it, and how a Bot's owner shares a Bot with other Users. It follows [Quick start](quickstart.md), so the Space, its Provider, and a Bot already exist.
+A Space can serve one person or many people. This guide shows the three roles in a Space, how an Admin invites someone, how the Space Owner changes who administers it, how a Bot's owner shares a Bot, and how Users and Bots work together in a Group. It follows [Quick start](quickstart.md), so the Space, its Provider, and a Bot already exist.
 
 ## Roles
 
@@ -83,6 +83,22 @@ The owner stops sharing at any time. `neha bot unshare "$BOT_ID"` makes the Bot 
 
 A Bot on a Local Computer is no exception: when you share one, the panel says that an allowed User can make the Bot act on your machine and approves those actions themselves.
 
+## Chat in a Group
+
+A Group gives several Users and Bots one shared stream. Every member reads the same complete history and can use every Bot member. Each User's one-to-one Chats stay separate and private.
+
+Share each Bot with every User you add to the Group. The Group Owner manages User members, and a member can add a Bot when every User member can use it. A Group holds at most ten Bots.
+
+In the browser, choose **New Group** below the Chats in the roster. From the CLI, after you put the Bot's id from `neha bot list` in `BOT_ID`:
+
+```bash
+target/debug/neha group create "Project room" --user Grace --bot "$BOT_ID"
+```
+
+Every member sees a Group Approval, but only the Acting User can answer it. Removing a member stops that member's queued and working Runs in the Group and ends their waiting requests; other members' Runs continue.
+
+[Chat in a Group](groups.md) covers member management, full history, `@Bot`, `@User`, `@all`, Replies, parallel Bots, and the Group limits.
+
 ## Sessions and passwords
 
 Open Settings, then Account, to see every client signed in as you: its kind, its name, when it signed in, and when it last acted. The client you are using is marked.
@@ -110,6 +126,9 @@ From a terminal, `neha authenticator setup` prints the key, `neha authenticator 
 ## What this does not do yet
 
 - Removing a User from a Space, or leaving one.
+- Leaving or deleting a Group.
+- Group Files, Group search, Bot handoff, and sharing a Page with a Group.
+- The `all` Bot response mode.
 - Resetting a forgotten password.
 - Recovering an account whose Authenticator is lost when no other Admin can reset it.
 - Deleting the Space.

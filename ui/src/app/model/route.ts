@@ -10,7 +10,7 @@ import type { ShellView } from "@/app/shell/Roster";
 import type { ChatState } from "@/pages/chat";
 import { COMPUTER_PANEL_MEDIA } from "@/pages/chat";
 import type { SettingsSection } from "@/pages/settings";
-import type { Bot, Chat, SearchKind, SearchResult } from "@/shared/api";
+import type { Bot, Chat, Group, SearchKind, SearchResult } from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import {
@@ -40,6 +40,7 @@ export interface Screen {
 export interface RouteChat {
   openBotChat(bot: Bot): Promise<void>;
   selectChat(chat: Chat, focus?: string | null, message?: string | null): Promise<void>;
+  selectGroup(group: Group): Promise<void>;
   selectPageBot(bot: Bot): Promise<void>;
   closeBotPage(): void;
   invalidateBotReads(): void;
@@ -66,6 +67,7 @@ export function createRoute(deps: RouteDeps) {
   const { chat, chatState, shell: shellState, updateChat, updateSettings, ready } = deps;
   // A Space with no Provider creates no Bot, so it offers no such action.
   const canCreateBot = () => shellState.providers.length > 0;
+  const openId = () => chatState.activeGroup?.id ?? chatState.activeChat?.id ?? null;
 
   const [isMobile, setIsMobile] = createSignal(false);
   // Whether the viewport is wide enough for the Chat's Computer panel, the
@@ -115,7 +117,7 @@ export function createRoute(deps: RouteDeps) {
 
   function selectView(next: ShellView) {
     remember({
-      chat: chatState.activeChat?.id ?? null,
+      chat: openId(),
       view: next,
       settings: false,
       search: false,
@@ -147,7 +149,11 @@ export function createRoute(deps: RouteDeps) {
     const shown = screenOf(history.state);
     // An entry that names a Chat the Space no longer has keeps the rest of its
     // screen, so a Back never lands on a Chat that cannot open.
-    if (shown.chat !== null && !chatState.chats.some((chat) => chat.id === shown.chat)) {
+    if (
+      shown.chat !== null &&
+      !chatState.chats.some((chat) => chat.id === shown.chat) &&
+      !chatState.groups.some((group) => group.id === shown.chat)
+    ) {
       history.replaceState({ ...shown, chat: null }, "");
     }
     await showScreen(shown);
@@ -155,7 +161,7 @@ export function createRoute(deps: RouteDeps) {
 
   function screen(): Screen {
     return {
-      chat: chatState.activeChat?.id ?? null,
+      chat: openId(),
       view: view(),
       settings: settingsOpen(),
       search: searchOpen(),
@@ -267,10 +273,14 @@ export function createRoute(deps: RouteDeps) {
     // opening it does.
     if (shown.view === "bots") void chat().refreshComputers();
     if (shown.chat === null) {
-      if (chatState.activeChat !== null) chat().backToList();
-    } else if (chatState.activeChat?.id !== shown.chat) {
+      if (openId() !== null) chat().backToList();
+    } else if (openId() !== shown.chat) {
       const found = chatState.chats.find((known) => known.id === shown.chat);
       if (found) await chat().selectChat(found);
+      else {
+        const group = chatState.groups.find((known) => known.id === shown.chat);
+        if (group) await chat().selectGroup(group);
+      }
     }
   }
 
@@ -292,7 +302,7 @@ export function createRoute(deps: RouteDeps) {
     // The phone's history gets the dialog, so its system Back closes it the way
     // its Close button does.
     remember({
-      chat: chatState.activeChat?.id ?? null,
+      chat: openId(),
       view: view(),
       settings: true,
       search: false,
@@ -350,9 +360,6 @@ export function createRoute(deps: RouteDeps) {
   // Opens one search result at its place. A result whose place this page cannot
   // open leaves the surface on screen rather than dropping the User nowhere.
   function openSearchResult(kind: SearchKind, result: SearchResult): boolean {
-    // A Group opens when the record holds Groups; this client's record does
-    // not, so nothing opens it yet.
-    if (kind === "group") return false;
     if (view() === "bots") closeBotPanel();
     // A chosen result moves the User to the place it names; the surface's
     // opener no longer owns the focus once it closes.
@@ -365,6 +372,24 @@ export function createRoute(deps: RouteDeps) {
       return true;
     }
     const found = chatState.chats.find((known) => known.id === result.place);
+    const group = chatState.groups.find((known) => known.id === result.place);
+    if (kind === "group" && group) {
+      if (isMobile()) {
+        history.replaceState(
+          {
+            chat: group.id,
+            view: "chats",
+            settings: false,
+            search: false,
+            section: null,
+            bot: null,
+          },
+          "",
+        );
+      }
+      void chat().selectGroup(group);
+      return true;
+    }
     if (found === undefined) return false;
     // Choosing a result consumes the surface's history step: a phone's Back
     // from the opened place returns to the screen before the search rather
@@ -433,7 +458,7 @@ export function createRoute(deps: RouteDeps) {
     if (isMobile()) {
       history.replaceState(
         {
-          chat: chatState.activeChat?.id ?? null,
+          chat: openId(),
           view: view(),
           settings: true,
           section: next,
@@ -547,7 +572,7 @@ export function createRoute(deps: RouteDeps) {
     onMediaChange = (event) => {
       setIsMobile(event.matches);
       // A Chat chosen while the window was wide still needs its Back entry.
-      if (event.matches && chatState.activeChat) remember(screen(), true);
+      if (event.matches && openId() !== null) remember(screen(), true);
     };
     mediaQuery.addEventListener("change", onMediaChange);
     // The Chat's Computer panel needs a third column's room. The page renders

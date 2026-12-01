@@ -281,7 +281,7 @@ The machine ends the command it was running when the channel drops, so no action
 - There is no client command to start, stop, or delete a Hosted Computer, and no on-demand stop for a process-local one. A worker-backed Hosted Computer wakes and stops from its work and idle settings; the Supervisor is internal. A provider-backed Hosted machine is not specified yet.
 - A worker-backed Hosted Computer has a screen and a browser of its own, which its User can watch and take control of ([screen](screen.md)); a process-local one has neither, and no Hosted Computer has a Vault credential yet.
 - A Hosted Computer asks before only the first use of its screen; [Approvals](approvals.md) covers the gate for an action it runs.
-- An approval of a run no User is with does not expire yet, and a Question, a Group approval, and an independent reviewer are not available.
+- An approval of a run no User is with does not expire yet. A Question and an independent reviewer are not available.
 - The screen and process streams are not shown or carried by this channel yet.
 - A Local Computer runs on Linux under bubblewrap. On Windows it runs as a
   managed Bot folder: file tools stay inside that folder, but commands run with

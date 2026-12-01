@@ -1,4 +1,4 @@
-import type { Component } from "solid-js";
+import type { Accessor, Component } from "solid-js";
 import {
   createEffect,
   createMemo,
@@ -12,12 +12,16 @@ import {
 import type {
   Account,
   Approval,
+  ApprovalAudienceView,
   Bot,
   ChatStatus,
   Commands,
   Computer,
   FileSummary,
+  Group,
+  GroupApproval,
   Message,
+  MessageRoute,
   RunActivity,
   RunProgress,
   RunWait,
@@ -28,9 +32,11 @@ import type {
 import { formatBytes } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
+import Avatar from "@/shared/ui/Avatar";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
-import { isWaitingApproval } from "../model/approvals";
+import MemberPictures from "@/shared/ui/MemberPictures";
+import { isAudienceApproval, isWaitingApproval } from "../model/approvals";
 import { cardFile } from "../model/cards";
 import ActivityCard from "./ActivityCard";
 import AppCard from "./AppCard";
@@ -38,6 +44,8 @@ import ApprovalCard from "./ApprovalCard";
 import CardPlaceholder from "./CardPlaceholder";
 import CredentialCard from "./CredentialCard";
 import FileCard from "./FileCard";
+import GroupApprovalCard from "./GroupApprovalCard";
+import GroupMembers from "./GroupMembers";
 import "./ChatView.css";
 import PageCard from "./PageCard";
 import PageViewer from "./PageViewer";
@@ -61,6 +69,11 @@ interface ChatViewProps {
   // viewer while it is open, reads its Page again when it moves.
   pageEvents: number;
   bot: Bot | null;
+  group?: Group | null;
+  bots?: Bot[];
+  groupApprovals?: GroupApproval[];
+  activities?: RunActivity[];
+  groupWaitingOn?: string | null;
   computer: Computer | null;
   messages: Message[];
   files: Record<string, FileSummary>;
@@ -140,7 +153,11 @@ interface ChatViewProps {
   // What a send left behind, so the composer knows whether to take its Message
   // back. `unknown` means the client cannot confirm the delivery, so the draft
   // stays where the User left it.
-  onSend: (text: string, file: File | null) => Promise<SendOutcome>;
+  onSend: (text: string, file: File | null, route?: MessageRoute) => Promise<SendOutcome>;
+  onChangeMember?: (
+    member: Group["members"][number]["member"],
+    add: boolean,
+  ) => Promise<string | null>;
   onDecide: (approval: Approval, allow: boolean, lasting: boolean) => void;
   // Saves the value the User typed for one request. The value leaves with the
   // command and is never kept on this page.
@@ -258,6 +275,12 @@ export default function ChatView(props: ChatViewProps) {
   );
 
   const [attachment, setAttachment] = createSignal<File | null>(null);
+  const [membersOpen, setMembersOpen] = createSignal(false);
+  const [mentionOpen, setMentionOpen] = createSignal(false);
+  const [mentionQuery, setMentionQuery] = createSignal("");
+  const [mentions, setMentions] = createSignal<string[]>([]);
+  const [allBots, setAllBots] = createSignal(false);
+  const [reply, setReply] = createSignal<Message | null>(null);
   // The Page the viewer shows, and the control that opened it so closing the
   // viewer gives the keyboard back. The viewer is an overlay: the Chat stays
   // mounted underneath with its draft and scroll.
@@ -353,6 +376,9 @@ export default function ChatView(props: ChatViewProps) {
       if (!leaving) return;
       setVisit((count) => count + 1);
       setAttachment(null);
+      setMentionOpen(false);
+      setReply(null);
+      setMembersOpen(false);
     },
   );
 
@@ -379,15 +405,17 @@ export default function ChatView(props: ChatViewProps) {
 
   // The cards that still wait and can still be answered. A card the page marks
   // expired keeps its outcome and leaves this list: it offers no answer.
+  const approvalCards = (): GroupApproval[] =>
+    props.group ? (props.groupApprovals ?? []) : props.approvals;
   const waiting = createMemo(() =>
-    props.approvals.filter(
+    approvalCards().filter(
       (approval) => isWaitingApproval(approval) && props.expired[approval.approval] !== true,
     ),
   );
   // The cards the stream shows in its place: the answered ones and the expired
   // ones, in the order they arrived. They keep their outcome and no actions.
   const ended = createMemo(() =>
-    props.approvals.filter(
+    approvalCards().filter(
       (approval) => !isWaitingApproval(approval) || props.expired[approval.approval] === true,
     ),
   );
@@ -419,7 +447,7 @@ export default function ChatView(props: ChatViewProps) {
   // not answer for the one picked. The cards arrive with the Chat's reads, so
   // the ask also waits for their count.
   createEffect(
-    () => ({ card: props.focus, count: props.approvals.length + props.credentials.length }),
+    () => ({ card: props.focus, count: approvalCards().length + props.credentials.length }),
     ({ card: wanted }) => {
       if (!wanted) return;
       const at = waiting().findIndex((approval) => approval.approval === wanted);
@@ -482,8 +510,108 @@ export default function ChatView(props: ChatViewProps) {
     },
   );
 
+  const botOf = (id: string) => props.bots?.find((known) => known.id === id) ?? null;
+  const botNameOf = (id: string) => botOf(id)?.name ?? t("group.member");
+  const userNameOf = (id: string) =>
+    id === props.account.id
+      ? props.account.display_name
+      : (props.users.find((known) => known.id === id)?.display_name ?? t("group.member"));
+  const authorName = (message: Message) =>
+    message.author.kind === "bot"
+      ? props.bot?.id === message.author.id
+        ? props.bot.name
+        : botNameOf(message.author.id)
+      : userNameOf(message.author.id);
+  const groupMembers = (): { kind: "user" | "bot"; id: string; name: string }[] =>
+    props.group?.members.flatMap<{ kind: "user" | "bot"; id: string; name: string }>((known) => {
+      if (known.member.kind === "bot") {
+        const bot = botOf(known.member.id);
+        return bot ? [{ kind: "bot" as const, id: bot.id, name: bot.name }] : [];
+      }
+      return [
+        {
+          kind: "user" as const,
+          id: known.member.id,
+          name: userNameOf(known.member.id),
+        },
+      ];
+    }) ?? [];
+  const mentionMatches = () => {
+    const query = mentionQuery().trim().toLocaleLowerCase();
+    return groupMembers()
+      .filter((member) => member.name.toLocaleLowerCase().includes(query))
+      .sort((left, right) => left.name.localeCompare(right.name));
+  };
+
+  function edit(value: string) {
+    props.onEdit(value);
+    if (!props.group) return;
+    setMentions((current) =>
+      current.filter((id) => {
+        const member = groupMembers().find((known) => known.id === id);
+        return member === undefined || value.includes(`@${member.name}`);
+      }),
+    );
+    if (allBots() && !value.includes("@all")) setAllBots(false);
+    const caret = composer?.selectionStart ?? value.length;
+    const before = value.slice(0, caret);
+    const match = /(?:^|\s)@([^\s@]*)$/.exec(before);
+    if (match) {
+      setMentionQuery(match[1] ?? "");
+      setMentionActive(0);
+      setMentionOpen(true);
+    } else {
+      setMentionOpen(false);
+      setMentionQuery("");
+    }
+  }
+
+  function insertMention(name: string) {
+    const token = `@${name} `;
+    const caret = composer?.selectionStart ?? props.draft.length;
+    const before = props.draft.slice(0, caret);
+    const match = /(?:^|\s)@([^\s@]*)$/.exec(before);
+    const start = match ? caret - (match[1]?.length ?? 0) - 1 : caret;
+    const separator = !match && start > 0 && !/\s$/.test(props.draft.slice(0, start)) ? " " : "";
+    const next = `${props.draft.slice(0, start)}${separator}${token}${props.draft.slice(caret)}`;
+    props.onEdit(next);
+    setMentionOpen(false);
+    setMentionQuery("");
+    queueMicrotask(() => {
+      composer?.focus();
+      composer?.setSelectionRange(next.length, next.length);
+    });
+  }
+
+  function chooseMention(member: { kind: "user" | "bot"; id: string; name: string }) {
+    setMentions((current) => (current.includes(member.id) ? current : [...current, member.id]));
+    insertMention(member.name);
+  }
+
+  function chooseAllBots() {
+    setAllBots(true);
+    insertMention("all");
+  }
+
+  function chooseActiveMention() {
+    const members = mentionMatches();
+    if (mentionActive() < members.length) {
+      const member = members[mentionActive()];
+      if (member) chooseMention(member);
+    } else {
+      chooseAllBots();
+    }
+  }
+
+  function replyTo(message: Message) {
+    setReply(message);
+    queueMicrotask(() => composer?.focus());
+  }
+
   const canSend = () =>
-    !props.submitting && !!props.bot && (props.draft.trim() !== "" || attachment() !== null);
+    !props.submitting &&
+    (!!props.bot || !!props.group) &&
+    (props.draft.trim() !== "" || (!props.group && attachment() !== null));
 
   // How many requests a waiting Run has ahead. A running Run shows the Bot
   // working instead, so the two never show together.
@@ -510,18 +638,48 @@ export default function ChatView(props: ChatViewProps) {
     setAnchored(null);
     props.onDraft("");
     setAttachment(null);
-    const outcome = await props.onSend(text.trim(), file);
+    const route: MessageRoute | undefined = props.group
+      ? {
+          mentions: mentions(),
+          allBots: allBots(),
+          replyTo: reply()?.id ?? null,
+        }
+      : undefined;
+    const outcome = await props.onSend(text.trim(), file, route);
     // Nothing left the composer, so it takes its text back: the text it was
     // given, and only while the User has written nothing since.
     if (outcome === "failed" && props.edits === edits) {
       props.onDraft(text);
       if (visit() === started) setAttachment(file);
+    } else if (outcome !== "failed") {
+      setMentions([]);
+      setAllBots(false);
+      setReply(null);
+      setMentionOpen(false);
     }
     if (composer) composer.focus();
   }
 
   function onKeyDown(event: KeyboardEvent) {
     if (event.isComposing || event.keyCode === 229) return;
+    if (mentionOpen() && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      event.preventDefault();
+      const total = mentionMatches().length + 1;
+      setMentionActive((current) =>
+        event.key === "ArrowDown" ? (current + 1) % total : (current - 1 + total) % total,
+      );
+      return;
+    }
+    if (mentionOpen() && event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      chooseActiveMention();
+      return;
+    }
+    if (event.key === "Escape" && mentionOpen()) {
+      event.preventDefault();
+      setMentionOpen(false);
+      return;
+    }
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       void send();
@@ -565,23 +723,29 @@ export default function ChatView(props: ChatViewProps) {
     return { run, text: wait.text ?? null, accepted: wait.answer === "take_control" };
   };
 
-  const title = () => props.bot?.name ?? t("chat.title");
+  const title = () => props.group?.name ?? props.bot?.name ?? t("chat.title");
   const botName = () => props.bot?.name ?? "Bot";
   // What the Chat waits for: an approval, a credential request, or the Bot's
   // work. The cards themselves wait in their own memo above.
   const waitingForAnswer = () => props.status === "waiting";
   const failed = () => props.status === "failed";
   const approvalWaiting = () =>
-    props.approvals.some((approval) => approval.decided !== true && approval.decided !== false);
+    approvalCards().some((approval) => approval.decided !== true && approval.decided !== false);
   const credentialWaiting = () =>
     props.credentials.some((request) => request.saved !== true && request.declined !== true);
   // The wait the header names. An approval it holds comes first; a credential
   // request the page has not read yet still reads as the approval wait the
   // header has always named.
   const waitingLabel = () =>
-    waitingForAnswer() && !approvalWaiting() && credentialWaiting()
-      ? t("chat.waiting.credential")
-      : t("chat.waiting");
+    props.group
+      ? props.groupWaitingOn === props.account.id
+        ? t("group.waiting.you")
+        : props.groupWaitingOn
+          ? t("group.waiting.other", { name: userNameOf(props.groupWaitingOn) })
+          : t("group.waiting.another")
+      : waitingForAnswer() && !approvalWaiting() && credentialWaiting()
+        ? t("chat.waiting.credential")
+        : t("chat.waiting");
 
   // What the composer says while the Run works or waits: a screen wait names the
   // screen, and every other send redirects the Run instead of joining a queue.
@@ -593,9 +757,89 @@ export default function ChatView(props: ChatViewProps) {
   // The field's hint is visually hidden, so the field names it: a stable id per
   // mounted ChatView keeps the two tied together across a read.
   const hintId = createUniqueId();
+  const mentionId = createUniqueId();
+  const [mentionActive, setMentionActive] = createSignal(0);
+
+  function endedApproval(approval: GroupApproval) {
+    const bot = botOf(approval.bot);
+    if (isAudienceApproval(approval)) {
+      return (
+        <GroupApprovalCard
+          approval={approval}
+          botName={bot?.name ?? t("group.member")}
+          botPicture={bot?.picture ?? undefined}
+          waitingName={userNameOf(approval.waiting_on)}
+          expired={props.expired[approval.approval] === true}
+        />
+      );
+    }
+    return (
+      <ApprovalCard
+        approval={approval}
+        botName={bot?.name ?? botName()}
+        botPicture={bot?.picture ?? props.bot?.picture ?? undefined}
+        group={!!props.group}
+        pending={false}
+        expired={props.expired[approval.approval] === true}
+        onDecide={props.onDecide}
+      />
+    );
+  }
+
+  function currentApproval(approval: Accessor<GroupApproval>) {
+    const bot = () => botOf(approval().bot);
+    return (
+      <Show
+        when={isAudienceApproval(approval()) ? (approval() as ApprovalAudienceView) : null}
+        fallback={
+          <ApprovalCard
+            approval={approval() as Approval}
+            botName={bot()?.name ?? botName()}
+            botPicture={bot()?.picture ?? props.bot?.picture ?? undefined}
+            canLasting={
+              !props.group && (props.bot === null || props.bot.owner === props.account.id)
+            }
+            group={!!props.group}
+            allowAllOffered={!props.group}
+            pending={props.deciding === approval().approval}
+            stack={waiting()}
+            position={position()}
+            onDecide={props.onDecide}
+            onNavigate={show}
+            onAllowAll={
+              props.group
+                ? undefined
+                : () =>
+                    props.onAllowAll(
+                      waiting().filter((card): card is Approval => !isAudienceApproval(card)),
+                    )
+            }
+          />
+        }
+      >
+        {(card) => (
+          <GroupApprovalCard
+            approval={card()}
+            botName={bot()?.name ?? t("group.member")}
+            botPicture={bot()?.picture ?? undefined}
+            waitingName={userNameOf(card().waiting_on)}
+            expired={props.expired[card().approval] === true}
+            position={position()}
+            total={waiting().length}
+            onNavigate={show}
+          />
+        )}
+      </Show>
+    );
+  }
 
   return (
-    <section class="chat" aria-label={t("chat.aria", { name: title() })}>
+    <section
+      class="chat"
+      aria-label={
+        props.group ? t("group.aria", { name: title() }) : t("chat.aria", { name: title() })
+      }
+    >
       <header class="chat__head">
         <button class="chat__back" type="button" onClick={props.onBack} aria-label={t("chat.back")}>
           <Icon name="chevron-left" size="sm" />
@@ -607,36 +851,63 @@ export default function ChatView(props: ChatViewProps) {
             pill; the wrapper generates no box above the narrow breakpoint. */}
         <div class="chat__identity">
           <Show
-            when={props.bot}
+            when={props.group}
             fallback={
-              <>
-                <BotAvatar name={title()} size="sm" />
-                <div class="chat__titles">
-                  <h1>{title()}</h1>
-                </div>
-              </>
+              <Show
+                when={props.bot}
+                fallback={
+                  <>
+                    <BotAvatar name={title()} size="sm" />
+                    <div class="chat__titles">
+                      <h1>{title()}</h1>
+                    </div>
+                  </>
+                }
+              >
+                {(bot) => (
+                  <div class="chat__titles">
+                    <h1>
+                      <button
+                        class="chat__name"
+                        type="button"
+                        aria-label={t("chat.openBot", { name: title() })}
+                        onClick={props.onBot}
+                      >
+                        <span class="chat__avatar">
+                          <BotAvatar
+                            name={title()}
+                            size="sm"
+                            shape={bot().picture?.shape}
+                            colour={bot().picture?.colour}
+                            value={bot().picture?.value ?? undefined}
+                          />
+                        </span>
+                        <span class="chat__name-text">{title()}</span>
+                        <Icon name="chevron-right" size="sm" class="chat__name-chev" />
+                      </button>
+                    </h1>
+                  </div>
+                )}
+              </Show>
             }
           >
-            {(bot) => (
+            {(group) => (
               <div class="chat__titles">
                 <h1>
                   <button
-                    class="chat__name"
+                    class="chat__name chat__name--group"
                     type="button"
-                    aria-label={t("chat.openBot", { name: title() })}
-                    onClick={props.onBot}
+                    aria-label={t("group.members.open", { name: group().name })}
+                    onClick={() => setMembersOpen(true)}
                   >
-                    <span class="chat__avatar">
-                      <BotAvatar
-                        name={title()}
-                        size="sm"
-                        shape={bot().picture?.shape}
-                        colour={bot().picture?.colour}
-                        value={bot().picture?.value ?? undefined}
-                      />
-                    </span>
-                    <span class="chat__name-text">{title()}</span>
-                    <Icon name="chevron-right" size="sm" class="chat__name-chev" />
+                    <MemberPictures
+                      group={group()}
+                      bots={props.bots ?? []}
+                      users={props.users}
+                      size="sm"
+                    />
+                    <span class="chat__name-text">{group().name}</span>
+                    <Icon name="users" size="sm" class="chat__name-chev" />
                   </button>
                 </h1>
               </div>
@@ -785,44 +1056,61 @@ export default function ChatView(props: ChatViewProps) {
           // the app answers the host's teardown request.
           when={
             rows().length > 0 ||
-            props.approvals.length > 0 ||
+            approvalCards().length > 0 ||
             props.credentials.length > 0 ||
             takeover() !== null
           }
           fallback={
             <div class="chat__empty">
-              <Show when={props.bot}>
-                {(bot) => (
+              <Show
+                when={props.group}
+                fallback={
+                  <Show when={props.bot}>
+                    {(bot) => (
+                      <div class="chat__empty-avatar">
+                        <BotAvatar
+                          name={bot().name}
+                          size="lg"
+                          shape={bot().picture?.shape}
+                          colour={bot().picture?.colour}
+                          value={bot().picture?.value ?? undefined}
+                        />
+                      </div>
+                    )}
+                  </Show>
+                }
+              >
+                {(group) => (
                   <div class="chat__empty-avatar">
-                    <BotAvatar
-                      name={bot().name}
-                      size="lg"
-                      shape={bot().picture?.shape}
-                      colour={bot().picture?.colour}
-                      value={bot().picture?.value ?? undefined}
-                    />
+                    <MemberPictures group={group()} bots={props.bots ?? []} users={props.users} />
                   </div>
                 )}
               </Show>
               <h2>
-                {props.bot ? t("chat.new.title", { name: props.bot.name }) : t("chat.opening")}
+                {props.group
+                  ? t("group.empty.conversation", { name: props.group.name })
+                  : props.bot
+                    ? t("chat.new.title", { name: props.bot.name })
+                    : t("chat.opening")}
               </h2>
-              <div class="chips">
-                <For each={suggestions}>
-                  {(suggestion) => {
-                    const text = () => t(suggestion);
-                    return (
-                      <button
-                        class="chip chip--button"
-                        type="button"
-                        onClick={() => props.onEdit(text())}
-                      >
-                        {text()}
-                      </button>
-                    );
-                  }}
-                </For>
-              </div>
+              <Show when={!props.group}>
+                <div class="chips">
+                  <For each={suggestions}>
+                    {(suggestion) => {
+                      const text = () => t(suggestion);
+                      return (
+                        <button
+                          class="chip chip--button"
+                          type="button"
+                          onClick={() => props.onEdit(text())}
+                        >
+                          {text()}
+                        </button>
+                      );
+                    }}
+                  </For>
+                </div>
+              </Show>
             </div>
           }
         >
@@ -848,16 +1136,19 @@ export default function ChatView(props: ChatViewProps) {
                 return to - from >= TIME_GROUP_GAP_MS;
               };
               const isBot = () => message.author.kind === "bot";
-              // The Chat header names the Bot, so a Message carries no author
-              // row of its own. The hidden label keeps who wrote it available
-              // to assistive tech.
-              const author = () => (isBot() ? botName() : props.account.display_name);
+              const isOwnUser = () =>
+                message.author.kind === "user" && message.author.id === props.account.id;
+              const author = () => authorName(message);
               // A run of turns by one author keeps one acting mark on the turn
               // that starts it; the day's first turn starts a run too.
               const startsRun = () => {
                 const before = previous();
                 if (!before) return true;
-                return before.author.kind !== message.author.kind || newDay();
+                return (
+                  before.author.kind !== message.author.kind ||
+                  before.author.id !== message.author.id ||
+                  newDay()
+                );
               };
               // The row is kept attached, in its place, while its app answers
               // the teardown request; it is only hidden, never moved, because a
@@ -869,7 +1160,11 @@ export default function ChatView(props: ChatViewProps) {
               // author opens a beat, and consecutive turns by one author sit
               // close. The stylesheet spends those two margins.
               const rowClass = () => {
-                const parts = ["chat-row", isBot() ? "chat-row--bot" : "chat-row--user"];
+                const parts = [
+                  "chat-row",
+                  isBot() || !isOwnUser() ? "chat-row--bot" : "chat-row--user",
+                ];
+                if (props.group && startsRun()) parts.push("chat-row--author-change");
                 if (hidden()) parts.push("chat-row--closing");
                 return parts.join(" ");
               };
@@ -890,14 +1185,30 @@ export default function ChatView(props: ChatViewProps) {
                     </div>
                   </Show>
                   <article
-                    class={`chat__turn ${isBot() ? "chat__turn--bot" : "chat__turn--user"}`}
+                    class={`chat__turn ${isBot() || !isOwnUser() ? "chat__turn--bot" : "chat__turn--user"}`}
                     data-message={message.id}
                   >
                     <span class="chat__author-sr">{author()}</span>
+                    <Show when={props.group}>
+                      <span class="chat__author-line">
+                        <Show when={isBot()}>
+                          <BotAvatar
+                            name={author()}
+                            shape={botOf(message.author.id)?.picture?.shape}
+                            colour={botOf(message.author.id)?.picture?.colour}
+                            value={botOf(message.author.id)?.picture?.value ?? undefined}
+                            size="sm"
+                          />
+                        </Show>
+                        <span class="chat__author" aria-hidden="true">
+                          {author()}
+                        </span>
+                      </span>
+                    </Show>
                     <div class="chat__body">
                       <Show when={message.text || message.file}>
                         <div
-                          class={`chat__bubble ${isBot() ? "chat__bubble--bot" : "chat__bubble--user"}`}
+                          class={`chat__bubble ${isBot() || !isOwnUser() ? "chat__bubble--bot" : "chat__bubble--user"}`}
                         >
                           <Show when={message.text}>
                             <p class="chat__text">{message.text}</p>
@@ -936,6 +1247,16 @@ export default function ChatView(props: ChatViewProps) {
                     <Show when={isBot() && startsRun() && message.acting === props.account.id}>
                       <span class="chat__acting">{t("chat.acting")}</span>
                     </Show>
+                    <Show when={props.group}>
+                      <button
+                        class="chat__reply"
+                        type="button"
+                        aria-label={t("group.reply.to", { name: author() })}
+                        onClick={() => replyTo(message)}
+                      >
+                        {t("group.reply")}
+                      </button>
+                    </Show>
                   </article>
                   {/* The boundary the Chat's compaction left. The stream
                       still shows every Message above it, and choosing the
@@ -950,18 +1271,7 @@ export default function ChatView(props: ChatViewProps) {
 
           {/* The cards the User answered and the offers that ended keep their
               outcome in the stream, in the order they arrived. */}
-          <For each={ended()}>
-            {(approval) => (
-              <ApprovalCard
-                approval={approval}
-                botName={botName()}
-                botPicture={props.bot?.picture ?? undefined}
-                pending={false}
-                expired={props.expired[approval.approval] === true}
-                onDecide={props.onDecide}
-              />
-            )}
-          </For>
+          <For each={ended()}>{endedApproval}</For>
 
           <Show when={takeover()}>
             {(card) => (
@@ -991,22 +1301,7 @@ export default function ChatView(props: ChatViewProps) {
 
           {/* One waiting card at a time: the first that waits, with its place
               among the others and the way to them. */}
-          <Show when={current()}>
-            {(approval) => (
-              <ApprovalCard
-                approval={approval()}
-                botName={botName()}
-                botPicture={props.bot?.picture ?? undefined}
-                canLasting={props.bot === null || props.bot.owner === props.account.id}
-                pending={props.deciding === approval().approval}
-                stack={waiting()}
-                position={position()}
-                onDecide={props.onDecide}
-                onNavigate={show}
-                onAllowAll={() => props.onAllowAll(waiting())}
-              />
-            )}
-          </Show>
+          <Show when={current()}>{currentApproval}</Show>
 
           <Show when={props.stopped}>
             {(stopped) => (
@@ -1017,11 +1312,12 @@ export default function ChatView(props: ChatViewProps) {
                 files={props.files}
                 failed={false}
                 stopped={true}
+                showBot={!!props.group}
               />
             )}
           </Show>
 
-          <Show when={props.activity}>
+          <Show when={!props.group && props.activity}>
             {(activity) => (
               <ActivityCard
                 activity={activity()}
@@ -1030,13 +1326,47 @@ export default function ChatView(props: ChatViewProps) {
                 files={props.files}
                 failed={failed()}
                 stopped={false}
+                showBot={false}
               />
             )}
+          </Show>
+          <Show when={props.group}>
+            <For each={props.activities ?? []}>
+              {(activity) => {
+                const bot = botOf(activity.bot ?? "");
+                return (
+                  <ActivityCard
+                    activity={activity}
+                    botName={bot?.name ?? botName()}
+                    botPicture={bot?.picture ?? props.bot?.picture ?? undefined}
+                    files={props.files}
+                    failed={failed()}
+                    stopped={false}
+                    showBot={true}
+                  />
+                );
+              }}
+            </For>
           </Show>
         </Show>
       </div>
 
       <form class="composer" onSubmit={(event) => void send(event)}>
+        <Show when={reply()}>
+          {(message) => (
+            <div class="composer__reply">
+              <span>{t("group.reply.to", { name: authorName(message()) })}</span>
+              <button
+                class="attachment__remove"
+                type="button"
+                aria-label={t("group.reply.cancel")}
+                onClick={() => setReply(null)}
+              >
+                <Icon name="x" size="sm" />
+              </button>
+            </div>
+          )}
+        </Show>
         <Show when={attachment()} keyed>
           {(file) => (
             <div class="attachment">
@@ -1059,7 +1389,7 @@ export default function ChatView(props: ChatViewProps) {
             {queueLabel()}
           </p>
         </Show>
-        <Show when={props.busy && !queueLabel()}>
+        <Show when={!props.group && props.busy && !queueLabel()}>
           <p class="composer__redirect" role="status">
             {redirectReason()}
           </p>
@@ -1068,12 +1398,24 @@ export default function ChatView(props: ChatViewProps) {
           <button
             class="composer__attach"
             type="button"
-            aria-label={t("chat.attach")}
-            title={t("chat.attach")}
-            disabled={!props.bot || props.submitting}
-            onClick={() => picker?.click()}
+            aria-label={props.group ? t("group.mention.open") : t("chat.attach")}
+            title={props.group ? t("group.mention.open") : t("chat.attach")}
+            aria-haspopup={props.group ? "listbox" : undefined}
+            aria-expanded={props.group ? (mentionOpen() ? "true" : "false") : undefined}
+            aria-controls={props.group && mentionOpen() ? mentionId : undefined}
+            disabled={(!props.bot && !props.group) || props.submitting}
+            onClick={() => {
+              if (!props.group) {
+                picker?.click();
+                return;
+              }
+              setMentionQuery("");
+              setMentionActive(0);
+              setMentionOpen(!mentionOpen());
+              queueMicrotask(() => composer?.focus());
+            }}
           >
-            <Icon name="plus" size="sm" />
+            <Icon name={props.group ? "at" : "plus"} size="sm" />
           </button>
           {/* On a phone the field is the pill and the `+` floats beside it,
               as the reference draws them; the wide composer keeps one pill
@@ -1085,16 +1427,18 @@ export default function ChatView(props: ChatViewProps) {
               name="message"
               rows={1}
               placeholder={
-                props.bot
-                  ? t(props.mobile ? "chat.placeholder.ask" : "chat.placeholder", {
-                      name: props.bot.name,
-                    })
-                  : t(props.mobile ? "chat.placeholder.ask.empty" : "chat.placeholder.empty")
+                props.group
+                  ? t("group.composer.placeholder", { name: props.group.name })
+                  : props.bot
+                    ? t(props.mobile ? "chat.placeholder.ask" : "chat.placeholder", {
+                        name: props.bot.name,
+                      })
+                    : t(props.mobile ? "chat.placeholder.ask.empty" : "chat.placeholder.empty")
               }
               value={props.draft}
-              disabled={!props.bot}
+              disabled={!props.bot && !props.group}
               aria-describedby={hintId}
-              onInput={(event) => props.onEdit(event.currentTarget.value)}
+              onInput={(event) => edit(event.currentTarget.value)}
               onKeyDown={onKeyDown}
             />
             {/* The hint is for assistive tech only: the pill shows the field
@@ -1112,14 +1456,79 @@ export default function ChatView(props: ChatViewProps) {
             </button>
           </div>
         </div>
-        <input
-          ref={picker}
-          type="file"
-          hidden
-          disabled={!props.bot || props.submitting}
-          onChange={pick}
-        />
+        <Show when={props.group && mentionOpen()}>
+          <div class="mention" id={mentionId} role="listbox" aria-label={t("group.mention.title")}>
+            <Show
+              when={mentionMatches().length > 0}
+              fallback={<p class="mention__empty">{t("group.mention.empty")}</p>}
+            >
+              <For each={mentionMatches()}>
+                {(member, index) => (
+                  <button
+                    id={`${mentionId}-${index()}`}
+                    class="mention__row"
+                    type="button"
+                    role="option"
+                    tabindex={-1}
+                    aria-selected={mentionActive() === index() ? "true" : "false"}
+                    onClick={() => chooseMention(member)}
+                  >
+                    <Show
+                      when={member.kind === "bot" && botOf(member.id)}
+                      keyed
+                      fallback={<Avatar name={member.name} small />}
+                    >
+                      {(bot) => (
+                        <BotAvatar
+                          name={bot.name}
+                          shape={bot.picture?.shape}
+                          colour={bot.picture?.colour}
+                          value={bot.picture?.value ?? undefined}
+                        />
+                      )}
+                    </Show>
+                    <span>{member.name}</span>
+                  </button>
+                )}
+              </For>
+            </Show>
+            <button
+              id={`${mentionId}-all`}
+              class="mention__row mention__row--all"
+              type="button"
+              role="option"
+              tabindex={-1}
+              aria-selected={mentionActive() === mentionMatches().length ? "true" : "false"}
+              onClick={chooseAllBots}
+            >
+              <Icon name="at" size="sm" />
+              <span>{t("group.mention.all")}</span>
+            </button>
+          </div>
+        </Show>
+        <Show when={!props.group}>
+          <input
+            ref={picker}
+            type="file"
+            hidden
+            disabled={!props.bot || props.submitting}
+            onChange={pick}
+          />
+        </Show>
       </form>
+
+      <Show when={props.group && membersOpen() ? props.group : null}>
+        {(group) => (
+          <GroupMembers
+            account={props.account}
+            group={group()}
+            users={props.users}
+            bots={props.bots ?? []}
+            onChange={(member, add) => props.onChangeMember?.(member, add) ?? Promise.resolve(null)}
+            onClose={() => setMembersOpen(false)}
+          />
+        )}
+      </Show>
 
       {/* The Page viewer covers the Chat without unmounting it: closing returns
           to the same scroll, draft, and panels. */}

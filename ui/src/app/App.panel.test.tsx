@@ -106,7 +106,7 @@ describe("the Bot details panel", () => {
       // The surface is there to leave, even before its tabs and rows are: Back
       // returns to the Chat, and no empty main area stands in for it.
       expect(element(view, ".bot-panel .page__back")).toBeTruthy();
-      expect(view.container.querySelector("[role='tablist']")).toBeNull();
+      expect(view.container.querySelector(".bot-panel [role='tablist']")).toBeNull();
     } finally {
       space.releaseBotShow();
     }

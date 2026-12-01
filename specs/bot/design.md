@@ -214,6 +214,8 @@ Everything else a Bot reads is data: tool results, a server's tool descriptions,
 
 A message from another surface, a bridge, or another agent carries no authority, whoever it claims to come from.
 
+In a Group, the Acting User's Messages are instructions. The target Bot's own older Messages remain assistant output; every other User's and Bot's Message enters as data labelled with its author.
+
 A skill that the Bot's owner enabled is an instruction. A skill adds no authority, and a script it carries runs only as one of the Bot's actions. A skill the Bot wrote itself becomes an instruction only when its owner approves it.
 
 A skill's script runs as the `run_skill_script` action, whose approval names the skill and the script. Its first run for the Bot and the Acting User waits for an Allow, and an Always allow covers that script alone.
@@ -253,6 +255,7 @@ The byte limit of each kind, the refusal of a write that passes it, and the all-
 A `remember` result names the entry's id, kind, and scope, and the capacity left for that kind. A `forget` result names the entries it removed.
 
 The system prompt is rebuilt for every request from the entries that apply to the Acting User and the conversation. The same record and request give the same prompt.
+A Group request injects no owner job and no owner, User, or Group memory.
 
 The prompt states the Bot's job first when it has one, then the other `rule` entries, then the `note` entries under a label that marks them as data, then the skills, then the tool instructions, then the current Plan. A Chat where the owner's entries do not apply, and a Group, get no job section.
 
