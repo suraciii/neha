@@ -186,9 +186,11 @@ describe("who may use a Bot", () => {
     expect(view.container.querySelector('input[name="bot_name"]')).toBeNull();
     expect(panelText(view, "Identity")).toContain("Aria");
     expect(panelText(view, "Access")).toContain("Named Users: Ada");
-    // The Model and thinking level are read-only: no select and no Save.
-    expect(view.container.querySelector('select[name="bot_model"]')).toBeNull();
-    expect(view.container.querySelector('select[name="bot_thinking"]')).toBeNull();
+    // The Model and thinking level are read-only: the rows state what the Bot
+    // uses and no chooser opens from them.
+    expect(view.container.querySelector(".bot-model__trigger")).toBeNull();
+    expect(panelText(view, "Model")).toContain("Space default");
+    expect(panelText(view, "Model")).toContain("Thinking");
     expect(view.container.querySelector('select[name="bot_access"]')).toBeNull();
     expect(() => button(view, "Save access")).toThrow();
 
