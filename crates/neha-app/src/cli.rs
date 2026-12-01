@@ -1455,26 +1455,23 @@ async fn wait_for_device_approval(
     poll_secret: &str,
     started: &client::StartedDeviceLogin,
 ) -> Result<client::SignedIn> {
-    let deadline = std::time::Instant::now()
-        .checked_add(Duration::from_secs(started.expires_in))
-        .context("the Space announced an unusable device-login lifetime")?;
-    let interval = Duration::from_secs(started.interval);
-    let mut retry = Duration::from_secs(1);
+    let Some(mut budget) = client::PollBudget::new(started.expires_in, started.interval) else {
+        bail!("the Space announced an unusable device-login lifetime");
+    };
     loop {
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        if remaining.is_zero() {
+        let Some(timeout) = budget.request_timeout() else {
             bail!(
                 "the device code expired before a User approved it; run \
                  `neha login --server {server} --device-code` again"
             );
-        }
+        };
         let outcome = tokio::time::timeout(
-            remaining.min(Duration::from_secs(30)),
+            timeout,
             client::poll_device_login(server, device, poll_secret),
         )
         .await;
         let wait = match outcome {
-            Ok(Ok(client::DeviceLoginPoll::Pending)) => interval,
+            Ok(Ok(client::DeviceLoginPoll::Pending)) => budget.interval(),
             Ok(Ok(client::DeviceLoginPoll::Approved { account })) => return Ok(account),
             Ok(Ok(client::DeviceLoginPoll::Gone)) => bail!(
                 "the device code expired or was replaced before a User approved it; run \
@@ -1482,22 +1479,17 @@ async fn wait_for_device_approval(
             ),
             Ok(Err(error)) => {
                 eprintln!("warning: a device-login poll failed; retrying: {error:#}");
-                let wait = retry;
-                retry = (retry * 2).min(Duration::from_secs(30));
-                wait
+                budget.retry_delay()
             }
             Err(_) => {
                 eprintln!("warning: a device-login poll timed out; retrying");
-                let wait = retry;
-                retry = (retry * 2).min(Duration::from_secs(30));
-                wait
+                budget.retry_delay()
             }
         };
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        if remaining.is_zero() {
+        let Some(wait) = budget.pause(wait) else {
             continue;
-        }
-        tokio::time::sleep(wait.min(remaining)).await;
+        };
+        tokio::time::sleep(wait).await;
     }
 }
 

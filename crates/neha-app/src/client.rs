@@ -19,6 +19,9 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+mod device_code;
+pub(crate) use device_code::PollBudget;
+
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// How often the CLI asks a Space how a run is doing.
