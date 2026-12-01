@@ -5,8 +5,8 @@
 //! live channel state and the Run's current work stay in their own owners.
 
 use neha::record::{
-    Author, BotAccess, BotAccessChanged, BotCreated, BotMoved, BotRenamed, BotUpdated,
-    ComputerSharing, Event, FULL_ACCESS_CONSENT_VERSION,
+    Author, BotAccess, BotAccessChanged, BotCreated, BotDeleted, BotMoved, BotRenamed, BotUpdated,
+    ComputerSharing, Event, FULL_ACCESS_CONSENT_VERSION, RunStatus,
 };
 
 use super::{BotView, State};
@@ -143,5 +143,72 @@ pub(super) fn apply_access_changed(
         return Err("only a Bot's owner changes its access".to_owned());
     }
     bot.access = data.access;
+    Ok(())
+}
+
+/// Deletes a Bot and the private state that belongs to it.
+pub(super) fn apply_deleted(
+    state: &mut State,
+    event: &Event,
+    data: BotDeleted,
+) -> Result<(), String> {
+    let Author::User(author) = event.author else {
+        return Err("a Bot is deleted by a User".to_owned());
+    };
+    let bot = state
+        .bots
+        .get(&data.bot)
+        .ok_or("a deleted Bot must exist")?;
+    if bot.owner != author || data.deleted_by != author {
+        return Err("only a Bot's owner deletes it".to_owned());
+    }
+    if state.runs.values().any(|run| {
+        run.bot == data.bot
+            && matches!(
+                run.status,
+                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+            )
+    }) {
+        return Err("a deleted Bot cannot still have active Runs".to_owned());
+    }
+    let name = bot.name.clone();
+    let chats = state
+        .chats
+        .values()
+        .filter(|chat| chat.bot == data.bot)
+        .map(|chat| chat.id)
+        .collect::<std::collections::HashSet<_>>();
+    for group in &data.groups {
+        let group = state
+            .groups
+            .get_mut(group)
+            .ok_or("a deleted Bot names an existing Group")?;
+        if !group.deleted_bots.iter().any(|known| known.bot == data.bot) {
+            group.deleted_bots.push(crate::state::BotTombstone {
+                bot: data.bot,
+                name: name.clone(),
+            });
+        }
+    }
+    state.chats.retain(|chat, _| !chats.contains(chat));
+    state
+        .messages
+        .retain(|message| !chats.contains(&message.chat));
+    state.files.retain(|file| !chats.contains(&file.chat));
+    state.pages.retain(|_, page| page.view.bot != data.bot);
+    state
+        .runs
+        .retain(|_, run| run.bot != data.bot && !chats.contains(&run.chat));
+    state.approvals.retain(|approval| approval.bot != data.bot);
+    state
+        .vault_requests
+        .retain(|_, request| request.bot != data.bot);
+    state.memories.retain(|memory| memory.bot != data.bot);
+    state.rules.retain(|rule| rule.bot != data.bot);
+    state.skills.retain(|skill| skill.bot != Some(data.bot));
+    state.compactions.retain(|chat, _| !chats.contains(chat));
+    state.bot_tokens.retain(|_, token| token.bot != data.bot);
+    state.screen_moved_from.remove(&data.bot);
+    state.bots.remove(&data.bot);
     Ok(())
 }

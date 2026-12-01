@@ -1268,6 +1268,11 @@ mod tests {
                 Author::User(user),
                 serde_json::json!({"group": Id::new(), "deleted_by": user, "members": [user]}),
             ),
+            EventKind::BotDeleted => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"bot": Id::new(), "deleted_by": user, "groups": []}),
+            ),
             EventKind::MessageAdded => EventDraft::new(
                 kind,
                 Author::User(user),

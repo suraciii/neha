@@ -20,6 +20,7 @@ import type {
   CardData,
   Caution,
   ComputerSharing,
+  Handoff,
   MemoryKind,
   MemoryScope,
   MemorySourceKind,
@@ -39,6 +40,7 @@ import type {
 import type {
   ActionView,
   ApprovalAudienceView,
+  BotTombstone,
   BotView,
   ChatStatus,
   ChatView,
@@ -92,6 +94,7 @@ export type {
   Author,
   BotAccess,
   BotPicture,
+  BotTombstone,
   CatalogRefresh as CatalogRefreshResult,
   CatalogStatus,
   Caution,
@@ -104,6 +107,7 @@ export type {
   FileSummary,
   GroupMemberView,
   GroupRunSummary,
+  Handoff,
   IndexEntryView,
   InvitationView as Invitation,
   MemoryKind,
@@ -281,7 +285,7 @@ export type Bot = Omit<BotView, "response_mode"> & {
   response_mode?: ResponseMode;
 };
 export type Chat = ChatView;
-export type Group = GroupView;
+export type Group = Omit<GroupView, "deleted_bots"> & { deleted_bots?: BotTombstone[] };
 // Older records and fixtures predate the routing fields. The runtime treats
 // their absence as no address, while new Group Messages carry resolved ids.
 export type Message = Omit<MessageView, "runs" | "mentions" | "all_bots" | "handoff"> & {
@@ -291,15 +295,6 @@ export type Message = Omit<MessageView, "runs" | "mentions" | "all_bots" | "hand
   handoff?: Handoff;
 };
 export type Card = CardData;
-
-// The chain projection of a Bot Message that hands work to another Bot. The
-// root and command ids stay internal; the UI renders the hop and Bot path.
-export interface Handoff {
-  root: string;
-  hop: number;
-  path: string[];
-  command: string;
-}
 
 // Chat and Group are distinct Conversation kinds. The tag is optional because
 // the Chat and Group read commands answer the untagged view shapes.

@@ -261,6 +261,8 @@ The owner deletes a Bot. Its Chats, its memory, and its details go with it.
 
 Its Messages in Groups stay, showing the Bot's name as deleted.
 
+Deletion stops the Bot's queued, running, and waiting Runs and ends their Approval requests. Pages authored by the Bot are deleted and their shares revoked. Files in its private Chats become invisible; Files in Groups stay with the Group.
+
 ## Schedules and Watchers
 
 A User sets a Schedule or a Watcher by telling the Bot in a Chat or a Group. The Bot creates it.

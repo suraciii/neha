@@ -502,6 +502,9 @@ pub async fn execute(
         CommandCall::BotSharing(arguments) => {
             bot_sharing(context, account, command_id, fingerprint, arguments).await
         }
+        CommandCall::BotDelete { bot } => {
+            bot_delete(context, account, command_id, fingerprint, bot).await
+        }
         CommandCall::BotList => read(context.state, |state| {
             let bots: Vec<Value> = state
                 .bots
@@ -11611,6 +11614,145 @@ async fn page_delete(
         return recorded_outcome(context.store, command_id).await;
     }
 
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Deletes a Bot, stops its work, and leaves tombstones in its Groups.
+async fn bot_delete(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    bot: Id,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let _library = context.library.lock().await;
+    let _decisions = context.approvals.lock().await;
+    let groups = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .owned_bot(bot, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+        let mut groups = state.groups.keys().copied().collect::<Vec<_>>();
+        groups.sort_unstable();
+        groups
+    };
+    let _groups = context.groups.lock_many(&groups).await;
+    let _admit = context.runs.admit(bot).await;
+    let _gate = context.runs.gate(bot).await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let (member_groups, tombstone_groups) = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .owned_bot(bot, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+        let mut affected = state
+            .groups
+            .iter()
+            .filter(|(_, group)| {
+                group
+                    .members
+                    .iter()
+                    .any(|member| member.member == neha::record::GroupMemberRef::Bot { id: bot })
+            })
+            .map(|(group, _)| *group)
+            .collect::<Vec<_>>();
+        let member_groups = affected.clone();
+        affected.extend(state.messages.iter().filter_map(|message| {
+            let authored = message.author == Author::Bot(bot);
+            let on_path = message
+                .handoff
+                .as_ref()
+                .is_some_and(|handoff| handoff.path.contains(&bot));
+            (authored || on_path).then_some(message.chat)
+        }));
+        affected.extend(
+            state
+                .files
+                .iter()
+                .filter_map(|file| (file.author == Author::Bot(bot)).then_some(file.chat)),
+        );
+        affected.sort_unstable();
+        affected.dedup();
+        affected.retain(|group| state.groups.contains_key(group));
+        (member_groups, affected)
+    };
+    let runs = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let mut runs = state
+            .runs
+            .values()
+            .filter(|run| {
+                run.bot == bot
+                    && matches!(
+                        run.status,
+                        crate::state::RunStatus::Queued
+                            | crate::state::RunStatus::Running
+                            | crate::state::RunStatus::Waiting
+                    )
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        runs.sort_by_key(|run| run.seq);
+        runs
+    };
+    let mut drafts = Vec::new();
+    let mut confirmations = Vec::new();
+    for run in runs {
+        let (mut ended, confirmation) = stop_end_events(context, &run)?;
+        if run.settles_command {
+            confirmations.push((run.command, confirmation));
+        }
+        drafts.append(&mut ended);
+    }
+    for group in &member_groups {
+        drafts.push(EventDraft::new(
+            EventKind::GroupMemberRemoved,
+            Author::User(account.id),
+            json!({
+                "group": group,
+                "member": {"kind": "bot", "id": bot},
+                "removed_by": account.id,
+            }),
+        ));
+    }
+    drafts.push(EventDraft::new(
+        EventKind::BotDeleted,
+        Author::User(account.id),
+        json!({"bot": bot, "deleted_by": account.id, "groups": tombstone_groups}),
+    ));
+    let result = json!({"bot": bot, "deleted": true, "user": account.id});
+    let appended = append_confirming(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        drafts,
+        Some(result.clone()),
+        confirmations,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
@@ -41507,6 +41649,7 @@ mod memory_pause {
                 members: Vec::new(),
                 status: ChatStatus::Idle,
                 active_runs: Vec::new(),
+                deleted_bots: Vec::new(),
             },
         );
         let acting = message(
@@ -41572,6 +41715,7 @@ mod memory_pause {
                 members: Vec::new(),
                 status: ChatStatus::Idle,
                 active_runs: Vec::new(),
+                deleted_bots: Vec::new(),
             },
         );
         let requests = [
@@ -41638,6 +41782,7 @@ mod memory_pause {
                 members: Vec::new(),
                 status: ChatStatus::Idle,
                 active_runs: Vec::new(),
+                deleted_bots: Vec::new(),
             },
         );
         let mut handoff = message(

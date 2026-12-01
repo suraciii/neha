@@ -1355,6 +1355,30 @@ code,
   gap: var(--sp-2);
 }
 
+.confirm-dialog {
+  width: min(100%, 460px);
+  height: auto;
+}
+
+.confirm-dialog__body {
+  display: grid;
+  gap: var(--sp-4);
+  padding: var(--sp-5);
+}
+
+.confirm-dialog__text {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--text-md);
+  line-height: 1.6;
+}
+
+.confirm-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}
+
 .group-members__section {
   display: grid;
   gap: 2px;

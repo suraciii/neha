@@ -37,6 +37,7 @@ Revoking Bot Access writes the access change, the affected `neha.group.member_re
 | `neha.group.member_added` | Authority | Group, User or Bot member, adder |
 | `neha.group.member_removed` | Authority | Group, User or Bot member, remover |
 | `neha.group.deleted` | Authority | Group, deleting owner, former member ids |
+| `neha.bot.deleted` | Authority | Bot, deleting owner, affected Group ids |
 
 `neha.message.added` keeps its legacy `run` field for old records and adds `runs`, `mentions`, `all_bots`, and `reply_to` for new records. `neha.run.queued` adds `settles_command`, which defaults true for old records.
 
@@ -81,6 +82,8 @@ Run diagnostics keep the acting-User boundary. Group membership grants no `run_s
 The event stream selects Conversation visibility for Messages, Files, and Approval projections, and Run visibility for Run and Action events. Catch-up and live delivery use the same rule.
 
 For a member who is not the Acting User, a Run lifecycle event becomes `neha.group.state_changed` with only the Group id. It invalidates the aggregate Group state without exposing Run diagnostics; the Acting User keeps the original Run event.
+
+`neha.bot.deleted` reaches every signed-in User because its payload names only ids. The projection captures the Bot's name in each affected Group's deleted-Bot tombstones, so catch-up and restart preserve the marker without replaying a live event.
 
 A new member reads full history through `conversation_read` after its membership event. A removed member receives only the membership event that removes it, then no Group content.
 

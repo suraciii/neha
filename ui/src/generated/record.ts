@@ -413,6 +413,23 @@ picture?: BotPicture | null,
 response_mode: BotResponseMode, };
 
 /**
+ * The data of `neha.bot.deleted`.
+ */
+export type BotDeleted = { 
+/**
+ * The deleted Bot.
+ */
+bot: string, 
+/**
+ * The owner who deleted it.
+ */
+deleted_by: string, 
+/**
+ * The Groups that held the Bot before deletion.
+ */
+groups: Array<string>, };
+
+/**
  * The data of `neha.bot.moved`.
  */
 export type BotMoved = { 
@@ -686,7 +703,7 @@ data: Record<string, unknown>, };
 /**
  * The kinds of event the record carries.
  */
-export type EventKind = "neha.user.joined" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.space.updated" | "neha.space.quotas_updated" | "neha.provider.added" | "neha.provider.models_updated" | "neha.provider.key_replaced" | "neha.provider.removed" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.computer.created" | "neha.computer.updated" | "neha.computer.renamed" | "neha.computer.deleted" | "neha.chat.created" | "neha.group.created" | "neha.group.member_added" | "neha.group.member_removed" | "neha.group.deleted" | "neha.group.state_changed" | "neha.message.added" | "neha.file.added" | "neha.page.created" | "neha.page.saved" | "neha.page.renamed" | "neha.page.access.changed" | "neha.page.deleted" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.approval.requested" | "neha.approval.decided" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed";
+export type EventKind = "neha.user.joined" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.space.updated" | "neha.space.quotas_updated" | "neha.provider.added" | "neha.provider.models_updated" | "neha.provider.key_replaced" | "neha.provider.removed" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.bot.deleted" | "neha.computer.created" | "neha.computer.updated" | "neha.computer.renamed" | "neha.computer.deleted" | "neha.chat.created" | "neha.group.created" | "neha.group.member_added" | "neha.group.member_removed" | "neha.group.deleted" | "neha.group.state_changed" | "neha.message.added" | "neha.file.added" | "neha.page.created" | "neha.page.saved" | "neha.page.renamed" | "neha.page.access.changed" | "neha.page.deleted" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.approval.requested" | "neha.approval.decided" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed";
 
 /**
  * The data of `neha.file.added`.

@@ -3,7 +3,7 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Approval, FileSummary, Group, Message } from "@/shared/api";
 import { api } from "@/shared/api";
-import { space } from "@/test/fakeSpace";
+import { pageOf, space } from "@/test/fakeSpace";
 import {
   button,
   desktop,
@@ -301,6 +301,78 @@ describe("App Groups", () => {
     expect(element(view, '[data-message="gm-live-handoff"] .chat__handoff').textContent).toContain(
       "Hop 1",
     );
+  });
+
+  it("marks a deleted Bot in Group authors and handoff chains", async () => {
+    const message: Message = {
+      ...groupMessage("gm-deleted-bot", "Pass it on.", "bot", "b1"),
+      handoff: {
+        root: "root-1",
+        hop: 1,
+        path: ["b1", "b2"],
+        command: "command-1",
+      },
+    };
+    const view = await openGroup([message]);
+    const group = space.groups[0];
+    if (!group) throw new Error("no Group fixture");
+    group.members = group.members.filter(
+      (member) => member.member.kind !== "bot" || member.member.id !== "b1",
+    );
+    group.deleted_bots = [{ bot: "b1", name: "Scout" }];
+    space.chats = space.chats.filter((chat) => chat.bot !== "b1");
+    record("neha.group.member_removed", {
+      group: "g1",
+      member: { kind: "bot", id: "b1" },
+      removed_by: "u1",
+    });
+    record("neha.bot.deleted", { bot: "b1", deleted_by: "u1", groups: ["g1"] });
+    await waitFor(() =>
+      expect(element(view, '[data-message="gm-deleted-bot"] .chat__author').textContent).toBe(
+        "Scout (deleted)",
+      ),
+    );
+    expect(element(view, '[data-message="gm-deleted-bot"] .chat__handoff').textContent).toContain(
+      "Scout (deleted) to Quill",
+    );
+    expect(element(view, '[data-message="gm-deleted-bot"] .chat__bubble').textContent).toContain(
+      "Pass it on.",
+    );
+  });
+
+  it("refreshes a Group Page Card when its Bot is deleted", async () => {
+    const page = pageOf({ id: "pg-group", chat: "g1" });
+    space.pages = [page];
+    const message: Message = {
+      ...groupMessage("gm-page", "The report is ready.", "bot", "b1"),
+      card: { kind: "page", input: { page: page.id, version: 1 } },
+    };
+    const view = await openGroup([message]);
+    await waitFor(() => expect(element(view, "button.page-card")).toBeTruthy());
+    const reads = space.pageShows.length;
+    space.pages = [];
+    space.chats = space.chats.filter((chat) => chat.bot !== "b1");
+    record("neha.bot.deleted", { bot: "b1", deleted_by: "u1", groups: ["g1"] });
+    await waitFor(() => expect(element(view, ".page-card--private")).toBeTruthy());
+    expect(space.pageShows.length).toBeGreaterThan(reads);
+    expect(element(view, ".page-card--private").textContent).toContain("Private");
+  });
+
+  it("closes an open Page viewer when its Bot is deleted", async () => {
+    const page = pageOf({ id: "pg-open", chat: "g1" });
+    space.pages = [page];
+    const message: Message = {
+      ...groupMessage("gm-open-page", "Open the report.", "bot", "b1"),
+      card: { kind: "page", input: { page: page.id, version: 1 } },
+    };
+    const view = await openGroup([message]);
+    await waitFor(() => expect(element(view, "button.page-card")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "button.page-card")));
+    await waitFor(() => expect(element(view, ".page-viewer__frame")).toBeTruthy());
+    space.pages = [];
+    space.chats = space.chats.filter((chat) => chat.bot !== "b1");
+    record("neha.bot.deleted", { bot: "b1", deleted_by: "u1", groups: ["g1"] });
+    await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
   });
 
   it("sends User mentions as ids without starting a Bot", async () => {

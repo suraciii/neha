@@ -525,6 +525,14 @@ enum BotCommand {
         /// The Bot identifier.
         bot: Id,
     },
+    /// Delete your Bot after confirmation.
+    Delete {
+        /// The Bot identifier.
+        bot: Id,
+        /// Delete without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Show your Bot's memory, or remove one of its entries.
     Memory {
         /// The Bot identifier; `remove` names the Bot instead.
@@ -2917,6 +2925,39 @@ fn confirm_full_access(
     Ok(())
 }
 
+/// Prints what Bot deletion removes and asks the Owner to confirm it.
+///
+/// `--yes` is the explicit answer for a script. A terminal must type `yes`;
+/// closing the input or answering anything else leaves the Bot in place.
+fn confirm_bot_delete(
+    bot: Id,
+    yes: bool,
+    interactive: bool,
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> Result<()> {
+    if yes {
+        return Ok(());
+    }
+    if !interactive {
+        bail!(
+            "Bot deletion is not confirmed: stdin is not a terminal; pass --yes to delete without a prompt"
+        );
+    }
+    writeln!(
+        output,
+        "Delete Bot {bot}? Its private Chats, Pages, and details are removed."
+    )?;
+    write!(output, "Type yes to confirm: ")?;
+    output.flush()?;
+    let mut answer = String::new();
+    if input.read_line(&mut answer)? == 0 || answer.trim() != "yes" {
+        bail!("Bot deletion is not confirmed: answer yes to delete it");
+    }
+
+    Ok(())
+}
+
 async fn bot(command: BotCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
@@ -3162,6 +3203,21 @@ async fn bot(command: BotCommand) -> Result<()> {
             if let Some(thinking) = result["bot"]["thinking"].as_str() {
                 println!("  thinking: {thinking}");
             }
+        }
+        BotCommand::Delete { bot, yes } => {
+            let stdin = std::io::stdin();
+            confirm_bot_delete(
+                bot,
+                yes,
+                stdin.is_terminal(),
+                &mut stdin.lock(),
+                &mut std::io::stdout().lock(),
+            )?;
+            let result = client::command(&credential, CommandCall::BotDelete { bot }).await?;
+            if result["deleted"].as_bool() != Some(true) {
+                bail!("the Space did not delete Bot {bot}");
+            }
+            println!("Deleted Bot {bot}.");
         }
         BotCommand::Memory { bot, command } => match command {
             None => {
@@ -7635,8 +7691,9 @@ mod tests {
     };
 
     use super::{
-        BotCommand, MemoryCommand, byte_size, chat_read_rows, confirm_full_access, listed_user,
-        memory_rows, normalized_grant, sharing_label, visible_text, write_access,
+        BotCommand, MemoryCommand, byte_size, chat_read_rows, confirm_bot_delete,
+        confirm_full_access, listed_user, memory_rows, normalized_grant, sharing_label,
+        visible_text, write_access,
     };
 
     use super::{
@@ -7649,6 +7706,44 @@ mod tests {
         Cli::try_parse_from(std::iter::once("neha").chain(args.iter().copied()))
             .unwrap()
             .command
+    }
+
+    #[test]
+    fn bot_delete_parses_and_requires_an_explicit_confirmation() {
+        let bot = Id::new();
+        let bot_text = bot.to_string();
+        let command = parse(&["bot", "delete", &bot_text, "--yes"]);
+        let Top::Bot {
+            command: super::BotCommand::Delete { bot: shown, yes },
+        } = command
+        else {
+            panic!("expected bot delete");
+        };
+        assert_eq!(shown, bot);
+        assert!(yes);
+
+        let mut output = Vec::new();
+        confirm_bot_delete(bot, true, false, &mut "no".as_bytes(), &mut output).unwrap();
+        assert!(output.is_empty(), "--yes asks no question");
+        let error = confirm_bot_delete(bot, false, false, &mut "yes".as_bytes(), &mut output)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("--yes"), "{error}");
+
+        output.clear();
+        confirm_bot_delete(bot, false, true, &mut "yes\n".as_bytes(), &mut output).unwrap();
+        assert!(
+            String::from_utf8(output)
+                .unwrap()
+                .contains("Type yes to confirm")
+        );
+        for answer in ["no\n", ""] {
+            assert!(
+                confirm_bot_delete(bot, false, true, &mut answer.as_bytes(), &mut Vec::new(),)
+                    .is_err(),
+                "a declined or closed confirmation must not delete"
+            );
+        }
     }
 
     /// A card for one tool; absent Space fields exercise the local fallbacks.

@@ -142,6 +142,7 @@ export default function App() {
     connectVendor,
     connectProvider,
     createBot,
+    deleteBot,
     createGroup,
     deleteGroup,
     decideApproval,
@@ -496,6 +497,7 @@ export default function App() {
                     onRename={(name) => renameBot(name)}
                     onAccess={(access) => updateBotAccess(access)}
                     onResponseMode={(mode) => setResponseMode(mode)}
+                    onDelete={() => deleteBot()}
                     onModel={(model, thinking) => saveBotModel(model, thinking)}
                     onGrantAdd={(path) => grantFolder(path)}
                     onGrantRemove={(path) => dropGrant(path)}

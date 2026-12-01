@@ -514,7 +514,12 @@ export default function ChatView(props: ChatViewProps) {
   );
 
   const botOf = (id: string) => props.bots?.find((known) => known.id === id) ?? null;
-  const botNameOf = (id: string) => botOf(id)?.name ?? t("group.member");
+  const botNameOf = (id: string) => {
+    const known = botOf(id);
+    if (known) return known.name;
+    const deleted = props.group?.deleted_bots?.find((bot) => bot.bot === id);
+    return deleted ? t("group.botDeleted", { name: deleted.name }) : t("group.member");
+  };
   const userNameOf = (id: string) =>
     id === props.account.id
       ? props.account.display_name

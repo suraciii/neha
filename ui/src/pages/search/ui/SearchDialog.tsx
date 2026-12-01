@@ -180,7 +180,11 @@ export default function SearchDialog(props: SearchDialogProps) {
         : (props.users.find((known) => known.id === author.id)?.display_name ?? null);
     }
     const known = props.bots.find((bot) => bot.id === author.id);
-    return known?.name ?? null;
+    if (known) return known.name;
+    const deleted = props.groups
+      .flatMap((group) => group.deleted_bots ?? [])
+      .find((bot) => bot.bot === author.id);
+    return deleted ? t("group.botDeleted", { name: deleted.name }) : null;
   }
 
   function when(at: string | null | undefined): string | null {

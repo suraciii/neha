@@ -17,7 +17,7 @@ use crate::time::Timestamp;
 use crate::vault::{VaultBots, VaultKind};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 6;
+pub const PROTOCOL_VERSION: u16 = 7;
 
 /// The largest frame a client or the Space accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -247,6 +247,11 @@ pub enum CommandCall {
     BotUpdate(BotUpdate),
     /// Changes who else may use a Bot.
     BotSharing(BotSharing),
+    /// Deletes a Bot the caller owns.
+    BotDelete {
+        /// The Bot to delete.
+        bot: Id,
+    },
     /// Moves a Bot to another Computer its owner owns.
     BotMove {
         /// The Bot.

@@ -49,6 +49,8 @@ A Group shows its Messages oldest first. Every current member reads the same com
 
 The roster row shows the Group's name, member pictures, latest Message, and your state for that Group. The stream names each Message's author. A Bot Message uses that Bot's picture and name, not one picture for the whole Group.
 
+Deleting a Bot removes it from the Group, but its Messages stay. The stream shows the Bot's name with a deleted marker, and its Group Files remain readable.
+
 A removed member loses access to the record at once. Adding that member again restores the same complete history and sends no Notifications for old Messages.
 
 ## Files and search

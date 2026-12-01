@@ -2077,6 +2077,161 @@ async fn group_commands_manage_members_and_a_send_follows_every_run() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_bot_keeps_its_group_history_and_tombstone() {
+    if !local_computer_ready() {
+        return;
+    }
+    let (base, script, provider_task) = scripted_provider().await;
+    let directory = tempfile::Builder::new()
+        .prefix("neha-e2e-delete-")
+        .tempdir_in("/var/tmp")
+        .expect("a writable scratch directory outside /tmp");
+    let computer = local_computer(directory, &base, &script);
+    let group = first_word(&field(
+        &run(
+            &computer.home,
+            &computer.credential,
+            &["group", "create", "Archive", "--bot", &computer.bot],
+        ),
+        "Created Group ",
+    ));
+    script.say("Before deletion.");
+    let sent = run(
+        &computer.home,
+        &computer.credential,
+        &[
+            "chat",
+            "send",
+            "--group",
+            &group,
+            "--bot",
+            &computer.bot,
+            "remember this",
+        ],
+    );
+    assert!(sent.contains("Before deletion."), "{sent}");
+
+    let member_credential = computer.path().join("member").join("credential.json");
+    let invitation = run(
+        &computer.home,
+        &computer.credential,
+        &["invitation", "create"],
+    );
+    run(
+        &computer.home,
+        &member_credential,
+        &["join", &field(&invitation, "Invitation: "), "--name", "Eve"],
+    );
+    let refused = cli(
+        &computer.home,
+        &member_credential,
+        &["bot", "delete", &computer.bot, "--yes"],
+    );
+    assert!(!refused.status.success(), "only the Owner deletes a Bot");
+    let unconfirmed = cli(
+        &computer.home,
+        &computer.credential,
+        &["bot", "delete", &computer.bot],
+    );
+    assert!(!unconfirmed.status.success(), "a script must pass --yes");
+    let error = String::from_utf8_lossy(&unconfirmed.stderr);
+    assert!(error.contains("--yes"), "{error}");
+    assert!(
+        run(
+            &computer.home,
+            &computer.credential,
+            &["bot", "show", &computer.bot]
+        )
+        .contains("Scout"),
+        "the unconfirmed delete left the Bot in place"
+    );
+
+    if tty_available() {
+        let mut terminal = TtyCli::spawn(
+            &computer.home,
+            &computer.credential,
+            &["bot", "delete", &computer.bot],
+        );
+        terminal.expect_containing("Delete Bot ");
+        terminal.answer("no");
+        let (succeeded, output) = terminal.finish();
+        assert!(
+            !succeeded,
+            "a declined confirmation deletes nothing: {output}"
+        );
+        assert!(output.contains("not confirmed"), "{output}");
+        assert!(
+            run(
+                &computer.home,
+                &computer.credential,
+                &["bot", "show", &computer.bot]
+            )
+            .contains("Scout"),
+            "the declined delete left the Bot in place"
+        );
+    }
+
+    let deleted = run(
+        &computer.home,
+        &computer.credential,
+        &["bot", "delete", &computer.bot, "--yes"],
+    );
+    assert_eq!(deleted.trim(), format!("Deleted Bot {}.", computer.bot));
+    assert!(
+        !cli(
+            &computer.home,
+            &computer.credential,
+            &["bot", "show", &computer.bot],
+        )
+        .status
+        .success(),
+        "the deleted Bot is no longer readable"
+    );
+    assert!(
+        !run(&computer.home, &computer.credential, &["bot", "list"]).contains(&computer.bot),
+        "the deleted Bot leaves the roster"
+    );
+    let shown = run(
+        &computer.home,
+        &computer.credential,
+        &["group", "show", &group],
+    );
+    assert!(!shown.contains(&computer.bot), "{shown}");
+    let history = run(
+        &computer.home,
+        &computer.credential,
+        &["chat", "read", "--group", &group],
+    );
+    assert!(history.contains("User: remember this"), "{history}");
+    assert!(history.contains("Bot: Before deletion."), "{history}");
+
+    let loaded =
+        neha_app::client::test_support::load_credential_from(&computer.credential).unwrap();
+    let group_view = neha_app::client::command(
+        &loaded,
+        neha::surface::CommandCall::GroupShow {
+            group: group.parse().unwrap(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        group_view["deleted_bots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tombstone| {
+                tombstone["bot"].as_str() == Some(computer.bot.as_str())
+                    && tombstone["name"].as_str() == Some("Scout")
+            }),
+        "the Group keeps the deleted Bot's tombstone: {group_view}"
+    );
+
+    drop(computer);
+    provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_noninteractive_group_send_reports_every_waiting_approval() {
     if !local_computer_ready() {
         return;

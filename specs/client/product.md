@@ -162,6 +162,8 @@ A handoff Message names the source Bot, the target Bot, and its place in the cha
 
 The Group header offers Leave for a non-owner and Delete for the Group Owner. Both ask for confirmation; leaving closes only that Group, and deleting removes it from every current member's surface.
 
+The Bot owner can delete a Bot from its details panel after a confirmation. The Bot and its Chats leave the client, and Group Messages from that Bot keep their place with a deleted-name marker.
+
 A Group Message names its author. A Bot's picture and name resolve from that Message's author, not from one Group Bot.
 
 The Group header shows the same state marks as a Chat. Waiting for you appears only for the User whose request waits; other members see whom the Group waits for.

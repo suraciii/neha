@@ -3855,3 +3855,433 @@ async fn a_bot_handoff_chain_replays_once_and_each_source_finishes_silently() {
     outsider.close(None).await.unwrap();
     fixture.close().await;
 }
+
+// ---- Bot deletion (M7-D) ----
+
+fn delete_bot_token(fixture: &GroupFixture, bot: Id, chat: Id, run: Id) -> String {
+    let mut state = fixture.running.test_fields().state.lock().unwrap();
+    state.issue_bot_token(neha_space::state::BotToken {
+        bot,
+        chat,
+        run,
+        acting: fixture.owner_id,
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+    })
+}
+
+async fn delete_upload(
+    fixture: &GroupFixture,
+    token: &str,
+    chat: Id,
+    name: &str,
+    bytes: &[u8],
+) -> Value {
+    let response = reqwest::Client::new()
+        .post(format!("{}/api/chats/{chat}/files", fixture.running.url()))
+        .query(&[("name", name), ("media_type", "text/plain")])
+        .bearer_auth(token)
+        .body(bytes.to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    response.json().await.unwrap()
+}
+
+async fn delete_download(running: &Running, token: &str, file: Id) -> reqwest::StatusCode {
+    reqwest::Client::new()
+        .get(format!("{}/api/files/{file}", running.url()))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+async fn delete_page_content(running: &Running, token: &str, page: Id) -> reqwest::StatusCode {
+    reqwest::Client::new()
+        .get(format!("{}/api/pages/{page}/content", running.url()))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_replay() {
+    let (mut fixture, mut outsider) = group_fixture(
+        &["Scout"],
+        vec![
+            GroupReply::Tool(json!({"command": "pwd"})),
+            GroupReply::Hold(String::new()),
+        ],
+    )
+    .await;
+    let bot = fixture.bots[0];
+    let private_chat = command(&mut fixture.owner, CommandCall::ChatList).await[0]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let private_file = delete_upload(
+        &fixture,
+        &fixture.owner_token,
+        private_chat,
+        "private.txt",
+        b"private bytes",
+    )
+    .await;
+    let private_file: Id = serde_json::from_value(private_file["id"].clone()).unwrap();
+
+    // A Page authored in the private Chat is shared before the Bot is deleted.
+    let page_token = delete_bot_token(&fixture, bot, private_chat, Id::new());
+    let saved: Value = reqwest::Client::new()
+        .post(format!("{}/api/bot/pages", fixture.running.url()))
+        .query(&[
+            ("command", Id::new().to_string()),
+            ("title", "Quarterly".to_owned()),
+        ])
+        .bearer_auth(&page_token)
+        .body("<h1>Quarterly</h1>")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let page: Id = serde_json::from_value(saved["page"].clone()).unwrap();
+    command(
+        &mut fixture.owner,
+        CommandCall::PageSharing {
+            page,
+            access: neha::record::PageAccess::People {
+                users: vec![fixture.member_id],
+            },
+        },
+    )
+    .await;
+    assert!(
+        command(&mut fixture.member, CommandCall::PageShow { page })
+            .await
+            .is_object()
+    );
+    assert_eq!(
+        delete_page_content(&fixture.running, &fixture.member_token, page).await,
+        reqwest::StatusCode::OK
+    );
+
+    // The Group keeps an ordinary Bot Message and a File across deletion.
+    let history_token = delete_bot_token(&fixture, bot, fixture.group, Id::new());
+    let bot_file: Value = reqwest::Client::new()
+        .post(format!("{}/api/bot/files", fixture.running.url()))
+        .query(&[("name", "bot.txt"), ("media_type", "text/plain")])
+        .bearer_auth(&history_token)
+        .body("bot bytes")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let posted: Value = reqwest::Client::new()
+        .post(format!("{}/api/bot/messages", fixture.running.url()))
+        .bearer_auth(&history_token)
+        .json(&json!({"chat": fixture.group, "text": "bot history", "file": bot_file["id"]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(posted["message"].is_string(), "{posted}");
+    let group_file =
+        group_upload(&fixture, &fixture.owner_token, "group.txt", b"group bytes").await;
+    assert_eq!(group_file.status(), reqwest::StatusCode::OK);
+    let group_file: Value = group_file.json().await.unwrap();
+    let group_file: Id = serde_json::from_value(group_file["id"].clone()).unwrap();
+    let mut file_message = group_message(fixture.group, "group file");
+    file_message.file = Some(group_file);
+    assert_eq!(
+        group_send(&mut fixture.owner, file_message).await["status"],
+        "sent"
+    );
+
+    // A third User lets the same Bot hold Waiting, Running, and Queued Runs at
+    // once: the waiting Approval keeps no queue place.
+    let listed = users(&command(&mut fixture.owner, CommandCall::UserList).await);
+    let outsider_id = listed
+        .iter()
+        .find(|user| user["display_name"] == "Mallory")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupMemberAdd {
+            group: fixture.group,
+            member: GroupMemberRef::User { id: outsider_id },
+        },
+    )
+    .await;
+    let mut addressed = group_message(fixture.group, "work");
+    addressed.mentions.push(bot);
+    let waiting_sent = group_send(&mut fixture.owner, addressed.clone()).await;
+    let waiting_run: Id = serde_json::from_value(waiting_sent["runs"][0]["run"].clone()).unwrap();
+    let approval = group_approval(&mut fixture.owner, fixture.group, waiting_run).await;
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    let running_sent = group_send(&mut fixture.member, addressed.clone()).await;
+    let running_run: Id = serde_json::from_value(running_sent["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.member, running_run, "running").await;
+    group_wait_requests(&fixture, 2).await;
+    let queued_sent = group_send(&mut outsider, addressed).await;
+    let queued_run: Id = serde_json::from_value(queued_sent["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut outsider, queued_run, "queued").await;
+    let runs = [waiting_run, running_run, queued_run];
+    let history = group_history(&mut fixture).await;
+    let files = command(
+        &mut fixture.owner,
+        CommandCall::FileList {
+            chat: fixture.group,
+        },
+    )
+    .await;
+
+    assert_eq!(
+        try_command(&mut fixture.member, CommandCall::BotDelete { bot })
+            .await
+            .unwrap_err()
+            .0,
+        ErrorCode::NotFound,
+        "only the Bot's owner deletes it"
+    );
+    let deleted = command(&mut fixture.owner, CommandCall::BotDelete { bot }).await;
+    assert_eq!(deleted["deleted"], true);
+    assert_eq!(deleted["bot"], bot.to_string());
+    let events = fixture
+        .running
+        .test_fields()
+        .store
+        .events_from(neha::seq::Seq::ZERO, 100_000)
+        .await
+        .unwrap();
+    for run in runs {
+        assert!(events.events.iter().any(|event| {
+            event.kind == EventKind::RunFinished
+                && event.data["run"] == run.to_string()
+                && event.data["status"] == "cancelled"
+        }));
+    }
+    assert!(
+        command(
+            &mut fixture.owner,
+            CommandCall::ApprovalList {
+                chat: Some(fixture.group)
+            }
+        )
+        .await
+        .as_array()
+        .unwrap()
+        .is_empty()
+    );
+    assert_eq!(
+        try_command(
+            &mut fixture.owner,
+            CommandCall::ApprovalDecide {
+                approval: approval_id,
+                allow: true,
+                lasting: false,
+            },
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::NotFound
+    );
+
+    let shown = command(
+        &mut fixture.owner,
+        CommandCall::GroupShow {
+            group: fixture.group,
+        },
+    )
+    .await;
+    assert_eq!(
+        shown["deleted_bots"],
+        json!([{"bot": bot, "name": "Scout"}])
+    );
+    assert!(
+        !shown["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|member| { member["member"] == json!({"kind": "bot", "id": bot}) })
+    );
+    assert_eq!(group_history(&mut fixture).await, history);
+    assert_eq!(
+        command(
+            &mut fixture.member,
+            CommandCall::FileList {
+                chat: fixture.group
+            }
+        )
+        .await,
+        files
+    );
+    assert_eq!(
+        delete_download(&fixture.running, &fixture.member_token, group_file).await,
+        reqwest::StatusCode::OK
+    );
+    assert!(
+        command(&mut fixture.owner, CommandCall::ChatList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        try_command(
+            &mut fixture.owner,
+            CommandCall::ChatRead {
+                chat: private_chat,
+                from: None,
+            },
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        delete_download(&fixture.running, &fixture.owner_token, private_file).await,
+        reqwest::StatusCode::NOT_FOUND
+    );
+    for socket in [&mut fixture.owner, &mut fixture.member] {
+        assert_eq!(
+            try_command(socket, CommandCall::PageShow { page })
+                .await
+                .unwrap_err()
+                .0,
+            ErrorCode::NotFound
+        );
+    }
+    assert_eq!(
+        delete_page_content(&fixture.running, &fixture.member_token, page).await,
+        reqwest::StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        try_command(&mut fixture.owner, CommandCall::PageLibrary { bot })
+            .await
+            .unwrap_err()
+            .0,
+        ErrorCode::NotFound
+    );
+    assert!(
+        command(&mut fixture.owner, CommandCall::BotList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // A token saved before deletion cannot append a late Bot Message or Page.
+    let seq_before = events.next;
+    let late_message = reqwest::Client::new()
+        .post(format!("{}/api/bot/messages", fixture.running.url()))
+        .bearer_auth(&history_token)
+        .json(&json!({"chat": fixture.group, "file": bot_file["id"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(late_message.status(), reqwest::StatusCode::UNAUTHORIZED);
+    let late_page = reqwest::Client::new()
+        .post(format!("{}/api/bot/pages", fixture.running.url()))
+        .bearer_auth(&page_token)
+        .body("<h1>late</h1>")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(late_page.status(), reqwest::StatusCode::UNAUTHORIZED);
+    let after_late_writes = fixture
+        .running
+        .test_fields()
+        .store
+        .events_from(neha::seq::Seq::ZERO, 100_000)
+        .await
+        .unwrap();
+    assert_eq!(after_late_writes.next, seq_before);
+
+    // Replay rebuilds the same tombstone, Group content, and deleted private
+    // state from the append-only record.
+    let root = fixture.running.server_home();
+    let group = fixture.group;
+    let owner_token = fixture.owner_token.clone();
+    let member_token = fixture.member_token.clone();
+    let dir = fixture.dir;
+    outsider.close(None).await.unwrap();
+    fixture.owner.close(None).await.unwrap();
+    fixture.member.close(None).await.unwrap();
+    fixture.device.close(None).await.unwrap();
+    fixture.provider.task.abort();
+    fixture.running.shutdown().await;
+
+    let restarted = crate::start(test_home(&root), 0).await.unwrap();
+    let mut owner = open_socket(&restarted, &owner_token).await;
+    let mut member = open_socket(&restarted, &member_token).await;
+    let shown_again = command(&mut owner, CommandCall::GroupShow { group }).await;
+    assert_eq!(shown_again, shown);
+    assert_eq!(
+        command(
+            &mut member,
+            CommandCall::ConversationRead {
+                conversation: group,
+                from: None,
+            },
+        )
+        .await,
+        json!(history)
+    );
+    assert_eq!(
+        command(&mut member, CommandCall::FileList { chat: group }).await,
+        files
+    );
+    assert_eq!(
+        delete_download(&restarted, &member_token, group_file).await,
+        reqwest::StatusCode::OK
+    );
+    assert_eq!(
+        try_command(&mut owner, CommandCall::PageShow { page })
+            .await
+            .unwrap_err()
+            .0,
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        delete_page_content(&restarted, &member_token, page).await,
+        reqwest::StatusCode::NOT_FOUND
+    );
+    assert!(
+        command(&mut owner, CommandCall::ChatList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        delete_download(&restarted, &owner_token, private_file).await,
+        reqwest::StatusCode::NOT_FOUND
+    );
+    assert!(
+        command(&mut owner, CommandCall::BotList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    owner.close(None).await.unwrap();
+    member.close(None).await.unwrap();
+    restarted.shutdown().await;
+    drop(dir);
+}

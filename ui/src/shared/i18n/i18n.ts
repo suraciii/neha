@@ -565,6 +565,15 @@ const en = {
   "bot.response.all": "All Messages",
   "bot.response.save": "Save response mode",
   "bot.response.saving": "Saving…",
+  "bot.delete.section": "Danger",
+  "bot.delete.note":
+    "Deleting this Bot removes its private Chats, memory, details, and Pages. Its Group Messages stay and show its name as deleted.",
+  "bot.delete.title": "Delete {name}?",
+  "bot.delete.confirm":
+    "Delete {name}? Its Runs stop, its private Chats and Pages disappear, and its Group Messages remain with its name marked deleted.",
+  "bot.delete.action": "Delete Bot",
+  "bot.delete.working": "Deleting…",
+  "group.botDeleted": "{name} (deleted)",
 
   "select.title": "Select a Chat to open it.",
   "boot.opening": "Opening the Space…",
@@ -1630,6 +1639,15 @@ const zh: Record<MessageKey, string> = {
   "bot.response.all": "所有 Message",
   "bot.response.save": "保存回复方式",
   "bot.response.saving": "正在保存…",
+  "bot.delete.section": "Danger",
+  "bot.delete.note":
+    "删除这个 Bot 会移除它的私有 Chat、memory、details 和 Page。它的 Group Message 会保留，并显示已删除。",
+  "bot.delete.title": "删除 {name}？",
+  "bot.delete.confirm":
+    "删除 {name}？它的 Run 会停止，私有 Chat 和 Page 会消失，Group Message 会保留并标记已删除。",
+  "bot.delete.action": "删除 Bot",
+  "bot.delete.working": "正在删除…",
+  "group.botDeleted": "{name} (deleted)",
 
   "select.title": "选择一个 Chat 打开。",
   "boot.opening": "正在打开 Space…",

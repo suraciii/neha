@@ -80,7 +80,7 @@ Only the owner deletes a Page. A Space Admin cannot delete another User's Page.
 
 A Page survives the deletion of its source Chat. Its Cards go with the Chat; the Page and its Library entry stay, and its Chat link is unavailable.
 
-The first release has no member removal and no Bot deletion. When those exist, a Page follows its Bot and its Space membership:
+A Page follows its Bot and its Space membership:
 
 - deleting a Bot deletes the Pages in its Library and revokes their shares;
 - a Page owner who leaves the Space transfers the Page to a Space Admin.

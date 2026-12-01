@@ -3445,19 +3445,28 @@ async fn file_upload(
             ));
         }
     };
-    let upload_lock = server.upload_lock(chat);
-    let _upload = upload_lock.lock().await;
-    let is_group = server
-        .state
-        .lock()
-        .map_err(|_| ApiError::internal("state lock"))?
-        .groups
-        .contains_key(&chat);
+    let (is_group, bot) = {
+        let state = server
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        (
+            state.groups.contains_key(&chat),
+            state.chats.get(&chat).map(|chat| chat.bot),
+        )
+    };
     let _group = if is_group {
         Some(server.groups.lock_many(&[chat]).await)
     } else {
         None
     };
+    let _admit = if let Some(bot) = bot {
+        Some(server.runs.admit(bot).await)
+    } else {
+        None
+    };
+    let upload_lock = server.upload_lock(chat);
+    let _upload = upload_lock.lock().await;
     let outcome = commands::file_upload(
         &server.store,
         &server.state,
@@ -3638,6 +3647,7 @@ async fn bot_message(
         } else {
             None
         };
+        let _admit = server.runs.admit(token.bot).await;
         commands::bot_message(
             &server.store,
             &server.state,
@@ -3681,8 +3691,6 @@ async fn bot_file_upload(
             ));
         }
     };
-    let upload_lock = server.upload_lock(token.chat);
-    let _upload = upload_lock.lock().await;
     let is_group = server
         .state
         .lock()
@@ -3694,6 +3702,9 @@ async fn bot_file_upload(
     } else {
         None
     };
+    let _admit = server.runs.admit(token.bot).await;
+    let upload_lock = server.upload_lock(token.chat);
+    let _upload = upload_lock.lock().await;
     let outcome = commands::bot_file_upload(
         &server.store,
         &server.state,
@@ -3788,6 +3799,7 @@ async fn bot_page_create(
         query.map_err(|_| ApiError::invalid_argument("a Page needs a command and a title"))?;
     let bytes = page_body(body)?;
     let _library = server.library.lock().await;
+    let _admit = server.runs.admit(token.bot).await;
     let outcome = commands::bot_page_save(
         &server.store,
         &server.state,
@@ -7096,6 +7108,16 @@ fn event_for_account(
         return None;
     }
     let mut event = project_event(event, capabilities);
+    if event.kind == EventKind::BotDeleted
+        && let Some(groups) = event.data.get_mut("groups").and_then(Value::as_array_mut)
+    {
+        groups.retain(|group| {
+            group
+                .as_str()
+                .and_then(|group| group.parse::<Id>().ok())
+                .is_some_and(|group| view.readable_groups.contains(&group))
+        });
+    }
     if matches!(
         event.kind,
         EventKind::ApprovalRequested | EventKind::ApprovalDecided
@@ -7197,6 +7219,7 @@ async fn catch_up(
                     | neha::record::EventKind::GroupMemberAdded
                     | neha::record::EventKind::GroupMemberRemoved
                     | neha::record::EventKind::GroupDeleted
+                    | neha::record::EventKind::BotDeleted
                     | neha::record::EventKind::PageAccessChanged
                     | neha::record::EventKind::PageDeleted
             ) {
@@ -7424,6 +7447,24 @@ fn visible_to(account: Id, event: &neha::record::Event, view: &Visibility) -> bo
     // event: it names the owner's machine paths and no client reads it. Keep it
     // out of every account's stream, including the acting User's.
     if event.kind == EventKind::RunAccess {
+        return false;
+    }
+    if event.kind == EventKind::BotDeleted {
+        return true;
+    }
+    if matches!(
+        event.kind,
+        EventKind::MemoryAdded
+            | EventKind::MemoryAnswered
+            | EventKind::RuleAdded
+            | EventKind::SkillAdded
+    ) && let Some(bot) = event
+        .data
+        .get("bot")
+        .and_then(Value::as_str)
+        .and_then(|bot| bot.parse::<Id>().ok())
+        && !view.usable_bots.contains(&bot)
+    {
         return false;
     }
     if event.kind == EventKind::GroupDeleted {

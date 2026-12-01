@@ -253,7 +253,11 @@ computer: string, } } | { "name": "device_approve", "args": {
 /**
  * The device code the CLI showed.
  */
-code: string, } } | { "name": "bot_create", "args": BotCreate } | { "name": "bot_update", "args": BotUpdate } | { "name": "bot_sharing", "args": BotSharing } | { "name": "bot_move", "args": { 
+code: string, } } | { "name": "bot_create", "args": BotCreate } | { "name": "bot_update", "args": BotUpdate } | { "name": "bot_sharing", "args": BotSharing } | { "name": "bot_delete", "args": { 
+/**
+ * The Bot to delete.
+ */
+bot: string, } } | { "name": "bot_move", "args": { 
 /**
  * The Bot.
  */
