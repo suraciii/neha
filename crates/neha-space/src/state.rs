@@ -37,6 +37,7 @@ use crate::store::Projection;
 
 mod pages;
 mod providers;
+mod users;
 pub(crate) use providers::{LEGACY_THINKING_LEVELS, legacy_thinking_levels};
 /// A person in the Space.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -2365,103 +2366,14 @@ impl Projection for State {
             .decode(&event.data)
             .map_err(|error| error.to_string())?;
         match data {
-            EventData::UserJoined(data) => {
-                let Author::User(id) = event.author else {
-                    return Err("a joined User must author the event".to_owned());
-                };
-                let role = data.role();
-                if self.users.contains_key(&id) {
-                    return Err("a User joined the record twice".to_owned());
-                }
-                if role.owns() && self.users.values().any(|user| user.role.owns()) {
-                    return Err("the record already has a Space Owner".to_owned());
-                }
-                let joined = UserView {
-                    id,
-                    display_name: data.display_name,
-                    role,
-                    authenticator: false,
-                };
-                self.users.insert(id, joined);
-                self.user_order.push(id);
-            }
-            EventData::UserUpdated(data) => {
-                let Author::User(actor) = event.author else {
-                    return Err("a role change must be authored by a User".to_owned());
-                };
-                if !self
-                    .users
-                    .get(&actor)
-                    .is_some_and(|actor| actor.role.owns())
-                {
-                    return Err("only the Space Owner changes a role".to_owned());
-                }
-                let Some(user) = self.users.get_mut(&data.user) else {
-                    return Err("no such User".to_owned());
-                };
-                if user.role == neha::role::Role::Owner {
-                    return Err("the Space Owner's role changes only by transfer".to_owned());
-                }
-                user.role = data.role;
-            }
-            // An invitation lives in the identity tables, not the record; the
-            // event only says the pending invitation moved. An Admin's clients
-            // refresh it, and the projection holds nothing to change.
-            EventData::InvitationChanged(_) => {}
-            EventData::SpaceUpdated(data) => {
-                let Author::User(actor) = event.author else {
-                    return Err("a Space setting must be authored by a User".to_owned());
-                };
-                if !self
-                    .users
-                    .get(&actor)
-                    .is_some_and(|user| user.role.administers())
-                {
-                    return Err(
-                        "only the Space Owner or an Admin changes the Space's settings".to_owned(),
-                    );
-                }
-                self.welcome_bot_setting = Some(data.welcome_bot);
-            }
+            EventData::UserJoined(data) => users::apply_joined(self, event, data)?,
+            EventData::UserUpdated(data) => users::apply_updated(self, event, data)?,
+            EventData::InvitationChanged(_) => users::apply_invitation_changed()?,
+            EventData::SpaceUpdated(data) => users::apply_space_updated(self, event, data)?,
             EventData::SpaceQuotasUpdated(data) => {
-                let Author::User(actor) = event.author else {
-                    return Err("Desktop quotas must be authored by a User".to_owned());
-                };
-                if !self
-                    .users
-                    .get(&actor)
-                    .is_some_and(|user| user.role.administers())
-                {
-                    return Err(
-                        "only the Space Owner or an Admin changes the Space's settings".to_owned(),
-                    );
-                }
-                self.desktop_quotas = Some((data.desktops_per_user, data.desktops_per_space));
+                users::apply_space_quotas_updated(self, event, data)?
             }
-            EventData::UserTransferred(data) => {
-                let Author::User(owner) = event.author else {
-                    return Err("a transfer must be authored by a User".to_owned());
-                };
-                if !self.users.get(&owner).is_some_and(|user| user.role.owns()) {
-                    return Err("only the Space Owner transfers the Space".to_owned());
-                }
-                if data.to == owner {
-                    return Err("the Space cannot transfer to its Owner".to_owned());
-                }
-                if !self.users.contains_key(&data.to) {
-                    return Err("no such User".to_owned());
-                }
-                // The target becomes the Owner before the outgoing Owner
-                // becomes an Admin, so the projection never holds no Owner.
-                self.users
-                    .get_mut(&data.to)
-                    .expect("the target was just checked")
-                    .role = neha::role::Role::Owner;
-                self.users
-                    .get_mut(&owner)
-                    .expect("the author was just checked")
-                    .role = neha::role::Role::Admin;
-            }
+            EventData::UserTransferred(data) => users::apply_transferred(self, event, data)?,
             EventData::ProviderAdded(data) => providers::apply_added(self, data)?,
             EventData::ProviderKeyReplaced(data) => providers::apply_key_replaced(self, data)?,
             EventData::BotCreated(data) => {
