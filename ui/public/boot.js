@@ -1,0 +1,144 @@
+/* The static shell's boot state. It names the same opening state the app's
+ * Boot component shows, and it turns a failed module or a stalled connection
+ * into an answer the reader can act on instead of an indefinite white page.
+ *
+ * This is fetched independently of the app module. The body may arrive before
+ * or after it, so every change is applied by `render` whenever the elements
+ * are available rather than assuming they exist yet. */
+(() => {
+  var timer = 0;
+  var done = false;
+  var failed = false;
+  var retryBound = false;
+  var message = "";
+  var help = "";
+  var attempts = 0;
+  var poll = 0;
+  var moduleBound = false;
+  var moduleScript = null;
+  var boot = null;
+  var label = null;
+  var detail = null;
+  var retry = null;
+  var storedLocale = null;
+  try {
+    storedLocale = window.localStorage.getItem("neha.locale");
+  } catch {
+    storedLocale = null;
+  }
+  var zh =
+    storedLocale === "zh-CN" ||
+    (storedLocale !== "en-US" && /^zh\b/i.test(navigator.language || ""));
+
+  function find() {
+    boot = boot || document.getElementById("boot");
+    label = label || document.getElementById("boot-label");
+    detail = detail || document.getElementById("boot-detail");
+    retry = retry || document.getElementById("boot-retry");
+    if (retry && !retryBound) {
+      retryBound = true;
+      retry.addEventListener("click", () => window.location.reload());
+    }
+    if (!moduleBound) {
+      moduleScript = moduleScript || document.querySelector('script[type="module"]');
+      if (moduleScript) {
+        moduleBound = true;
+        moduleScript.addEventListener("error", () => window.__nehaBootFail(), { once: true });
+      }
+    }
+  }
+
+  function activateBootStyle() {
+    var link = document.querySelector('link[href="/boot.css"]');
+    if (!link) return;
+    var activate = () => {
+      link.media = "all";
+    };
+    if (link.sheet) activate();
+    else link.addEventListener("load", activate, { once: true });
+  }
+
+  function render() {
+    find();
+    if (!boot || !label || !detail || !retry) return false;
+    if (done) {
+      boot.remove();
+      return true;
+    }
+    boot.classList.toggle("boot--failed", failed);
+    boot.setAttribute("role", failed ? "alert" : "status");
+    if (failed) {
+      label.textContent = message;
+      detail.textContent = help;
+      retry.hidden = false;
+      retry.textContent = zh ? "重试" : "Try again";
+    } else {
+      if (zh) document.documentElement.lang = "zh-CN";
+      label.textContent = zh ? "正在打开 Space…" : "Opening the Space…";
+      detail.textContent = zh
+        ? "网络较慢时，可能需要稍等片刻。"
+        : "On a slow connection, this can take a moment.";
+      retry.hidden = true;
+      retry.textContent = zh ? "重试" : "Try again";
+    }
+    return true;
+  }
+
+  function fail(nextMessage, nextHelp) {
+    if (done || failed) return;
+    failed = true;
+    message = nextMessage;
+    help = nextHelp;
+    window.clearTimeout(timer);
+    render();
+  }
+
+  window.__nehaBootDone = () => {
+    if (done) return;
+    done = true;
+    window.clearTimeout(timer);
+    render();
+  };
+
+  window.__nehaBootFail = () => {
+    fail(
+      zh ? "Neha 没能打开。" : "Neha could not open.",
+      zh ? "检查网络连接，然后重试。" : "Check the connection, then try again.",
+    );
+  };
+
+  // A module that cannot be fetched never reaches the app, so the resource
+  // error is the earliest useful signal. A runtime error before the app marks
+  // itself ready is equally fatal for this page.
+  window.addEventListener(
+    "error",
+    (event) => {
+      if (done || failed) return;
+      var target = event.target;
+      if (target === window || (target && target.tagName === "SCRIPT")) {
+        window.__nehaBootFail();
+      }
+    },
+    true,
+  );
+
+  timer = window.setTimeout(() => {
+    fail(
+      zh ? "加载得比平时久。" : "This is taking longer than usual.",
+      zh ? "检查网络连接，或稍后重试。" : "Check the connection, or try again in a moment.",
+    );
+  }, 12000);
+
+  if (document.readyState === "loading") {
+    // The body is parsed after this script. Try immediately, then poll briefly
+    // rather than waiting for DOMContentLoaded, which waits for the app module.
+    poll = window.setInterval(() => {
+      var painted = render();
+      if ((painted && moduleBound) || ++attempts > 100) window.clearInterval(poll);
+    }, 20);
+    document.addEventListener("DOMContentLoaded", render);
+  } else {
+    render();
+  }
+  activateBootStyle();
+})();

@@ -1,0 +1,167 @@
+/* The first paint before the app bundle arrives. This file is deliberately
+   small and owns only the boot surface; styles.css takes over once the app
+   renders its own Boot state. */
+
+:root {
+  color-scheme: light;
+  --boot-ground: #ffffff;
+  --boot-ink: #0a0a0a;
+  --boot-muted: #525252;
+  --boot-quiet: #767676;
+  --boot-mark-ink: #ffffff;
+  --boot-line: #e8e8e8;
+  --boot-retry-line: #d4d4d4;
+  --boot-retry-fill: #f2f2f2;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --boot-ground: #0d0d0d;
+  --boot-ink: #f5f5f5;
+  --boot-muted: #a3a3a3;
+  --boot-quiet: #9a9a9a;
+  --boot-mark-ink: #0d0d0d;
+  --boot-line: #2a2a2a;
+  --boot-retry-line: #3a3a3a;
+  --boot-retry-fill: #1f1f1f;
+}
+
+html,
+body {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--boot-ground);
+  color: var(--boot-ink);
+}
+
+#boot {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  min-height: 100vh;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  box-sizing: border-box;
+  background: var(--boot-ground);
+  color: var(--boot-muted);
+  font-family:
+    "Inter", "Neha Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  text-align: center;
+}
+
+@supports (height: 100dvh) {
+  #boot {
+    min-height: 100dvh;
+  }
+}
+
+.boot__line {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+.boot__mark {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border-radius: 9px;
+  background: var(--boot-ink);
+  color: var(--boot-mark-ink);
+}
+
+.boot__mark svg {
+  width: 20px;
+  height: 20px;
+  fill: currentColor;
+}
+
+.boot__label {
+  color: var(--boot-muted);
+  font-size: 13px;
+}
+
+.boot__spinner {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--boot-quiet);
+  border-top-color: var(--boot-ink);
+  border-radius: 50%;
+  animation: boot-spin 800ms linear infinite;
+}
+
+.boot__detail {
+  max-width: 38ch;
+  margin: 0;
+  color: var(--boot-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.boot__retry {
+  min-height: 36px;
+  margin-top: 4px;
+  padding: 6px 14px;
+  border: 1px solid var(--boot-retry-line);
+  border-radius: 8px;
+  background: var(--boot-retry-fill);
+  color: var(--boot-ink);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.boot__retry:hover {
+  border-color: var(--boot-muted);
+}
+
+.boot__retry:focus-visible {
+  outline: 2px solid var(--boot-ink);
+  outline-offset: 2px;
+}
+
+.boot__noscript {
+  margin: 4px 0 0;
+  color: var(--boot-muted);
+  font-size: 13px;
+}
+
+.boot--failed .boot__spinner {
+  display: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --boot-ground: #0d0d0d;
+    --boot-ink: #f5f5f5;
+    --boot-muted: #a3a3a3;
+    --boot-quiet: #9a9a9a;
+    --boot-mark-ink: #0d0d0d;
+    --boot-line: #2a2a2a;
+    --boot-retry-line: #3a3a3a;
+    --boot-retry-fill: #1f1f1f;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .boot__spinner {
+    animation: none;
+  }
+}
+
+@keyframes boot-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

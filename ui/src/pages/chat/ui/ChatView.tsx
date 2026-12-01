@@ -1,3 +1,4 @@
+import type { Component } from "solid-js";
 import {
   createEffect,
   createMemo,
@@ -31,7 +32,6 @@ import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import { isWaitingApproval } from "../model/approvals";
 import { cardFile } from "../model/cards";
-import { computerKind } from "../model/computer";
 import ActivityCard from "./ActivityCard";
 import AppCard from "./AppCard";
 import ApprovalCard from "./ApprovalCard";
@@ -41,8 +41,14 @@ import FileCard from "./FileCard";
 import "./ChatView.css";
 import PageCard from "./PageCard";
 import PageViewer from "./PageViewer";
-import ScreenPanel from "./ScreenPanel";
+import type { ScreenPanelProps } from "./ScreenPanel";
 import TakeoverCard from "./TakeoverCard";
+
+// The frame buffer client is only needed once the reader opens a screen. Keep
+// it out of the first shell and its modulepreload list, where it would compete
+// with the Chat the reader is actually waiting for. A failed chunk is a
+// recoverable Screen failure, not a reactive halt.
+type ScreenPanelComponent = Component<ScreenPanelProps>;
 
 interface ChatViewProps {
   account: Account;
@@ -230,6 +236,27 @@ function orderRows(previous: ChatRow[], snapshot: ChatRowSource[]): ChatRow[] {
 }
 
 export default function ChatView(props: ChatViewProps) {
+  const [screenPanel, setScreenPanel] = createSignal<ScreenPanelComponent | null>(null);
+  const [screenPanelFailed, setScreenPanelFailed] = createSignal(false);
+  createEffect(
+    () => {
+      const bot = props.bot;
+      if (!props.screenOpen || !bot) return null;
+      return { id: bot.id };
+    },
+    (request) => {
+      if (!request) return;
+      setScreenPanelFailed(false);
+      void import("./ScreenPanel")
+        .then((module) => {
+          setScreenPanel(() => module.default);
+        })
+        .catch(() => {
+          setScreenPanelFailed(true);
+        });
+    },
+  );
+
   const [attachment, setAttachment] = createSignal<File | null>(null);
   // The Page the viewer shows, and the control that opened it so closing the
   // viewer gives the keyboard back. The viewer is an overlay: the Chat stays
@@ -680,12 +707,64 @@ export default function ChatView(props: ChatViewProps) {
 
       <Show when={props.screenOpen && props.bot}>
         {(bot) => (
-          <ScreenPanel
-            bot={bot().id}
-            onClose={props.onScreenToggle}
-            claim={props.claim}
-            onClaimed={props.onClaimed}
-          />
+          <Show
+            when={screenPanelFailed()}
+            fallback={
+              <Show
+                when={screenPanel()}
+                fallback={
+                  <section class="screen" aria-label={t("screen.aria")}>
+                    <header class="screen__head">
+                      <h2 class="screen__title">{t("screen.title")}</h2>
+                      <button
+                        class="screen__close"
+                        type="button"
+                        onClick={props.onScreenToggle}
+                        aria-label={t("screen.close")}
+                      >
+                        <Icon name="x" size="sm" />
+                      </button>
+                    </header>
+                    <p class="screen__note" role="status">
+                      {t("screen.note.starting")}
+                    </p>
+                  </section>
+                }
+              >
+                {(Panel) => {
+                  const PanelView = Panel();
+                  return (
+                    <PanelView
+                      bot={bot().id}
+                      onClose={props.onScreenToggle}
+                      claim={props.claim}
+                      onClaimed={props.onClaimed}
+                    />
+                  );
+                }}
+              </Show>
+            }
+          >
+            <section class="screen" aria-label={t("screen.aria")}>
+              <header class="screen__head">
+                <h2 class="screen__title">{t("screen.title")}</h2>
+                <button
+                  class="screen__close"
+                  type="button"
+                  onClick={props.onScreenToggle}
+                  aria-label={t("screen.close")}
+                >
+                  <Icon name="x" size="sm" />
+                </button>
+              </header>
+              <p class="screen__note" role="alert">
+                {t("screen.note.failed")}
+                <a class="screen__retry" href="/">
+                  {t("screen.retry")}
+                </a>
+              </p>
+            </section>
+          </Show>
         )}
       </Show>
 

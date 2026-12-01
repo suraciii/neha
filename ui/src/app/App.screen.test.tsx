@@ -37,8 +37,9 @@ describe("the screen panel", () => {
     expect(toggle).toBeTruthy();
     fireEvent.click(toggle);
 
-    await waitFor(() => expect(view.container.querySelector(".screen")).toBeTruthy());
-    expect(opened).toEqual([space.bot.id]);
+    // The screen bundle is requested on first open. Wait for the panel itself,
+    // not the Loading fallback the panel shares with the static boot state.
+    await waitFor(() => expect(opened).toEqual([space.bot.id]));
     expect(element(view, ".screen__state").textContent).toContain("Starting");
 
     fireEvent.click(element(view, ".screen__close"));

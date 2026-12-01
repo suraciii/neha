@@ -5805,6 +5805,10 @@ html.spaces-page body {
 }
 
 .screen__retry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
   padding: 3px 10px;
   border: 1px solid var(--screen-line);
   border-radius: 6px;

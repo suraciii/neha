@@ -165,6 +165,9 @@ function navigate(handlers: Map<string, Handler>, path = "/"): Promise<Response>
     respondWith: (promise) => {
       answered = promise;
     },
+    waitUntil: (promise) => {
+      void promise.catch(() => undefined);
+    },
   });
   if (!answered) throw new Error("the worker did not answer the navigation");
   return answered;
@@ -234,6 +237,16 @@ describe("the installed shell worker", () => {
 
     const response = await navigate(worker.handlers);
     expect(await response.text()).toBe(LAST_GOOD);
+  });
+
+  it("answers a cached shell before a slow network settles", async () => {
+    const worker = fakeWorker(() => new Promise<Response>(() => undefined));
+    await seed(worker);
+
+    const response = await navigate(worker.handlers, "/invite");
+    expect(await response.text()).toBe(LAST_GOOD);
+    // The navigation must not wait for an entry asset to complete the refresh.
+    expect(worker.fetchMock).toHaveBeenCalled();
   });
 
   it("leaves the API to the Space", () => {

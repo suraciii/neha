@@ -99,6 +99,22 @@ async function networkFirst(request) {
   }
 }
 
+async function refreshShell(request) {
+  try {
+    const response = await fetch(request);
+    if (await isShell(response)) {
+      try {
+        await publishShell(response);
+      } catch {
+        // The last complete shell stays usable until a complete replacement
+        // arrives. A failed background refresh must not affect this navigation.
+      }
+    }
+  } catch {
+    // Offline or a slow Space: the cached shell is still the answer.
+  }
+}
+
 async function precache(cache, paths) {
   await Promise.allSettled(
     paths.map(async (path) => {
@@ -119,6 +135,8 @@ self.addEventListener("install", (event) => {
       }
       await publishShell(page);
       await precache(cache, [
+        "/boot.css",
+        "/boot.js",
         "/manifest.webmanifest",
         "/sprite.svg",
         "/theme-boot.js",
@@ -162,14 +180,28 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/api") || url.pathname === "/healthz") return;
 
   if (request.mode === "navigate") {
+    const trustedPage = url.pathname === "/desktop.html" || url.pathname === "/spaces.html";
+    // Keep the worker alive for a background refresh without making the
+    // navigation wait for it. waitUntil is called while the event is still
+    // being dispatched.
+    event.waitUntil(
+      caches
+        .match("/")
+        .then((cached) => (cached && !trustedPage ? refreshShell(request) : undefined))
+        .catch(() => undefined),
+    );
     event.respondWith(
       (async () => {
         const cached = await caches.match("/");
+        // A complete cached shell is already usable; refresh it behind this
+        // navigation instead of making the reader wait for every entry asset.
+        if (cached && !trustedPage) {
+          return cached;
+        }
         try {
           const response = await fetch(request);
           // The trusted launcher pages are not the Space's shell: caching one
           // would replace the client a later navigation opens.
-          const trustedPage = url.pathname === "/desktop.html" || url.pathname === "/spaces.html";
           if (!trustedPage && (await isShell(response))) {
             try {
               await publishShell(response);
@@ -179,7 +211,7 @@ self.addEventListener("fetch", (event) => {
               return cached ?? response;
             }
           }
-          return cached ?? response;
+          return trustedPage ? response : (cached ?? response);
         } catch {
           return (
             cached ??
