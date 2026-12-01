@@ -11,7 +11,6 @@ export function dieValue(value: number | null | undefined, fallback: number): nu
 }
 
 function numeral(value: number): string {
-  const twoDigits = value >= 10;
   // Keep the result as large as the central face allows: at 26px a 23-unit
   // numeral measured under 4px, so both forms use the same 30-unit cap.
   return `<text data-die-numeral x="64" y="82" text-anchor="middle" font-family="Inter,ui-sans-serif,sans-serif" font-size="30" font-weight="700" fill="var(--die-number)" stroke="var(--die-ink)" stroke-width="0.7" paint-order="stroke">${value}</text>`;
