@@ -186,6 +186,24 @@ pub struct ChatRequest<'a> {
     pub continuation: Option<neha_loop::Continuation>,
 }
 
+impl ChatRequest<'_> {
+    /// The native state left by this same Provider, Model, and protocol.
+    ///
+    /// A continuation from another Model or adapter is not this request's
+    /// history. Each adapter keeps the protocol it accepts explicit; the
+    /// identity check that makes the state safe to read belongs here.
+    fn continuation_state(&self, protocol: ProviderProtocol) -> Option<&Value> {
+        let continuation = self.continuation.as_ref()?;
+        if continuation.protocol != protocol_wire(protocol)
+            || continuation.provider != self.provider
+            || continuation.model != self.model
+        {
+            return None;
+        }
+        Some(&continuation.state)
+    }
+}
+
 /// How a step retries a failed call.
 #[derive(Clone, Copy, Debug)]
 struct RetryPolicy {
@@ -898,14 +916,11 @@ fn responses_body<'a>(request: &'a ChatRequest<'_>, reasoning: &Reasoning) -> Re
 
 /// The raw OpenAI Responses items to replay, when this Provider supplies them.
 fn responses_continuation(request: &ChatRequest<'_>) -> Option<Vec<Value>> {
-    let continuation = request.continuation.as_ref()?;
-    if continuation.protocol != protocol_wire(ProviderProtocol::OpenAiResponses)
-        || continuation.provider != request.provider
-        || continuation.model != request.model
-    {
-        return None;
-    }
-    continuation.state.get("items")?.as_array().cloned()
+    request
+        .continuation_state(ProviderProtocol::OpenAiResponses)?
+        .get("items")?
+        .as_array()
+        .cloned()
 }
 
 /// Reads one OpenAI Responses stream into the shared reply vocabulary.
@@ -1487,14 +1502,11 @@ fn anthropic_content_blocks(message: &ChatMessage) -> Vec<Value> {
 
 /// The raw Anthropic content blocks to replay, when this Provider supplies them.
 fn anthropic_continuation(request: &ChatRequest<'_>) -> Option<Vec<Value>> {
-    let continuation = request.continuation.as_ref()?;
-    if continuation.protocol != protocol_wire(ProviderProtocol::AnthropicMessages)
-        || continuation.provider != request.provider
-        || continuation.model != request.model
-    {
-        return None;
-    }
-    continuation.state.get("blocks")?.as_array().cloned()
+    request
+        .continuation_state(ProviderProtocol::AnthropicMessages)?
+        .get("blocks")?
+        .as_array()
+        .cloned()
 }
 
 /// The thinking budget Anthropic Messages accepts for a mapped token value.
@@ -1515,15 +1527,8 @@ fn anthropic_budget(tokens: u32, max_output: u32) -> Option<u32> {
 /// A continuation written before the field existed names none; the current
 /// mapping then decides, as it did before.
 fn stored_anthropic_budget(request: &ChatRequest<'_>) -> Option<u32> {
-    let continuation = request.continuation.as_ref()?;
-    if continuation.protocol != protocol_wire(ProviderProtocol::AnthropicMessages)
-        || continuation.provider != request.provider
-        || continuation.model != request.model
-    {
-        return None;
-    }
-    continuation
-        .state
+    request
+        .continuation_state(ProviderProtocol::AnthropicMessages)?
         .get("thinking_budget")
         .and_then(Value::as_u64)
         .and_then(|budget| u32::try_from(budget).ok())
