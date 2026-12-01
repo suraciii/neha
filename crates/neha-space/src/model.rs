@@ -1,4 +1,4 @@
-//! The Model protocol adapters.
+//! The Model protocol adapters and provider catalog.
 //!
 //! The Space speaks one protocol to a Provider, streams the reply, and
 //! records the usage the Provider reports in one normalized form.
@@ -23,6 +23,8 @@ use serde_json::Value;
 use thiserror::Error;
 
 pub use neha::usage::Usage;
+
+pub mod catalog;
 
 /// The role of a Message sent to a Model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

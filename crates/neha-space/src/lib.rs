@@ -6,7 +6,6 @@
 
 pub mod authenticator;
 pub mod blobs;
-pub mod catalog;
 pub mod commands;
 pub mod computer_link;
 pub mod config;
@@ -16,6 +15,7 @@ pub mod identity;
 pub mod mcp;
 pub mod metrics;
 pub mod model;
+pub use model::catalog;
 pub mod oauth;
 pub mod plugin_index;
 pub mod plugins;
