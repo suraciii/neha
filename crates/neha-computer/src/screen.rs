@@ -454,10 +454,20 @@ impl Desktops {
         let mut children = vec![x_server];
 
         let mut manager = Command::new(&self.settings.window_manager);
+        // Openbox keeps its session/config under HOME. A worker's real home
+        // is read-only or absent, and a manager that cannot initialize does
+        // not map the browser window.
+        let manager_home =
+            std::env::temp_dir().join(format!("neha-window-manager-{}", address.display));
+        let _ = std::fs::create_dir_all(&manager_home);
         manager
             .env_clear()
+            // Replace a manager left by an abandoned start and rescan any
+            // window that was already created.
+            .arg("--replace")
             .env("PATH", DESKTOP_PATH)
             .env("DISPLAY", &display)
+            .env("HOME", manager_home)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -465,6 +475,13 @@ impl Desktops {
             Ok(child) => {
                 guard.watch(&child);
                 children.push(child);
+                // Do not let the browser map before the manager owns the
+                // display: such a window can stay unmapped forever.
+                let _ = crate::screen_driver::wait_for_window_manager(
+                    &display,
+                    Duration::from_millis(500),
+                )
+                .await;
             }
             Err(error) => {
                 end(std::mem::take(&mut children)).await;
