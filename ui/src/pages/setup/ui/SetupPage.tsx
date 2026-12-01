@@ -47,6 +47,12 @@ export default function SetupPage(props: SetupPageProps) {
   const connectable = () => props.vendors.filter((vendor) => vendor.selectable);
   const mode = () => chosenMode() ?? (connectable().length > 0 ? "catalog" : "custom");
 
+  // The first keystroke in a form is a choice: a catalog answer that lands
+  // after it must not replace the form or drop the key already typed into it.
+  function touched(next: ConnectMode) {
+    if (chosenMode() === null) setChosenMode(next);
+  }
+
   function chooseMode(next: ConnectMode) {
     if (props.busy || next === mode()) return;
     setChosenMode(next);
@@ -243,7 +249,10 @@ export default function SetupPage(props: SetupPageProps) {
                           placeholder="http://127.0.0.1:8000/v1"
                           required
                           value={baseUrl()}
-                          onInput={(event) => setBaseUrl(event.currentTarget.value)}
+                          onInput={(event) => {
+                            touched("custom");
+                            setBaseUrl(event.currentTarget.value);
+                          }}
                         />
                         <span class="field__hint">{t("setup.baseUrl.hint")}</span>
                       </label>
@@ -279,7 +288,10 @@ export default function SetupPage(props: SetupPageProps) {
                         required
                         aria-invalid={manualError() !== null ? "true" : "false"}
                         value={apiKey()}
-                        onInput={(event) => setApiKey(event.currentTarget.value)}
+                        onInput={(event) => {
+                          touched("custom");
+                          setApiKey(event.currentTarget.value);
+                        }}
                       />
                       <span class="field__hint">{t("setup.apiKey.hint")}</span>
                     </label>
@@ -291,7 +303,10 @@ export default function SetupPage(props: SetupPageProps) {
                         placeholder="example-chat"
                         required
                         value={model()}
-                        onInput={(event) => setModel(event.currentTarget.value)}
+                        onInput={(event) => {
+                          touched("custom");
+                          setModel(event.currentTarget.value);
+                        }}
                       />
                       <span class="field__hint">{t("setup.model.hint")}</span>
                     </label>

@@ -1088,6 +1088,8 @@ export const space = {
   replaces: [] as { provider: string; api_key: string }[],
   removals: [] as string[],
   defaults: [] as string[],
+  // The gates a test holds one command behind, by name, until it releases them.
+  holds: {} as Record<string, Promise<void>[]>,
   // The catalog reads the Space was asked for.
   catalogRefreshes: 0,
   // A command the Space refuses, with the error it answers. A test sets one to
@@ -1344,6 +1346,16 @@ export const space = {
     space.memoryHolds = [];
   },
   // Lets the held memory read at `which` answer, counted from the oldest.
+  // Holds the next answer of one command until the test calls the returned
+  // release, so a slow read can land after the User has already acted.
+  holdCommand(name: string): () => void {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    space.holds[name] = [...(space.holds[name] ?? []), gate];
+    return release;
+  },
   releaseMemoryRead(which = 0) {
     const [held] = space.memoryHolds.splice(which, 1);
     held?.release();
@@ -1644,6 +1656,8 @@ export class FakeCommands {
     // wrong-shaped call site fail here instead of passing only against the fake.
     const loading = checkCommandShape(name, args);
     if (loading) await loading;
+    const gate = space.holds[name]?.shift();
+    if (gate) await gate;
     space.asked.push(name);
     space.frames.push({ name, args });
     const refused = space.refuse[name];

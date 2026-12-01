@@ -2423,6 +2423,27 @@ describe("App management", () => {
     );
   });
 
+  it("keeps the form the Admin is typing into when the catalog answers late", async () => {
+    space.providers = [];
+    space.models = [];
+    space.vendors = [openaiVendor];
+    // The catalog read is in flight while the Admin already types the manual
+    // Provider: its answer must not replace the form or drop the key.
+    const releaseCatalog = space.holdCommand("catalog_list");
+    const view = renderApp();
+
+    await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
+    type(view, "base_url", "http://127.0.0.1:8000/v1");
+    type(view, "api_key", "sk-typed");
+    releaseCatalog();
+
+    await waitFor(() => expect(space.asked).toContain("catalog_list"));
+    await waitFor(() => expect(button(view, "Built-in catalog")).toBeTruthy());
+    expect(button(view, "Custom endpoint").getAttribute("aria-pressed")).toBe("true");
+    expect(field<HTMLInputElement>(view, "base_url").value).toBe("http://127.0.0.1:8000/v1");
+    expect(field<HTMLInputElement>(view, "api_key").value).toBe("sk-typed");
+  });
+
   it("onboards a Provider from the built-in catalog", async () => {
     space.providers = [];
     space.models = [];
