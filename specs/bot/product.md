@@ -24,11 +24,11 @@ A Bot works once the Space has a Provider.
 
 ## The Bot's picture
 
-A Bot's picture is chosen when the User creates it: one of the product's thirteen cat faces and one of its eleven named coat colors. The remaining thirteen catalogue values keep old pictures stable and are not offered on the create page.
+A Bot's picture is chosen when the User creates it: one of its eleven named die colors and a d20 result from 1 through 20. The create page rolls the result and keeps it with the Bot. The catalogue's shape values remain for old pictures and are not offered on the create page; the dice silhouette does not use them.
 
 The full twenty-six stay available to the name-derived default. A User who keeps the default leaves the picture to the name, so the same name always draws the same picture.
 
-A User cannot replace the picture after creation in this version. [Client](../client/design-system.md) owns the shapes, the colors, and how the client draws them.
+A User cannot replace the picture after creation in this version. [Client](../client/design-system.md) owns the colours and how the client draws the d20.
 
 ## The Bot's details panel
 
@@ -39,7 +39,7 @@ The owner edits the Bot's name, Computer, access, and Model; its picture stays a
 | Field | What it holds | Who changes it |
 | --- | --- | --- |
 | Name | The Bot's name | The owner, on the panel or with `neha bot rename` |
-| Picture | The Bot's picture: the shape and colour chosen at creation, or the name-derived default | No one |
+| Picture | The Bot's picture: the colour and d20 result chosen at creation, or the name-derived default; the legacy shape stays for old pictures | No one |
 | Computer | The Hosted or Local Computer it lives on | The owner, on the panel or with `neha bot move` |
 | Access | Who MAY use the Bot: the owner alone, every User of the Space, or named Users | The owner |
 | Model | The Model it thinks with and its thinking level; the Space's default unless the owner chooses | The owner; an Admin sets the Space's default |

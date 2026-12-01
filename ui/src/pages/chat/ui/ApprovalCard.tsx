@@ -15,7 +15,7 @@ import "./ApprovalCard.css";
 interface ApprovalCardProps {
   approval: Approval;
   botName: string;
-  botPicture?: { shape: BotShape; colour: BotColour };
+  botPicture?: { shape: BotShape; colour: BotColour; value?: number | null };
   // The answer for this approval is on its way to the Space.
   pending: boolean;
   // The offer ended without an answer, so the card shows that outcome and takes
@@ -224,6 +224,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
           name={props.botName}
           shape={props.botPicture?.shape}
           colour={props.botPicture?.colour}
+          value={props.botPicture?.value ?? undefined}
           size="sm"
         />
         <div class="approval__head-text">

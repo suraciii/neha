@@ -648,6 +648,7 @@ export default function BotPanel(props: BotPanelProps) {
                 size="lg"
                 shape={bot().picture?.shape}
                 colour={bot().picture?.colour}
+                value={bot().picture?.value ?? undefined}
               />
               <div class="page__titles">
                 <h1>{bot().name}</h1>
@@ -1084,6 +1085,7 @@ export default function BotPanel(props: BotPanelProps) {
                         size="sm"
                         shape={bot().picture?.shape}
                         colour={bot().picture?.colour}
+                        value={bot().picture?.value ?? undefined}
                       />
                     </Row>
                     <Row label={t("bot.info.owner")} note={t("bot.info.owner.note")}>

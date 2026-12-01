@@ -86,8 +86,8 @@
   --shadow-pop: 0 8px 24px rgb(0 0 0 / 8%);
   --dialog-shadow: 0 24px 64px rgb(0 0 0 / 16%);
 
-  /* A Bot's picture: the measured eleven coat colours. The cream eye, muzzle,
-     and ink tokens are the cat's own paints, so they stay off the chrome. */
+  /* A Bot's picture: the measured eleven die colours. The ink and cream numeral
+     tokens are the die's own paints, so they stay off the chrome. */
   --bav-c-black: #000000;
   --bav-c-blue: #1e86fc;
   --bav-c-brown: #a06b39;
@@ -99,9 +99,8 @@
   --bav-c-red: #fb2b3e;
   --bav-c-violet: #8f59f9;
   --bav-c-yellow: #f59312;
-  --cat-eye: #fbf7ed;
-  --cat-muzzle: #efe4d5;
-  --cat-pupil: #241632;
+  --die-ink: #241632;
+  --die-number: #f6eee2;
 
   --text-sm: 13px;
   --text-md: 14px;
@@ -189,7 +188,7 @@
   --danger-line: #5b2a24;
   --success: #3fb950;
 
-  /* The dark-theme steps for the same eleven coat colours. */
+  /* The dark-theme steps for the same eleven die colours. */
   --bav-c-black: #ffffff;
   --bav-c-blue: #1884fc;
   --bav-c-brown: #a16b39;
@@ -201,9 +200,8 @@
   --bav-c-red: #fc2c3e;
   --bav-c-violet: #905afb;
   --bav-c-yellow: #f69412;
-  --cat-eye: #f7f1e5;
-  --cat-muzzle: #e7dbc9;
-  --cat-pupil: #1a1026;
+  --die-ink: #1a1026;
+  --die-number: #f6eee2;
 
   --scrim: rgba(0, 0, 0, 0.6);
   --shadow-pop: 0 8px 24px rgb(0 0 0 / 40%);
@@ -1296,41 +1294,10 @@ code,
   padding: 4px 0 2px;
 }
 
-.create-bot__shapes {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  min-width: 0;
-}
-
-.create-bot__shape {
-  display: grid;
-  place-items: center;
-  min-width: 0;
-  min-height: 36px;
-  padding: 3px;
-  border: 0;
-  border-radius: var(--r-md);
-  background: var(--sunken);
-  cursor: pointer;
-}
-
-.create-bot__shape:hover:not(:disabled) {
-  background: var(--ink-hover-soft);
-}
-
-.create-bot__shape.is-selected {
-  background: var(--raised);
-  box-shadow: inset 0 0 0 1.5px var(--ink);
-}
-
-.create-bot__shape:disabled,
-.create-bot__colour:disabled {
-  cursor: progress;
-  opacity: 0.6;
+.create-bot__roll {
+  display: flex;
+  justify-content: center;
+  margin-top: -2px;
 }
 
 .create-bot__colours {
@@ -4767,9 +4734,6 @@ textarea.library__script__content {
     margin: 0 2px var(--sp-3);
     padding: var(--sp-4);
     border-radius: 20px;
-  }
-  .create-bot__shape {
-    min-height: 44px;
   }
   .create-bot__colour {
     width: 28px;

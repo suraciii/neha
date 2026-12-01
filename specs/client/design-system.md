@@ -138,7 +138,7 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Chat header | One quiet line: Bot picture and name, state marks, Stop, the screen toggle as an icon control | Working, waiting, failed, screen open | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Attention pill | Button, waiting label, compact icon | Waiting | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Chat empty | Bot picture, heading, body, prompt chips | No Messages | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
-| Bot picture | Neha's own cat face: broad ears, dark almond eyes with highlights, a cream muzzle, and one of eleven coat colours. The create page chooses one of thirteen cat faces; an untouched picture follows the name. Identity surfaces are still; the create preview blinks and sways. A corner dot marks a wait, an unread answer, or a block | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/shared/ui/BotAvatar/BotAvatar.tsx) |
+| Bot picture | Neha's own d20: a front-facing d20 icon with a central triangular face and a faceted surround, an engraved cream numeral, and one of eleven die colours. The create page rolls a result from 1 through 20 and offers Roll again; a persisted result wins, and an untouched or old picture derives one from the name. Identity surfaces are still; the create preview moves. A corner dot marks a wait, an unread answer, or a block | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/shared/ui/BotAvatar/BotAvatar.tsx) |
 | Message | Grey Bot bubble at the start, ink User bubble at the end, File card, hidden author label | Text, File, failed | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Time group | Centred time above a span of Messages; a five-minute lull or the day's first span opens one, and the day's label carries that span's time | First span of a day, later span | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Activity | Card shell, Bot picture, 14px medium title, state, plan progress or step, tools | Working, failed, stopped, expanded | [ActivityCard.tsx](../../ui/src/pages/chat/ui/ActivityCard.tsx) |
@@ -208,7 +208,7 @@ The reference's panel, dialog, and card values the client applies:
 | Settings list | 224px wide on the sheet's white surface; 14px rows with 8px corners; the chosen row is `--accent-soft` |
 | Settings section title | 16px semibold |
 | Search row | A hairline rule between rows; 10px 8px padding; 14px medium title, 13px secondary snippet, 13px `--ink-4` meta |
-| New Bot sheet | Raised white sheet, 10px corner, the soft shadow alone; the create page's large front preview, name field, the thirteen cat faces, eleven coat colours, Computer, Cancel, and ink primary action |
+| New Bot sheet | Raised white sheet, 10px corner, the soft shadow alone; the create page's large front d20 preview, Roll again, name field, eleven die colours, Computer, Cancel, and ink primary action |
 | Account menu | Raised popover, 8px corner, the soft shadow alone, 13px rows |
 | App Card | Raised, 1px `--line`, 14px corner |
 
@@ -217,7 +217,7 @@ The reference's roster values the client applies:
 | Part | Value |
 | --- | --- |
 | Roster row | 48px tall, 6px 10px padding, 10px corner, 10px between the picture and the text; a soft filled pill when selected; no rules between rows; 44px minimum touch height at 900px and narrower (45–47px measured) |
-| Roster picture | Neha's cat, with its cream inner ear and muzzle: 32px in a row, 26px in a Chat header, 42px in the Bot details panel |
+| Roster picture | Neha's d20, with its cream numeral: 32px in a row, 26px in a Chat header, 42px in the Bot details panel |
 | Roster type | A 14px medium name over one 13px line: the state at medium, or the preview in tertiary grey; the time in quaternary grey |
 | Search entry | A field-shaped pill, 34px tall (44px at 900px and narrower), 8px corner, `--sunken` fill, magnifier and placeholder in quaternary grey |
 | Roster top | One line with the `+` New Bot action at the right (44px at 900px and narrower); New Bot keeps the name for a reader. The brand mark belongs to the sign-in page, not the roster |
@@ -289,7 +289,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 | Space | 4px scale; the shared steps are tokens. | `--sp-*` in [styles.css](../../ui/src/app/styles.css) |
 | Radius | Chat bubbles 18px, and 24px on a phone; the composer is a full-round pill; raised cards and panels 12–14px, and 16px for phone inline cards; fields and File cards 10px; controls 8–10px; pills for small controls. | `--r-*` in [styles.css](../../ui/src/app/styles.css) |
 | Elevation | Border or shadow, not both; no default card shadow. | `--line`, `--line-strong`, `--control-line` in [styles.css](../../ui/src/app/styles.css) |
-| Picture | Neha's own cat engine, not the Grok stills: one continuous head-and-ear outline, dark almond eyes with cream highlights, a cream muzzle, whiskers, and eleven coat colours. The persisted shape chooses one of thirteen cat faces; an untouched picture follows the name. Identity surfaces use the still cat; the create preview runs the live layer with blink, body motion, and reduced-motion support. The remaining thirteen catalogue values map onto the same thirteen faces so old pictures stay stable. A corner dot (5px sm, 6px md, 7px lg) marks a wait, an unread answer, or a block; no ring or halo is drawn around the body. | `--bav-c-*` in [styles.css](../../ui/src/app/styles.css); [BotAvatar/catArt.ts](../../ui/src/shared/ui/BotAvatar/catArt.ts); [BotAvatar/CatAvatar.tsx](../../ui/src/shared/ui/BotAvatar/CatAvatar.tsx) |
+| Picture | Neha's own d20 engine, not generic dice art: a front-facing d20 icon with a central triangular face and a faceted surround, a cream numeral, and eleven die colours. The create page rolls 1 through 20 and persists the result; an untouched or old picture derives one from the name. Identity surfaces use the still die; the create preview runs the live layer with body motion and reduced-motion support. A corner dot (5px sm, 6px md, 7px lg) marks a wait, an unread answer, or a block; no ring or halo is drawn around the body. | `--bav-c-*`, `--die-ink`, `--die-number` in [styles.css](../../ui/src/app/styles.css); [BotAvatar/diceArt.ts](../../ui/src/shared/ui/BotAvatar/diceArt.ts); [BotAvatar/DiceAvatar.tsx](../../ui/src/shared/ui/BotAvatar/DiceAvatar.tsx) |
 | Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [styles.css](../../ui/src/app/styles.css) |
 | Touch | 40px primary controls; 44px navigation and attachment circles on a phone; 36px compact language switch. | [styles.css](../../ui/src/app/styles.css) |
 | Breakpoints | 900px product boundary; 1280px Computer panel boundary; 1080, 560, and 360px visual breakpoints. | [product.md](product.md), [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx), [styles.css](../../ui/src/app/styles.css) |

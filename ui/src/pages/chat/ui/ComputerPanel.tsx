@@ -81,6 +81,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                 size="sm"
                 shape={bot().picture?.shape}
                 colour={bot().picture?.colour}
+                value={bot().picture?.value ?? undefined}
               />
               <span class="computer__bot-name">{bot().name}</span>
             </span>

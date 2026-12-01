@@ -35,17 +35,24 @@ model?: string | null,
 picture?: BotPicture | null, };
 
 /**
- * A Bot's picture: one of the product's shapes and colours.
+ * A Bot's picture: one of the product's shapes and colours, and the d20
+ * result it shows.
  */
 export type BotPicture = { 
 /**
- * The body shape.
+ * The body shape. Kept for pictures recorded before the dice engine; the
+ * dice silhouette does not use it.
  */
 shape: BotPictureShape, 
 /**
  * The body colour.
  */
-colour: BotPictureColour, };
+colour: BotPictureColour, 
+/**
+ * The d20 result, 1 through 20. Absent on pictures recorded before the
+ * dice engine; the client derives one from the name.
+ */
+value?: number | null, };
 
 /**
  * The colours a Bot's picture may use.

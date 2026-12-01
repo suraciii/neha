@@ -1168,14 +1168,20 @@ pub struct BotCreate {
     pub picture: Option<BotPicture>,
 }
 
-/// A Bot's picture: one of the product's shapes and colours.
+/// A Bot's picture: one of the product's shapes and colours, and the d20
+/// result it shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
 pub struct BotPicture {
-    /// The body shape.
+    /// The body shape. Kept for pictures recorded before the dice engine; the
+    /// dice silhouette does not use it.
     pub shape: BotPictureShape,
     /// The body colour.
     pub colour: BotPictureColour,
+    /// The d20 result, 1 through 20. Absent on pictures recorded before the
+    /// dice engine; the client derives one from the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<u8>,
 }
 
 /// The body shapes a Bot's picture may use.
@@ -1677,11 +1683,12 @@ mod tests {
             picture: Some(BotPicture {
                 shape: BotPictureShape::Sparkle,
                 colour: BotPictureColour::Violet,
+                value: Some(20),
             }),
         });
         let text = serde_json::to_string(&command).unwrap();
         assert!(
-            text.contains("\"picture\":{\"shape\":\"sparkle\",\"colour\":\"violet\"}"),
+            text.contains("\"picture\":{\"shape\":\"sparkle\",\"colour\":\"violet\",\"value\":20}"),
             "{text}"
         );
         assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
@@ -1693,6 +1700,13 @@ mod tests {
             panic!("bot_create decodes to its parameters");
         };
         assert!(old.picture.is_none());
+
+        let old_picture: BotPicture =
+            serde_json::from_str("{\"shape\":\"sparkle\",\"colour\":\"violet\"}").unwrap();
+        assert_eq!(
+            old_picture.value, None,
+            "a picture recorded before the d20 has no result"
+        );
 
         let unknown: Result<CommandCall, _> = serde_json::from_str(
             "{\"name\":\"bot_create\",\"args\":{\"name\":\"Scout\",\"picture\":{\"shape\":\"dodecahedron\",\"colour\":\"violet\"}}}",

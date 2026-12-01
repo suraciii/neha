@@ -22,9 +22,7 @@ import BotAvatar, {
   type BotState,
   botColour,
   botShape,
-  catLook,
 } from "@/shared/ui/BotAvatar";
-import Brand from "@/shared/ui/Brand";
 import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import NotificationSetting from "./NotificationSetting";
@@ -74,7 +72,7 @@ interface RosterProps {
   onCreateBot: (
     name: string,
     computer?: string,
-    picture?: { shape: BotShape; colour: BotColour },
+    picture?: { shape: BotShape; colour: BotColour; value: number },
   ) => Promise<string | null>;
   // Opens the Chat a row's Bot names.
   onChat: (chat: Chat) => void;
@@ -94,24 +92,6 @@ interface RosterProps {
   onSignOut: () => void;
 }
 
-// The cat faces the create page offers, in the order their Chinese labels read.
-// The full twenty-six catalogue values stay available to the name derivation.
-const CREATE_SHAPES: BotShape[] = [
-  "blob",
-  "cloud",
-  "square",
-  "sparkle",
-  "clover",
-  "heart",
-  "flower",
-  "teardrop",
-  "tablet",
-  "wedge",
-  "house",
-  "star",
-  "hex",
-];
-
 // The desktop app's create-page colour order; the derivation owns the other
 // eleven-colour order.
 const CREATE_COLOURS: BotColour[] = [
@@ -128,36 +108,11 @@ const CREATE_COLOURS: BotColour[] = [
   "gray",
 ];
 
-// Every option's accessible name is a catalog key, so a missing translation
-// is a type error rather than a raw identifier read aloud at runtime.
-const SHAPE_KEYS: Record<BotShape, MessageKey> = {
-  arch: "bots.shape.arch",
-  bean: "bots.shape.bean",
-  blob: "bots.shape.blob",
-  capsule: "bots.shape.capsule",
-  cloud: "bots.shape.cloud",
-  clover: "bots.shape.clover",
-  crystal: "bots.shape.crystal",
-  cylinder: "bots.shape.cylinder",
-  dome: "bots.shape.dome",
-  egg: "bots.shape.egg",
-  flower: "bots.shape.flower",
-  gem: "bots.shape.gem",
-  heart: "bots.shape.heart",
-  hex: "bots.shape.hex",
-  house: "bots.shape.house",
-  leaf: "bots.shape.leaf",
-  pebble: "bots.shape.pebble",
-  pumpkin: "bots.shape.pumpkin",
-  shield: "bots.shape.shield",
-  sparkle: "bots.shape.sparkle",
-  square: "bots.shape.square",
-  squircle: "bots.shape.squircle",
-  star: "bots.shape.star",
-  tablet: "bots.shape.tablet",
-  teardrop: "bots.shape.teardrop",
-  wedge: "bots.shape.wedge",
-};
+// A cosmetic roll, not a security source. The create form owns the value and
+// sends it with the picture so every surface shows the same face.
+export function rollD20(): number {
+  return Math.floor(Math.random() * 20) + 1;
+}
 
 const COLOUR_KEYS: Record<BotColour, MessageKey> = {
   black: "bots.colour.black",
@@ -173,54 +128,48 @@ const COLOUR_KEYS: Record<BotColour, MessageKey> = {
   yellow: "bots.colour.yellow",
 };
 
-// Naming a Bot and choosing its picture, in the list it is about to join. An
-// untouched picture follows the name, so the common case asks for no picture
-// at all; the first choice of a shape or colour pins both. The form owns what
-// it is doing: an empty name sends nothing, a refusal is the form's own to
-// say, and a create that is on its way cannot be taken back.
+// Naming a Bot and rolling its d20 picture, in the list it is about to join.
+// The form opens on a fresh roll and keeps that result through colour changes;
+// Roll again replaces it. The form owns what it is doing: an empty name sends
+// nothing, a refusal is the form's own to say, and a create that is on its way
+// cannot be taken back.
 function NewBotForm(props: {
   computers: Computer[];
   onCreate: (
     name: string,
     computer?: string,
-    picture?: { shape: BotShape; colour: BotColour },
+    picture?: { shape: BotShape; colour: BotColour; value: number },
   ) => Promise<string | null>;
   onCancel: () => void;
 }) {
   const [name, setName] = createSignal("");
-  const [chosenShape, setChosenShape] = createSignal<BotShape | null>(null);
   const [chosenColour, setChosenColour] = createSignal<BotColour | null>(null);
+  const [roll, setRoll] = createSignal(rollD20());
   // A new Bot works on the owner's Space Computer unless the User gives it one
   // they already paired.
   const [computer, setComputer] = createSignal("");
   const [sending, setSending] = createSignal(false);
   const [refused, setRefused] = createSignal<string | null>(null);
 
-  // An empty form opens on the reference's starting picture. Once a name is
-  // typed, an untouched choice follows the trimmed name exactly as the roster
-  // and the create payload do.
+  // The form opens on a fresh d20 roll. Once a name is typed, an untouched
+  // colour follows the trimmed name exactly as the roster and create payload
+  // do; the roll stays until the User rolls again.
   const trimmedName = () => name().trim();
-  const previewShape = () =>
-    chosenShape() ?? (trimmedName() === "" ? "sparkle" : botShape(trimmedName()));
+  const previewShape = () => (trimmedName() === "" ? "sparkle" : botShape(trimmedName()));
   const previewColour = () =>
     chosenColour() ?? (trimmedName() === "" ? "violet" : botColour(trimmedName()));
-  // Old catalogue values can share a face; the picker highlights the face, not
-  // the stored value, so "egg" lights the Round face it actually draws.
-  const previewFace = () => catLook(previewShape()).key;
-  const faceSelected = (shape: BotShape) => catLook(shape).key === previewFace();
-  const picturePinned = () => chosenShape() !== null || chosenColour() !== null;
+  const previewValue = () => roll();
   const locals = () => props.computers.filter((known) => known.kind === "local");
   const blank = () => name().trim() === "";
 
-  const shapeLabel = (shape: BotShape) => t(SHAPE_KEYS[shape]);
   const colourLabel = (colour: BotColour) => t(COLOUR_KEYS[colour]);
-
-  function pickShape(shape: BotShape) {
-    setChosenShape(shape);
-  }
 
   function pickColour(colour: BotColour) {
     setChosenColour(colour);
+  }
+
+  function reroll() {
+    setRoll(rollD20());
   }
 
   async function submit(event: SubmitEvent) {
@@ -229,19 +178,19 @@ function NewBotForm(props: {
     const chosen = computer();
     setSending(true);
     setRefused(null);
-    const said = await props.onCreate(
-      name().trim(),
-      chosen === "" ? undefined : chosen,
-      picturePinned() ? { shape: previewShape(), colour: previewColour() } : undefined,
-    );
+    const said = await props.onCreate(name().trim(), chosen === "" ? undefined : chosen, {
+      shape: previewShape(),
+      colour: previewColour(),
+      value: previewValue(),
+    });
     // A create the Space answered is done: the Bot is there, so the form closes
     // over a clean slate whatever the lists went on to say.
     setSending(false);
     if (said === null) {
       setName("");
       setComputer("");
-      setChosenShape(null);
       setChosenColour(null);
+      setRoll(rollD20());
       props.onCancel();
       return;
     }
@@ -258,9 +207,23 @@ function NewBotForm(props: {
           name={name()}
           shape={previewShape()}
           colour={previewColour()}
+          value={previewValue()}
           size="xl"
           pose="front"
         />
+      </div>
+      <div class="create-bot__roll">
+        <span class="create-bot__legend" role="status" aria-live="polite">
+          {t("bots.new.rolled", { value: previewValue() })}
+        </span>
+        <button
+          class="btn btn--quiet create-bot__roll-button"
+          type="button"
+          disabled={sending()}
+          onClick={reroll}
+        >
+          {t("bots.new.roll")}
+        </button>
       </div>
       <label class="field">
         <span class="field__label">{t("setup.bot.name")}</span>
@@ -273,23 +236,6 @@ function NewBotForm(props: {
           onInput={(event) => setName(event.currentTarget.value)}
         />
       </label>
-      <fieldset class="create-bot__shapes">
-        <legend class="create-bot__legend">{t("bots.new.shape")}</legend>
-        <For each={CREATE_SHAPES}>
-          {(shape) => (
-            <button
-              class={`create-bot__shape${faceSelected(shape) ? " is-selected" : ""}`}
-              type="button"
-              aria-label={shapeLabel(shape)}
-              aria-pressed={faceSelected(shape) ? "true" : "false"}
-              disabled={sending()}
-              onClick={() => pickShape(shape)}
-            >
-              <BotAvatar name={name()} shape={shape} colour={previewColour()} size="sm" />
-            </button>
-          )}
-        </For>
-      </fieldset>
       <fieldset class="create-bot__colours">
         <legend class="create-bot__legend">{t("bots.new.colour")}</legend>
         <For each={CREATE_COLOURS}>
@@ -682,6 +628,7 @@ export default function Roster(props: RosterProps) {
                           state={avatarState()}
                           shape={bot.picture?.shape}
                           colour={bot.picture?.colour}
+                          value={bot.picture?.value ?? undefined}
                         />
                       </span>
                       <span class="roster__text">

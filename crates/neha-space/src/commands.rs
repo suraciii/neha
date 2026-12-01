@@ -11634,6 +11634,13 @@ async fn bot_create(
     if name.is_empty() {
         return Err(ApiError::invalid_argument("a Bot needs a name"));
     }
+    if let Some(value) = arguments.picture.and_then(|picture| picture.value)
+        && !(1..=20).contains(&value)
+    {
+        return Err(ApiError::invalid_argument(
+            "a Bot picture's d20 result is 1 through 20",
+        ));
+    }
     // A recorded create answers only its creator: its result names the Bot,
     // the Chat, and the Computer, so another account that knows the command
     // id and parameters must not read it.
