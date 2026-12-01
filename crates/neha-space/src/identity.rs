@@ -528,10 +528,11 @@ impl Identity {
         password: &str,
     ) -> Result<(Account, String), IdentityError> {
         // A User signs in with the name as it was typed: names differ only
-        // in case nowhere in the Space, and the unique index keeps it so.
+        // in ASCII case nowhere in the Space, and the unique index over
+        // `lower` keeps it so.
         let row = sqlx::query(
             "SELECT id, display_name, is_admin, role, password_hash FROM accounts \
-             WHERE display_name = ? COLLATE NOCASE",
+             WHERE lower(display_name) = lower(?)",
         )
         .bind(display_name)
         .fetch_optional(&self.pool)

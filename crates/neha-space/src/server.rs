@@ -8045,10 +8045,11 @@ struct LoginLimiter {
 }
 
 impl LoginLimiter {
-    /// The key a name counts under: names sign in in any case, so every
-    /// spelling shares one budget.
+    /// The key a name counts under: names sign in in any ASCII case, so every
+    /// spelling of one account shares its budget, and accounts the schema
+    /// keeps apart keep theirs.
     fn key(display_name: &str) -> String {
-        display_name.to_lowercase()
+        display_name.to_ascii_lowercase()
     }
 
     fn allows(&mut self, display_name: &str, source: IpAddr) -> bool {
