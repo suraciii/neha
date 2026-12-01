@@ -86,8 +86,8 @@
   --shadow-pop: 0 8px 24px rgb(0 0 0 / 8%);
   --dialog-shadow: 0 24px 64px rgb(0 0 0 / 16%);
 
-  /* A Bot's picture: the Grok Bot desktop's measured palette. The picture's
-     eyes are holes, so they take the ground behind the body. */
+  /* A Bot's picture: the measured eleven coat colours. The cream eye, muzzle,
+     and ink tokens are the cat's own paints, so they stay off the chrome. */
   --bav-c-black: #000000;
   --bav-c-blue: #1e86fc;
   --bav-c-brown: #a06b39;
@@ -99,6 +99,9 @@
   --bav-c-red: #fb2b3e;
   --bav-c-violet: #8f59f9;
   --bav-c-yellow: #f59312;
+  --cat-eye: #fbf7ed;
+  --cat-muzzle: #efe4d5;
+  --cat-pupil: #241632;
 
   --text-sm: 13px;
   --text-md: 14px;
@@ -186,7 +189,7 @@
   --danger-line: #5b2a24;
   --success: #3fb950;
 
-  /* The desktop's dark-theme steps for the same eleven picture colours. */
+  /* The dark-theme steps for the same eleven coat colours. */
   --bav-c-black: #ffffff;
   --bav-c-blue: #1884fc;
   --bav-c-brown: #a16b39;
@@ -198,6 +201,9 @@
   --bav-c-red: #fc2c3e;
   --bav-c-violet: #905afb;
   --bav-c-yellow: #f69412;
+  --cat-eye: #f7f1e5;
+  --cat-muzzle: #e7dbc9;
+  --cat-pupil: #1a1026;
 
   --scrim: rgba(0, 0, 0, 0.6);
   --shadow-pop: 0 8px 24px rgb(0 0 0 / 40%);

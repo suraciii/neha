@@ -1,18 +1,14 @@
 /* The Bot's picture.
  *
- * The body and eye holes are the exact stills from the Grok Bot 1.4.0 desktop
- * renderer, extracted from its packaged assets. One of twenty-six silhouettes
- * and one of eleven colours come from the name; the wrapper only supplies the
- * fill and the roster size. Identity stills are static; the create page's
- * front pose runs the live 2D motion layer.
+ * Every Bot is drawn as Neha's own cat: broad ears that flow into the cheeks,
+ * dark almond eyes, a cream muzzle, and a soft chin. The persisted shape
+ * chooses one of thirteen cat faces; the persisted colour chooses one of
+ * eleven coats. The wrapper supplies the fill, state, size, and live/still
+ * choice. No halo, ring, or breathing outline is drawn around the body.
  *
- * The eye holes are part of the artwork, so they take the colour behind the
- * picture (the roster row or the panel), exactly as the desktop app's mask
- * does. No halo, ring, or breathing outline is drawn around the body.
- *
- * The colour tokens in styles.css carry the desktop's measured palette,
- * including its dark variants; they are hex because they are the artwork's own
- * colours, not a derived theme role.
+ * The colour tokens in styles.css carry the measured palette, including its
+ * dark variants; they are hex because they are the artwork's own colours, not
+ * a derived theme role.
  */
 
 .bav {
@@ -21,6 +17,7 @@
   /* The ground the picture stands on, so the state dot reads as a badge on it
    * rather than as part of the shape. The roster sets it per row. */
   --bav-ground: var(--raised);
+  --cat-inner: var(--cat-muzzle);
   position: relative;
   display: inline-grid;
   place-items: center;
@@ -56,16 +53,15 @@
   height: 100%;
 }
 
-/* The outer SVG fills the slot. Each nested SVG keeps its own inner
- * coordinate system; do not size nested SVGs or the body crop changes. */
+/* The cat SVG fills the slot. */
 .bav__art > svg {
   display: block;
   width: 100%;
   height: 100%;
 }
 
-/* The eleven colour names resolve to the desktop's measured palette in
- * styles.css; this list only gives the wrapper's fill one name. */
+/* The eleven colour names resolve to the measured coat palette in styles.css;
+ * this list only gives the wrapper's fill one name. */
 .bav-c--black {
   --bav-fill: var(--bav-c-black);
 }
@@ -130,4 +126,12 @@
 
 .bav--blocked .bav__dot {
   background: var(--danger);
+}
+
+/* The cat engine. The head and its broad ears are one continuous outline; the
+ * dark almond eyes stay separate so the live layer can blink them. */
+.bav__cat {
+  display: block;
+  width: 100%;
+  height: 100%;
 }

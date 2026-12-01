@@ -1,27 +1,18 @@
-// The live preview's motion. The desktop engine's Idle_B, Working_B, Blocked_A,
-// Done_A, and Done_B recipes drive the states this client shows. This layer
-// samples their position/rotation/squash/expression tracks into the 3D body;
-// the desktop's separate zoom/scale channel is not applied.
+// The live preview's motion. The reference engine's Idle_B, Working_B,
+// Blocked_A, Done_A, and Done_B recipes drive the states this client shows.
+// This layer samples their position/rotation/squash/expression tracks into the
+// cat's body and blink; the desktop's separate zoom/scale channel is not
+// applied.
 import { type Clip, type ClipName, type ClipTrack, OFFICIAL_CLIPS } from "./officialClips";
 
 export type LiveState = "idle" | "working" | "waiting" | "blocked" | "thinking" | "done" | "unread";
 
-export interface Gaze {
-  x: number;
-  y: number;
-}
-
 export interface LiveFrame {
-  yaw: number;
-  pitch: number;
-  roll: number;
   rotate: number;
   scaleX: number;
   scaleY: number;
   dx: number;
   dy: number;
-  eyeX: number;
-  eyeY: number;
   lid: number;
 }
 
@@ -114,10 +105,6 @@ function clamp(value: number, low: number, high: number): number {
   return Math.max(low, Math.min(high, value));
 }
 
-function clampUnit(value: number): number {
-  return clamp(value, -1, 1);
-}
-
 export function hashSeed(name: string): number {
   let hash = 2166136261;
   for (let index = 0; index < name.length; index += 1) {
@@ -133,23 +120,10 @@ export function liveFrame(
   state: LiveState,
   time: number,
   seed: number,
-  gaze: Gaze = { x: 0, y: 0 },
   reduced = false,
 ): LiveFrame {
   if (reduced) {
-    return {
-      yaw: 0,
-      pitch: 0,
-      roll: 0,
-      rotate: 0,
-      scaleX: 1,
-      scaleY: 1,
-      dx: 0,
-      dy: 0,
-      eyeX: 0,
-      eyeY: 0,
-      lid: 1,
-    };
+    return { rotate: 0, scaleX: 1, scaleY: 1, dx: 0, dy: 0, lid: 1 };
   }
   const clip = OFFICIAL_CLIPS[CLIP_FOR_STATE[state]];
   const offset = ((seed % 997) / 997) * clip.duration;
@@ -159,43 +133,14 @@ export function liveFrame(
   const squash = sample<number[]>(clip.tracks.squash, at, [1, 1]);
   const expression = expressionAt(clip, at);
   const yaw = rotation[1] ?? 0;
-  const pitch = rotation[0] ?? 0;
   const roll = rotation[2] ?? 0;
   const blink = blinkAt(clip, at);
-  const gx = clampUnit(gaze.x);
-  const gy = clampUnit(gaze.y);
   return {
-    yaw,
-    pitch,
-    roll,
     rotate: clamp(yaw * 0.35 + roll * 0.15, -14, 14),
     scaleX: squash[0] ?? 1,
     scaleY: squash[1] ?? 1,
     dx: (position[0] ?? 0) * 24,
     dy: -(position[1] ?? 0) * 24,
-    eyeX: clamp(yaw * 0.12 + gx * 4.2, -5, 5),
-    eyeY: clamp(-pitch * 0.08 + roll * 0.06 + gy * 3.2, -4, 4),
     lid: Math.max(0.04, baseLid(expression) * (1 - blink * 0.95)),
   };
-}
-
-export function bodyTransform(
-  base: string,
-  center: number,
-  scale: number,
-  frame: LiveFrame,
-): string {
-  // The base scales the body's source coordinates into the 128 box. Put it to
-  // the right so the motion's pivot and offsets are already in box units.
-  const basePart = base ? ` ${base}` : "";
-  return `translate(${frame.dx * scale} ${frame.dy * scale}) translate(${center} ${center}) rotate(${frame.rotate}) scale(${frame.scaleX} ${frame.scaleY}) translate(${-center} ${-center})${basePart}`;
-}
-
-export interface Point {
-  x: number;
-  y: number;
-}
-
-export function eyeTransform(center: Point, scale: number, frame: LiveFrame): string {
-  return `translate(${frame.eyeX * scale} ${frame.eyeY * scale}) translate(${center.x} ${center.y}) scale(1 ${frame.lid}) translate(${-center.x} ${-center.y})`;
 }

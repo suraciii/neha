@@ -14,21 +14,13 @@ describe("the live avatar motion", () => {
     expect(liveFrame("blocked", 0.8, 7).lid).toBeLessThan(1);
   });
 
-  it("turns the eyes toward the pointer and stills for reduced motion", () => {
-    const centred = liveFrame("idle", 0.4, 7);
-    const right = liveFrame("idle", 0.4, 7, { x: 1, y: 0 });
-    expect(right.eyeX).toBeGreaterThan(centred.eyeX);
-    expect(liveFrame("working", 0.4, 7, { x: 1, y: 1 }, true)).toEqual({
-      yaw: 0,
-      pitch: 0,
-      roll: 0,
+  it("stills for reduced motion", () => {
+    expect(liveFrame("working", 0.4, 7, true)).toEqual({
       rotate: 0,
       scaleX: 1,
       scaleY: 1,
       dx: 0,
       dy: 0,
-      eyeX: 0,
-      eyeY: 0,
       lid: 1,
     });
   });
