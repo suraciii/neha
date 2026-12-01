@@ -694,50 +694,14 @@ impl StdioClient {
     /// [`StdioClient::open`] reports.
     pub async fn tools(&mut self) -> Result<Vec<McpTool>, StdioError> {
         self.require_open()?;
-        let mut tools = Vec::new();
-        let mut declared = 0_usize;
-        let mut cursor: Option<String> = None;
-        let mut seen = std::collections::HashSet::new();
-        let mut pages = 0_usize;
+        let mut pages = mcp::ToolPages::new();
         loop {
-            pages = pages.saturating_add(1);
-            let params = match &cursor {
-                Some(cursor) => json!({ "cursor": cursor }),
-                None => json!({}),
-            };
             let result = self
-                .rpc("tools/list", Some(params), self.handshake_timeout)
+                .rpc("tools/list", Some(pages.params()), self.handshake_timeout)
                 .await?;
-            let page = result.as_object().ok_or_else(mcp::malformed)?;
-            let listed = page
-                .get("tools")
-                .and_then(Value::as_array)
-                .ok_or_else(mcp::malformed)?;
-            for tool in listed {
-                if declared >= mcp::MAX_TOOLS {
-                    return Err(protocol_error("the MCP server lists too many tools"));
-                }
-                declared = declared.saturating_add(1);
-                if let Some(tool) = mcp::tool_from_json(tool)? {
-                    tools.push(tool);
-                }
+            if !pages.accept(&result)? {
+                return Ok(pages.into_tools());
             }
-            let next = page
-                .get("nextCursor")
-                .and_then(Value::as_str)
-                .filter(|cursor| !cursor.is_empty())
-                .map(str::to_owned);
-            let Some(next) = next else {
-                return Ok(tools);
-            };
-            if pages >= mcp::MAX_TOOL_PAGES {
-                return Err(protocol_error("the MCP server lists too many pages"));
-            }
-            // A server that repeats a cursor would page forever.
-            if !seen.insert(next.clone()) {
-                return Err(protocol_error("the MCP server repeated a page cursor"));
-            }
-            cursor = Some(next);
         }
     }
 
