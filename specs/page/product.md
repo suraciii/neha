@@ -22,7 +22,9 @@ Every save is authored by the Bot and acts for the User the run acts for; that U
 
 A Page's source Chat is the Chat whose run saved it. It records where the Page came from; it grants no access.
 
-A Page's content is UTF-8 HTML. A version is 1 byte to 2 MiB; the Space refuses a larger or empty document before it records the version. A title is 1 to 200 UTF-8 bytes with no control characters. A Page may carry inline CSS and scripts. It loads no network resource, and it cannot reach the Space, its Files, or another origin.
+A Page's content is UTF-8 HTML. A version is 1 byte to 2 MiB; the Space refuses a larger or empty document before it records the version.
+
+A title is 1 to 200 UTF-8 bytes with no control characters. A Page MAY carry inline CSS and scripts; it loads no network resource and cannot reach the Space, its Files, or another origin.
 
 ## Page Card
 
@@ -30,7 +32,7 @@ A Page Card is a Card of kind `page`. Its data names the Page and the version th
 
 The Card opens the Page's current version, never the version its data names. When the current version is newer than the Card's version, the Card says **New updates available**.
 
-A reader who may not read the Page sees a generic Private page Card. It shows no title, version, or content, and it names no Page that the reader cannot already see.
+A reader without Page access sees a generic Private page Card. It shows no title, version, or content, and it names no Page that the reader cannot already see.
 
 A Page Card is a Message's Card, not a File. Deleting the source Chat removes its Messages and Cards; it does not delete the Page.
 
@@ -62,7 +64,7 @@ A change to sharing takes effect for the next read. A reader whose access is rev
 
 A reader opens a Page Card or a Page from its Bot's Library. The viewer shows the Page's current title and version and its HTML, and a Back control returns to the Chat or Library it came from.
 
-The HTML runs sandboxed: it may run inline scripts and styles, but it has no same-origin access, no network, no forms, no popups, no top-level navigation, and no access to the Space. The Space serves the current version only, with a policy that enforces those limits and with the reader's access checked on every request.
+The HTML runs sandboxed: it MAY run inline scripts and styles, but it has no same-origin access, no network, no forms, no popups, no top-level navigation, and no access to the Space. The Space serves the current version only, with a policy that enforces those limits and with the reader's access checked on every request.
 
 A Page that the reader cannot read shows a generic unavailable state. The client does not reveal whether the Page exists.
 
@@ -89,4 +91,6 @@ The first release has no member removal and no Bot deletion. When those exist, a
 
 ## Gaps
 
-Groups do not share Pages. Public links, old-version browsing, Page search, and pinned Pages are not in this release. A User cannot author a Page. Deleting a Bot and removing a member are not implemented yet; the lifecycle above states the rule those features must follow.
+Groups do not share Pages. Public links, old-version browsing, Page search, and pinned Pages are not in this release.
+
+A User cannot author a Page. Deleting a Bot and removing a member are not implemented yet; the lifecycle above states the rule those features MUST follow.
