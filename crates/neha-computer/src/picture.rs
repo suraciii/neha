@@ -130,6 +130,26 @@ impl Picture {
         picture.to_rgb8().pixels().all(|pixel| pixel.0 == [0, 0, 0])
     }
 
+    /// Whether every pixel is the same color.
+    ///
+    /// A browser can map its window before it paints anything; the first frame
+    /// is then a blank white (or black) rectangle. A caller waits for a frame
+    /// with content rather than handing that placeholder to a Model.
+    #[must_use]
+    pub fn is_blank(&self) -> bool {
+        let Ok(picture) =
+            image::load_from_memory_with_format(&self.bytes, image::ImageFormat::Jpeg)
+        else {
+            return true;
+        };
+        let pixels = picture.to_rgb8();
+        let mut pixels = pixels.pixels();
+        let Some(first) = pixels.next() else {
+            return true;
+        };
+        pixels.all(|pixel| pixel.0 == first.0)
+    }
+
     /// How many display pixels one picture pixel covers.
     #[must_use]
     pub fn scale(&self) -> f64 {
@@ -341,9 +361,15 @@ mod tests {
     fn an_all_black_frame_is_recognized() {
         let black = encode_picture(&[0; 12], 2, 2).expect("a black frame");
         assert!(black.is_black());
+        assert!(black.is_blank());
+
+        let white = encode_picture(&[255; 12], 2, 2).expect("a white frame");
+        assert!(!white.is_black());
+        assert!(white.is_blank());
 
         let painted = encode_picture(&with_red_pixel(2, 2, 1, 1), 2, 2).expect("a painted frame");
         assert!(!painted.is_black());
+        assert!(!painted.is_blank());
     }
 
     #[test]
