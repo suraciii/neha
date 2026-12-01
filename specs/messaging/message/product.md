@@ -2,7 +2,7 @@
 
 ## Authority
 
-Owned by messaging. A Message depends on [Space](../../space/product.md) to hold its Files, and on [User](../../../CONTEXT.md) and [Bot](../../bot/product.md) as its authors. [Computer](../../computer/product.md) gives a Bot the Workspace it moves Files through.
+Owned by [messaging](../product.md). A Message depends on [Space](../../space/product.md) to hold its Files, and on [User](../../../CONTEXT.md) and [Bot](../../bot/product.md) as its authors. [Computer](../../computer/product.md) gives a Bot the Workspace it moves Files through.
 
 ## Laws
 
@@ -20,16 +20,7 @@ A Message carries text, and it can carry a File or a Card.
 | Text with a File | The text and the file | The text and the File's id, name, type, and size |
 | Card | A rendered card | The Card's data, valid against its schema |
 
-A Card has a kind. Neha provides six kinds, and a Plugin can add more.
-
-| Kind | What it holds | What the user does with it |
-| --- | --- | --- |
-| Approval | An action and its details | Allows, always allows, or denies |
-| Question | A question and its options | Answers |
-| Page | A Page and the version the Message showed | Opens it |
-| Dashboard | A Page that shows live figures | Reads it |
-| App | An interactive tool from an MCP server | Uses it |
-| Credential request | A Vault entry a Bot asks for | Saves a value or declines |
+A Card has a kind. [Messaging](../product.md#cards) states the kinds Neha provides and who owns each, and a Plugin can add more.
 
 A Page Card names a Page and the version its Message showed. It carries no Page content, title, or HTML, and it is not a File. It opens the Page's current version, never the version it names; when the current version is newer, the Card says **New updates available**.
 

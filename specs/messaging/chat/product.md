@@ -2,7 +2,7 @@
 
 ## Authority
 
-Owned by messaging. A Chat depends on [Message](../message/product.md) for its stream and on [Bot](../../bot/product.md) for who can open one.
+Owned by [messaging](../product.md). A Chat depends on [Message](../message/product.md) for its stream and on [Bot](../../bot/product.md) for who can open one.
 
 ## Laws
 
@@ -30,7 +30,7 @@ A Thread opens under the Message it replies to, and closes again.
 
 ## State
 
-A Chat shows one of three states.
+A Chat's row in the roster shows one of three states, read from the state [Messaging](../product.md#state) states for every surface.
 
 | State | When it starts | When it ends |
 | --- | --- | --- |

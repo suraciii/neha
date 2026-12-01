@@ -34,7 +34,7 @@ A User cannot replace the picture after creation in this version. [Client](../cl
 
 A Bot has a details panel that the Chat header opens. The panel has five tabs: Activity, Computer, Info, Rules & memory, and Library. The panel shows the Bot's name, picture, Computer, access, Model, skills, MCP servers, rules, memory, current work, and Library, and [Client](../client/product.md#bots) owns how the panel shows them.
 
-The owner edits the Bot's name, Computer, access, and Model; its picture stays as chosen at creation, and other Users read it. The owner views the memory entries and deletes any of them there; [Client](../client/product.md#memory) owns the panel.
+The owner edits the Bot's name, Computer, access, and Model; its picture stays as chosen at creation, and other Users read it. The owner views the Memory entries and deletes any of them there; [Client](../client/product.md#memory) owns the panel.
 
 | Field | What it holds | Who changes it |
 | --- | --- | --- |
@@ -45,7 +45,7 @@ The owner edits the Bot's name, Computer, access, and Model; its picture stays a
 | Model | The Model it thinks with and its thinking level; the Space's default unless the owner chooses | The owner; an Admin sets the Space's default |
 | Memory | The entries it keeps, as `rule` and `note`, and the room each kind has left | The Bot writes its `note` entries; a User's words start a `rule`; the owner clears any entry |
 
-The Computer tab shows what the Bot can reach on its Computer: the granted folders and full access. The Rules & memory tab shows the Ask and Allow rules and the memory entries. [Computer](../computer/product.md#what-a-bot-can-do) owns the folders and full access, [asking before an action](#asking-before-an-action) owns the rules, and [memory](#memory) owns the entries.
+The Computer tab shows what the Bot can reach on its Computer: the granted folders and full access. The Rules & memory tab shows the Ask and Allow rules and the Memory entries. [Computer](../computer/product.md#what-a-bot-can-do) owns the folders and full access, [asking before an action](#asking-before-an-action) owns the rules, and [memory](#memory) owns the entries.
 
 The owner chooses the Bot's Model and thinking level, and clears each back to the Space's default. A clear and a choice for the same field in one change are refused, so the result never depends on their order. [Model](../model/product.md) covers connecting Providers and choosing a Model.
 
@@ -65,13 +65,13 @@ A Page save is a shell action, so it waits on the shell approval and follows the
 
 ## Library
 
-The Library tab lists the Pages the Bot authored and the Files it delivered, as the caller can read them. [Library](../library/product.md) owns its rows, filters, pins, and states.
+The Library tab lists the Pages the Bot authored and the Files it delivered, as the caller can read them. [Library](../page/product.md#library) owns its rows, filters, pins, and states.
 
 A Page shared to a User who cannot use the Bot stays reachable from its Page Card, but not from this Bot's Library.
 
 ## Memory
 
-A Bot keeps what it learns as memory entries of two kinds.
+A Bot keeps what it learns as Memory entries of two kinds.
 
 | Kind | What it is | What starts it |
 | --- | --- | --- |
@@ -100,7 +100,7 @@ A template copy carries the Bot's `owner` rules that still apply, including its 
 
 Memory has no on or off switch.
 
-As a conversation grows past what the Model can hold, the Bot summarizes its older parts. Lasting memory rules live in memory and stay.
+As a conversation grows past what the Model can hold, the Bot summarizes its older parts. Lasting Memory rules live in memory and stay.
 
 ## Skills
 
@@ -122,7 +122,7 @@ It types text, including text its keyboard map cannot produce, and presses one k
 
 The Bot asks before its first screen action of each run. That answer permits every later screen action of the run, and an Always allow covers every screen tool for that Bot. A denial or a removed rule makes the next run ask again.
 
-A Bot can ask its acting User to take control with `request_takeover`, naming the User's task in one sentence. The run waits for them: Take control gives the User the keyboard and mouse until I'm done, and Not now continues the run without them.
+A Bot can ask its Acting User to take control with `request_takeover`, naming the User's task in one sentence. The run waits for them: Take control gives the User the keyboard and mouse until I'm done, and Not now continues the run without them.
 
 A Bot's screen belongs to its Computer, not to the User: another Bot on the same Computer shares its machine user and can reach its display. The Computer is the security boundary; the screen card governs the actions the record shows, not the machine user's reach.
 
@@ -156,7 +156,7 @@ A Bot's work is in progress, waiting, or done. While it is in progress, a User r
 
 A Bot works on one request at a time. A new Message stops the request in progress and becomes the Bot's next work. A Message that arrives while earlier requests wait in the queue joins that queue, and the Chat shows how many requests are ahead of it.
 
-A run that waits for a User's screen control or takeover answer is waiting, and the Chat says why. It resumes from the record when the screen is given back or the User cannot take over. An accepted takeover request stays on its Card until the User holds the screen, and Not now withdraws it.
+A run that waits for a User's screen control or takeover answer is waiting, and the Chat says why. It resumes from the record when the screen is given back or the User cannot take over. An accepted Takeover request stays on its Card until the User holds the screen, and Not now withdraws it.
 
 When work fails, the Bot says so as a Message, and the work is done.
 
@@ -176,11 +176,11 @@ A Plan belongs to one Run and does not outlive it. It is not a Task.
 
 A Bot does what it was asked without asking. It asks before an action that goes beyond the request, an action the User said to ask about, an action the Computer's owner requires asking for, and an action that its tool asks about by default.
 
-It also asks before the first action it runs on a Local Computer, once for each Bot, acting User, and Local Computer, and before an action a lasting Ask rule names.
+It also asks before the first action it runs on a Local Computer, once for each Bot, Acting User, and Local Computer, and before an action a lasting Ask rule names.
 
 It also asks before a screen action of a Bot on a Hosted Computer, unless this run's consent or a lasting screen rule covers it. An Allow covers every later screen action of that run, and an Always allow covers every screen tool for that Bot.
 
-It also asks before the first call of a tool an MCP server gives the Bot and the acting User, and before the first run of a skill's script for them. An Always allow there covers that tool or that script.
+It also asks before the first call of a tool an MCP server gives the Bot and the Acting User, and before the first run of a skill's script for them. An Always allow there covers that tool or that script.
 
 Only the User the Bot acts for answers the approval. An Allow lets the waiting action run, and an Always allow also covers later actions of that kind.
 
@@ -212,7 +212,7 @@ A request also ends when the User leaves the conversation, the Computer is revok
 
 ## Actions that always ask
 
-These actions always need the acting User's Allow, and a lasting rule never covers them:
+These actions always need the Acting User's Allow, and a lasting rule never covers them:
 
 - Changing the Bot's Ask or Allow rules, its access, its Model, or its Computer.
 - Accepting a Bot connection from another owner.
@@ -223,7 +223,7 @@ These actions always need the acting User's Allow, and a lasting rule never cove
 
 ## Credentials
 
-A Bot can ask the acting User for a credential, such as an API key. The Card appears in the Chat, its Bot's roster row names the wait, and it names what the Bot needs the credential for.
+A Bot can ask the Acting User for a credential, such as an API key. The Card appears in the Chat, its Bot's roster row names the wait, and it names what the Bot needs the credential for.
 
 The User types the value into a field that hides it, then saves or declines. A save lets the Bot continue, and a decline ends the run.
 
