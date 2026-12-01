@@ -633,9 +633,22 @@ impl Identity {
         let account = account_from_row(&row)?;
         let session = session_from_row(&row)?;
 
+        // A session ends when it has been idle too long, and at the latest
+        // when it is old enough, so a token left behind stops acting on its
+        // own; the row goes with it.
+        let now = Timestamp::now().as_microseconds();
+        if session_expired(&session, now) {
+            sqlx::query("DELETE FROM sessions WHERE id = ?")
+                .bind(session.id.to_string())
+                .execute(&self.pool)
+                .await?;
+
+            return Ok(None);
+        }
+
         // A write on every request would make the database a bottleneck; one a
         // minute keeps a session's last activity honest enough.
-        touch_session(&self.pool, session.id, Timestamp::now().as_microseconds()).await?;
+        touch_session(&self.pool, session.id, now).await?;
 
         Ok(Some(Authenticated { account, session }))
     }
@@ -2732,7 +2745,22 @@ async fn finish_immediate<T>(
 /// How stale a session's last activity may be before a read writes it.
 const SESSION_SEEN_INTERVAL: i64 = 60_000_000;
 
+/// A session that acts at least once in this window stays signed in.
+pub const SESSION_IDLE_TTL_SECS: i64 = 30 * 24 * 60 * 60;
+
+/// A session signed in longer ago than this ends whatever it did since, so a
+/// stolen token cannot act forever.
+pub const SESSION_AGE_TTL_SECS: i64 = 180 * 24 * 60 * 60;
+
 /// Records a session's activity at most once a minute.
+/// Whether a session has been idle too long or is old enough to end.
+fn session_expired(session: &Session, now: i64) -> bool {
+    let idle = now.saturating_sub(session.last_seen) > SESSION_IDLE_TTL_SECS * 1_000_000;
+    let aged = now.saturating_sub(session.created_at) > SESSION_AGE_TTL_SECS * 1_000_000;
+
+    idle || aged
+}
+
 async fn touch_session(
     pool: &sqlx::SqlitePool,
     session: Id,

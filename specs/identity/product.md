@@ -41,6 +41,8 @@ The record holds at most one Space Owner. A transfer makes its receiver the Spac
 
 A signed-in client stays signed in until the User signs out, signs out everywhere, removes that client from the session list, or changes the password the client signed in with.
 
+A client that acts no more for thirty days signs in again. A client signed in more than six months ago signs in again, whatever it did since.
+
 ## Authenticator
 
 A User MAY add an Authenticator to their account. The Space shows the key once, as a QR code and as text, and one code turns the Authenticator on.

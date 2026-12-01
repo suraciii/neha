@@ -14,7 +14,8 @@ use neha_space::home::Home;
 use neha_space::identity::{
     Account, DeviceLoginStart, DeviceLoginState, INVITATION_TTL_SECS, Identity, IdentityError,
     MAX_CODE_TRIES, MAX_LOCAL_TICKETS_PER_OWNER, MAX_PENDING_PAIRINGS, MAX_PENDING_PER_SOURCE,
-    PAIRING_TTL_SECS, PairingClaim, PairingRequest, PairingState,
+    PAIRING_TTL_SECS, PairingClaim, PairingRequest, PairingState, SESSION_AGE_TTL_SECS,
+    SESSION_IDLE_TTL_SECS,
 };
 use neha_space::test_support::identity::{
     CODE_ALPHABET, VERSION_ONE_STATEMENTS, VERSION_TWO_STATEMENTS, digest, pool,
@@ -1134,9 +1135,13 @@ async fn version_one_database(path: &std::path::Path, token: &str) -> Account {
     .await
     .unwrap();
     let token_hash = digest(token);
-    sqlx::query("INSERT INTO tokens (token_hash, account_id, created_at) VALUES (?, ?, 0)")
+    // A legacy token carries when it was made, and the session lifetime then
+    // applies to it like any other.
+    let created_at = neha::time::Timestamp::now().as_microseconds();
+    sqlx::query("INSERT INTO tokens (token_hash, account_id, created_at) VALUES (?, ?, ?)")
         .bind(token_hash.as_slice())
         .bind(account.id.to_string())
+        .bind(created_at)
         .execute(&mut connection)
         .await
         .unwrap();
@@ -1941,6 +1946,56 @@ async fn a_client_lists_and_ends_its_own_sessions() {
             .unwrap()
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn a_session_ends_when_it_is_idle_or_old_enough() {
+    let (_dir, _home, identity) = identity().await;
+    let (_owner, token) = identity
+        .create_owner("Ada", "correct horse battery")
+        .await
+        .unwrap();
+    assert!(identity.authenticate(&token).await.unwrap().is_some());
+
+    // An idle session ends at the last request it made, and its row goes.
+    let now = neha::time::Timestamp::now().as_microseconds();
+    let idle = now - SESSION_IDLE_TTL_SECS * 1_000_000 - 1;
+    set_session_times(&identity, idle, None).await;
+    assert!(identity.authenticate(&token).await.unwrap().is_none());
+    assert_eq!(session_rows(&identity).await, 0, "the expired row is gone");
+
+    // A session signed in long enough ago ends whatever it did since.
+    let (_owner, token) = identity
+        .login("Ada", "correct horse battery")
+        .await
+        .unwrap();
+    let now = neha::time::Timestamp::now().as_microseconds();
+    set_session_times(
+        &identity,
+        now,
+        Some(now - SESSION_AGE_TTL_SECS * 1_000_000 - 1),
+    )
+    .await;
+    assert!(identity.authenticate(&token).await.unwrap().is_none());
+    assert_eq!(session_rows(&identity).await, 0, "the aged row is gone");
+}
+
+/// Sets the session's last-seen time, and its creation time when given.
+async fn set_session_times(identity: &Identity, last_seen: i64, created_at: Option<i64>) {
+    sqlx::query("UPDATE sessions SET last_seen = ?, created_at = COALESCE(?, created_at)")
+        .bind(last_seen)
+        .bind(created_at)
+        .execute(pool(identity))
+        .await
+        .unwrap();
+}
+
+/// Counts the session rows the Space keeps.
+async fn session_rows(identity: &Identity) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+        .fetch_one(pool(identity))
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
