@@ -120,7 +120,7 @@ on Windows one runs unsandboxed only with `NEHA_ALLOW_UNSANDBOXED_MCP=1`, and
 any other platform has no sandbox for it, so the install skips the server with
 a report instead of registering one that can never run.
 
-Each skill in `skills/` joins the Space's library. Its name, its description,
+Each skill in `skills/` is added for the Space. Its name, its description,
 its body, and its scripts are recorded; its scripts run only as a Bot's
 action, after the same approvals a skill you add yourself gets.
 

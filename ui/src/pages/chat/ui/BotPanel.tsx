@@ -25,8 +25,9 @@ import { computerKind, computerSharing } from "../model/computer";
 
 // The four sections of the Bot's details, in the order the tabs show them.
 // Activity says what it is doing, Computer where it works and what it may do
-// there, Info who and what it is, and Library the rules and memory it holds.
-const TABS = ["activity", "computer", "info", "library"] as const;
+// there, Info who and what it is, and Rules & memory the rules and memory it
+// holds.
+const TABS = ["activity", "computer", "info", "rules"] as const;
 type Tab = (typeof TABS)[number];
 
 // How much thought a Model can give, cheapest first.
@@ -1276,9 +1277,9 @@ export default function BotPanel(props: BotPanelProps) {
               <div
                 class="bot-tabpanel"
                 role="tabpanel"
-                id="bot-tabpanel-library"
-                aria-labelledby="bot-tab-library"
-                hidden={tab() !== "library"}
+                id="bot-tabpanel-rules"
+                aria-labelledby="bot-tab-rules"
+                hidden={tab() !== "rules"}
               >
                 {/* The rules are the owner's: a User the Bot is shared with
                     sees no rules and adds none. Their memory entries stay

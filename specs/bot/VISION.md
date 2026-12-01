@@ -16,7 +16,7 @@ A Bot lives on a Computer: a Local one a User controls, or a Hosted one Neha pro
 
 The owner sets who else can use the Bot: only the owner, everyone, or specific Users.
 
-A Bot has a page for what conversation cannot hold: name, picture, Computer, access, the Model it thinks with, and the memory it keeps.
+A Bot has a details panel for what conversation cannot hold: name, picture, Computer, access, the Model it thinks with, and the memory it keeps.
 
 A Bot's work is in progress, waits for the User, or is done. While it runs, the User can redirect it with a Message or stop it.
 
@@ -24,7 +24,7 @@ A Bot's work is in progress, waits for the User, or is done. While it runs, the 
 
 Memory belongs to the Bot, not to a Chat; a template copies the Bot's `owner` rules that still apply and no `note`.
 
-Behavior is shaped in conversation because that is where preferences are discovered; the page holds only what has to be visible and revocable, and the Model a Bot thinks with.
+Behavior is shaped in conversation because that is where preferences are discovered; the panel holds only what has to be visible and revocable, and the Model a Bot thinks with.
 
 A Bot starts on a Hosted Computer because that works without setup. The owner can create it on a Local Computer they control when the work is there.
 
@@ -33,7 +33,7 @@ Access is the owner's to give because the Bot is the owner's; what it does for a
 ## Principles
 
 - **A Bot remembers, and a template carries the Bot's `owner` rules that still apply but not its notes.** Memory belongs to the Bot; what it learns in one conversation it carries to the next.
-- **Behavior is shaped in conversation.** Lasting preferences and rules live in memory; the page holds only name, picture, Computer, access, Model, and the memory it keeps.
+- **Behavior is shaped in conversation.** Lasting preferences and rules live in memory; the panel holds only name, picture, Computer, access, Model, and the memory it keeps.
 - **A Hosted Computer by default.** A new Bot starts on a Space Computer, a Hosted Computer its owner owns by default; its owner can create it on a Computer they control instead.
 - **Access is the owner's to give.** The owner decides who else can use the Bot: only the owner, everyone, or specific Users.
 - **Visible while it works.** A User sees that a Bot is working, can redirect it with a Message, and can stop it.

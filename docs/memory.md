@@ -64,7 +64,7 @@ The Bot compacts when its conversation needs it, and you take no step for it.
 
 Open Bots and select the Bot. [Manage a Bot in the browser](quickstart.md#manage-a-bot-in-the-browser) covers the panel.
 
-The Library tab of the Bot's details panel lists the entries you read, grouped by kind and scope. Each entry names its author, its source, and its size, and shows its content.
+The Rules & memory tab of the Bot's details panel lists the entries you read, grouped by kind and scope. Each entry names its author, its source, and its size, and shows its content.
 
 The owner sees every entry. An entry the owner does not read shows only its scope, author, source, and size.
 
@@ -110,7 +110,7 @@ The Bot answers from the entries that apply to that request, and it removes an e
 
 Both use the word rule, and they do different work. A memory `rule` is an instruction: it tells the Bot how to behave. An Ask or Allow rule is a permission: it decides whether the Bot asks before a Computer action.
 
-For a Local Bot, approval rules are on the Library tab of the Bot's details panel, and `neha rule` manages them. [Approvals](approvals.md) covers them. Memory entries are in the same tab's Memory section, and `neha bot memory` reads them.
+For a Local Bot, approval rules are on the Rules & memory tab of the Bot's details panel, and `neha rule` manages them. [Approvals](approvals.md) covers them. Memory entries are in the same tab's Memory section, and `neha bot memory` reads them.
 
 Always allow writes no memory. See [Approvals](approvals.md) for its lasting effect.
 

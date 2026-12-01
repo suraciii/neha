@@ -200,9 +200,9 @@ describe("who may use a Bot", () => {
     expect(panelText(view, "Computer")).not.toContain("/w");
     expect(panelText(view, "Computer")).not.toContain("Write folders");
 
-    // The Library keeps the reader's own memory and drops the rules and the
+    // Rules & memory keeps the reader's own memory and drops the rules and the
     // owner's library reads.
-    await openBotTab(view, "library");
+    await openBotTab(view, "rules");
     expect(() => anyPanelText(view, "Ask and Allow rules")).toThrow();
     await waitFor(() => expect(panelText(view, "Memory")).toBeTruthy());
 

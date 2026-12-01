@@ -98,7 +98,7 @@ A Space with no Provider creates no Bot, so the roster offers no `+ New Bot` act
 | Row | What it opens |
 | --- | --- |
 | A Bot | The Bot's Chat |
-| Plugins | The Integrations library, which reaches the Skills library |
+| Plugins | The Integrations view, which reaches the Skills view |
 | The account menu | The User's name and role, Settings, and Sign out |
 
 The account menu signs this client out. Settings opens the Space's settings in a [dialog](#settings) that covers the client; its Close control and Escape leave it. The menu is a quiet popover over the roster: the User's name and role, then Settings and Sign out as quiet rows.
@@ -273,6 +273,22 @@ A screen that is starting, running, or failed says so in the panel, and a failed
 A controlled screen receives the keys and clicks a desktop expects: letters, digits, punctuation, named keys, arrows, and modifier keys. The panel ignores a key while an input method composes it; composed text does not reach the screen yet.
 
 A Run that waits for the User to take over the screen shows a Takeover Card in the Chat: the Bot's reason, and two actions. Take control opens the panel and claims the screen; Not now lets the Run continue another way. The Card stays until the User holds the screen, and Not now withdraws an accepted request.
+## Pages
+
+A Page Card shows the Page's title and current version when the reader can read it. Choosing the Card opens the Page at its current version. When the current version is newer than the Card's, the Card says **New updates available**.
+
+A reader without Page access sees a generic **Private page** Card. It shows no title or version, and it does not request the Page or its HTML. [Page](../page/product.md) owns access and versions.
+
+The Page viewer covers the main area and leaves the Chat behind it; Back returns to the Chat at the scroll position it held. The viewer shows the current title, version, and HTML. It opens no older version.
+
+The HTML runs in a sandbox with no same-origin access, network, forms, popups, or top-level navigation. The client fetches it from the Page's authorized content route and never inserts it into the client's own document.
+
+The owner sees Rename, Share, and Delete in the viewer; a reader who is not the owner sees none. Rename changes the title without adding a version.
+
+Share offers Private, People, and Space; there is no link or Group option. Delete asks once and then closes the viewer.
+
+A Page viewer that loads, has no Page, or cannot read one states loading, unavailable, or the failure in place of the HTML. Losing access closes the viewer or replaces it with the unavailable state; no title or content stays on screen.
+
 ## Tool activity
 
 While a Run works, the Chat shows one collapsible activity row for that Run. The row starts collapsed, and it opens in place. A stopped Run's row says that it stopped and shows the work the record holds: an action still in flight reads `unknown`, so the row MAY expand to show it.
@@ -312,7 +328,7 @@ A row states its label and its value, or the control that changes it; some rows 
 | Activity | The Run the Bot's Chat holds now: its state, its Computer, its Plan and how far it has come, the Plan's entries, the tools it used, and why a Run failed |
 | Computer | Where the Bot works: the Computer's name, kind, sharing, status, and the Workspace when the Space knows it, the folders it MAY write, full access, moving the Bot, and resetting the Workspace of a Hosted Computer the User created |
 | Info | Who the Bot is: its name and picture, its owner, its Model and thinking level with the Model's limits, who MAY use it, and the skills and MCP servers it has enabled |
-| Library | What the Bot holds: its Ask and Allow rules and its memory entries |
+| Rules & memory | What the Bot holds: its Ask and Allow rules and its memory entries |
 
 The owner changes the Bot's name in Info. The Computer tab shows the Computer's kind and whether it is online, and the owner moves the Bot to another Computer they own. A Hosted Computer is not special.
 
@@ -324,9 +340,9 @@ A Local Bot's Computer tab shows the folders it can write and whether it has ful
 
 Turning full access on states the risk and asks the owner to confirm, as the CLI does at a terminal. [Computer](../computer/product.md#what-a-bot-can-do) owns the access model.
 
-The Library tab lists the Bot's Ask and Allow rules, and the owner removes them there. The panel adds rules for actions the Bot's Computer runs, and those rules belong to a Local Computer: a Hosted Computer takes none of them.
+The Rules & memory tab lists the Bot's Ask and Allow rules, and the owner removes them there. The panel adds rules for actions the Bot's Computer runs, and those rules belong to a Local Computer: a Hosted Computer takes none of them.
 
-A Hosted Bot's Library still lists and removes the rules it holds for calls the Space answers — a skill's script or an MCP server's tool — which apply on either Computer. [Bot](../bot/product.md#asking-before-an-action) owns what a rule covers.
+A Hosted Bot's Rules & memory tab still lists and removes the rules it holds for calls the Space answers — a skill's script or an MCP server's tool — which apply on either Computer. [Bot](../bot/product.md#asking-before-an-action) owns what a rule covers.
 
 Info shows who MAY use the Bot: the owner alone, every User of the Space, or named Users. The owner changes it there, and a User who is not the owner reads it and changes nothing. The panel offers that User no owner-only control.
 
@@ -334,17 +350,17 @@ When the Bot's Computer is a Local Computer, Info states the machine risk beside
 
 ### Memory
 
-The Library tab lists the memory entries the User reads, grouped by kind and scope. Each entry names its author, source, and size and shows its content. [Bot](../bot/product.md#memory) owns what a memory entry is, its kinds and scopes, and who reads and clears one.
+The Rules & memory tab lists the memory entries the User reads, grouped by kind and scope. Each entry names its author, source, and size and shows its content. [Bot](../bot/product.md#memory) owns what a memory entry is, its kinds and scopes, and who reads and clears one.
 
 The owner also sees every entry the owner does not read, with only its scope, author, source, and size.
 
 Each row offers removal to the User who can clear that entry.
 
-The Library shows each kind's total used size and its limit.
+Rules & memory shows each kind's total used size and its limit.
 
-With no entry, the Library says to ask the Bot in a Chat to remember something.
+With no entry, Rules & memory says to ask the Bot in a Chat to remember something.
 
-The Library offers no control that adds or changes an entry. A User adds and changes memory in a Chat.
+Rules & memory offers no control that adds or changes an entry. A User adds and changes memory in a Chat.
 
 ## Integrations
 
@@ -491,7 +507,7 @@ Product terms stay in English in both locales: Space, Bot, Chat, Computer, Provi
 - Progress is stated as text: the count of done lines appears beside the bar, not by the bar alone.
 - On a narrow viewport, controls meet the touch targets in [design-system.md](design-system.md).
 
-## Page states
+## View states
 
 Every surface distinguishes loading, empty, ready, and failed. An error states what failed and what the User can do next.
 

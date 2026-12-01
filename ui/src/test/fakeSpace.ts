@@ -27,6 +27,11 @@ import type {
   PackageBrowseView,
   PackageIndexView,
   PackageView,
+  PageAccess,
+  PageCardReference,
+  PageLibraryView,
+  PageSummary,
+  PageView,
   PlanEntry,
   Provider,
   RecordEvent,
@@ -697,6 +702,40 @@ export const appCard: Card = {
   csp: null,
 };
 
+// One Page as `page_show` answers it: the metadata, and the version the
+// viewer's content route would serve. A test names the fields it reads and
+// leaves the rest as the fake Space's first Page.
+export function pageOf(overrides: Partial<PageView> = {}): PageView {
+  return {
+    id: "pg1",
+    chat: "h1",
+    owner: "u1",
+    bot: "b1",
+    title: "Q3 report",
+    access: { kind: "owner_only" },
+    current_version: 1,
+    media_type: "text/html",
+    size: 120,
+    sha256: "ef".repeat(32),
+    created: "2026-01-01T00:00:00.000Z",
+    updated: "2026-01-01T00:00:00.000Z",
+    seq: "5",
+    ...overrides,
+  };
+}
+
+// A copy of one Page, so a caller cannot change the fake Space's own state
+// through the answer it renders.
+function copyPage(view: PageView): PageView {
+  return {
+    ...view,
+    access:
+      view.access.kind === "people"
+        ? { kind: "people", users: [...view.access.users] }
+        : { ...view.access },
+  };
+}
+
 // Answers the client's HTTP calls from the fake Space: the File download path,
 // which is how an app Card's HTML arrives, and the sign-out route, whose body
 // says which sessions it ends.
@@ -716,6 +755,23 @@ export function serveFiles() {
       return new Response(JSON.stringify({ signed_out: true }), {
         status: 200,
         headers: { "content-type": "application/json" },
+      });
+    }
+    // The Page viewer's frame reads the current HTML from this same-origin
+    // route, which checks the reader's access on every request.
+    if (path.startsWith("/api/pages/") && path.endsWith("/content")) {
+      const page = decodeURIComponent(
+        path.slice("/api/pages/".length, path.length - "/content".length),
+      );
+      if (space.pagePrivate[page] === true) return new Response("not found", { status: 404 });
+      const html = space.pageContents[page];
+      if (html === undefined) return new Response("not found", { status: 404 });
+      return new Response(html, {
+        status: 200,
+        headers: {
+          "content-type": "text/html",
+          "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'",
+        },
       });
     }
     if (!path.startsWith("/api/files/")) return new Response("not found", { status: 404 });
@@ -805,6 +861,22 @@ export const space = {
   files: [] as FileSummary[],
   // The HTML each File holds, so the File download path can answer it.
   fileContents: {} as Record<string, string>,
+  // The Pages the Space holds, like `page_show` answers them. A page keeps its
+  // current metadata here; the Cards and viewers under test read it again
+  // whenever the record says a Page changed.
+  pages: [] as PageView[],
+  // Pages that exist but that the caller may not read: `page_show` refuses them
+  // the way the Space refuses a private Page, without saying it exists.
+  pagePrivate: {} as Record<string, boolean>,
+  // The HTML each Page's content route answers, by Page. A test may leave one
+  // out to model a missing blob.
+  pageContents: {} as Record<string, string>,
+  // The `page_show` reads the client sent, in order.
+  pageShows: [] as string[],
+  // The owner writes the client sent, in order.
+  pageRenames: [] as { page: string; title: string }[],
+  pageSharings: [] as { page: string; access: PageAccess }[],
+  pageDeletes: [] as string[],
   messages: [] as Message[],
   otherMessages: [] as Message[],
   // What a `search` command answers, by the words the surface sent. The
@@ -1066,6 +1138,13 @@ export const space = {
     space.timeouts = {};
     space.files = [];
     space.fileContents = {};
+    space.pages = [];
+    space.pagePrivate = {};
+    space.pageContents = {};
+    space.pageShows = [];
+    space.pageRenames = [];
+    space.pageSharings = [];
+    space.pageDeletes = [];
     space.messages = [];
     space.otherMessages = [];
     space.searchAnswers = {};
@@ -1407,6 +1486,30 @@ export const space = {
     space.messages = [...space.messages, message];
     return message;
   },
+  // A Bot Message that carries a Page Card, as the Space records a Bot's first
+  // Page save. The Page joins the Space's own state, so `page_show` answers the
+  // metadata the Card asks for; the Message joins the Chat's record, so
+  // `chat_read` answers with the Card.
+  showPageCard(reference: PageCardReference, page: PageView | null = null): Message {
+    const shown = page ?? pageOf({ id: reference.page, current_version: reference.version });
+    if (!space.pages.some((known) => known.id === shown.id)) {
+      space.pages = [...space.pages, copyPage(shown)];
+    }
+    const message: Message = {
+      id: `page${space.messages.length + 1}`,
+      chat: space.chat.id,
+      author: { kind: "bot", id: bot.id },
+      acting: "u1",
+      text: "",
+      at: "2026-01-01T00:00:01.000Z",
+      seq: String(space.messages.length + 2),
+      run: null,
+      file: null,
+      card: { kind: "page", input: { page: reference.page, version: reference.version } },
+    };
+    space.messages = [...space.messages, message];
+    return message;
+  },
   // The record compacts a Chat: the Message whose cursor is `upToSeq` carries
   // the boundary mark a read answers with, and the summary stays the Model's,
   // never the stream's. The record keeps every Message.
@@ -1558,6 +1661,88 @@ export class FakeCommands {
       }
       case "file_list":
         return [...space.files] as T;
+      case "page_show": {
+        const asked = args as { page: string };
+        space.pageShows.push(asked.page);
+        const known = space.pages.find((page) => page.id === asked.page);
+        // A Page the caller may not read and a Page that does not exist get the
+        // same refusal, as the Space answers both.
+        if (!known || space.pagePrivate[asked.page] === true) {
+          throw refuseCommand("not_found", "no such Page");
+        }
+        return copyPage(known) as T;
+      }
+      case "page_library": {
+        const asked = args as { bot: string };
+        const pages: PageSummary[] = space.pages
+          .filter((page) => page.bot === asked.bot && space.pagePrivate[page.id] !== true)
+          .map((page) => ({
+            id: page.id,
+            chat: page.chat,
+            title: page.title,
+            current_version: page.current_version,
+            owner: page.owner,
+            bot: page.bot,
+            access: page.access,
+            shared: page.owner !== space.account.id,
+            updated: page.updated,
+          }));
+        const answer: PageLibraryView = { bot: asked.bot, pages, files: [] };
+        return answer as T;
+      }
+      case "page_rename": {
+        const asked = args as { page: string; title: string };
+        space.pageRenames.push(asked);
+        const known = space.pages.find((page) => page.id === asked.page);
+        if (!known || known.owner !== space.account.id) {
+          throw refuseCommand("not_found", "no such Page");
+        }
+        const title = asked.title.trim();
+        if (title === "") throw refuseCommand("invalid_argument", "a Page needs a title");
+        space.pages = space.pages.map((page) =>
+          page.id === known.id ? { ...page, title, updated: "2026-01-01T00:00:02.000Z" } : page,
+        );
+        emit("neha.page.renamed", { page: known.id, title });
+        const next = space.pages.find((page) => page.id === known.id);
+        if (!next) throw refuseCommand("not_found", "no such Page");
+        return copyPage(next) as T;
+      }
+      case "page_sharing": {
+        const asked = args as { page: string; access: PageAccess };
+        space.pageSharings.push(asked);
+        const known = space.pages.find((page) => page.id === asked.page);
+        if (!known || known.owner !== space.account.id) {
+          throw refuseCommand("not_found", "no such Page");
+        }
+        if (asked.access.kind === "people" && asked.access.users.length === 0) {
+          throw refuseCommand("invalid_argument", "a Page shared with People names someone");
+        }
+        const previous = known.access;
+        space.pages = space.pages.map((page) =>
+          page.id === known.id
+            ? { ...page, access: asked.access, updated: "2026-01-01T00:00:02.000Z" }
+            : page,
+        );
+        emit("neha.page.access.changed", {
+          page: known.id,
+          previous,
+          access: asked.access,
+        });
+        const next = space.pages.find((page) => page.id === known.id);
+        if (!next) throw refuseCommand("not_found", "no such Page");
+        return copyPage(next) as T;
+      }
+      case "page_delete": {
+        const asked = args as { page: string };
+        space.pageDeletes.push(asked.page);
+        const known = space.pages.find((page) => page.id === asked.page);
+        if (!known || known.owner !== space.account.id) {
+          throw refuseCommand("not_found", "no such Page");
+        }
+        space.pages = space.pages.filter((page) => page.id !== known.id);
+        emit("neha.page.deleted", { page: known.id, access: known.access });
+        return { page: known.id } as T;
+      }
       case "approval_list": {
         // Like the Space's JSON, each answer carries its own copies, and names
         // only the approvals the User may still answer: the asked Chat's, or

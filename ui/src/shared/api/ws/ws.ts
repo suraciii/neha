@@ -110,6 +110,11 @@ const ARGUMENT_COMMAND_NAMES = [
   "bot_show",
   "chat_open",
   "file_list",
+  "page_show",
+  "page_library",
+  "page_rename",
+  "page_sharing",
+  "page_delete",
   "chat_read",
   "search",
   "message_send",
@@ -355,14 +360,22 @@ export class Commands {
         if (this.following) this.following.frameSent = false;
         // The client states the Presentation kinds it reads, and that it reads
         // the recorded thinking shape rather than the pre-mapping one. A Space
-        // sends the memory, compaction, plan, Vault, and Vault update events
-        // only to a client that names their capabilities, so an older client
-        // that stays silent never receives them.
+        // sends the memory, compaction, plan, Vault, Vault update, and Page
+        // events only to a client that names their capabilities, so an older
+        // client that stays silent never receives them.
         socket.send(
           JSON.stringify({
             type: "hello",
             version: PROTOCOL_VERSION,
-            capabilities: ["memory", "compaction", "plan", "thinking", "vault", "vault_update"],
+            capabilities: [
+              "memory",
+              "compaction",
+              "plan",
+              "thinking",
+              "vault",
+              "vault_update",
+              "page",
+            ],
           }),
         );
         this.hello = new Promise<void>((helloResolve, helloReject) => {

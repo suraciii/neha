@@ -1116,6 +1116,49 @@ mod tests {
                     "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
                 }),
             ),
+            EventKind::PageCreated => EventDraft::new(
+                kind,
+                Author::Bot(Id::new()),
+                serde_json::json!({
+                    "page": Id::new(),
+                    "owner": user,
+                    "bot": Id::new(),
+                    "source_chat": Id::new(),
+                    "title": "Report",
+                }),
+            )
+            .acting(user),
+            EventKind::PageSaved => EventDraft::new(
+                kind,
+                Author::Bot(Id::new()),
+                serde_json::json!({
+                    "page": Id::new(),
+                    "version": 1,
+                    "media_type": "text/html",
+                    "size": 5,
+                    "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                }),
+            )
+            .acting(user),
+            EventKind::PageRenamed => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"page": Id::new(), "title": "Report"}),
+            ),
+            EventKind::PageAccessChanged => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({
+                    "page": Id::new(),
+                    "previous": {"kind": "owner_only"},
+                    "access": {"kind": "space"},
+                }),
+            ),
+            EventKind::PageDeleted => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"page": Id::new(), "access": {"kind": "owner_only"}}),
+            ),
             EventKind::RunQueued => EventDraft::new(
                 kind,
                 Author::Bot(Id::new()),

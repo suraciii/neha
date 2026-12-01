@@ -30,7 +30,7 @@ A User cannot replace the picture. [Client](../client/design-system.md) owns the
 
 ## The Bot's details panel
 
-A Bot has a details panel that the Chat header opens. The panel has four tabs: Activity, Computer, Info, and Library. The panel shows the Bot's name, picture, Computer, access, Model, skills, MCP servers, rules, memory, and current work, and [Client](../client/product.md#bots) owns how the panel shows them.
+A Bot has a details panel that the Chat header opens. The panel has four tabs: Activity, Computer, Info, and Rules & memory. The panel shows the Bot's name, picture, Computer, access, Model, skills, MCP servers, rules, memory, and current work, and [Client](../client/product.md#bots) owns how the panel shows them.
 
 The owner edits the Bot's name, Computer, access, and Model; its picture follows its name, and other Users read them. The owner views the memory entries and deletes any of them there; [Client](../client/product.md#memory) owns the panel.
 
@@ -43,7 +43,7 @@ The owner edits the Bot's name, Computer, access, and Model; its picture follows
 | Model | The Model it thinks with and its thinking level; the Space's default unless the owner chooses | The owner; an Admin sets the Space's default |
 | Memory | The entries it keeps, as `rule` and `note`, and the room each kind has left | The Bot writes its `note` entries; a User's words start a `rule`; the owner clears any entry |
 
-The Computer tab shows what the Bot can reach on its Computer: the granted folders and full access. The Library tab shows the Ask and Allow rules. [Computer](../computer/product.md#what-a-bot-can-do) owns the folders and full access, and [asking before an action](#asking-before-an-action) owns the rules.
+The Computer tab shows what the Bot can reach on its Computer: the granted folders and full access. The Rules & memory tab shows the Ask and Allow rules and the memory entries. [Computer](../computer/product.md#what-a-bot-can-do) owns the folders and full access, [asking before an action](#asking-before-an-action) owns the rules, and [memory](#memory) owns the entries.
 
 The owner chooses the Bot's Model and thinking level, and clears each back to the Space's default. A clear and a choice for the same field in one change are refused, so the result never depends on their order. [Model](../model/product.md) covers connecting Providers and choosing a Model.
 
@@ -54,6 +54,12 @@ A change to the Bot's Model or its thinking level leaves the Bot able to run: th
 [Computer](../computer/product.md#assigning-a-computer) covers who can move a Bot and where. Its memory, its Chats, and the Files it delivered stay with it, and it starts in its own directory inside the new Computer's Workspace. Work it did not deliver stays on the old Computer.
 
 A move to a Computer that does not serve the access the Bot carries is refused, and the refusal names what to revoke or turn off first. A Bot that moves keeps its grants and its full access, and they mean the same on the new Computer.
+
+## Pages
+
+A Bot authors Pages in the Chat it works in through its shell CLI. The Page's owner is the User the run acts for, and the Bot remains its only author. [Page](../page/product.md) owns creation, versions, sharing, and deletion, and [CLI](../cli/product.md#pages) owns the commands.
+
+A Page save is a shell action, so it waits on the shell approval and follows the Computer's write fence like any other shell command. It has no separate approval.
 
 ## Memory
 

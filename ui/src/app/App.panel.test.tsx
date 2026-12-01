@@ -33,7 +33,7 @@ function plan(total: number, done: number): PlanEntry[] {
   }));
 }
 
-// The Ask rule the Bot holds, which its Library tab lists.
+// The Ask rule the Bot holds, which its Rules & memory tab lists.
 function askRule(): Rule {
   return {
     rule: "rule1",
@@ -129,7 +129,7 @@ describe("the Bot details panel", () => {
       "Activity",
       "Computer",
       "Info",
-      "Library",
+      "Rules & memory",
     ]);
     expect(tabs()[0]?.getAttribute("aria-selected")).toBe("true");
     // The chosen pane shows and the others are hidden, not merely off to one
@@ -212,12 +212,12 @@ describe("the Bot details panel", () => {
     expect(tabText(view, "Model")).toContain("Space default");
   });
 
-  it("lists the rules and the memory the Bot keeps under Library", async () => {
+  it("lists the rules and the memory the Bot keeps under Rules & memory", async () => {
     space.rules = [askRule()];
     space.memories = { b1: [memoryOf("Remember the release train.")] };
     const view = await openChat();
     await openBotPanel(view);
-    await openBotTab(view, "library");
+    await openBotTab(view, "rules");
 
     expect(panelText(view, "Ask and Allow rules")).toContain("Ask");
     expect(panelText(view, "Ask and Allow rules")).toContain("git");

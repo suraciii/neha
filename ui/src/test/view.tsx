@@ -134,13 +134,13 @@ export async function openBotPanel(view: View): Promise<void> {
 export async function openBotTab(view: View, tab: string): Promise<void> {
   const found = element<HTMLButtonElement>(view, `[data-bot-tab="${tab}"]`);
   flush(() => fireEvent.click(found));
-  await waitFor(() =>
-    expect(element(view, `.bot-panel__tab.is-active`).textContent?.trim().toLowerCase()).toBe(tab),
-  );
+  // The chosen tab is the one that says so, whatever language its label uses.
+  await waitFor(() => expect(found.getAttribute("aria-selected")).toBe("true"));
   const shown = Array.from(
     view.container.querySelectorAll<HTMLElement>(".bot-panel [role='tabpanel']"),
   ).filter((pane) => !pane.hasAttribute("hidden"));
   expect(shown).toHaveLength(1);
+  expect(shown[0]?.getAttribute("aria-labelledby")).toBe(`bot-tab-${tab}`);
 }
 
 // Opens the Plugins row, which is the Integrations library.

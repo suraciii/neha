@@ -2,13 +2,14 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, IsTerminal as _, Write};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use clap::{ArgGroup, Parser, Subcommand};
 use neha::id::Id;
 use neha::memory::MemoryKind;
-use neha::record::{BotAccess, ComputerSharing, McpScope, RuleEffect, SkillLibrary};
+use neha::record::{BotAccess, ComputerSharing, McpScope, PageAccess, RuleEffect, SkillLibrary};
 use neha::seq::Seq;
 use neha::surface::{
     BotComputer, BotCreate, BotSharing, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate,
@@ -138,6 +139,11 @@ enum Top {
     File {
         #[command(subcommand)]
         command: FileCommand,
+    },
+    /// Read, share, or save a Page.
+    Page {
+        #[command(subcommand)]
+        command: PageCommand,
     },
     /// Search the record you can read.
     Search {
@@ -649,6 +655,55 @@ enum FileCommand {
 }
 
 #[derive(Subcommand)]
+enum PageCommand {
+    /// Save a Page version from an HTML file; creating is for a Bot's shell.
+    Save {
+        /// The HTML file.
+        file: PathBuf,
+        /// The title a new Page receives; an update keeps its current title.
+        #[arg(long)]
+        title: Option<String>,
+        /// Update this Page instead of creating one.
+        #[arg(long)]
+        page: Option<Id>,
+    },
+    /// Show one Page.
+    Show {
+        /// The Page identifier.
+        page: Id,
+    },
+    /// List a Bot's Pages and the Files it delivered.
+    List {
+        /// The Bot.
+        #[arg(long)]
+        bot: Id,
+    },
+    /// Rename a Page; only its owner may.
+    Rename {
+        /// The Page.
+        page: Id,
+        /// Its new title.
+        title: String,
+    },
+    /// Change who may read a Page; only its owner may.
+    Share {
+        /// The Page.
+        page: Id,
+        /// Share with every member of the Space.
+        #[arg(long, conflicts_with = "people")]
+        space: bool,
+        /// Share with these Users, besides the owner.
+        #[arg(long, num_args = 1..)]
+        people: Vec<Id>,
+    },
+    /// Delete a Page; only its owner may.
+    Delete {
+        /// The Page.
+        page: Id,
+    },
+}
+
+#[derive(Subcommand)]
 enum RunCommand {
     /// Show one run.
     Show {
@@ -1024,6 +1079,7 @@ pub async fn run() -> Result<()> {
         Top::Computer { command } => computer_command(command).await,
         Top::Chat { command } => chat(command).await,
         Top::File { command } => file(command).await,
+        Top::Page { command } => page(command).await,
         Top::Search {
             query,
             chat,
@@ -3292,6 +3348,71 @@ async fn file(command: FileCommand) -> Result<()> {
         FileCommand::Get { file, out } => {
             let (name, bytes) = client::download_file(&credential, file).await?;
             write_downloaded(name, bytes, out, None)?;
+        }
+    }
+
+    Ok(())
+}
+
+async fn page(command: PageCommand) -> Result<()> {
+    if let Some(bot) = client::BotSession::from_env()? {
+        match command {
+            PageCommand::Save { file, title, page } => {
+                if page.is_none() && title.is_none() {
+                    bail!("a new Page needs --title");
+                }
+                let saved = bot.save_page(&file, title.as_deref(), page).await?;
+                println!("Saved Page {} version {}.", saved.page, saved.version);
+                if let Some(message) = saved.message {
+                    println!("  card {message}");
+                }
+                return Ok(());
+            }
+            _ => bail!(
+                "a Bot's shell saves a Page with `neha page save --file <path> --title <title>`"
+            ),
+        }
+    }
+    let credential = Credential::load()?;
+    match command {
+        PageCommand::Save { .. } => {
+            bail!("only a Bot's shell creates or updates a Page")
+        }
+        PageCommand::Show { page } => {
+            let result = client::command(&credential, CommandCall::PageShow { page }).await?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
+        }
+        PageCommand::List { bot } => {
+            let result = client::command(&credential, CommandCall::PageLibrary { bot }).await?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
+        }
+        PageCommand::Rename { page, title } => {
+            let result =
+                client::command(&credential, CommandCall::PageRename { page, title }).await?;
+            println!(
+                "Renamed Page {} to {:?}.",
+                page,
+                result["title"].as_str().unwrap_or("")
+            );
+        }
+        PageCommand::Share {
+            page,
+            space,
+            people,
+        } => {
+            let access = if space {
+                PageAccess::Space
+            } else if people.is_empty() {
+                PageAccess::OwnerOnly
+            } else {
+                PageAccess::People { users: people }
+            };
+            client::command(&credential, CommandCall::PageSharing { page, access }).await?;
+            println!("Changed the sharing of Page {page}.");
+        }
+        PageCommand::Delete { page } => {
+            client::command(&credential, CommandCall::PageDelete { page }).await?;
+            println!("Deleted Page {page}.");
         }
     }
 

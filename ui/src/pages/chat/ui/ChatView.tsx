@@ -1,9 +1,19 @@
-import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  Match,
+  Show,
+  Switch,
+} from "solid-js";
 import type {
   Account,
   Approval,
   Bot,
   ChatStatus,
+  Commands,
   Computer,
   FileSummary,
   Message,
@@ -11,6 +21,7 @@ import type {
   RunProgress,
   RunWait,
   SendOutcome,
+  User,
   VaultRequest,
 } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
@@ -28,11 +39,21 @@ import CardPlaceholder from "./CardPlaceholder";
 import CredentialCard from "./CredentialCard";
 import FileCard from "./FileCard";
 import "./ChatView.css";
+import PageCard from "./PageCard";
+import PageViewer from "./PageViewer";
 import ScreenPanel from "./ScreenPanel";
 import TakeoverCard from "./TakeoverCard";
 
 interface ChatViewProps {
   account: Account;
+  // The Space's Users, so the Page viewer may offer the owner the people a
+  // Page can be shared with.
+  users: User[];
+  // The command transport the Chat's Page Cards and Page viewer read through.
+  commands: Commands;
+  // Moves when the record reports a Page change. Every Page Card, and the Page
+  // viewer while it is open, reads its Page again when it moves.
+  pageEvents: number;
   bot: Bot | null;
   computer: Computer | null;
   messages: Message[];
@@ -210,6 +231,11 @@ function orderRows(previous: ChatRow[], snapshot: ChatRowSource[]): ChatRow[] {
 
 export default function ChatView(props: ChatViewProps) {
   const [attachment, setAttachment] = createSignal<File | null>(null);
+  // The Page the viewer shows, and the control that opened it so closing the
+  // viewer gives the keyboard back. The viewer is an overlay: the Chat stays
+  // mounted underneath with its draft and scroll.
+  const [openPage, setOpenPage] = createSignal<string | null>(null);
+  let pageTrigger: HTMLElement | null = null;
   let stream: HTMLDivElement | undefined;
   let composer: HTMLTextAreaElement | undefined;
   let picker: HTMLInputElement | undefined;
@@ -248,6 +274,27 @@ export default function ChatView(props: ChatViewProps) {
   function removeRow(row: ChatRow) {
     setRows((previous) => previous.filter((entry) => entry !== row));
   }
+
+  // A Page Card opens the Page's current version. The Card itself names only
+  // the version its Message showed, and never asks for content.
+  function showPage(page: string) {
+    pageTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setOpenPage(page);
+  }
+
+  function closePage() {
+    setOpenPage(null);
+    queueMicrotask(() => pageTrigger?.focus());
+  }
+
+  // A view the page is retiring takes its overlay with it, so a hidden Chat
+  // never keeps a viewer over the surface that replaced it.
+  createEffect(
+    () => props.retiring,
+    (leaving) => {
+      if (leaving) setOpenPage(null);
+    },
+  );
 
   // A view the page is retiring tells the page once its last app closed: only
   // then may the view, and the frames inside it, go.
@@ -762,18 +809,25 @@ export default function ChatView(props: ChatViewProps) {
                           nested in the other. */}
                       <Show when={message.card}>
                         {(card) => (
-                          <Show
-                            when={card().kind === "app"}
-                            fallback={<CardPlaceholder kind={card().kind} />}
-                          >
-                            <AppCard
-                              card={card()}
-                              file={cardFile(props.files, card().file)}
-                              onSend={(text) => props.onSend(text, null)}
-                              closing={hidden()}
-                              onClosed={() => removeRow(row)}
-                            />
-                          </Show>
+                          <Switch fallback={<CardPlaceholder kind={card().kind} />}>
+                            <Match when={card().kind === "app"}>
+                              <AppCard
+                                card={card()}
+                                file={cardFile(props.files, card().file)}
+                                onSend={(text) => props.onSend(text, null)}
+                                closing={hidden()}
+                                onClosed={() => removeRow(row)}
+                              />
+                            </Match>
+                            <Match when={card().kind === "page"}>
+                              <PageCard
+                                card={card()}
+                                commands={props.commands}
+                                pageEvents={props.pageEvents}
+                                onOpen={showPage}
+                              />
+                            </Match>
+                          </Switch>
                         )}
                       </Show>
                     </div>
@@ -958,6 +1012,21 @@ export default function ChatView(props: ChatViewProps) {
           onChange={pick}
         />
       </form>
+
+      {/* The Page viewer covers the Chat without unmounting it: closing returns
+          to the same scroll, draft, and panels. */}
+      <Show when={openPage()}>
+        {(page) => (
+          <PageViewer
+            page={page()}
+            commands={props.commands}
+            account={props.account}
+            users={props.users}
+            pageEvents={props.pageEvents}
+            onClose={closePage}
+          />
+        )}
+      </Show>
     </section>
   );
 }
