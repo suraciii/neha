@@ -279,7 +279,7 @@ export default function ModelSection(props: ModelSectionProps) {
                             </Show>
                             <Show when={!modelsOf(provider.id).some((model) => model.is_default)}>
                               <button
-                                class="row-action row-action--danger"
+                                class="row-action"
                                 type="button"
                                 disabled={props.busy}
                                 onClick={() => void remove(provider.id)}

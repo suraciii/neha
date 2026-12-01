@@ -1124,7 +1124,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       event.kind === "neha.bot.created" ||
       event.kind === "neha.chat.created" ||
       event.kind === "neha.computer.created" ||
-      event.kind === "neha.provider.added"
+      event.kind === "neha.provider.added" ||
+      event.kind === "neha.provider.removed"
     ) {
       void loadWorkspace();
       // A Computer another client paired or created is one the Settings

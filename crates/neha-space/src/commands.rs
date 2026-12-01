@@ -9887,8 +9887,18 @@ async fn provider_update(
         return Err(ApiError::invalid_argument("a Provider key cannot be empty"));
     }
     // The append decides whether the replacement lands. Keep the key that
-    // worked until it commits, and put it back when it does not.
-    let previous = context.secrets.provider_key(arguments.provider).ok();
+    // worked until it commits, and put it back when it does not. A key file
+    // that exists but cannot be opened refuses the write: reading it as "no
+    // key" would let the rollback delete a key the Admin still needs.
+    let previous = match context.secrets.provider_key(arguments.provider) {
+        Ok(key) => Some(key),
+        Err(crate::secrets::SecretsError::Io(error))
+            if error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            None
+        }
+        Err(_) => return Err(ApiError::internal("cannot read the Provider key")),
+    };
     context
         .secrets
         .store_provider_key(arguments.provider, &arguments.api_key)
