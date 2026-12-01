@@ -43,6 +43,7 @@ mod chats;
 mod computers;
 mod pages;
 mod providers;
+mod skills;
 mod users;
 pub(crate) use providers::{LEGACY_THINKING_LEVELS, legacy_thinking_levels};
 /// A person in the Space.
@@ -2926,81 +2927,10 @@ impl Projection for State {
             EventData::ApprovalDecided(data) => approvals::apply_decided(self, event, data)?,
             EventData::RuleAdded(data) => approvals::apply_rule_added(self, event, data)?,
             EventData::RuleRemoved(data) => approvals::apply_rule_removed(self, event, data)?,
-            EventData::SkillAdded(data) => {
-                let Author::User(by) = event.author else {
-                    return Err("a skill is added by a User".to_owned());
-                };
-                match data.library {
-                    SkillLibrary::Bot if !self.bots.contains_key(&data.bot.unwrap_or_default()) => {
-                        return Err("a Bot's skill belongs to an existing Bot".to_owned());
-                    }
-                    SkillLibrary::Space if data.bot.is_some() => {
-                        return Err("the Space's skill belongs to no Bot".to_owned());
-                    }
-                    _ => {}
-                }
-                let library = data.bot.unwrap_or_default();
-                if self.skills.iter().any(|view| {
-                    view.library == data.library
-                        && view.bot.unwrap_or_default() == library
-                        && view.name == data.name
-                }) {
-                    return Err("a library holds one skill under each name".to_owned());
-                }
-                self.skills.push(SkillView {
-                    id: data.skill,
-                    plugin: data.plugin,
-                    library: data.library,
-                    bot: data.bot,
-                    name: data.name,
-                    description: data.description,
-                    body: data.body,
-                    scripts: data.scripts,
-                    by,
-                    seq: event.seq,
-                });
-            }
-            EventData::SkillRemoved(data) => {
-                let position = self
-                    .skills
-                    .iter()
-                    .position(|view| view.id == data.skill)
-                    .ok_or("a removed skill must exist")?;
-                self.skills.remove(position);
-                for bot in self.bots.values_mut() {
-                    bot.skills.retain(|skill| *skill != data.skill);
-                }
-            }
-            EventData::BotSkillEnabled(data) => {
-                if !self.bots.contains_key(&data.bot) {
-                    return Err("an enabled skill belongs to an existing Bot".to_owned());
-                }
-                let Some(skill) = self.skill(data.skill) else {
-                    return Err("an enabled skill must exist".to_owned());
-                };
-                if skill.library == SkillLibrary::Bot && skill.bot != Some(data.bot) {
-                    return Err("a Bot enables only its own skills and the Space's".to_owned());
-                }
-                let bot = self
-                    .bots
-                    .get_mut(&data.bot)
-                    .ok_or("an enabled skill belongs to an existing Bot")?;
-                if !bot.skills.contains(&data.skill) {
-                    bot.skills.push(data.skill);
-                }
-            }
-            EventData::BotSkillDisabled(data) => {
-                let bot = self
-                    .bots
-                    .get_mut(&data.bot)
-                    .ok_or("a disabled skill belongs to an existing Bot")?;
-                let position = bot
-                    .skills
-                    .iter()
-                    .position(|skill| *skill == data.skill)
-                    .ok_or("a disabled skill must be enabled")?;
-                bot.skills.remove(position);
-            }
+            EventData::SkillAdded(data) => skills::apply_added(self, event, data)?,
+            EventData::SkillRemoved(data) => skills::apply_removed(self, data)?,
+            EventData::BotSkillEnabled(data) => skills::apply_bot_enabled(self, data)?,
+            EventData::BotSkillDisabled(data) => skills::apply_bot_disabled(self, data)?,
             EventData::McpServerAdded(data) => {
                 let Author::User(by) = event.author else {
                     return Err("an MCP server is connected by a User".to_owned());
