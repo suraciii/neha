@@ -262,9 +262,10 @@ export default function SetupPage(props: SetupPageProps) {
                           class="input"
                           name="protocol"
                           value={protocol()}
-                          onChange={(event) =>
-                            setProtocol(event.currentTarget.value as ProviderProtocol)
-                          }
+                          onChange={(event) => {
+                            touched("custom");
+                            setProtocol(event.currentTarget.value as ProviderProtocol);
+                          }}
                         >
                           <option value="chat_completions">
                             {t("settings.protocol.chat_completions")}
@@ -315,7 +316,10 @@ export default function SetupPage(props: SetupPageProps) {
                       class="link-btn"
                       type="button"
                       aria-expanded={showAdvanced() ? "true" : "false"}
-                      onClick={() => setShowAdvanced((open) => !open)}
+                      onClick={() => {
+                        touched("custom");
+                        setShowAdvanced((open) => !open);
+                      }}
                     >
                       <Icon name={showAdvanced() ? "chevron-up" : "chevron-down"} size="sm" />
                       {t("setup.advanced")}
@@ -329,7 +333,10 @@ export default function SetupPage(props: SetupPageProps) {
                             type="number"
                             min="1"
                             value={contextLimit()}
-                            onInput={(event) => setContextLimit(Number(event.currentTarget.value))}
+                            onInput={(event) => {
+                              touched("custom");
+                              setContextLimit(Number(event.currentTarget.value));
+                            }}
                           />
                         </label>
                         <label class="field">
@@ -339,7 +346,10 @@ export default function SetupPage(props: SetupPageProps) {
                             type="number"
                             min="1"
                             value={maxOutput()}
-                            onInput={(event) => setMaxOutput(Number(event.currentTarget.value))}
+                            onInput={(event) => {
+                              touched("custom");
+                              setMaxOutput(Number(event.currentTarget.value));
+                            }}
                           />
                         </label>
                       </div>

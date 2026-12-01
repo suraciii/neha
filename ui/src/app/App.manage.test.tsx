@@ -2434,6 +2434,7 @@ describe("App management", () => {
 
     await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
     type(view, "base_url", "http://127.0.0.1:8000/v1");
+    choose(view, "protocol", "openai_responses");
     type(view, "api_key", "sk-typed");
     releaseCatalog();
 
@@ -2441,6 +2442,7 @@ describe("App management", () => {
     await waitFor(() => expect(button(view, "Built-in catalog")).toBeTruthy());
     expect(button(view, "Custom endpoint").getAttribute("aria-pressed")).toBe("true");
     expect(field<HTMLInputElement>(view, "base_url").value).toBe("http://127.0.0.1:8000/v1");
+    expect(field<HTMLSelectElement>(view, "protocol").value).toBe("openai_responses");
     expect(field<HTMLInputElement>(view, "api_key").value).toBe("sk-typed");
   });
 
