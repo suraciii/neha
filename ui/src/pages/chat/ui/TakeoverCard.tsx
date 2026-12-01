@@ -1,11 +1,13 @@
 import { Show } from "solid-js";
 
 import { t } from "@/shared/i18n";
-import Avatar from "@/shared/ui/Avatar";
+import BotAvatar, { type BotColour, type BotShape } from "@/shared/ui/BotAvatar";
 
 interface TakeoverCardProps {
   // The Bot that asks.
   botName: string;
+  // The same picture the Chat header and Approval Cards draw.
+  botPicture?: { shape: BotShape; colour: BotColour; value?: number | null };
   // What the User should do, in the Bot's words.
   text: string | null;
   // The User already accepted the request and has not taken the screen yet.
@@ -25,7 +27,13 @@ interface TakeoverCardProps {
 export default function TakeoverCard(props: TakeoverCardProps) {
   return (
     <article class="msg msg--bot approval takeover" aria-live="polite">
-      <Avatar name={props.botName} small />
+      <BotAvatar
+        name={props.botName}
+        shape={props.botPicture?.shape}
+        colour={props.botPicture?.colour}
+        value={props.botPicture?.value ?? undefined}
+        size="sm"
+      />
       <div class="msg__body">
         <div class="approval__head">
           <b>{props.botName}</b>

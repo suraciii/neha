@@ -213,6 +213,7 @@ describe("App bots", () => {
       name: "Nova",
       picture: { value: 1 },
     });
+    expect(frames("bot_create")[0]?.args).not.toHaveProperty("computer");
   });
 
   it("names a Local Computer the Space names no workspace for", async () => {
@@ -258,6 +259,7 @@ describe("App bots", () => {
       name: "Nova",
       picture: { value: 1 },
     });
+    expect(frames("bot_create")[0]?.args).not.toHaveProperty("computer");
   });
 
   it("tells two Computers apart when their identifiers begin alike", async () => {

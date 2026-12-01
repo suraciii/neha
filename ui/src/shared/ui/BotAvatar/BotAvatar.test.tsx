@@ -78,6 +78,18 @@ function artFor(value: number) {
   return host.querySelector("svg")!;
 }
 
+// The central face's corners: the numeral anchor must stay inside the
+// triangle even though the whole d20 is drawn with a -7° tilt.
+function insideFace(x: number, y: number): boolean {
+  const [ax, ay, bx, by, cx, cy] = [64, 26, 98, 86, 30, 86];
+  const cross = (px: number, py: number, qx: number, qy: number, rx: number, ry: number) =>
+    (qx - px) * (ry - py) - (qy - py) * (rx - px);
+  const a = cross(ax, ay, bx, by, x, y);
+  const b = cross(bx, by, cx, cy, x, y);
+  const c = cross(cx, cy, ax, ay, x, y);
+  return (a >= 0 && b >= 0 && c >= 0) || (a <= 0 && b <= 0 && c <= 0);
+}
+
 describe("BotAvatar", () => {
   it("keeps the product's twenty-six identity values and eleven colours in order", () => {
     expect(BOT_SHAPES).toEqual(PRODUCT_SHAPES);
@@ -124,12 +136,19 @@ describe("BotAvatar", () => {
     for (let value = 1; value <= 20; value += 1) {
       const svg = artFor(value);
       expect(svg.getAttribute("data-die-value"), String(value)).toBe(String(value));
-      expect(svg.querySelector("text")?.textContent, String(value)).toBe(String(value));
+      const numeral = svg.querySelector("[data-die-numeral]");
+      expect(numeral?.textContent, String(value)).toBe(String(value));
+      expect(numeral?.getAttribute("font-size"), String(value)).toBe("30");
       expect(svg.querySelectorAll("[data-die-live]"), String(value)).toHaveLength(1);
       expect(svg.querySelector("img"), String(value)).toBeNull();
-      expect(svg.querySelector("path[d='M64 26L98 86H30Z']"), String(value)).toBeTruthy();
-      const crits = svg.querySelectorAll("path[fill='var(--die-number)']");
-      expect(crits.length, String(value)).toBe(value === 20 ? 1 : 0);
+      expect(svg.querySelector("[data-die-face]")?.getAttribute("fill"), String(value)).toBe(
+        "var(--die-ink)",
+      );
+      const crit = svg.querySelector("[data-die-crit]");
+      expect(Boolean(crit), String(value)).toBe(value === 20);
+      expect(crit?.querySelectorAll("path").length ?? 0, String(value)).toBe(value === 20 ? 3 : 0);
+      const baseline = value >= 10 ? 77 : 78;
+      expect(insideFace(64, baseline), String(value)).toBe(true);
     }
     expect(dieValue(undefined, 4)).toBe(4);
     expect(dieValue(0, 4)).toBe(4);

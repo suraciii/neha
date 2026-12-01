@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { rollD20 } from "./Roster";
+import { rollD20 } from "@/shared/lib/d20";
 
 afterEach(() => {
   vi.restoreAllMocks();

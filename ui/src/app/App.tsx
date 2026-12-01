@@ -494,7 +494,7 @@ export default function App() {
                       error={errorText()}
                       onConnectVendor={(input) => connectVendor(input)}
                       onProvider={(input) => connectProvider(input)}
-                      onBot={(name) => void createBot(name)}
+                      onBot={(name, picture) => void createBot(name, undefined, picture)}
                     />
                   }
                   sendMessage={sendMessage}

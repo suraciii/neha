@@ -26,7 +26,7 @@ A Bot works once the Space has a Provider.
 
 A Bot's picture is chosen when the User creates it: one of its eleven named die colors and a d20 result from 1 through 20. The create page rolls the result and keeps it with the Bot. The catalogue's shape values remain for old pictures and are not offered on the create page; the dice silhouette does not use them.
 
-The full twenty-six stay available to the name-derived default. A User who keeps the default leaves the picture to the name, so the same name always draws the same picture.
+The twenty-six shape values stay in the catalogue for pictures recorded before the dice engine. A create that names no picture gets a persisted colour and result from the Space; an old picture that names no result derives one from the name.
 
 A User cannot replace the picture after creation in this version. [Client](../client/design-system.md) owns the colours and how the client draws the d20.
 

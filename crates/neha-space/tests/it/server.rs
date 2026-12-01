@@ -2476,6 +2476,18 @@ async fn a_member_joining_a_space_with_a_model_receives_my_bot() {
     assert_eq!(bot["name"], "My Bot");
     assert_eq!(bot["owner"], json!(member));
     assert_eq!(bot["access"], json!({"kind": "owner_only"}));
+    let value = bot["picture"]["value"]
+        .as_u64()
+        .expect("a welcome d20 result");
+    assert!(
+        (1..=20).contains(&value),
+        "the welcome rolls a face: {value}"
+    );
+    assert!(
+        bot["picture"]["colour"].is_string(),
+        "the welcome stores a colour: {}",
+        bot["picture"]
+    );
 
     // Its Chat belongs to the Member.
     let chat: Id = serde_json::from_value(bot["chat"].clone()).unwrap();
@@ -2909,6 +2921,39 @@ async fn a_created_bot_keeps_the_chosen_picture() {
     assert_eq!(
         listed[0]["picture"],
         serde_json::json!({"shape": "sparkle", "colour": "violet", "value": 20})
+    );
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_created_without_a_picture_gets_a_persisted_d20() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+        }),
+    )
+    .await;
+    let picture = &created["bot"]["picture"];
+    let value = picture["value"].as_u64().expect("a stored d20 result");
+    assert!((1..=20).contains(&value), "the Space rolls a face: {value}");
+    assert!(
+        picture["colour"].is_string(),
+        "the Space stores a colour: {picture}"
+    );
+
+    let listed = command(&mut socket, Id::new(), CommandCall::BotList).await;
+    assert_eq!(
+        listed[0]["picture"], *picture,
+        "the result survives the list"
     );
     socket.close(None).await.unwrap();
     running.shutdown().await;

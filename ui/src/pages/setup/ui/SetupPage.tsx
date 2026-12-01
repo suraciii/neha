@@ -1,6 +1,13 @@
 import { createSignal, Show } from "solid-js";
 import type { Account, Bot, CatalogVendor, Model, Provider, ProviderProtocol } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { rollD20 } from "@/shared/lib/d20";
+import BotAvatar, {
+  type BotColour,
+  type BotShape,
+  botColour,
+  botShape,
+} from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import ProviderConnectForm, { type ProviderConnectInput } from "@/shared/ui/ProviderConnectForm";
@@ -26,7 +33,7 @@ export interface SetupPageProps {
   error: string | null;
   onConnectVendor: (input: ProviderConnectInput) => Promise<boolean>;
   onProvider: (input: ProviderInput) => Promise<boolean>;
-  onBot: (name: string) => void;
+  onBot: (name: string, picture: { shape: BotShape; colour: BotColour; value: number }) => void;
 }
 
 export default function SetupPage(props: SetupPageProps) {
@@ -41,6 +48,7 @@ export default function SetupPage(props: SetupPageProps) {
   // choice already made is never taken back by a late catalog answer.
   const [chosenMode, setChosenMode] = createSignal<ConnectMode | null>(null);
   const [botName, setBotName] = createSignal("");
+  const [roll, setRoll] = createSignal(rollD20());
   const [showAdvanced, setShowAdvanced] = createSignal(false);
 
   const providerReady = () => props.providers.length > 0;
@@ -81,10 +89,17 @@ export default function SetupPage(props: SetupPageProps) {
     setApiKey("");
   }
 
+  const previewShape = () => (botName().trim() === "" ? "sparkle" : botShape(botName().trim()));
+  const previewColour = () => (botName().trim() === "" ? "violet" : botColour(botName().trim()));
+
   function createBot(event: SubmitEvent) {
     event.preventDefault();
     if (props.busy || botName().trim() === "") return;
-    props.onBot(botName().trim());
+    props.onBot(botName().trim(), {
+      shape: previewShape(),
+      colour: previewColour(),
+      value: roll(),
+    });
   }
 
   return (
@@ -163,6 +178,29 @@ export default function SetupPage(props: SetupPageProps) {
                 </div>
               </div>
               <div class="panel__body">
+                <div class="create-bot__preview">
+                  <BotAvatar
+                    name={botName()}
+                    shape={previewShape()}
+                    colour={previewColour()}
+                    value={roll()}
+                    size="xl"
+                    pose="front"
+                  />
+                </div>
+                <div class="create-bot__roll">
+                  <span class="create-bot__legend" role="status" aria-live="polite">
+                    {t("bots.new.rolled", { value: roll() })}
+                  </span>
+                  <button
+                    class="btn btn--quiet create-bot__roll-button"
+                    type="button"
+                    disabled={props.busy}
+                    onClick={() => setRoll(rollD20())}
+                  >
+                    {t("bots.new.roll")}
+                  </button>
+                </div>
                 <label class="field">
                   <span class="field__label">{t("setup.bot.name")}</span>
                   <input

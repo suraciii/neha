@@ -89,6 +89,10 @@ describe("the takeover Card", () => {
 
     expect(card(view)?.textContent).toContain("Scout");
     expect(card(view)?.textContent).toContain("asks you to take over");
+    // The takeover Card draws the same d20 as the Chat header.
+    expect(card(view)?.querySelector("svg[data-die-value]")?.getAttribute("data-die-value")).toBe(
+      element(view, ".chat__head .bav svg").getAttribute("data-die-value"),
+    );
     expect(card(view)?.textContent).toContain("Sign in to the bank, then tell me.");
     expect(cardButtons(view).map((button) => button.textContent)).toEqual([
       "Take control",

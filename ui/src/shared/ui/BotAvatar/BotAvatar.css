@@ -134,3 +134,10 @@
   width: 100%;
   height: 100%;
 }
+
+/* A 26px avatar is smaller than the numeral's design size can comfortably
+ * carry. The class raises the scaled numeral so a two-digit result still has
+ * a readable stroke; the central face has room for it. */
+.bav--sm .bav__die text {
+  font-size: 36px;
+}

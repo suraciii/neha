@@ -13,6 +13,7 @@ import type {
 } from "@/shared/api";
 import { spaceInitial, spacePageBridge } from "@/shared/desktop";
 import { type MessageKey, t } from "@/shared/i18n";
+import { rollD20 } from "@/shared/lib/d20";
 import { timeOfDay } from "@/shared/lib/format";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Avatar from "@/shared/ui/Avatar";
@@ -107,12 +108,6 @@ const CREATE_COLOURS: BotColour[] = [
   "magenta",
   "gray",
 ];
-
-// A cosmetic roll, not a security source. The create form owns the value and
-// sends it with the picture so every surface shows the same face.
-export function rollD20(): number {
-  return Math.floor(Math.random() * 20) + 1;
-}
 
 const COLOUR_KEYS: Record<BotColour, MessageKey> = {
   black: "bots.colour.black",

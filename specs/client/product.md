@@ -313,11 +313,13 @@ The roster lists the Bots the User owns or can use, and a row opens the User's C
 
 The roster offers **New Bot**: the User names the Bot, picks its colour on the create page, rolls the d20 from 1 through 20, and picks its Computer.
 
-An untouched picture follows the name. The choice lists the Local Computers the User owns, and one that is offline cannot be picked. Without a choice the Bot starts on the User's Space Computer.
+The Space keeps the rolled picture with the Bot, so a later name change does not change it. The choice lists the Local Computers the User owns, and one that is offline cannot be picked. Without a choice the Bot starts on the User's Space Computer.
 
 The form opens as a compact raised sheet in the roster's list area, below the search field. It holds the large front d20 preview, Roll again, the name field, eleven die colours, and the Computer choice; Cancel and the ink primary action close the row.
 
 A new form opens on a fresh roll, and the roll is kept when the name or colour changes.
+
+The first-run setup offers the same d20 preview and Roll again for the first Bot.
 
 The client opens the new Bot's Chat. [Bot](../bot/product.md#creating-a-bot) owns what a new Bot starts with, and [Computer](../computer/product.md#adding-a-local-computer) owns when a paired Computer is online.
 

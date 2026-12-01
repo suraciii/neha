@@ -879,6 +879,7 @@ export default function ChatView(props: ChatViewProps) {
             {(card) => (
               <TakeoverCard
                 botName={botName()}
+                botPicture={props.bot?.picture ?? undefined}
                 text={card().text}
                 accepted={card().accepted}
                 pending={props.takeoverPending}

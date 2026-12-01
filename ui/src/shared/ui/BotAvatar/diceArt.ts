@@ -12,15 +12,19 @@ export function dieValue(value: number | null | undefined, fallback: number): nu
 
 function numeral(value: number): string {
   const twoDigits = value >= 10;
-  return `<text x="64" y="${twoDigits ? 77 : 78}" text-anchor="middle" font-family="Inter,ui-sans-serif,sans-serif" font-size="${twoDigits ? 23 : 28}" font-weight="700" fill="var(--die-number)" stroke="var(--die-ink)" stroke-width="0.6" paint-order="stroke">${value}</text>`;
+  // Keep the result as large as the central face allows: at 26px a 23-unit
+  // numeral measured under 4px, so both forms use the same 30-unit cap.
+  return `<text data-die-numeral x="64" y="${twoDigits ? 77 : 78}" text-anchor="middle" font-family="Inter,ui-sans-serif,sans-serif" font-size="30" font-weight="700" fill="var(--die-number)" stroke="var(--die-ink)" stroke-width="0.7" paint-order="stroke">${value}</text>`;
 }
 
 function crit(value: number): string {
   if (value !== MAX) return "";
   return [
+    `<g data-die-crit>`,
     `<path d="M99 19L101 27L109 29L101 31L99 39L97 31L89 29L97 27Z" fill="var(--die-number)" stroke="var(--die-ink)" stroke-width="1.2" stroke-linejoin="round" />`,
     `<path d="M22 90C30 83 40 79 50 77" fill="none" stroke="var(--die-number)" stroke-width="2.4" stroke-linecap="round" opacity="0.55" />`,
     `<path d="M106 56C108 67 105 79 98 88" fill="none" stroke="var(--die-number)" stroke-width="2.2" stroke-linecap="round" opacity="0.45" />`,
+    `</g>`,
   ].join("");
 }
 
@@ -45,8 +49,7 @@ export function diceArt(value: number): DiceArt {
       `<path d="M64 8L111 36L98 86L64 26Z" fill="${mid}" stroke="var(--die-ink)" stroke-width="2.2" stroke-linejoin="round" />`,
       `<path d="M17 36V92L64 120L30 86Z" fill="${soft}" stroke="var(--die-ink)" stroke-width="2.2" stroke-linejoin="round" />`,
       `<path d="M111 36V92L64 120L98 86Z" fill="${deep}" stroke="var(--die-ink)" stroke-width="2.2" stroke-linejoin="round" />`,
-      `<path d="M64 26L98 86H30Z" fill="${deep}" stroke="var(--die-ink)" stroke-width="2.4" stroke-linejoin="round" />`,
-      `<path d="M64 36L88 80H40Z" fill="${mid}" opacity="0.7" />`,
+      `<path data-die-face d="M64 26L98 86H30Z" fill="var(--die-ink)" stroke="var(--die-ink)" stroke-width="2.4" stroke-linejoin="round" />`,
       numeral(roll),
       `</g>`,
       crit(roll),
