@@ -16,9 +16,9 @@ use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
     ActionStatus, ApprovalReason, ApprovalScope, Author, BotAccess, CardData, Caution,
-    ComputerSharing, Event, EventData, FULL_ACCESS_CONSENT_VERSION, McpScope, McpTransport,
-    PAGE_CARD_KIND, PageCardReference, PlanEntry, PlanState, RuleEffect, RunReply, RunResumeReason,
-    RunWaitReason, ScreenControlAction, SkillLibrary, TakeoverAnswer,
+    ComputerSharing, Event, EventData, McpScope, McpTransport, PAGE_CARD_KIND, PageCardReference,
+    PlanEntry, PlanState, RuleEffect, RunReply, RunResumeReason, RunWaitReason,
+    ScreenControlAction, SkillLibrary, TakeoverAnswer,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -35,6 +35,10 @@ pub use neha::surface::{PageSummary as PageSummaryView, PageView};
 use crate::model::Usage;
 use crate::store::Projection;
 
+#[cfg(test)]
+use neha::record::FULL_ACCESS_CONSENT_VERSION;
+
+mod bots;
 mod computers;
 mod pages;
 mod providers;
@@ -2591,115 +2595,11 @@ impl Projection for State {
             EventData::UserTransferred(data) => users::apply_transferred(self, event, data)?,
             EventData::ProviderAdded(data) => providers::apply_added(self, data)?,
             EventData::ProviderKeyReplaced(data) => providers::apply_key_replaced(self, data)?,
-            EventData::BotCreated(data) => {
-                let computer = self
-                    .computers
-                    .get(&data.computer)
-                    .ok_or("a Bot is created on an existing Computer")?;
-                if computer.sharing == ComputerSharing::Exclusive
-                    && self.bots.values().any(|bot| bot.computer == data.computer)
-                {
-                    return Err("an exclusive Computer cannot hold more than one Bot".to_owned());
-                }
-                self.bots.insert(
-                    data.bot,
-                    BotView {
-                        id: data.bot,
-                        owner: data.owner,
-                        access: BotAccess::OwnerOnly,
-                        name: data.name,
-                        computer: data.computer,
-                        chat: data.chat,
-                        created: event.at,
-                        full_access: false,
-                        grants: Vec::new(),
-                        thinking: data.thinking,
-                        model: data.model,
-                        skills: Vec::new(),
-                        mcps: Vec::new(),
-                        picture: data.picture,
-                    },
-                );
-                self.screen_moved_from.remove(&data.bot);
-            }
-            EventData::BotMoved(data) => {
-                let Some(current) = self.bots.get(&data.bot) else {
-                    return Err("a moved Bot must exist".to_owned());
-                };
-                if current.computer != data.from {
-                    return Err("a move starts from the Bot's Computer".to_owned());
-                }
-                let target = self
-                    .computers
-                    .get(&data.to)
-                    .ok_or("a move goes to an existing Computer")?;
-                let occupied = self
-                    .bots
-                    .values()
-                    .any(|bot| bot.computer == data.to && bot.id != data.bot);
-                let exclusive = target.sharing == ComputerSharing::Exclusive;
-                let Some(bot) = self.bots.get_mut(&data.bot) else {
-                    return Err("a moved Bot must exist".to_owned());
-                };
-                if exclusive && occupied {
-                    return Err("an exclusive Computer cannot hold more than one Bot".to_owned());
-                }
-                bot.computer = data.to;
-                // The end of the screen's control follows this event, and it
-                // belongs to the screen the Bot left.
-                self.screen_moved_from.insert(data.bot, data.from);
-            }
-            EventData::BotUpdated(data) => {
-                let bot = self
-                    .bots
-                    .get_mut(&data.bot)
-                    .ok_or("an updated Bot must exist")?;
-                if let Some(full_access) = data.full_access {
-                    // Full access widened the record without a versioned
-                    // answer before this rule: such a record replays as
-                    // granted, and only the owner's new explicit answer turns
-                    // it on again.
-                    let consented = data
-                        .full_access_version
-                        .is_some_and(|version| version == FULL_ACCESS_CONSENT_VERSION);
-                    bot.full_access = full_access && consented;
-                }
-                if let Some(grants) = data.grants {
-                    bot.grants = grants;
-                }
-                if data.reset_model {
-                    bot.model = None;
-                }
-                if let Some(model) = data.model {
-                    bot.model = Some(model);
-                }
-                if data.reset_thinking {
-                    bot.thinking = None;
-                }
-                if let Some(thinking) = data.thinking {
-                    bot.thinking = Some(thinking);
-                }
-            }
-            EventData::BotRenamed(data) => {
-                let bot = self
-                    .bots
-                    .get_mut(&data.bot)
-                    .ok_or("a renamed Bot must exist")?;
-                bot.name = data.name;
-            }
-            EventData::BotAccessChanged(data) => {
-                let Author::User(author) = event.author else {
-                    return Err("a Bot's access must be authored by a User".to_owned());
-                };
-                let bot = self
-                    .bots
-                    .get_mut(&data.bot)
-                    .ok_or("a Bot whose access changed must exist")?;
-                if author != bot.owner {
-                    return Err("only a Bot's owner changes its access".to_owned());
-                }
-                bot.access = data.access;
-            }
+            EventData::BotCreated(data) => bots::apply_created(self, event, data)?,
+            EventData::BotMoved(data) => bots::apply_moved(self, data)?,
+            EventData::BotUpdated(data) => bots::apply_updated(self, data)?,
+            EventData::BotRenamed(data) => bots::apply_renamed(self, data)?,
+            EventData::BotAccessChanged(data) => bots::apply_access_changed(self, event, data)?,
             EventData::ProviderModelsUpdated(data) => providers::apply_models_updated(self, data)?,
             EventData::ProviderRemoved(data) => providers::apply_removed(self, data)?,
             EventData::ComputerCreated(data) => computers::apply_created(self, data)?,
