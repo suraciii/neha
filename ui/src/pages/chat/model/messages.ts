@@ -1,9 +1,29 @@
 // What a Chat's Message read gives the view: the projection the roster
 // shows, and the row identity a refresh must keep.
 
-import type { Message, Preview } from "@/shared/api";
+import type { Handoff, Message, Preview } from "@/shared/api";
 
 import { sameJson } from "@/shared/lib/same-json";
+
+// Reads the handoff projection carried by a Bot Message. A malformed chain is
+// ignored rather than rendered as a route the Space never recorded.
+export function readHandoff(value: unknown): Handoff | null {
+  if (typeof value !== "object" || value === null) return null;
+  const data = value as Record<string, unknown>;
+  if (
+    typeof data.root !== "string" ||
+    typeof data.command !== "string" ||
+    typeof data.hop !== "number" ||
+    !Number.isInteger(data.hop) ||
+    data.hop < 1 ||
+    data.hop > 4 ||
+    !Array.isArray(data.path) ||
+    data.path.length !== data.hop + 1 ||
+    !data.path.every((bot) => typeof bot === "string")
+  )
+    return null;
+  return { root: data.root, hop: data.hop, path: [...data.path], command: data.command };
+}
 
 // Routing fields arrived with Group Messages. Older Chat records and fixtures
 // omit them, so equality treats their absent form as the empty route rather
@@ -16,6 +36,7 @@ function sameMessage(left: Message, right: Message): boolean {
       mentions: left.mentions ?? [],
       all_bots: left.all_bots ?? false,
       reply_to: left.reply_to ?? null,
+      handoff: left.handoff ?? null,
     },
     {
       ...right,
@@ -23,6 +44,7 @@ function sameMessage(left: Message, right: Message): boolean {
       mentions: right.mentions ?? [],
       all_bots: right.all_bots ?? false,
       reply_to: right.reply_to ?? null,
+      handoff: right.handoff ?? null,
     },
   );
 }

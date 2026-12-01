@@ -20,6 +20,32 @@ impl Id {
         Self(Uuid::now_v7())
     }
 
+    /// Creates a stable UUID version 7 from the parts of one idempotent send.
+    #[must_use]
+    pub fn from_deterministic(at_ms: u64, parts: &[&[u8]]) -> Self {
+        let mut hash = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d_u128;
+        for part in parts {
+            for byte in *part {
+                hash ^= u128::from(*byte);
+                hash = hash.wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+            }
+            hash ^= 0xff;
+            hash = hash.wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+        }
+        let value = (u128::from(at_ms & 0xffff_ffff_ffff) << 80)
+            | (7_u128 << 76)
+            | ((hash & 0xfff) << 64)
+            | (2_u128 << 62)
+            | (hash & ((1_u128 << 62) - 1));
+        Self(Uuid::from_u128(value))
+    }
+
+    /// Returns the Unix millisecond prefix of this UUID version 7.
+    #[must_use]
+    pub const fn timestamp_ms(&self) -> u64 {
+        (self.0.as_u128() >> 80) as u64
+    }
+
     /// Wraps a UUID version 7.
     #[must_use]
     pub fn from_uuid(value: Uuid) -> Option<Self> {
@@ -96,6 +122,18 @@ mod tests {
     #[test]
     fn new_generates_version_7() {
         assert_eq!(Id::new().as_uuid().get_version_num(), 7);
+    }
+
+    #[test]
+    fn a_deterministic_id_is_stable_and_version_7() {
+        let first = Id::from_deterministic(1_700_000_000_123, &[b"run", b"target", b"text"]);
+        let again = Id::from_deterministic(1_700_000_000_123, &[b"run", b"target", b"text"]);
+        let other = Id::from_deterministic(1_700_000_000_123, &[b"run", b"target", b"other"]);
+        assert_eq!(first, again);
+        assert_ne!(first, other);
+        assert_eq!(first.as_uuid().get_version_num(), 7);
+        assert_eq!(first.timestamp_ms(), 1_700_000_000_123);
+        assert_eq!(first.to_string().parse::<Id>().unwrap(), first);
     }
 
     #[test]

@@ -3584,6 +3584,10 @@ struct BotMessageRequest {
     text: String,
     #[serde(default)]
     file: Option<Id>,
+    #[serde(default)]
+    to: Option<Id>,
+    #[serde(default)]
+    command: Option<Id>,
 }
 
 /// Posts a Message as the Bot whose run token authorized the request.
@@ -3594,27 +3598,60 @@ async fn bot_message(
 ) -> Result<Json<Value>, ApiError> {
     let token = bot_bearer(&server, &headers)?;
     let chat = request.chat.unwrap_or(token.chat);
-    let is_group = server
-        .state
-        .lock()
-        .map_err(|_| ApiError::internal("state lock"))?
-        .groups
-        .contains_key(&chat);
-    let _group = if is_group {
-        Some(server.groups.lock_many(&[chat]).await)
+    let outcome = if let Some(to) = request.to {
+        let file = request.file.map(|file| file.to_string());
+        let command = request.command.unwrap_or_else(|| {
+            Id::from_deterministic(
+                token.run.timestamp_ms(),
+                &[
+                    token.run.as_uuid().as_bytes(),
+                    chat.as_uuid().as_bytes(),
+                    to.as_uuid().as_bytes(),
+                    request.text.as_bytes(),
+                    file.as_deref().unwrap_or("").as_bytes(),
+                ],
+            )
+        });
+        commands::bot_handoff_message(
+            &server.store,
+            &server.state,
+            &server.groups,
+            &server.runs,
+            &server.secrets,
+            &token,
+            chat,
+            to,
+            request.text,
+            request.file,
+            command,
+        )
+        .await?
     } else {
-        None
+        let is_group = server
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?
+            .groups
+            .contains_key(&chat);
+        let _group = if is_group {
+            Some(server.groups.lock_many(&[chat]).await)
+        } else {
+            None
+        };
+        commands::bot_message(
+            &server.store,
+            &server.state,
+            &token,
+            chat,
+            request.text,
+            request.file,
+        )
+        .await?
     };
-    let outcome = commands::bot_message(
-        &server.store,
-        &server.state,
-        &token,
-        chat,
-        request.text,
-        request.file,
-    )
-    .await?;
     broadcast(&server, &outcome.events);
+    for bot in outcome.queued {
+        server.runs.enqueue(&server, bot);
+    }
 
     Ok(Json(outcome.result))
 }

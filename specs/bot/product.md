@@ -124,6 +124,14 @@ The Bot asks before its first screen action of each run. That answer permits eve
 
 A Bot can ask its Acting User to take control with `request_takeover`, naming the User's task in one sentence. The run waits for them: Take control gives the User the keyboard and mouse until I'm done, and Not now continues the run without them.
 
+## Messages to other Bots
+
+In a Group, a Bot MAY send an ordinary addressed Message to another Bot member through its run token's Message endpoint. The Space queues the target Bot for the same Acting User.
+
+The source Bot MAY then end its stage silently; the Space does not stop the source Run for it.
+
+The send is available only in a Group. It cannot address the source Bot, a Bot outside the Group, or a User, and it inherits the four-handoff and no-loop limits of the Group's handoff chain.
+
 A Bot's screen belongs to its Computer, not to the User: another Bot on the same Computer shares its machine user and can reach its display. The Computer is the security boundary; the screen card governs the actions the record shows, not the machine user's reach.
 
 A Local Computer offers the Bot no screen tool. [Computer](../computer/product.md#what-a-bot-can-do) covers the screen a Bot operates.

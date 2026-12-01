@@ -79,7 +79,7 @@ import {
 import { attentionId } from "./attention";
 import { readCard } from "./cards";
 import { isRequestAnswered, vaultRequested } from "./credentials";
-import { preserveMessages, previewOf } from "./messages";
+import { preserveMessages, previewOf, readHandoff } from "./messages";
 import { isPageEvent } from "./pages";
 import { emptyMemories } from "./panels";
 import type { ChatPane, FrozenChat } from "./panes";
@@ -1635,6 +1635,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // the view already holds needs no copy either.
       const shown = chat === activeId();
       const known = shown ? chatState.messages.find((message) => message.id === id) : undefined;
+      const handoff = readHandoff(data.handoff);
       if (shown && card && id && !known?.card) keepLiveCard(id, chat, card);
       // The read that follows may predate the record's write of this Message,
       // so the live event keeps the whole Message, not only its Card.
@@ -1654,6 +1655,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
             : [],
           all_bots: data.all_bots === true,
           reply_to: typeof data.reply_to === "string" ? data.reply_to : null,
+          ...(handoff ? { handoff } : {}),
           file: carried,
           ...(card ? { card } : {}),
         });
@@ -2267,7 +2269,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
     refreshTimer = window.setTimeout(() => {
       refreshTimer = null;
-      const chat = chatState.activeChat;
+      const chat = activeConversation();
       const refresh = chat ? refreshActive(chat, runGeneration) : Promise.resolve();
       void refresh.finally(() => {
         if (refreshAgain) {

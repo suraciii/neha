@@ -1170,6 +1170,17 @@ export default function ChatView(props: ChatViewProps) {
               const isOwnUser = () =>
                 message.author.kind === "user" && message.author.id === props.account.id;
               const author = () => authorName(message);
+              const handoffSource = () =>
+                message.handoff
+                  ? botNameOf(
+                      message.handoff.path[message.handoff.path.length - 2] ?? message.author.id,
+                    )
+                  : "";
+              const handoffTarget = () =>
+                message.handoff
+                  ? botNameOf(message.handoff.path[message.handoff.path.length - 1] ?? "")
+                  : "";
+              const handoffPath = () => message.handoff?.path.map(botNameOf).join(" / ") ?? "";
               // A run of turns by one author keeps one acting mark on the turn
               // that starts it; the day's first turn starts a run too.
               const startsRun = () => {
@@ -1235,6 +1246,25 @@ export default function ChatView(props: ChatViewProps) {
                           {author()}
                         </span>
                       </span>
+                    </Show>
+                    <Show when={props.group ? message.handoff : null}>
+                      {(handoff) => (
+                        <span class="chat__handoff" role="note">
+                          <span class="chat__handoff-main">
+                            <Icon name="arrow-right" size="sm" />
+                            <span>
+                              {t("group.handoff", {
+                                source: handoffSource(),
+                                target: handoffTarget(),
+                                hop: handoff().hop,
+                              })}
+                            </span>
+                          </span>
+                          <span class="chat__handoff-path">
+                            {t("group.handoff.chain", { path: handoffPath() })}
+                          </span>
+                        </span>
+                      )}
                     </Show>
                     <div class="chat__body">
                       <Show when={message.text || message.file}>

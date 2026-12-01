@@ -74,6 +74,8 @@ pub struct RunRequest {
     pub observe_before_input: bool,
     /// Whether an empty final reply is a silent success.
     pub allow_silent: bool,
+    /// Whether the Model may return an empty reply for the loop to judge.
+    pub allow_empty: bool,
 }
 
 impl RunRequest {
@@ -92,6 +94,7 @@ impl RunRequest {
             tools: tools::specs(),
             observe_before_input: false,
             allow_silent: false,
+            allow_empty: false,
         }
     }
 
@@ -135,6 +138,12 @@ impl RunRequest {
     /// Allows a final reply with no text to succeed silently.
     pub fn with_allow_silent(mut self, allow: bool) -> Self {
         self.allow_silent = allow;
+        self
+    }
+
+    /// Allows an empty Model reply to reach the loop's final-outcome judgment.
+    pub fn with_allow_empty(mut self, allow: bool) -> Self {
+        self.allow_empty = allow;
         self
     }
 
@@ -595,6 +604,11 @@ pub trait Runtime: ComputerRuntime {
     fn standing_aside(&self) -> Option<Yield> {
         None
     }
+
+    /// Returns whether the Run has handed work to another Bot and may end silently.
+    fn may_finish_silently(&self) -> bool {
+        false
+    }
 }
 
 /// Whether one parsed call runs on the Computer.
@@ -635,6 +649,7 @@ where
         tools,
         observe_before_input,
         allow_silent,
+        allow_empty,
     } = request;
     let mut messages = Vec::with_capacity(history.len() + 8);
     messages.push(Message::system(system));
@@ -772,7 +787,7 @@ where
                             max_output,
                             thinking,
                             continuation: continuation.clone(),
-                            allow_empty: allow_silent,
+                            allow_empty: allow_empty || runtime.may_finish_silently(),
                         })
                         .await
                     {
@@ -822,7 +837,11 @@ where
                         )
                         .await?;
                     recorder.step(step, reply.usage, 0, Vec::new()).await?;
-                    return Ok(final_reply(reply.content, usage, allow_silent));
+                    return Ok(final_reply(
+                        reply.content,
+                        usage,
+                        allow_silent || runtime.may_finish_silently(),
+                    ));
                 }
                 let calls = step_calls(step, &reply.tool_calls, &tools)?;
                 // The assistant turn the Model sees must answer under the same

@@ -284,12 +284,22 @@ export type Chat = ChatView;
 export type Group = GroupView;
 // Older records and fixtures predate the routing fields. The runtime treats
 // their absence as no address, while new Group Messages carry resolved ids.
-export type Message = Omit<MessageView, "runs" | "mentions" | "all_bots"> & {
+export type Message = Omit<MessageView, "runs" | "mentions" | "all_bots" | "handoff"> & {
   runs?: string[];
   mentions?: string[];
   all_bots?: boolean;
+  handoff?: Handoff;
 };
 export type Card = CardData;
+
+// The chain projection of a Bot Message that hands work to another Bot. The
+// root and command ids stay internal; the UI renders the hop and Bot path.
+export interface Handoff {
+  root: string;
+  hop: number;
+  path: string[];
+  command: string;
+}
 
 // Chat and Group are distinct Conversation kinds. The tag is optional because
 // the Chat and Group read commands answer the untagged view shapes.

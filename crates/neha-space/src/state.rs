@@ -656,6 +656,9 @@ pub struct MessageView {
     /// The Message this one replies to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<Id>,
+    /// The handoff chain, when this Bot Message requests another Bot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<neha::record::Handoff>,
     /// Whether this is the Message the Chat's current compaction ends at.
     ///
     /// A Chat reads every Message; only the one at the boundary is marked, so
@@ -1439,6 +1442,14 @@ impl State {
     pub fn reads_conversation(&self, conversation: Id, account: Id) -> bool {
         self.reads_chat(conversation, account).is_some()
             || self.reads_group(conversation, account).is_some()
+    }
+
+    /// Returns whether a Run has handed work to another Bot and may end silently.
+    #[must_use]
+    pub fn run_may_finish_silently(&self, run: Id) -> bool {
+        self.messages
+            .iter()
+            .any(|message| message.run == Some(run) && message.handoff.is_some())
     }
 
     /// Returns whether a User may start work for a Bot in a Conversation.
@@ -2662,6 +2673,19 @@ impl Projection for State {
                     }
                 } else if !self.can_act_in_conversation(data.chat, data.bot, acting) {
                     return Err("a queued Group run needs a member and its Bot Access".to_owned());
+                }
+                if let Some(message) = self
+                    .messages
+                    .iter()
+                    .find(|message| message.id == data.message)
+                    && let Some(handoff) = &message.handoff
+                    && (data.command != handoff.command
+                        || !message.runs.contains(&data.run)
+                        || message.acting != event.acting
+                        || message.chat != data.chat
+                        || handoff.path.last() != Some(&data.bot))
+                {
+                    return Err("a handoff Run keeps its Message, target, and command".to_owned());
                 }
                 self.runs.insert(
                     data.run,

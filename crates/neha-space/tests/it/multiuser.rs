@@ -2214,11 +2214,16 @@ enum GroupReply {
 struct GroupProvider {
     task: tokio::task::JoinHandle<()>,
     gates: Vec<tokio::sync::watch::Sender<bool>>,
+    requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl GroupProvider {
     fn release(&self, index: usize) {
         self.gates[index].send_replace(true);
+    }
+
+    fn requests(&self) -> usize {
+        self.requests.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -2248,10 +2253,12 @@ async fn group_provider(script: Vec<GroupReply>) -> (String, GroupProvider) {
         }
     }
     let waits = Arc::new(waits);
+    let request_count = Arc::clone(&requests);
+    let provider_requests = Arc::clone(&requests);
     let app = Router::new().route(
         "/v1/chat/completions",
         post(move |axum::Json(_): axum::Json<Value>| {
-            let requests = Arc::clone(&requests);
+            let requests = Arc::clone(&request_count);
             let script = Arc::clone(&script);
             let waits = Arc::clone(&waits);
             async move {
@@ -2292,7 +2299,11 @@ async fn group_provider(script: Vec<GroupReply>) -> (String, GroupProvider) {
 
     (
         format!("http://{address}/v1"),
-        GroupProvider { task, gates },
+        GroupProvider {
+            task,
+            gates,
+            requests: provider_requests,
+        },
     )
 }
 
@@ -2350,17 +2361,19 @@ fn queued_bots(result: &Value) -> Vec<Id> {
 }
 
 async fn group_run(socket: &mut Socket, run: Id, status: &str) -> Value {
+    let mut last = Value::Null;
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             let shown = command(socket, CommandCall::RunShow { run }).await;
             if shown["status"] == status {
                 return shown;
             }
+            last = shown;
             tokio::task::yield_now().await;
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("Run {run} never became {status}"))
+    .unwrap_or_else(|_| panic!("Run {run} never became {status}; last {last:?}"))
 }
 
 async fn group_approval(socket: &mut Socket, group: Id, run: Id) -> Value {
@@ -3604,6 +3617,240 @@ async fn leaving_stops_only_its_user_and_deletion_ends_everyone_and_notifies_mem
             .unwrap(),
         before
     );
+
+    outsider.close(None).await.unwrap();
+    fixture.close().await;
+}
+
+// ---- Bot handoff (M7-C) ----
+
+fn group_bot_token(fixture: &GroupFixture, bot: Id, run: Id) -> String {
+    let mut state = fixture.running.test_fields().state.lock().unwrap();
+    state.issue_bot_token(neha_space::state::BotToken {
+        bot,
+        chat: fixture.group,
+        run,
+        acting: fixture.owner_id,
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+    })
+}
+
+async fn group_handoff(
+    fixture: &GroupFixture,
+    token: &str,
+    to: Id,
+    text: &str,
+    command: Id,
+) -> (reqwest::StatusCode, Value) {
+    let response = reqwest::Client::new()
+        .post(format!("{}/api/bot/messages", fixture.running.url()))
+        .bearer_auth(token)
+        .json(&json!({
+            "chat": fixture.group,
+            "to": to,
+            "text": text,
+            "command": command,
+        }))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    (status, response.json().await.unwrap())
+}
+
+async fn group_wait_requests(fixture: &GroupFixture, count: usize) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while fixture.provider.requests() < count {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the Provider never received {count} requests"));
+}
+
+async fn group_queued_count(fixture: &GroupFixture) -> usize {
+    fixture
+        .running
+        .test_fields()
+        .store
+        .events_from(neha::seq::Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events
+        .iter()
+        .filter(|event| event.kind == EventKind::RunQueued)
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_handoff_chain_replays_once_and_each_source_finishes_silently() {
+    let (mut fixture, mut outsider) = group_fixture(
+        &["Source", "Target", "Last"],
+        vec![
+            GroupReply::Hold(String::new()),
+            GroupReply::Hold(String::new()),
+            GroupReply::Hold("target done".to_owned()),
+        ],
+    )
+    .await;
+    let source = fixture.bots[0];
+    let target = fixture.bots[1];
+    let last = fixture.bots[2];
+    let mut request = group_message(fixture.group, "start the work");
+    request.mentions.push(source);
+    let sent = group_send(&mut fixture.owner, request).await;
+    let source_run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, source_run, "running").await;
+    group_wait_requests(&fixture, 1).await;
+    let source_token = group_bot_token(&fixture, source, source_run);
+    let command = Id::new();
+
+    // The real Bot endpoint writes an ordinary addressed Message and starts the
+    // target for the same acting User without stopping the source Run.
+    let (status, handed_off) = group_handoff(
+        &fixture,
+        &source_token,
+        target,
+        "continue the work",
+        command,
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{handed_off}");
+    assert_eq!(handed_off["silent"], true);
+    assert_eq!(handed_off["bot"], target.to_string());
+    assert_eq!(handed_off["handoff"]["root"], sent["message"]);
+    assert_eq!(handed_off["handoff"]["hop"], 1);
+    assert_eq!(handed_off["handoff"]["path"], json!([source, target]));
+    assert_eq!(handed_off["handoff"]["command"], command.to_string());
+    let handoff_message: Id = serde_json::from_value(handed_off["message"].clone()).unwrap();
+    let target_run: Id = serde_json::from_value(handed_off["run"].clone()).unwrap();
+    let target_view = group_run(&mut fixture.owner, target_run, "running").await;
+    group_wait_requests(&fixture, 2).await;
+    assert_eq!(target_view["acting"], fixture.owner_id.to_string());
+    assert_eq!(target_view["message"], handoff_message.to_string());
+    assert_eq!(
+        group_run(&mut fixture.owner, source_run, "running").await["status"],
+        "running"
+    );
+    let history = group_history(&mut fixture).await;
+    assert_eq!(history.len(), 2);
+    let message = history
+        .iter()
+        .find(|message| message["id"] == handoff_message.to_string())
+        .unwrap();
+    assert_eq!(message["author"], json!({"kind": "bot", "id": source}));
+    assert_eq!(message["run"], source_run.to_string());
+    assert_eq!(message["runs"], json!([target_run]));
+    assert_eq!(message["mentions"], json!([target]));
+    assert_eq!(message["handoff"]["root"], sent["message"]);
+
+    // Replaying the same send returns its snapshot and writes no second Message
+    // or Run, even though the target is already working.
+    let queued_before = group_queued_count(&fixture).await;
+    let (status, replayed) = group_handoff(
+        &fixture,
+        &source_token,
+        target,
+        "continue the work",
+        command,
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{replayed}");
+    assert_eq!(replayed, handed_off);
+    assert_eq!(group_history(&mut fixture).await, history);
+    let queued_after = group_queued_count(&fixture).await;
+    assert_eq!(queued_after, queued_before);
+
+    // The second hop keeps the same root and extends the path. Its replay is
+    // accepted too: path validation compares the new source with the penultimate
+    // Bot, not with the root's first Bot.
+    let target_token = group_bot_token(&fixture, target, target_run);
+    let second_command = Id::new();
+    let (status, second) = group_handoff(
+        &fixture,
+        &target_token,
+        last,
+        "finish the work",
+        second_command,
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{second}");
+    assert_eq!(second["handoff"]["root"], sent["message"]);
+    assert_eq!(second["handoff"]["hop"], 2);
+    assert_eq!(second["handoff"]["path"], json!([source, target, last]));
+    assert_eq!(second["handoff"]["command"], second_command.to_string());
+    let last_run: Id = serde_json::from_value(second["run"].clone()).unwrap();
+    let last_view = group_run(&mut fixture.owner, last_run, "running").await;
+    group_wait_requests(&fixture, 3).await;
+    assert_eq!(last_view["acting"], fixture.owner_id.to_string());
+    assert_eq!(last_view["message"], second["message"]);
+    assert_eq!(
+        group_run(&mut fixture.owner, source_run, "running").await["status"],
+        "running"
+    );
+    assert_eq!(
+        group_run(&mut fixture.owner, target_run, "running").await["status"],
+        "running"
+    );
+    let history = group_history(&mut fixture).await;
+    assert_eq!(history.len(), 3);
+    let queued_before = group_queued_count(&fixture).await;
+    let (status, replayed) = group_handoff(
+        &fixture,
+        &target_token,
+        last,
+        "finish the work",
+        second_command,
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{replayed}");
+    assert_eq!(replayed, second);
+    assert_eq!(group_history(&mut fixture).await, history);
+    assert_eq!(group_queued_count(&fixture).await, queued_before);
+
+    // A chain cannot return to a Bot already on its path.
+    let (status, refused) =
+        group_handoff(&fixture, &target_token, source, "back to you", Id::new()).await;
+    assert_eq!(status, reqwest::StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["code"], "invalid_argument");
+    assert_eq!(group_history(&mut fixture).await, history);
+
+    // Each source's empty final reply is a silent success. Its handoff Message
+    // remains the only Message it wrote while the next Bot works independently.
+    fixture.provider.release(0);
+    let source_done = group_run(&mut fixture.owner, source_run, "succeeded").await;
+    assert!(source_done["reply"].is_null(), "{source_done}");
+    assert_eq!(group_history(&mut fixture).await, history);
+    assert!(
+        fixture
+            .running
+            .test_fields()
+            .state
+            .lock()
+            .unwrap()
+            .run_may_finish_silently(source_run)
+    );
+    assert_eq!(
+        group_run(&mut fixture.owner, target_run, "running").await["status"],
+        "running"
+    );
+    assert_eq!(
+        group_run(&mut fixture.owner, last_run, "running").await["status"],
+        "running"
+    );
+    fixture.provider.release(1);
+    let target_done = group_run(&mut fixture.owner, target_run, "succeeded").await;
+    assert!(target_done["reply"].is_null(), "{target_done}");
+    assert_eq!(group_history(&mut fixture).await, history);
+    assert_eq!(
+        group_run(&mut fixture.owner, last_run, "running").await["status"],
+        "running"
+    );
+    fixture.provider.release(2);
+    group_run(&mut fixture.owner, last_run, "succeeded").await;
+    let history = group_history(&mut fixture).await;
+    assert_eq!(history.len(), 4);
+    assert_eq!(history[3]["text"], "target done");
 
     outsider.close(None).await.unwrap();
     fixture.close().await;

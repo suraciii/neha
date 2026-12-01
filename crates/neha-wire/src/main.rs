@@ -56,6 +56,7 @@ fn main() {
         neha::record::GroupMemberRef,
         neha::record::GroupMemberRemoved,
         neha::record::GroupStateChanged,
+        neha::record::Handoff,
         neha::record::MemoryAdded,
         neha::record::MemoryAnswered,
         neha::record::MemoryRemoved,

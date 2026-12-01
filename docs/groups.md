@@ -130,9 +130,14 @@ target/debug/neha bot response "$BOT_ID" all
 
 A Group send follows every Run it starts. Without a terminal, a waiting Approval prints all Run ids and waiting Approval ids, then exits while the Runs continue. With a terminal, the Acting User handles each waiting Approval in turn.
 
+## Bot handoff
+
+A Bot can hand work to another Bot member by sending an ordinary addressed Message through its run token's Message endpoint. The target Bot starts for the same Acting User, and the Group shows the source, target, and place in the chain.
+
+One request has at most four handoffs, and a chain cannot return to a Bot it already visited. The source Bot can end its stage silently after the send; the Space does not stop its Run for it.
+
 ## What this does not do yet
 
 - Group working directories are not available; `chat send --group` refuses `--cwd`.
-- Bot handoff is not available.
 - Sharing a Page with a Group is not available. [Pages](pages.md#share-a-page) covers the available sharing choices.
 - Group memory and Group compaction are not available. [Memory](memory.md) covers the memory that is available.

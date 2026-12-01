@@ -158,6 +158,8 @@ A Group header names the Group and shows its member pictures and state. Selectin
 
 The Group composer uses the Chat's pill and can attach a File. Its mention picker selects Users, Bots, or every Bot and sends resolved member ids. Replying to a Bot's Message addresses that Bot when the composer has no explicit mention.
 
+A handoff Message names the source Bot, the target Bot, and its place in the chain. It remains an ordinary Group Message that every current member can read.
+
 The Group header offers Leave for a non-owner and Delete for the Group Owner. Both ask for confirmation; leaving closes only that Group, and deleting removes it from every current member's surface.
 
 A Group Message names its author. A Bot's picture and name resolve from that Message's author, not from one Group Bot.

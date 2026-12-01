@@ -135,6 +135,66 @@ pub(super) fn apply_message_added(
     if !state.chats.contains_key(&data.chat) && !state.groups.contains_key(&data.chat) {
         return Err("a Message must belong to an existing Conversation".to_owned());
     }
+    if data.handoff.is_some()
+        && (!state.groups.contains_key(&data.chat) || !matches!(event.author, Author::Bot(_)))
+    {
+        return Err("a handoff is a Bot Message in a Group".to_owned());
+    }
+    if let Some(handoff) = &data.handoff {
+        let Author::Bot(source) = event.author else {
+            return Err("a handoff names its source Bot".to_owned());
+        };
+        let root = state
+            .messages
+            .iter()
+            .find(|message| message.id == handoff.root)
+            .ok_or("a handoff root Message must exist")?;
+        let Some(target) = handoff.path.last() else {
+            return Err("a handoff names its target".to_owned());
+        };
+        if root.chat != data.chat
+            || handoff.path.iter().rev().nth(1) != Some(&source)
+            || target == &source
+            || data.mentions.len() != 1
+            || data.mentions[0] != *target
+        {
+            return Err("a handoff keeps its root, source, and target in the Group".to_owned());
+        }
+        let mut unique = std::collections::HashSet::new();
+        if !handoff.path.iter().all(|bot| unique.insert(*bot)) {
+            return Err("a handoff path cannot repeat a Bot".to_owned());
+        }
+        if let Some(run_id) = data.run {
+            let run = state
+                .runs
+                .get(&run_id)
+                .ok_or("a handoff names its source Run")?;
+            let source_message = state
+                .messages
+                .iter()
+                .find(|message| message.id == run.message)
+                .ok_or("a handoff source Message must exist")?;
+            let continues = match &source_message.handoff {
+                Some(previous) => {
+                    previous.root == handoff.root
+                        && previous.hop + 1 == handoff.hop
+                        && handoff.path.starts_with(&previous.path)
+                }
+                None => {
+                    handoff.root == source_message.id
+                        && handoff.hop == 1
+                        && handoff.path == [source, *target]
+                }
+            };
+            if !continues
+                || run.bot != source
+                || run.chat != data.chat
+                || event.acting != Some(run.acting)
+            {
+                return Err("a handoff keeps its source Run and Acting User".to_owned());
+            }
+        }
+    }
     if data.reply_to.is_some_and(|reply| {
         state
             .messages
@@ -188,6 +248,7 @@ pub(super) fn apply_message_added(
         mentions: data.mentions,
         all_bots: data.all_bots,
         reply_to: data.reply_to,
+        handoff: data.handoff,
         compacted: Some(false),
         compacted_summary: None,
     });

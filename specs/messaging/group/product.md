@@ -50,6 +50,10 @@ The Bot's owner sets its Group response mode to `mentions` or `all`; `mentions` 
 
 A Bot's handoff to another Bot is a Message in the Group that addresses that Bot, and the addressed Bot acts on it.
 
+A Bot sends an ordinary Message to another Bot member through its run token's Message endpoint. The Space writes the Bot Message addressed to that Bot and queues its Run for the same acting User. The source Run is not stopped; the send result guides the source Bot to end its stage silently.
+
+One root request has at most four handoffs. A handoff cannot return to a Bot already on its path, and replaying the same send cannot write a second Message or Run.
+
 A Bot works on one request at a time. Different Bots work in parallel. A Message from the Acting User MAY redirect that User's Run; a Message from another User waits in the Bot's queue.
 
 Only the Acting User MAY stop or redirect a Run. Group membership gives no other User that authority.
@@ -86,5 +90,5 @@ Deletion keeps the append-only record and File bytes for audit, but no client ca
 
 ## Gaps
 
-- Bot handoff, Group memory, Group compaction, and Group Page sharing are not implemented yet.
+- Group memory, Group compaction, and Group Page sharing are not implemented yet.
 - A Question Card and unattended Approval expiry are not implemented yet.

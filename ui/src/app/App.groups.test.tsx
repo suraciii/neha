@@ -66,7 +66,10 @@ function groupMessage(
 }
 
 async function openGroup(messages: Message[] = [], group = groupFixture()): Promise<View> {
-  space.extraBots = [space.otherBot];
+  space.extraBots = [
+    space.otherBot,
+    ...space.extraBots.filter((bot) => bot.id !== space.otherBot.id),
+  ];
   space.groups = [group];
   space.groupMessages = messages;
   const view = await openChat();
@@ -242,6 +245,62 @@ describe("App Groups", () => {
     fireEvent.submit(element<HTMLFormElement>(view, ".composer"));
     await waitFor(() => expect(space.sent).toHaveLength(1));
     expect(space.sent[0]).toEqual({ chat: "g1", text: "Follow up", reply_to: "gm2" });
+  });
+
+  it("renders a handoff as a marker on its ordinary Group Message", async () => {
+    space.extraBots = [space.thirdBot];
+    const message: Message = {
+      ...groupMessage("gm-handoff", "Review the draft.", "bot", "b2"),
+      handoff: {
+        root: "root-1",
+        hop: 2,
+        path: ["b1", "b2", "b3"],
+        command: "command-1",
+      },
+    };
+    const view = await openGroup([message]);
+    const marker = element(view, '[data-message="gm-handoff"] .chat__handoff');
+    expect(marker.textContent).toContain("Quill to Sage");
+    expect(marker.textContent).toContain("Hop 2");
+    expect(marker.textContent).toContain("Scout / Quill / Sage");
+    expect(element(view, '[data-message="gm-handoff"] .chat__bubble').textContent).toContain(
+      "Review the draft.",
+    );
+    expect(element(view, '[data-message="gm-handoff"] .chat__author').textContent).toBe("Quill");
+    expect(view.container.querySelectorAll(".chat__turn")).toHaveLength(1);
+  });
+
+  it("keeps a live handoff projection on the Message it names", async () => {
+    const view = await openGroup();
+    record(
+      "neha.message.added",
+      {
+        chat: "g1",
+        message: "gm-live-handoff",
+        text: "Take it from here.",
+        file: null,
+        run: null,
+        runs: ["r-live"],
+        mentions: ["b2"],
+        all_bots: false,
+        reply_to: null,
+        handoff: {
+          root: "root-1",
+          hop: 1,
+          path: ["b1", "b2"],
+          command: "command-1",
+        },
+      },
+      { kind: "bot", id: "b1" },
+    );
+    await waitFor(() =>
+      expect(
+        element(view, '[data-message="gm-live-handoff"] .chat__handoff').textContent,
+      ).toContain("Scout to Quill"),
+    );
+    expect(element(view, '[data-message="gm-live-handoff"] .chat__handoff').textContent).toContain(
+      "Hop 1",
+    );
   });
 
   it("sends User mentions as ids without starting a Bot", async () => {
