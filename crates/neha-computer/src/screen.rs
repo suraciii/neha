@@ -579,7 +579,14 @@ fn browser_command(settings: &DesktopSettings, display: &str, folder: &Path) -> 
         // Debian's chromium wrapper reorders unknown flags and their separate
         // values, so the profile must be one argument.
         .arg(format!("--user-data-dir={}", profile.display()))
-        .args(["--no-sandbox", "--disable-dev-shm-usage"])
+        .args([
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            // Xvnc has no reliable GPU path; software painting keeps its
+            // framebuffer populated instead of intermittently black.
+            "--disable-gpu",
+            "--enable-unsafe-swiftshader",
+        ])
         .args([
             "--test-type",
             "--no-first-run",
