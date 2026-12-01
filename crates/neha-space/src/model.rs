@@ -186,6 +186,8 @@ pub struct ChatRequest<'a> {
     pub thinking_map: Option<&'a Thinking>,
     /// Provider-native state from the previous step.
     pub continuation: Option<neha_loop::Continuation>,
+    /// Whether an empty reply is valid.
+    pub allow_empty: bool,
 }
 
 impl ChatRequest<'_> {
@@ -550,7 +552,7 @@ impl ModelClient {
             return Err(ModelError::StreamEnded { usage });
         }
         let tool_calls: Vec<ChatToolCall> = calls.into_values().collect();
-        if text.is_empty() && tool_calls.is_empty() {
+        if text.is_empty() && tool_calls.is_empty() && !request.allow_empty {
             return Err(ModelError::Empty);
         }
 
@@ -1034,7 +1036,7 @@ async fn read_responses_stream(
 
     let output = output.unwrap_or(items);
     let tool_calls = responses_tool_calls(&output, &arguments);
-    if text.is_empty() && tool_calls.is_empty() {
+    if text.is_empty() && tool_calls.is_empty() && !request.allow_empty {
         return Err(ModelError::Empty);
     }
     let continuation = if tool_calls.is_empty() {
@@ -1656,7 +1658,7 @@ async fn read_anthropic_stream(
             arguments: block.tool_arguments(),
         })
         .collect();
-    if text.is_empty() && tool_calls.is_empty() {
+    if text.is_empty() && tool_calls.is_empty() && !request.allow_empty {
         return Err(ModelError::Empty);
     }
     let continuation = if tool_calls.is_empty() {
@@ -1781,6 +1783,7 @@ impl neha_loop::Model for SpaceModel<'_> {
                     thinking: request.thinking,
                     thinking_map: self.thinking.as_ref(),
                     continuation: request.continuation,
+                    allow_empty: request.allow_empty,
                 })
                 .await
                 .map_err(|error| neha_loop::ModelFailure {
@@ -2346,6 +2349,7 @@ mod tests {
             thinking: None,
             thinking_map: None,
             continuation: None,
+            allow_empty: false,
         }
     }
 
@@ -2886,6 +2890,11 @@ mod tests {
         let error = client.chat(request(&base, "sk-test")).await;
 
         assert!(matches!(error, Err(ModelError::Empty)));
+        let mut allowed = request(&base, "sk-test");
+        allowed.allow_empty = true;
+        let reply = client.chat(allowed).await.unwrap();
+        assert!(reply.text.is_empty());
+        assert!(reply.tool_calls.is_empty());
         task.abort();
     }
 

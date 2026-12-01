@@ -103,6 +103,9 @@ pub enum EventKind {
     /// A User or Bot left a Group.
     #[serde(rename = "neha.group.member_removed")]
     GroupMemberRemoved,
+    /// A Group was deleted.
+    #[serde(rename = "neha.group.deleted")]
+    GroupDeleted,
     /// A Group's aggregate state changed without exposing a Run.
     #[serde(rename = "neha.group.state_changed")]
     GroupStateChanged,
@@ -283,6 +286,7 @@ impl EventKind {
             Self::GroupCreated => "neha.group.created",
             Self::GroupMemberAdded => "neha.group.member_added",
             Self::GroupMemberRemoved => "neha.group.member_removed",
+            Self::GroupDeleted => "neha.group.deleted",
             Self::GroupStateChanged => "neha.group.state_changed",
             Self::MessageAdded => "neha.message.added",
             Self::FileAdded => "neha.file.added",
@@ -435,7 +439,8 @@ impl EventKind {
             | Self::ChatCreated
             | Self::GroupCreated
             | Self::GroupMemberAdded
-            | Self::GroupMemberRemoved => EventClass::Authority,
+            | Self::GroupMemberRemoved
+            | Self::GroupDeleted => EventClass::Authority,
             Self::GroupStateChanged => EventClass::Presentation,
         }
     }
@@ -469,6 +474,7 @@ impl FromStr for EventKind {
             "neha.group.created" => Ok(Self::GroupCreated),
             "neha.group.member_added" => Ok(Self::GroupMemberAdded),
             "neha.group.member_removed" => Ok(Self::GroupMemberRemoved),
+            "neha.group.deleted" => Ok(Self::GroupDeleted),
             "neha.group.state_changed" => Ok(Self::GroupStateChanged),
             "neha.message.added" => Ok(Self::MessageAdded),
             "neha.file.added" => Ok(Self::FileAdded),
@@ -1264,6 +1270,7 @@ mod tests {
             command: Id::new(),
             message: Id::new(),
             settles_command: true,
+            allow_silent: false,
         };
         let value = serde_json::json!({
             "run": data.run,
@@ -3932,6 +3939,8 @@ pub enum EventData {
     GroupMemberAdded(GroupMemberAdded),
     /// A User or Bot left a Group.
     GroupMemberRemoved(GroupMemberRemoved),
+    /// A Group was deleted.
+    GroupDeleted(GroupDeleted),
     /// A Group's aggregate state changed.
     GroupStateChanged(GroupStateChanged),
     /// A Message was added.
@@ -4081,6 +4090,7 @@ impl EventKind {
             Self::GroupCreated => EventData::GroupCreated(decode(data)?),
             Self::GroupMemberAdded => EventData::GroupMemberAdded(decode(data)?),
             Self::GroupMemberRemoved => EventData::GroupMemberRemoved(decode(data)?),
+            Self::GroupDeleted => EventData::GroupDeleted(decode(data)?),
             Self::GroupStateChanged => EventData::GroupStateChanged(decode(data)?),
             Self::MessageAdded => {
                 let data: MessageAdded = decode(data)?;
@@ -4275,6 +4285,7 @@ impl EventKind {
             | Self::GroupCreated
             | Self::GroupMemberAdded
             | Self::GroupMemberRemoved
+            | Self::GroupDeleted
             | Self::SkillAdded
             | Self::SkillRemoved
             | Self::BotSkillEnabled
@@ -4670,6 +4681,9 @@ pub struct BotCreated {
     /// event only decodes on the Space side.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<crate::surface::BotPicture>,
+    /// How it answers unaddressed Group Messages.
+    #[serde(default)]
+    pub response_mode: crate::surface::BotResponseMode,
 }
 
 /// The data of `neha.bot.moved`.
@@ -4722,6 +4736,9 @@ pub struct BotUpdated {
     /// Whether it goes back to the Space's default thinking level.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reset_thinking: bool,
+    /// The Group response mode; absent leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_mode: Option<crate::surface::BotResponseMode>,
 }
 
 /// The data of `neha.bot.renamed`.
@@ -5001,6 +5018,19 @@ pub struct GroupMemberRemoved {
     pub member: GroupMemberRef,
     /// The User who removed the member.
     pub removed_by: Id,
+}
+
+/// The data of `neha.group.deleted`.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct GroupDeleted {
+    /// The deleted Group.
+    pub group: Id,
+    /// The Group Owner who deleted it.
+    pub deleted_by: Id,
+    /// The User members who could read it before deletion.
+    pub members: Vec<Id>,
 }
 
 /// The data of the wire-only `neha.group.state_changed` projection.
@@ -5511,6 +5541,9 @@ pub struct RunQueued {
     /// Whether this Run's completion settles the command that queued it.
     #[serde(default = "default_true")]
     pub settles_command: bool,
+    /// Whether an empty final reply is a silent success.
+    #[serde(default)]
+    pub allow_silent: bool,
 }
 
 /// The default for record fields written before command snapshots existed.

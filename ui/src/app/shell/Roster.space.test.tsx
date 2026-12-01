@@ -157,6 +157,7 @@ describe("the roster's active Group", () => {
       id: "g1",
       owner: "u1",
       name: "Launch",
+      created: "2026-01-01T00:00:00.000Z",
       members: [{ member: { kind: "user", id: "u1" } }],
       status: "idle",
       active_runs: [],

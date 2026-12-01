@@ -319,9 +319,9 @@ The browser downloads every File and opens none itself, so a downloaded File ope
 
 The browser client has one Search surface. The Search entry at the top of the roster opens it, and Cmd/Ctrl+K opens it from anywhere, including the composer.
 
-The surface searches the newest Messages, Files, and Bots you can read, grouped by kind. Each result states where it is, who wrote it, when the record holds it, and the words that matched. Choosing a Message opens its Chat at the Message, a File opens the Message that carries it, and a Bot opens its Chat.
+The surface searches the newest Messages, Files, Bots, and Groups you can read, grouped by kind. Each result states where it is, who wrote it, when the record holds it, and the words that matched. Choosing a Message opens its Chat or Group at the Message, a File opens the Message that carries it, a Bot opens its Chat, and a Group opens its stream.
 
-Group Messages are not searched in this version. Open the Group to read its complete stream; [Chat in a Group](groups.md#read-the-stream) covers its history.
+Group Messages and Files are searched only for current members. Open the Group to read its complete stream; [Chat in a Group](groups.md#read-the-stream) covers its history.
 
 Narrow the search to one Bot, to Messages that carry a File, or to a time range: the past 24 hours, the past 7 days, or the past 30 days. Show older results widens the search to older matches. Escape closes the surface and gives the focus back to the control that opened it.
 

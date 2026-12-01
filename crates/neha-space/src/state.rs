@@ -252,6 +252,9 @@ pub struct BotView {
     /// The picture the User chose, if any; absent leaves it to the client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<neha::surface::BotPicture>,
+    /// How it answers unaddressed Group Messages.
+    #[serde(default)]
+    pub response_mode: neha::surface::BotResponseMode,
 }
 
 /// An MCP server a Space or a User connected.
@@ -578,6 +581,9 @@ pub struct GroupView {
     pub owner: Id,
     /// The Group's name.
     pub name: String,
+    /// When the record created it.
+    #[serde(default = "unix_epoch")]
+    pub created: Timestamp,
     /// The Group's members in record order.
     pub members: Vec<GroupMemberView>,
     /// The Group's projected state.
@@ -814,6 +820,9 @@ pub struct RunView {
     /// Whether this Run settles the command that queued it.
     #[serde(skip)]
     pub settles_command: bool,
+    /// Whether an empty final reply is a silent success.
+    #[serde(skip)]
+    pub allow_silent: bool,
     /// The Message that started it.
     pub message: Id,
     /// The cursor of the event that queued it.
@@ -2253,12 +2262,12 @@ impl State {
             .min_by_key(|run| run.seq)
     }
 
-    /// Returns a File in a Chat the User owns.
+    /// Returns a File in a Conversation the User can read.
     #[must_use]
     pub fn owned_file(&self, file: Id, owner: Id) -> Option<&FileView> {
         self.files
             .iter()
-            .find(|view| view.id == file && self.reads_chat(view.chat, owner).is_some())
+            .find(|view| view.id == file && self.reads_conversation(view.chat, owner))
     }
 
     /// Returns a File of a Chat.
@@ -2481,6 +2490,7 @@ impl Projection for State {
                         id: data.group,
                         owner,
                         name: data.name,
+                        created: event.at,
                         members: vec![GroupMemberView {
                             member: neha::record::GroupMemberRef::User { id: owner },
                             added_by: None,
@@ -2584,8 +2594,10 @@ impl Projection for State {
                     .ok_or("a removed member must belong to the Group")?;
                 match data.member {
                     neha::record::GroupMemberRef::User { id } => {
-                        if remover != group.owner || id == group.owner {
-                            return Err("only the Group Owner removes a User member".to_owned());
+                        if id == group.owner || (remover != group.owner && remover != id) {
+                            return Err(
+                                "only the Group Owner or the User removes a User member".to_owned()
+                            );
                         }
                     }
                     neha::record::GroupMemberRef::Bot { id } => {
@@ -2601,6 +2613,32 @@ impl Projection for State {
                 if let Some(group) = self.groups.get_mut(&data.group) {
                     group.members.retain(|member| member.member != data.member);
                 }
+            }
+            EventData::GroupDeleted(data) => {
+                let Author::User(deleter) = event.author else {
+                    return Err("a Group is deleted by a User".to_owned());
+                };
+                let group = self
+                    .groups
+                    .get(&data.group)
+                    .ok_or("a deleted Group must exist")?;
+                if deleter != group.owner || data.deleted_by != deleter {
+                    return Err("only the Group Owner deletes a Group".to_owned());
+                }
+                let mut members = group
+                    .members
+                    .iter()
+                    .filter_map(|member| match member.member {
+                        neha::record::GroupMemberRef::User { id } => Some(id),
+                        neha::record::GroupMemberRef::Bot { .. } => None,
+                    })
+                    .collect::<Vec<_>>();
+                members.sort_unstable();
+                if members != data.members {
+                    return Err("a deleted Group names its former User members".to_owned());
+                }
+                self.groups.remove(&data.group);
+                self.group_order.retain(|known| *known != data.group);
             }
             EventData::GroupStateChanged(_) => {}
             EventData::FileAdded(data) => chats::apply_file_added(self, event, data)?,
@@ -2631,6 +2669,7 @@ impl Projection for State {
                         acting,
                         command: data.command,
                         settles_command: data.settles_command,
+                        allow_silent: data.allow_silent,
                         message: data.message,
                         seq: event.seq,
                         started: None,
@@ -2672,6 +2711,7 @@ impl Projection for State {
                             acting,
                             command: data.command,
                             settles_command: true,
+                            allow_silent: false,
                             message: data.message,
                             seq: event.seq,
                             started: Some(event.seq),

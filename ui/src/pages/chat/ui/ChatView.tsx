@@ -44,6 +44,7 @@ import ApprovalCard from "./ApprovalCard";
 import CardPlaceholder from "./CardPlaceholder";
 import CredentialCard from "./CredentialCard";
 import FileCard from "./FileCard";
+import GroupActionDialog, { type GroupAction } from "./GroupActionDialog";
 import GroupApprovalCard from "./GroupApprovalCard";
 import GroupMembers from "./GroupMembers";
 import "./ChatView.css";
@@ -158,6 +159,7 @@ interface ChatViewProps {
     member: Group["members"][number]["member"],
     add: boolean,
   ) => Promise<string | null>;
+  onGroupAction?: (action: GroupAction) => Promise<string | null>;
   onDecide: (approval: Approval, allow: boolean, lasting: boolean) => void;
   // Saves the value the User typed for one request. The value leaves with the
   // command and is never kept on this page.
@@ -276,6 +278,7 @@ export default function ChatView(props: ChatViewProps) {
 
   const [attachment, setAttachment] = createSignal<File | null>(null);
   const [membersOpen, setMembersOpen] = createSignal(false);
+  const [groupAction, setGroupAction] = createSignal<GroupAction | null>(null);
   const [mentionOpen, setMentionOpen] = createSignal(false);
   const [mentionQuery, setMentionQuery] = createSignal("");
   const [mentions, setMentions] = createSignal<string[]>([]);
@@ -611,7 +614,7 @@ export default function ChatView(props: ChatViewProps) {
   const canSend = () =>
     !props.submitting &&
     (!!props.bot || !!props.group) &&
-    (props.draft.trim() !== "" || (!props.group && attachment() !== null));
+    (props.draft.trim() !== "" || attachment() !== null);
 
   // How many requests a waiting Run has ahead. A running Run shows the Bot
   // working instead, so the two never show together.
@@ -914,6 +917,34 @@ export default function ChatView(props: ChatViewProps) {
             )}
           </Show>
         </div>
+        <Show when={props.group}>
+          {(group) => (
+            <button
+              class={`chat__group-action${group().owner === props.account.id ? " chat__group-action--danger" : ""}`}
+              type="button"
+              aria-label={
+                group().owner === props.account.id
+                  ? t("group.delete.aria", { name: group().name })
+                  : t("group.leave.aria", { name: group().name })
+              }
+              title={
+                group().owner === props.account.id
+                  ? t("group.delete.action")
+                  : t("group.leave.action")
+              }
+              onClick={() =>
+                setGroupAction(group().owner === props.account.id ? "delete" : "leave")
+              }
+            >
+              <Icon name={group().owner === props.account.id ? "x" : "arrow-right"} size="sm" />
+              <span class="chat__group-action-long">
+                {group().owner === props.account.id
+                  ? t("group.delete.action")
+                  : t("group.leave.action")}
+              </span>
+            </button>
+          )}
+        </Show>
         <Show when={waitingForAnswer()}>
           <button
             class="chat__attention"
@@ -1398,25 +1429,33 @@ export default function ChatView(props: ChatViewProps) {
           <button
             class="composer__attach"
             type="button"
-            aria-label={props.group ? t("group.mention.open") : t("chat.attach")}
-            title={props.group ? t("group.mention.open") : t("chat.attach")}
-            aria-haspopup={props.group ? "listbox" : undefined}
-            aria-expanded={props.group ? (mentionOpen() ? "true" : "false") : undefined}
-            aria-controls={props.group && mentionOpen() ? mentionId : undefined}
+            aria-label={t("chat.attach")}
+            title={t("chat.attach")}
             disabled={(!props.bot && !props.group) || props.submitting}
-            onClick={() => {
-              if (!props.group) {
-                picker?.click();
-                return;
-              }
-              setMentionQuery("");
-              setMentionActive(0);
-              setMentionOpen(!mentionOpen());
-              queueMicrotask(() => composer?.focus());
-            }}
+            onClick={() => picker?.click()}
           >
-            <Icon name={props.group ? "at" : "plus"} size="sm" />
+            <Icon name="plus" size="sm" />
           </button>
+          <Show when={props.group}>
+            <button
+              class="composer__mention"
+              type="button"
+              aria-label={t("group.mention.open")}
+              title={t("group.mention.open")}
+              aria-haspopup="listbox"
+              aria-expanded={mentionOpen() ? "true" : "false"}
+              aria-controls={mentionOpen() ? mentionId : undefined}
+              disabled={props.submitting}
+              onClick={() => {
+                setMentionQuery("");
+                setMentionActive(0);
+                setMentionOpen(!mentionOpen());
+                queueMicrotask(() => composer?.focus());
+              }}
+            >
+              <Icon name="at" size="sm" />
+            </button>
+          </Show>
           {/* On a phone the field is the pill and the `+` floats beside it,
               as the reference draws them; the wide composer keeps one pill
               around both, so the wrapper generates no box there. */}
@@ -1506,16 +1545,29 @@ export default function ChatView(props: ChatViewProps) {
             </button>
           </div>
         </Show>
-        <Show when={!props.group}>
-          <input
-            ref={picker}
-            type="file"
-            hidden
-            disabled={!props.bot || props.submitting}
-            onChange={pick}
-          />
-        </Show>
+        <input
+          ref={picker}
+          type="file"
+          hidden
+          disabled={(!props.bot && !props.group) || props.submitting}
+          onChange={pick}
+        />
       </form>
+
+      <Show
+        when={props.group && groupAction() ? { group: props.group, action: groupAction()! } : null}
+      >
+        {(choice) => (
+          <GroupActionDialog
+            action={choice().action}
+            groupName={choice().group.name}
+            onConfirm={() =>
+              props.onGroupAction?.(choice().action) ?? Promise.resolve(t("error.generic"))
+            }
+            onClose={() => setGroupAction(null)}
+          />
+        )}
+      </Show>
 
       <Show when={props.group && membersOpen() ? props.group : null}>
         {(group) => (

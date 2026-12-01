@@ -154,6 +154,14 @@ Taking access away leaves no Run acting with nobody able to stop it: the User it
 
 When the Bot's Computer is a Local Computer, the client states the machine risk where the owner changes its access: an allowed User makes the Bot act on that machine and approves those actions themselves. Nothing in the record limits that sharing, and the owner withdraws it at any time.
 
+## Group response mode
+
+A Bot's Group response mode is `mentions` or `all`; `mentions` is the default. In `all`, an unaddressed Group Message also starts a Run for that Bot. An explicit User address still starts no Bot.
+
+Only the Bot's owner changes the mode, on the Bot's details panel or with `neha bot response`. The mode applies to every Group and does not change Chat routing.
+
+In `all`, a Bot MAY finish without a Message. A silent success writes no empty Message and starts no Notification or unread state.
+
 ## Working
 
 A Bot's work is in progress, waiting, or done. While it is in progress, a User redirects it by sending a Message, and stops it by saying so.
@@ -272,7 +280,7 @@ The owner shares a Bot as a template: a link that admits any User of the Space t
 
 ## Gaps
 
-- A Question, an unattended approval's expiry, a Group approval, and cancelling an approval are not yet available.
+- A Question, an unattended approval's expiry, and cancelling an approval are not yet available.
 - The built-in approval triggers other than the first use of a Local Computer and the first use of a screen are not yet available.
 - A Hosted Computer asks before the first use of its screen and no other action it runs.
 - The Bot's details panel does not show approvals yet.

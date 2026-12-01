@@ -36,8 +36,8 @@ use neha::file::MAX_FILE_BYTES;
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, MAX_PAGE_BYTES};
 use neha::surface::{
-    BOT_PICTURE_CAPABILITY, ClientFrame, CommandCall, MAX_FRAME_BYTES, PROTOCOL_VERSION,
-    ServerFrame, THINKING_CAPABILITY, VAULT_UPDATE_CAPABILITY,
+    BOT_PICTURE_CAPABILITY, BOT_RESPONSE_CAPABILITY, ClientFrame, CommandCall, MAX_FRAME_BYTES,
+    PROTOCOL_VERSION, ServerFrame, THINKING_CAPABILITY, VAULT_UPDATE_CAPABILITY,
 };
 use neha_computer::channel::{
     CHANNEL_VERSION, DeviceFrame, HostFrame, MAX_CHANNEL_FRAME_BYTES, MAX_SCREEN_FRAME_BYTES,
@@ -3417,7 +3417,7 @@ struct UploadQuery {
     media_type: String,
 }
 
-/// Stores the request body as a File of a Chat the account owns.
+/// Stores the request body as a File of a Conversation the account can read.
 async fn file_upload(
     State(server): State<Arc<SpaceServer>>,
     Authed { account, .. }: Authed,
@@ -3427,7 +3427,7 @@ async fn file_upload(
 ) -> Result<Response, ApiError> {
     let chat = chat
         .parse()
-        .map_err(|_| ApiError::not_found("no such Chat"))?;
+        .map_err(|_| ApiError::not_found("no such Conversation"))?;
     let Query(query) = query
         .map_err(|_| ApiError::invalid_argument("the upload needs a name and a media_type"))?;
     let bytes = match body {
@@ -3447,6 +3447,17 @@ async fn file_upload(
     };
     let upload_lock = server.upload_lock(chat);
     let _upload = upload_lock.lock().await;
+    let is_group = server
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .groups
+        .contains_key(&chat);
+    let _group = if is_group {
+        Some(server.groups.lock_many(&[chat]).await)
+    } else {
+        None
+    };
     let outcome = commands::file_upload(
         &server.store,
         &server.state,
@@ -3583,6 +3594,17 @@ async fn bot_message(
 ) -> Result<Json<Value>, ApiError> {
     let token = bot_bearer(&server, &headers)?;
     let chat = request.chat.unwrap_or(token.chat);
+    let is_group = server
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .groups
+        .contains_key(&chat);
+    let _group = if is_group {
+        Some(server.groups.lock_many(&[chat]).await)
+    } else {
+        None
+    };
     let outcome = commands::bot_message(
         &server.store,
         &server.state,
@@ -3624,6 +3646,17 @@ async fn bot_file_upload(
     };
     let upload_lock = server.upload_lock(token.chat);
     let _upload = upload_lock.lock().await;
+    let is_group = server
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .groups
+        .contains_key(&token.chat);
+    let _group = if is_group {
+        Some(server.groups.lock_many(&[token.chat]).await)
+    } else {
+        None
+    };
     let outcome = commands::bot_file_upload(
         &server.store,
         &server.state,
@@ -6960,6 +6993,11 @@ fn project_event(
     if kind == EventKind::BotCreated && !capabilities.contains(BOT_PICTURE_CAPABILITY) {
         data.remove("picture");
     }
+    if matches!(kind, EventKind::BotCreated | EventKind::BotUpdated)
+        && !capabilities.contains(BOT_RESPONSE_CAPABILITY)
+    {
+        data.remove("response_mode");
+    }
     if capabilities.contains(THINKING_CAPABILITY) {
         return event;
     }
@@ -7121,6 +7159,7 @@ async fn catch_up(
                     | neha::record::EventKind::GroupCreated
                     | neha::record::EventKind::GroupMemberAdded
                     | neha::record::EventKind::GroupMemberRemoved
+                    | neha::record::EventKind::GroupDeleted
                     | neha::record::EventKind::PageAccessChanged
                     | neha::record::EventKind::PageDeleted
             ) {
@@ -7349,6 +7388,18 @@ fn visible_to(account: Id, event: &neha::record::Event, view: &Visibility) -> bo
     // out of every account's stream, including the acting User's.
     if event.kind == EventKind::RunAccess {
         return false;
+    }
+    if event.kind == EventKind::GroupDeleted {
+        return event
+            .data
+            .get("members")
+            .and_then(Value::as_array)
+            .is_some_and(|members| {
+                members
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|member| member.parse::<Id>().ok() == Some(account))
+            });
     }
     if matches!(
         event.kind,

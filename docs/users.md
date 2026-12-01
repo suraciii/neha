@@ -126,9 +126,7 @@ From a terminal, `neha authenticator setup` prints the key, `neha authenticator 
 ## What this does not do yet
 
 - Removing a User from a Space, or leaving one.
-- Leaving or deleting a Group.
-- Group Files, Group search, Bot handoff, and sharing a Page with a Group.
-- The `all` Bot response mode.
+- Bot handoff and sharing a Page with a Group.
 - Resetting a forgotten password.
 - Recovering an account whose Authenticator is lost when no other Admin can reset it.
 - Deleting the Space.

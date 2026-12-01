@@ -66,6 +66,11 @@ export type BotPictureColour = "black" | "blue" | "brown" | "cyan" | "gray" | "g
 export type BotPictureShape = "arch" | "bean" | "blob" | "capsule" | "cloud" | "clover" | "crystal" | "cylinder" | "dome" | "egg" | "flower" | "gem" | "heart" | "hex" | "house" | "leaf" | "pebble" | "pumpkin" | "shield" | "sparkle" | "square" | "squircle" | "star" | "tablet" | "teardrop" | "wedge";
 
 /**
+ * How a Bot answers unaddressed Group Messages.
+ */
+export type BotResponseMode = "mentions" | "all";
+
+/**
  * The parameters of `bot_sharing`.
  */
 export type BotSharing = { 
@@ -143,7 +148,11 @@ reset_model?: boolean,
  *
  * The Space refuses a reset together with a level.
  */
-reset_thinking?: boolean, };
+reset_thinking?: boolean, 
+/**
+ * The Group response mode; absent leaves it unchanged.
+ */
+response_mode?: BotResponseMode | null, };
 
 /**
  * A frame a client sends.
@@ -276,7 +285,15 @@ group: string,
 /**
  * The member to remove.
  */
-member: GroupMemberRef, } } | { "name": "chat_open", "args": { 
+member: GroupMemberRef, } } | { "name": "group_leave", "args": { 
+/**
+ * The Group.
+ */
+group: string, } } | { "name": "group_delete", "args": { 
+/**
+ * The Group.
+ */
+group: string, } } | { "name": "chat_open", "args": { 
 /**
  * The Bot.
  */
@@ -879,7 +896,7 @@ all_bots?: boolean,
 reply_to?: string | null, };
 
 /**
- * The immutable result of a protocol v5 send.
+ * The immutable result of a protocol v5 or later Group send.
  */
 export type MessageSendResult = { 
 /**
@@ -1337,7 +1354,7 @@ export type Search = {
  */
 query: string, 
 /**
- * Only this Chat's Messages and Files, when named.
+ * Only this Chat's or Group's Messages and Files, when named.
  */
 chat?: string | null, 
 /**

@@ -32,6 +32,7 @@ import type {
   Provider,
   ProviderProtocol,
   RecordEvent,
+  ResponseMode,
   Rule,
   RunActivity,
   RunStopResult,
@@ -558,16 +559,37 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   }
 
   function forgetGroup(group: string) {
+    const runs = new Set([
+      ...Object.keys(chatState.runs[group]?.active ?? {}),
+      ...[...runChats].filter(([, conversation]) => conversation === group).map(([run]) => run),
+    ]);
     setGroupActivities((current) => {
       const next = { ...current };
-      delete next[group];
+      for (const run of runs) delete next[run];
       return next;
     });
+    forgetLiveChat(group);
     setChatState((draft) => {
+      draft.groups = draft.groups.filter((known) => known.id !== group);
       delete draft.groupApprovals[group];
       delete draft.previews[group];
       delete draft.unread[group];
+      delete draft.runs[group];
+      delete draft.drafts[group];
+      delete draft.draftEdits[group];
+      for (const [id, file] of Object.entries(draft.files)) {
+        if (file.chat === group) delete draft.files[id];
+      }
+      for (const [id, approval] of Object.entries(draft.pending)) {
+        if (approval.chat === group) delete draft.pending[id];
+      }
     });
+    for (const run of runs) {
+      runChats.delete(run);
+      runBots.delete(run);
+      settledRuns.delete(run);
+      forgetPlan(run);
+    }
   }
 
   // Takes the Messages a read answered with, attaches the Cards the record
@@ -1370,12 +1392,18 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     const data = event.data;
     const id = typeof data.group === "string" ? data.group : null;
     if (!id) return false;
+    if (event.kind === "neha.group.deleted") {
+      forgetGroup(id);
+      if (chatState.activeGroup?.id === id) backToList();
+      return true;
+    }
     if (event.kind === "neha.group.created") {
       const owner = typeof data.owner === "string" ? data.owner : null;
       const group: Group = {
         id,
         owner: owner ?? "",
         name: typeof data.name === "string" ? data.name : "",
+        created: event.at,
         members: owner ? [{ member: { kind: "user", id: owner } }] : [],
         status: "idle",
         active_runs: [],
@@ -1475,7 +1503,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (
       event.kind === "neha.group.created" ||
       event.kind === "neha.group.member_added" ||
-      event.kind === "neha.group.member_removed"
+      event.kind === "neha.group.member_removed" ||
+      event.kind === "neha.group.deleted"
     ) {
       applyGroupEvent(event);
       return;
@@ -1591,6 +1620,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // A tool's Card arrives with the Message that carries it; keep it for the
       // read that follows, which may answer with the record as it was before.
       const card = readCard(data.card);
+      // A silent RunFinished has no Message. If an older record still names an
+      // empty reply, it must not create an empty row or an unread mark.
+      if (text === "" && carried === null && card === null) return;
       const id = typeof data.message === "string" ? data.message : null;
       const runs = Array.isArray(data.runs)
         ? data.runs.filter((value): value is string => typeof value === "string")
@@ -2451,14 +2483,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       let bot: BotResult | null = null;
       let vault: VaultList | null = null;
       if (isGroup(conversation)) {
-        const [read, cards, shown] = await Promise.all([
+        const [read, cards, shown, listed] = await Promise.all([
           commands.command<Message[]>("conversation_read", { conversation: conversation.id }),
           commands.command<GroupApproval[]>("approval_list", { chat: conversation.id }),
           commands.command<Group>("group_show", { group: conversation.id }),
+          commands.command<FileSummary[]>("file_list", { chat: conversation.id }),
         ]);
         messages = read;
         approvals = cards;
         answered = { ...conversation, ...shown };
+        files = listed;
       } else {
         const [read, listed, cards, known, credentials] = await Promise.all([
           commands.command<Message[]>("chat_read", { chat: conversation.id }),
@@ -2544,7 +2578,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     return selectConversation(chat, focus, message);
   }
 
-  function selectGroup(group: Group) {
+  function selectGroup(group: Group, focus?: string | null, message?: string | null) {
     setView("chats");
     remember({
       chat: group.id,
@@ -2554,7 +2588,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       section: null,
       bot: null,
     });
-    return selectConversation(group);
+    return selectConversation(group, focus, message);
   }
 
   // The Run a Group reader may follow: their own waiting Approval first, then
@@ -2654,9 +2688,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       let files: FileSummary[] = [];
       let vault: VaultList | null = null;
       if (isGroup(chat)) {
-        [messages, approvals] = await Promise.all([
+        [messages, approvals, files] = await Promise.all([
           commands.command<Message[]>("conversation_read", { conversation: chat.id }),
           commands.command<GroupApproval[]>("approval_list", { chat: chat.id }),
+          commands.command<FileSummary[]>("file_list", { chat: chat.id }),
         ]);
       } else {
         [messages, files, approvals, vault] = await Promise.all([
@@ -2708,7 +2743,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   ): Promise<SendOutcome> {
     const chat = activeConversation();
     if (!chat || chatState.submitting) return "failed";
-    if (isGroup(chat) && file) return "failed";
     if (!isGroup(chat) && !chatState.activeBot) return "failed";
     if (!text && !file) return "failed";
     const generation = runGeneration;
@@ -2716,7 +2750,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     updateChat({ submitting: true });
     updateShell({ error: null });
     let uploaded: FileSummary | null = null;
-    if (file && !isGroup(chat)) {
+    if (file) {
       uploaded = await upload(chat, file, generation);
       // The reader moved on before the Message left: the File the Space took
       // belongs to no Message, and nothing was sent, so the composer of the Chat
@@ -2809,7 +2843,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   }
 
   // Uploads one File, or shows why that failed and resolves null.
-  async function upload(chat: Chat, file: File, generation: number): Promise<FileSummary | null> {
+  async function upload(
+    chat: Conversation,
+    file: File,
+    generation: number,
+  ): Promise<FileSummary | null> {
     const tooLarge = () => ({
       key: "error.fileTooLarge",
       params: { name: file.name, limit: MAX_FILE_LABEL },
@@ -3021,6 +3059,30 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
+  async function leaveGroup(group: Group): Promise<string | null> {
+    updateShell({ error: null });
+    try {
+      await commands.command("group_leave", { group: group.id });
+      forgetGroup(group.id);
+      if (chatState.activeGroup?.id === group.id) backToList();
+      return null;
+    } catch (reason) {
+      return messageFor(reason);
+    }
+  }
+
+  async function deleteGroup(group: Group): Promise<string | null> {
+    updateShell({ error: null });
+    try {
+      await commands.command("group_delete", { group: group.id });
+      forgetGroup(group.id);
+      if (chatState.activeGroup?.id === group.id) backToList();
+      return null;
+    } catch (reason) {
+      return messageFor(reason);
+    }
+  }
+
   function backToList() {
     // Leaving to the list is a switch too: the Chat's apps close before its view
     // leaves, exactly as when another Chat takes the screen.
@@ -3200,6 +3262,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   async function renameBot(name: string) {
     await updateBot({ name });
+  }
+
+  async function setResponseMode(mode: ResponseMode): Promise<boolean> {
+    return updateBot({ response_mode: mode });
   }
 
   // Changes who else may use the Bot. Only the owner's page offers this, and
@@ -3754,6 +3820,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     createBot,
     createGroup,
     changeGroupMember,
+    deleteGroup,
     decideApproval,
     decideTakeover,
     declineCredential,
@@ -3793,10 +3860,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     selectGroup,
     selectPageBot,
     sendMessage,
+    leaveGroup,
     setFocus,
     setFocusMessage,
     setFullAccess,
     setPageBotId,
+    setResponseMode,
     setScreenOpen,
     setTakeoverClaim,
     shownActivity,

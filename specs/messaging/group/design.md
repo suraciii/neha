@@ -36,6 +36,7 @@ Revoking Bot Access writes the access change, the affected `neha.group.member_re
 | `neha.group.created` | Authority | Group, Group Owner, name |
 | `neha.group.member_added` | Authority | Group, User or Bot member, adder |
 | `neha.group.member_removed` | Authority | Group, User or Bot member, remover |
+| `neha.group.deleted` | Authority | Group, deleting owner, former member ids |
 
 `neha.message.added` keeps its legacy `run` field for old records and adds `runs`, `mentions`, `all_bots`, and `reply_to` for new records. `neha.run.queued` adds `settles_command`, which defaults true for old records.
 
@@ -49,6 +50,8 @@ The route records every target Bot once, in Bot-id order. A target that is not a
 
 The Space writes one `neha.message.added` and one `neha.run.queued` per target Bot in the same transaction. The command result is the immutable enqueue snapshot; Run completion never replaces it.
 
+An unaddressed Message targets every Bot member whose response mode is `all`, unless it names a User. A silent success records `neha.run.finished` with no reply Message.
+
 The snapshot is marked settled and bound to the sending Account. Only that Account MAY replay it, including after it leaves the Group.
 
 Commands that change membership or send to a Group take locks in one order: approval decisions when needed, Group locks by Group id, Bot admit locks by Bot id, redirect gates by Bot id, then the projection. The command re-reads membership and route after waiting and appends once.
@@ -61,6 +64,8 @@ A new Message redirects only a Running or Waiting Run in the same Conversation w
 
 The acting User MAY stop the Run. A Bot's owner MAY stop it only after that User loses Bot Access, as the Bot contract already states.
 
+Leaving removes only the caller's User membership and ends that User's work in the Group. Deletion is Owner-only and ends every Run in the Group before appending `neha.group.deleted` with the former member ids.
+
 ## Visibility
 
 Conversation content uses `reads_conversation`: a Chat reader MUST own the Chat and retain Bot Access; a Group reader MUST be a current User member.
@@ -72,6 +77,8 @@ The event stream selects Conversation visibility for Messages, Files, and Approv
 For a member who is not the Acting User, a Run lifecycle event becomes `neha.group.state_changed` with only the Group id. It invalidates the aggregate Group state without exposing Run diagnostics; the Acting User keeps the original Run event.
 
 A new member reads full history through `conversation_read` after its membership event. A removed member receives only the membership event that removes it, then no Group content.
+
+`neha.group.deleted` reaches exactly the former members named by the event. File reads and Search use `reads_conversation`, so deletion removes Group content from both without deleting record rows or File bytes.
 
 ## Approval projection
 

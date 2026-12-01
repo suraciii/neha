@@ -1263,6 +1263,11 @@ mod tests {
                 Author::User(user),
                 serde_json::json!({"group": Id::new()}),
             ),
+            EventKind::GroupDeleted => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"group": Id::new(), "deleted_by": user, "members": [user]}),
+            ),
             EventKind::MessageAdded => EventDraft::new(
                 kind,
                 Author::User(user),

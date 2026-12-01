@@ -156,7 +156,9 @@ The roster lists the User's Groups below their Chats. A Group row shows its name
 
 A Group header names the Group and shows its member pictures and state. Selecting the members control opens a sheet with the Group's Users and Bots. The Group Owner MAY add or remove Users; a member MAY add a Bot; the Group Owner, a Bot's adder, or the Bot's owner MAY remove that Bot.
 
-The Group composer uses the Chat's pill and has no attachment control until Group Files are available. Its mention picker selects Users, Bots, or every Bot and sends resolved member ids. Replying to a Bot's Message addresses that Bot when the composer has no explicit mention.
+The Group composer uses the Chat's pill and can attach a File. Its mention picker selects Users, Bots, or every Bot and sends resolved member ids. Replying to a Bot's Message addresses that Bot when the composer has no explicit mention.
+
+The Group header offers Leave for a non-owner and Delete for the Group Owner. Both ask for confirmation; leaving closes only that Group, and deleting removes it from every current member's surface.
 
 A Group Message names its author. A Bot's picture and name resolve from that Message's author, not from one Group Bot.
 
@@ -217,13 +219,13 @@ A waiting row names the reason the Bot waits: `Waiting on you: {reason}`.
 
 The roster's search field opens Search, and Cmd/Ctrl+K opens it.
 
-Search covers the newest matching Messages, Files, and Bots the User can read, grouped by kind. A User can widen the search to older matches. A File result is matched by its File name, and a Bot result by its name.
+Search covers the newest matching Messages, Files, Bots, and Groups the User can read, grouped by kind. A User can widen the search to older matches. A File result is matched by its File name, a Bot or Group result by its name.
 
-The surface holds the query field, the narrowings, and the grouped results. The narrowings are one Bot, Messages with a File, and a time range. The query field names the kinds the search covers.
+The surface holds the query field, the narrowings, and the grouped results. The narrowings are one Bot or Group, Messages with a File, and a time range; choosing a Bot clears the Group narrowing and choosing a Group clears the Bot narrowing.
 
 Each kind is a quiet heading over hairline result rows.
 
-Each result shows where it is, who wrote it, when the record holds it, and the words that matched. Choosing a Message opens its Chat at the Message; a File opens the Message that carries it; a Bot opens its Chat.
+Each result shows where it is, who wrote it, when the record holds it, and the words that matched. Choosing a Message opens its Chat or Group at the Message; a File opens the Message that carries it; a Bot opens its Chat; a Group opens its stream.
 
 The surface shows its wait, says when nothing matches, and offers a retry when the Space refuses the read. Escape closes it and returns the focus to the control that opened it.
 

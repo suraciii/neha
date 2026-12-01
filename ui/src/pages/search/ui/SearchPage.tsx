@@ -4,7 +4,16 @@
 // to the shell, which navigates.
 import type { Accessor } from "solid-js";
 import { Show } from "solid-js";
-import type { Account, Bot, Commands, SearchKind, SearchResult, SearchResults } from "@/shared/api";
+import type {
+  Account,
+  Bot,
+  Commands,
+  Group,
+  SearchKind,
+  SearchResult,
+  SearchResults,
+  User,
+} from "@/shared/api";
 import SearchDialog, { type SearchFilters } from "./SearchDialog";
 
 export interface SearchPageProps {
@@ -12,6 +21,8 @@ export interface SearchPageProps {
   account: Accessor<Account>;
   // Every Bot the surface may narrow the search to.
   bots: Accessor<Bot[]>;
+  groups: Accessor<Group[]>;
+  users: Accessor<User[]>;
   // The shell's route says the surface is open.
   open: Accessor<boolean>;
   // Opens one result at its place; answers whether the client could open it.
@@ -25,6 +36,7 @@ export default function SearchPage(props: SearchPageProps) {
   async function runSearch(query: string, filters: SearchFilters): Promise<SearchResults> {
     const arguments_: Record<string, unknown> = { query };
     if (filters.bot !== null) arguments_.bot = filters.bot;
+    if (filters.group !== null) arguments_.chat = filters.group;
     if (filters.file) arguments_.file = true;
     if (filters.since !== null) arguments_.since = filters.since;
     if (filters.older) arguments_.older = true;
@@ -37,6 +49,8 @@ export default function SearchPage(props: SearchPageProps) {
       <SearchDialog
         account={props.account()}
         bots={props.bots()}
+        groups={props.groups()}
+        users={props.users()}
         onSearch={runSearch}
         onOpen={props.onOpen}
         onClose={props.onClose}

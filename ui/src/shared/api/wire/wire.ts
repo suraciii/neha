@@ -60,6 +60,7 @@ import type {
 } from "@/generated/state";
 import type {
   BotPicture,
+  BotResponseMode,
   ClientFrame,
   CommandCall,
   FileSummary,
@@ -273,7 +274,12 @@ export interface McpSignInState {
 // `bot_list` adds one field of its own to each Bot: `viewer_chat`, the caller's
 // Chat with it or null. The Bot's own `chat` is always the owner's Chat; the
 // client opens a Chat with `chat_open`, which answers the caller's own.
-export type Bot = BotView & { viewer_chat?: string | null };
+export type ResponseMode = BotResponseMode;
+export type Bot = Omit<BotView, "response_mode"> & {
+  viewer_chat?: string | null;
+  // Added by the Group response-mode contract; older records default to mentions.
+  response_mode?: ResponseMode;
+};
 export type Chat = ChatView;
 export type Group = GroupView;
 // Older records and fixtures predate the routing fields. The runtime treats

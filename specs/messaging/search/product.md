@@ -32,5 +32,5 @@ Results are grouped by kind, each showing where it is, who wrote it, when, and a
 
 ## Gaps
 
-- The record holds no Groups yet, so a search returns no Group result.
+- A Group result is matched by its name and opens only for a current member.
 - A search answers one bounded page: the newest 20 matches per kind, and up to 100 after a widening. It offers no further page or cursor, so matches beyond the widened page are unreachable from a search.

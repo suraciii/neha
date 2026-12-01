@@ -1,5 +1,13 @@
 import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
-import type { Account, Bot, SearchKind, SearchResult, SearchResults } from "@/shared/api";
+import type {
+  Account,
+  Bot,
+  Group,
+  SearchKind,
+  SearchResult,
+  SearchResults,
+  User,
+} from "@/shared/api";
 import { locale, type MessageKey, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
@@ -38,6 +46,7 @@ const KIND_LABELS: Record<SearchKind, MessageKey> = {
 /** What the surface asks the Space for besides the words. */
 export interface SearchFilters {
   bot: string | null;
+  group: string | null;
   file: boolean;
   since: string | null;
   older: boolean;
@@ -47,6 +56,8 @@ interface SearchDialogProps {
   account: Account;
   // Every Bot the surface may narrow the search to.
   bots: Bot[];
+  groups: Group[];
+  users: User[];
   // Runs one search and answers the Space's grouped result.
   onSearch: (query: string, filters: SearchFilters) => Promise<SearchResults>;
   // Opens one result at its place; answers whether the client could open it.
@@ -57,6 +68,7 @@ interface SearchDialogProps {
 export default function SearchDialog(props: SearchDialogProps) {
   const [query, setQuery] = createSignal("");
   const [bot, setBot] = createSignal("");
+  const [group, setGroup] = createSignal("");
   const [fileOnly, setFileOnly] = createSignal(false);
   const [range, setRange] = createSignal<SearchRange>("any");
   const [older, setOlder] = createSignal(false);
@@ -102,6 +114,7 @@ export default function SearchDialog(props: SearchDialogProps) {
     try {
       const found = await props.onSearch(words, {
         bot: bot() === "" ? null : bot(),
+        group: group() === "" ? null : group(),
         file: fileOnly(),
         since: since(),
         older: wide,
@@ -153,6 +166,8 @@ export default function SearchDialog(props: SearchDialogProps) {
   // The Chat or Bot a result sits in, in the User's words.
   function placeName(place: string | null | undefined): string | null {
     if (place == null) return null;
+    const group = props.groups.find((known) => known.id === place);
+    if (group) return group.name;
     const known = props.bots.find((bot) => bot.chat === place);
     return known?.name ?? null;
   }
@@ -160,7 +175,9 @@ export default function SearchDialog(props: SearchDialogProps) {
   function authorName(author: SearchResult["author"]): string | null {
     if (author == null) return null;
     if (author.kind === "user") {
-      return author.id === props.account.id ? props.account.display_name : null;
+      return author.id === props.account.id
+        ? props.account.display_name
+        : (props.users.find((known) => known.id === author.id)?.display_name ?? null);
     }
     const known = props.bots.find((bot) => bot.id === author.id);
     return known?.name ?? null;
@@ -246,11 +263,31 @@ export default function SearchDialog(props: SearchDialogProps) {
                 value={bot()}
                 onChange={(event) => {
                   setBot(event.currentTarget.value);
+                  if (event.currentTarget.value) setGroup("");
                   narrow();
                 }}
               >
                 <option value="">{t("search.filter.allBots")}</option>
                 <For each={props.bots}>
+                  {(known) => <option value={known.id}>{known.name}</option>}
+                </For>
+              </select>
+            </label>
+          </Show>
+          <Show when={props.groups.length > 0}>
+            <label class="search__filter">
+              <span class="search__filter-label">{t("search.filter.group")}</span>
+              <select
+                class="input search__select"
+                value={group()}
+                onChange={(event) => {
+                  setGroup(event.currentTarget.value);
+                  if (event.currentTarget.value) setBot("");
+                  narrow();
+                }}
+              >
+                <option value="">{t("search.filter.allGroups")}</option>
+                <For each={props.groups}>
                   {(known) => <option value={known.id}>{known.name}</option>}
                 </For>
               </select>
@@ -333,7 +370,13 @@ export default function SearchDialog(props: SearchDialogProps) {
                                   when={group.kind === "bot" ? result.title : null}
                                   fallback={
                                     <Icon
-                                      name={group.kind === "file" ? "file" : "message"}
+                                      name={
+                                        group.kind === "file"
+                                          ? "file"
+                                          : group.kind === "group"
+                                            ? "users"
+                                            : "message"
+                                      }
                                       size="sm"
                                     />
                                   }

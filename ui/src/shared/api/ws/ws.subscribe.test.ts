@@ -7,7 +7,7 @@ type Listener = (event: { data?: string }) => void;
 // The protocol version the Space speaks, as `PROTOCOL_VERSION` in
 // `crates/neha/src/surface.rs` states it. The fake Space refuses a hello that
 // greets with any other version, so a stale browser version fails these tests.
-const SERVER_PROTOCOL_VERSION = 5;
+const SERVER_PROTOCOL_VERSION = 6;
 
 class FakeSocket {
   static readonly CONNECTING = 0;
@@ -127,6 +127,7 @@ describe("record subscription", () => {
         "plan",
         "thinking",
         "bot_picture",
+        "bot_response",
         "vault",
         "vault_update",
         "page",
@@ -195,6 +196,7 @@ describe("record subscription", () => {
         "plan",
         "thinking",
         "bot_picture",
+        "bot_response",
         "vault",
         "vault_update",
         "page",

@@ -968,6 +968,7 @@ mod tests {
                 skills: Vec::new(),
                 mcps: Vec::new(),
                 picture: None,
+                response_mode: neha::surface::BotResponseMode::Mentions,
             },
         );
         state.chats.insert(
@@ -1009,6 +1010,7 @@ mod tests {
                 actions: Vec::new(),
                 plan: Vec::new(),
                 waiting: None,
+                allow_silent: false,
             },
         );
         (state, user, bot, chat, run)

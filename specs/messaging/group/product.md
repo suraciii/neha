@@ -26,6 +26,8 @@ When a User loses access to a Bot, that Bot leaves every Group containing that U
 
 A Group shows its Messages oldest first. Every current member reads the same complete record, including Messages from before that member joined.
 
+A member sends a File in the Group with a Message. The Group's Files form one list in record order, and Search finds them by name only for current members.
+
 A member leaves or is removed from a Group loses access to its record at once. A member who joins again reads the same complete record and receives no old Notifications.
 
 ## Addressing
@@ -43,6 +45,8 @@ An explicit address takes precedence over a Reply. Without an explicit address, 
 An addressed Bot answers. Every Bot answers an `@all`. A Bot set to `all` also receives unaddressed Messages and MAY answer them or end without a Message.
 
 A Bot set to `mentions` answers only an address or a Bot's request. Several Bots can answer one Message, and their answers land in the order they arrive.
+
+The Bot's owner sets its Group response mode to `mentions` or `all`; `mentions` is the default. The setting applies to every Group and leaves Chat behavior unchanged.
 
 A Bot's handoff to another Bot is a Message in the Group that addresses that Bot, and the addressed Bot acts on it.
 
@@ -72,12 +76,15 @@ Other members see the Bot, tool, cautions, and whom the Approval waits for. They
 
 A member leaves a Group at any time. The Group Owner does not leave; the Group Owner MAY delete the Group.
 
+Leaving stops only the leaving User's Runs and waiting requests in that Group. The Group and every other member's work continue.
+
 Removing a member stops that member's queued and working Runs in the Group and ends their waiting requests. Other members' Runs continue.
 
 A Group ends when its Group Owner deletes it. Its Runs and waiting requests end, and current members lose access to its record.
 
+Deletion keeps the append-only record and File bytes for audit, but no client can read the deleted Group or its Files.
+
 ## Gaps
 
-- Bot response-mode settings, Group Files, Group search, leaving, and Group deletion are not implemented yet.
 - Bot handoff, Group memory, Group compaction, and Group Page sharing are not implemented yet.
 - A Question Card and unattended Approval expiry are not implemented yet.
