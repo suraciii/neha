@@ -64,9 +64,7 @@ use crate::remote::{RemoteRuntime, TIMEOUT_GRACE};
 use crate::runs::RunQueue;
 use crate::secrets::Secrets;
 use crate::server::{
-    ApiError, MAX_PENDING_SIGN_INS, PairingAttempts, PendingSignIn, SIGN_IN_EXPIRED,
-    SIGN_IN_INCOMPLETE, SIGN_IN_REPLACED, SIGN_IN_TTL, SignInStatus, control_change_draft,
-    identity_error, notify_control_change,
+    ApiError, PairingAttempts, control_change_draft, identity_error, notify_control_change,
 };
 use crate::state::{
     ApprovalView, BotView, ChatStatus, ChatView, ComputerView, InvitationView, McpServerView,
@@ -83,11 +81,20 @@ use neha_computer::{
     Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, LocalRuntime, Picture,
     ToolOutput,
 };
+
+mod oauth_sign_in;
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
 use neha_loop::tools::{MemoryCall, PlanCall};
 use neha_loop::{
     Decision, LoopError, RecordedCall as LoopCall, Recorder, Resume, RunOutcome, RunRequest,
     SpaceCall, VaultAnswer, Yield, call_id,
+};
+#[cfg(test)]
+pub(crate) use oauth_sign_in::complete_sign_in;
+pub(crate) use oauth_sign_in::{
+    MAX_PENDING_SIGN_INS, PendingExchange, PendingSignIn, SIGN_IN_CANCELLED, SIGN_IN_EXPIRED,
+    SIGN_IN_INCOMPLETE, SIGN_IN_REPLACED, SIGN_IN_TTL, SignInCommit, SignInStatus, SignInWrites,
+    exchange_and_commit, sweep_sign_ins,
 };
 
 const RESULT_RUNNING: &str = "running";
@@ -3999,17 +4006,7 @@ async fn mcp_sign_in_finish(
                     // flow executing are one step under the lock, so a second
                     // code for this sign-in finds a mismatch and a newer start
                     // can still replace the flow while the token is in flight.
-                    pending.plan.state.clear();
-                    pending.status = SignInStatus::Executing;
-                    FinishStep::Proceed(Box::new(PendingExchange {
-                        sign_in,
-                        account: pending.account,
-                        server: pending.server,
-                        name: pending.name.clone(),
-                        url: pending.url.clone(),
-                        scope: pending.scope,
-                        plan: pending.plan.clone(),
-                    }))
+                    FinishStep::Proceed(Box::new(pending.begin_exchange(sign_in)))
                 }
             }
         }
@@ -4029,28 +4026,20 @@ async fn mcp_sign_in_finish(
         FinishStep::AlreadyFailed { reason } => return Err(ApiError::invalid_argument(reason)),
         FinishStep::Proceed(pending) => *pending,
     };
-    let token = match context.oauth.finish(&pending.plan, &code).await {
-        Ok(token) => token,
-        Err(_) => {
-            // The authority's own words stay out of every answer: a client
-            // reads one fixed sentence whatever the token endpoint said. A
-            // newer start that replaced the flow keeps its terminal sentence.
-            fail_executing_sign_in(context.signins, sign_in).await;
-            return Err(ApiError::invalid_argument(SIGN_IN_INCOMPLETE));
-        }
-    };
-    if !neha::record::McpServerAdded::valid_credential(&token) {
-        fail_executing_sign_in(context.signins, sign_in).await;
-        return Err(ApiError::invalid_argument(SIGN_IN_INCOMPLETE));
-    }
     let writes = SignInWrites {
         store: context.store,
         state: context.state,
         secrets: context.secrets,
         library: context.library,
     };
-    match commit_executing_sign_in(context.signins, &pending, &token, writes).await {
-        SignInCommit::Committed { events } => {
+    match exchange_and_commit(context.oauth, context.signins, &pending, &code, writes).await {
+        Err(_) => {
+            // The authority's own words stay out of every answer: a client
+            // reads one fixed sentence whatever the token endpoint said. A
+            // newer start that replaced the flow keeps its terminal sentence.
+            Err(ApiError::invalid_argument(SIGN_IN_INCOMPLETE))
+        }
+        Ok(SignInCommit::Committed { events }) => {
             let result = sign_in_status_result(context, account, sign_in).await?;
             Ok(Outcome {
                 // The connection's event is not this command's: a sign-in
@@ -4065,11 +4054,11 @@ async fn mcp_sign_in_finish(
         }
         // The commit failed: the flow reads the fixed sentence and the record
         // did not change.
-        SignInCommit::Failed { reason } => Err(ApiError::invalid_argument(reason)),
+        Ok(SignInCommit::Failed { reason }) => Err(ApiError::invalid_argument(reason)),
         // A newer start replaced the flow while its token was in flight: the
         // token is discarded, nothing is written, and the replacement's
         // terminal status stays.
-        SignInCommit::Discarded => Err(ApiError::invalid_argument(SIGN_IN_INCOMPLETE)),
+        Ok(SignInCommit::Discarded) => Err(ApiError::invalid_argument(SIGN_IN_INCOMPLETE)),
     }
 }
 
@@ -4093,343 +4082,6 @@ fn callback_path_matches(redirect_uri: &str, received: Option<&str>) -> bool {
     };
 
     redirect.path() == received
-}
-
-/// What became of a token an admitted exchange returned.
-pub(crate) enum SignInCommit {
-    /// The credential and its event are the Space's; the flow is finished.
-    Committed {
-        /// The events to broadcast to open clients.
-        events: Vec<Event>,
-    },
-    /// The commit itself failed: the flow reads one fixed sentence.
-    Failed {
-        /// A fixed explanation the caller may show.
-        reason: String,
-    },
-    /// This delivery no longer owns the flow: a newer start replaced it, it
-    /// expired, or it was dropped. The token is discarded.
-    Discarded,
-}
-
-/// Commits one admitted exchange and records its outcome, under the sign-ins
-/// lock.
-///
-/// The lock is held across the admission re-check, the Vault write, and the
-/// record append, so a newer start cannot replace the flow between the check
-/// and the write. The order is `signins` then `library` (the commit takes the
-/// library lock itself) then `state`; `mcp_sign_in_start` takes `signin_start`
-/// then `signins` and never the library, so nothing takes these locks in the
-/// opposite order.
-pub(crate) async fn commit_executing_sign_in(
-    signins: &tokio::sync::Mutex<HashMap<Id, PendingSignIn>>,
-    pending: &PendingExchange,
-    token: &str,
-    writes: SignInWrites<'_>,
-) -> SignInCommit {
-    let mut signins = signins.lock().await;
-    sweep_sign_ins(&mut signins);
-    // Only the delivery that marked the flow executing owns its token. A
-    // replacement writes a terminal status under this same lock, so it is
-    // read here: nothing the replacement wrote is overwritten.
-    let owns = matches!(
-        signins.get(&pending.sign_in).map(|pending| &pending.status),
-        Some(SignInStatus::Executing)
-    );
-    if !owns {
-        return SignInCommit::Discarded;
-    }
-    match complete_sign_in(writes, pending, token).await {
-        Ok((server, events)) => {
-            if let Some(pending) = signins.get_mut(&pending.sign_in) {
-                pending.status = SignInStatus::Finished { server };
-            }
-            SignInCommit::Committed { events }
-        }
-        Err(reason) => {
-            if let Some(pending) = signins.get_mut(&pending.sign_in) {
-                pending.plan.state.clear();
-                pending.status = SignInStatus::Failed {
-                    reason: SIGN_IN_INCOMPLETE.to_owned(),
-                };
-            }
-            SignInCommit::Failed { reason }
-        }
-    }
-}
-
-/// Marks an admitted flow failed after its exchange produced no credential,
-/// unless a newer start already wrote a terminal status.
-///
-/// Returns whether this delivery still owned the flow. A browser callback uses
-/// the answer to keep a replaced flow's request from clearing the binding
-/// cookie a newer flow may now hold.
-pub(crate) async fn fail_executing_sign_in(
-    signins: &tokio::sync::Mutex<HashMap<Id, PendingSignIn>>,
-    sign_in: Id,
-) -> bool {
-    let mut signins = signins.lock().await;
-    let Some(pending) = signins.get_mut(&sign_in) else {
-        return false;
-    };
-    if !matches!(pending.status, SignInStatus::Executing) {
-        return false;
-    }
-    pending.plan.state.clear();
-    pending.status = SignInStatus::Failed {
-        reason: SIGN_IN_INCOMPLETE.to_owned(),
-    };
-    true
-}
-
-/// Drops sign-ins a reader no longer needs and fails one that expired while
-/// still waiting.
-///
-/// A finished or failed sign-in is kept for [`SIGN_IN_TTL`] so its client can
-/// poll the answer, then dropped. A pending or executing one that lived past
-/// the TTL is reported as failed: its state token is no longer accepted, and
-/// an exchange that is in flight discards its token when it returns. A pending
-/// flow keeps its state token, so its age is what a late delivery reads first.
-pub(crate) fn sweep_sign_ins(signins: &mut HashMap<Id, PendingSignIn>) {
-    let now = Instant::now();
-    signins.retain(|_, pending| {
-        if now.duration_since(pending.created_at) < SIGN_IN_TTL {
-            return true;
-        }
-        match &mut pending.status {
-            SignInStatus::Pending | SignInStatus::Executing => {
-                pending.status = SignInStatus::Failed {
-                    reason: SIGN_IN_EXPIRED.to_owned(),
-                };
-                true
-            }
-            SignInStatus::Finished { .. } | SignInStatus::Failed { .. } => false,
-        }
-    });
-}
-
-/// Records the events a finished MCP sign-in writes.
-///
-/// A sign-in is not a client command: it has no recorded answer to replay, so
-/// it appends under a fresh id and keeps nothing. The caller broadcasts the
-/// returned events to the open clients.
-pub(crate) async fn record_sign_in(
-    store: &Store,
-    state: &Mutex<State>,
-    drafts: Vec<EventDraft>,
-) -> Result<Vec<Event>, ApiError> {
-    let appended = append(
-        store,
-        state,
-        Id::new(),
-        "mcp-sign-in".to_owned(),
-        drafts,
-        None,
-        None,
-    )
-    .await?;
-    if appended.existing {
-        return Err(ApiError::internal("a sign-in command id was reused"));
-    }
-
-    Ok(appended.events)
-}
-
-/// The event a finished sign-in writes for an existing server.
-///
-/// `scope` describes the credential change for visibility only: a personal
-/// credential's change carries [`McpScope::User`] even when it attaches to a
-/// Space server, so the stream never broadcasts who attached it; a Space
-/// credential's change carries the Space server's scope. The projection's
-/// `McpServerUpdated` arm ignores this field, so it cannot change the server's
-/// own scope or user.
-pub(crate) fn mcp_sign_in_updated(server: Id, by: Id, scope: neha::record::McpScope) -> EventDraft {
-    EventDraft::new(
-        EventKind::McpServerUpdated,
-        Author::User(by),
-        json!({
-            "server": server,
-            "url": null,
-            "credential": true,
-            "by": by,
-            "scope": scope,
-        }),
-    )
-}
-
-/// The event a finished sign-in writes for a new server.
-pub(crate) fn mcp_sign_in_added(
-    server: Id,
-    name: &str,
-    url: &str,
-    scope: neha::record::McpScope,
-    user: Option<Id>,
-    by: Id,
-) -> EventDraft {
-    EventDraft::new(
-        EventKind::McpServerAdded,
-        Author::User(by),
-        json!({
-            "server": server,
-            "name": name,
-            "url": url,
-            "scope": scope,
-            "user": user,
-            "by": by,
-            "plugin": null,
-            "headers": {},
-        }),
-    )
-}
-
-/// What an admitted sign-in leaves for the token exchange: the server it
-/// connects and the plan whose verifier the exchange needs.
-///
-/// The flow is marked executing while the token request runs outside the
-/// sign-ins lock; the caller commits through [`commit_executing_sign_in`] when
-/// it returns.
-pub(crate) struct PendingExchange {
-    /// The sign-in the plan belongs to.
-    pub sign_in: Id,
-    /// The account that started it.
-    pub account: Id,
-    /// An existing server it attaches a credential to; `None` registers a new
-    /// one when it finishes.
-    pub server: Option<Id>,
-    /// The name a new server takes.
-    pub name: Option<String>,
-    /// The address the sign-in speaks to.
-    pub url: String,
-    /// Where the credential belongs.
-    pub scope: neha::record::McpScope,
-    /// The browser flow the OAuth client planned.
-    pub plan: crate::oauth::SignInPlan,
-}
-
-/// The record, projection, Vault, and library lock a finished sign-in writes.
-pub(crate) struct SignInWrites<'a> {
-    /// The record.
-    pub store: &'a Store,
-    /// The in-process projection.
-    pub state: &'a Mutex<State>,
-    /// The Vault.
-    pub secrets: &'a Secrets,
-    /// Serializes library changes.
-    pub library: &'a tokio::sync::Mutex<()>,
-}
-
-/// Records what a finished sign-in changed: the Vault credential and the
-/// record event the open clients refresh from.
-///
-/// The credential is stored before the append and put back when the record
-/// refuses it, the order `mcp_add` uses for the same decision. The returned
-/// events are the record's; the caller broadcasts them.
-pub(crate) async fn complete_sign_in(
-    writes: SignInWrites<'_>,
-    pending: &PendingExchange,
-    token: &str,
-) -> Result<(Id, Vec<Event>), String> {
-    // A connection changes what the Space holds, so it takes the same lock a
-    // library change takes: the checks below and the append are one decision.
-    let _library = writes.library.lock().await;
-    let (server_id, user, scope) = match pending.server {
-        Some(existing) => {
-            let found = writes
-                .state
-                .lock()
-                .ok()
-                .and_then(|state| state.mcp(existing).cloned());
-            let Some(found) = found else {
-                return Err("the MCP server is no longer connected".to_owned());
-            };
-            let user = match pending.scope {
-                neha::record::McpScope::Space if found.scope != neha::record::McpScope::Space => {
-                    return Err("the Space does not hold this MCP server".to_owned());
-                }
-                neha::record::McpScope::Space => None,
-                neha::record::McpScope::User if found.scope == neha::record::McpScope::User => {
-                    if found.user != Some(pending.account) {
-                        return Err("the MCP server belongs to another User".to_owned());
-                    }
-                    Some(pending.account)
-                }
-                neha::record::McpScope::User => Some(pending.account),
-            };
-            // The event's scope describes the credential change, not the
-            // server: a personal credential's change (`user` is this account)
-            // is the member's own even on a Space server, and only a Space
-            // credential's change is every member's.
-            let event_scope = if user.is_some() {
-                neha::record::McpScope::User
-            } else {
-                found.scope
-            };
-            (existing, user, event_scope)
-        }
-        None => {
-            let Some(name) = pending.name.as_deref() else {
-                return Err("the sign-in named no MCP server".to_owned());
-            };
-            {
-                let state = writes
-                    .state
-                    .lock()
-                    .map_err(|_| "the Space cannot read its state".to_owned())?;
-                if state.mcp_named(name).is_some() {
-                    return Err("the Space already holds an MCP server under this name".to_owned());
-                }
-                if state.mcps.len() >= crate::state::MAX_MCP_SERVERS {
-                    return Err(format!(
-                        "a Space connects at most {} MCP servers",
-                        crate::state::MAX_MCP_SERVERS
-                    ));
-                }
-            }
-            let user = match pending.scope {
-                neha::record::McpScope::Space => None,
-                neha::record::McpScope::User => Some(pending.account),
-            };
-            (Id::new(), user, pending.scope)
-        }
-    };
-    let previous = match pending.server {
-        Some(_) => writes
-            .secrets
-            .mcp_credential(server_id, user)
-            .map_err(|_| "the Space cannot read the credential".to_owned())?,
-        None => None,
-    };
-    writes
-        .secrets
-        .store_mcp_credential(server_id, user, token)
-        .map_err(|_| "the Space cannot store the credential".to_owned())?;
-    let Some(draft) = (match pending.server {
-        Some(_) => Some(mcp_sign_in_updated(server_id, pending.account, scope)),
-        None => pending.name.as_deref().map(|name| {
-            mcp_sign_in_added(server_id, name, &pending.url, scope, user, pending.account)
-        }),
-    }) else {
-        return Err("the sign-in named no MCP server".to_owned());
-    };
-    match record_sign_in(writes.store, writes.state, vec![draft]).await {
-        Ok(events) => Ok((server_id, events)),
-        Err(_) => {
-            // The record did not change, so the credential this sign-in stored
-            // is not the Space's to keep.
-            match (pending.server, &previous) {
-                (Some(_), Some(previous)) => {
-                    let _ = writes
-                        .secrets
-                        .store_mcp_credential(server_id, user, previous);
-                }
-                (Some(_), None) => writes.secrets.discard_mcp_credential(server_id, user),
-                (None, _) => {
-                    let _ = writes.secrets.discard_mcp_server(server_id);
-                }
-            }
-            Err("the Space cannot record the connection".to_owned())
-        }
-    }
 }
 
 /// Disconnects an MCP server its account added.
@@ -23277,13 +22929,14 @@ mod tests {
     };
     use crate::blobs::Blobs;
     use crate::catalog::CatalogStore;
+    use crate::commands::{PendingSignIn, SignInStatus};
     use crate::computer_link::ComputerLinks;
     use crate::config::{CatalogConfig, PluginsConfig, Storage};
     use crate::home::Home;
     use crate::identity::{Account, Identity};
     use crate::runs::RunQueue;
     use crate::secrets::Secrets;
-    use crate::server::{PairingAttempts, PendingSignIn, SignInStatus};
+    use crate::server::PairingAttempts;
     use crate::state::{
         AccessView, BotView, ComputerView, ModelView, ProviderView, RuleView, VaultView,
     };
@@ -32760,7 +32413,7 @@ mod tests {
         {
             let mut signins = space.signins.lock().await;
             let pending = signins.get_mut(&sign_in).unwrap();
-            pending.created_at = std::time::Instant::now() - crate::server::SIGN_IN_TTL;
+            pending.created_at = std::time::Instant::now() - crate::commands::SIGN_IN_TTL;
             pending.status = SignInStatus::Pending;
         }
         let expired = super::mcp_sign_in_status(&context, &user, sign_in)
