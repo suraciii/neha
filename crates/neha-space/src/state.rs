@@ -267,6 +267,44 @@ fn resolved_thinking(
     }
 }
 
+/// Projects a Model as its Provider recorded it, whether the record created
+/// the Provider or replaced its catalogue.
+///
+/// Old records materialize their thinking mapping from the protocol they
+/// named. Both Provider events must read that history the same way; in
+/// particular, an old record that can think, names a known protocol, and has
+/// no explicit mapping keeps the five levels of its own time instead of
+/// gaining `off` from today's defaults.
+fn recorded_model(
+    model: neha::record::ModelData,
+    provider: Id,
+    protocol: Option<neha::surface::ProviderProtocol>,
+    default: Option<Id>,
+) -> ModelView {
+    let thinking = resolved_thinking(&model, protocol);
+    let thinking_levels = if thinking.is_some() {
+        legacy_thinking_levels(thinking.as_ref())
+    } else {
+        model.thinking_levels
+    };
+    ModelView {
+        id: model.id,
+        provider,
+        name: model.name,
+        context_limit: model.context_limit,
+        max_output: model.max_output,
+        reads_images: model.reads_images,
+        thinks: match &model.thinking {
+            Some(mapping) => mapping.is_thinking(),
+            None => model.thinks,
+        },
+        tools: model.tools,
+        thinking,
+        thinking_levels,
+        is_default: default == Some(model.id),
+    }
+}
+
 /// A Bot.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
@@ -2549,31 +2587,8 @@ impl Projection for State {
                     self.default_thinking = data.thinking;
                 }
                 for model in data.models {
-                    let thinking = resolved_thinking(&model, protocol);
-                    let thinking_levels = if thinking.is_some() {
-                        legacy_thinking_levels(thinking.as_ref())
-                    } else {
-                        model.thinking_levels
-                    };
-                    self.models.insert(
-                        model.id,
-                        ModelView {
-                            id: model.id,
-                            provider: data.provider,
-                            name: model.name,
-                            context_limit: model.context_limit,
-                            max_output: model.max_output,
-                            reads_images: model.reads_images,
-                            thinks: match &model.thinking {
-                                Some(mapping) => mapping.is_thinking(),
-                                None => model.thinks,
-                            },
-                            tools: model.tools,
-                            thinking,
-                            thinking_levels,
-                            is_default: data.default_model == Some(model.id),
-                        },
-                    );
+                    let view = recorded_model(model, data.provider, protocol, data.default_model);
+                    self.models.insert(view.id, view);
                 }
             }
             EventData::ProviderKeyReplaced(data) => {
@@ -2718,31 +2733,8 @@ impl Projection for State {
                     .get(&data.provider)
                     .and_then(|provider| recorded_protocol(&provider.protocol));
                 for model in data.models {
-                    let thinking = resolved_thinking(&model, protocol);
-                    let thinking_levels = if thinking.is_some() {
-                        legacy_thinking_levels(thinking.as_ref())
-                    } else {
-                        model.thinking_levels
-                    };
-                    self.models.insert(
-                        model.id,
-                        ModelView {
-                            id: model.id,
-                            provider: data.provider,
-                            name: model.name,
-                            context_limit: model.context_limit,
-                            max_output: model.max_output,
-                            reads_images: model.reads_images,
-                            thinks: match &model.thinking {
-                                Some(mapping) => mapping.is_thinking(),
-                                None => model.thinks,
-                            },
-                            tools: model.tools,
-                            thinking,
-                            thinking_levels,
-                            is_default: data.default_model == Some(model.id),
-                        },
-                    );
+                    let view = recorded_model(model, data.provider, protocol, data.default_model);
+                    self.models.insert(view.id, view);
                 }
                 // A Bot whose Model disappeared falls back to the default;
                 // the next run's preflight then checks the new capabilities.
