@@ -156,7 +156,7 @@ async fn a_screenshot_waits_for_its_browser_window() {
         started.elapsed() >= Duration::from_secs(1),
         "the screenshot waits for the browser window"
     );
-    assert!(!picture.is_black(), "the screenshot is not the empty frame");
+    assert!(!picture.is_blank(), "the screenshot is not the empty frame");
     assert!(root.path().join("bot-1").is_dir());
 
     desktops.stop("bot-1").await;

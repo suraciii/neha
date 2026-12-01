@@ -909,12 +909,12 @@ pub async fn wait_for_window(_display: &str, _limit: Duration) -> Result<(), Dri
     ))
 }
 
-/// Captures the first frame that has both a mapped window and non-black
+/// Captures the first frame that has both a mapped window and painted
 /// pixels.
 ///
 /// The window manager can map a browser before the browser has painted its
-/// first frame. Reading the root at that instant yields black, so the capture
-/// is retried within the same readiness budget.
+/// first frame. Reading the root at that instant yields a blank rectangle, so
+/// the capture is retried within the same readiness budget.
 #[cfg(target_os = "linux")]
 pub async fn picture_when_ready(display: &str, limit: Duration) -> Result<Picture, DriverError> {
     let deadline = Instant::now() + limit;
@@ -922,12 +922,12 @@ pub async fn picture_when_ready(display: &str, limit: Duration) -> Result<Pictur
     loop {
         let driver = ScreenDriver::open(display)?;
         let picture = driver.picture()?;
-        if !picture.is_black() {
+        if !picture.is_blank() {
             return Ok(picture);
         }
         if Instant::now() >= deadline {
             return Err(DriverError::Unavailable(
-                "the screen stayed black".to_owned(),
+                "the screen stayed blank".to_owned(),
             ));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
