@@ -1,6 +1,6 @@
 # Documentation language
 
-These rules govern durable documentation in `specs/`, `docs/`, and `eng/`.
+These rules govern durable documentation in `specs/`, `docs/`, `eng/`, and the entry files `AGENTS.md`, `README.md`, and `CONTRIBUTING.md`.
 
 ## Language
 

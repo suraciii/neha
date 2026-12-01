@@ -1,6 +1,6 @@
 # Contributing to Neha
 
-Thank you for contributing. This guide covers the contribution process. Build requirements and the full command list live in [Building and verification](docs/building.md).
+Thank you for contributing. This guide covers the contribution process. Build requirements and the gate commands live in [Building and verification](docs/building.md).
 
 ## Before you open a pull request
 
@@ -14,7 +14,7 @@ Thank you for contributing. This guide covers the contribution process. Build re
 
 ## Gates and evidence
 
-- `just ci` is the required gate: Python hygiene, documentation checks, formatting, Clippy, tests, and the documentation build.
+- `just ci` is the required gate; the [Justfile](Justfile) lists the recipes it runs.
 
 Automated checks are necessary but not sufficient. Exercise the changed behavior through the real entry point and report the exact scenario and result in the pull request.
 
