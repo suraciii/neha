@@ -25,8 +25,6 @@ The Space trusts the `caddy` service as its TLS proxy (`NEHA_TRUSTED_PROXIES=cad
 - Ports 80 and 443 reachable from the internet for Caddy's certificate and traffic.
 - Enough disk for the data directory. SQLite and the Workspaces stay on the host filesystem; do not put them on NFS, SMB, or another network filesystem.
 
-The Compose stack belongs on a host dedicated to Neha. The Supervisor controls Docker and therefore has host-root authority.
-
 ## Build the images
 
 From the repository root:
@@ -246,7 +244,7 @@ The lifecycle manager can then create a fresh worker for each recorded Computer.
 ## Security limits
 
 - The Supervisor controls the host's Docker daemon. Anyone who can reach its token can create containers with host authority. Keep the token in `.env`, keep the Supervisor on the internal network, and do not publish port 8787.
-- Workers share the host kernel. Use a dedicated host; a stronger per-Computer boundary such as a VM or gVisor is not part of this release.
+- Workers share the host kernel. The worker container is the isolation boundary this release provides; a stronger per-Computer boundary such as a VM or gVisor is not part of this release.
 - The public origin is Caddy's; do not publish the Space's port 7337.
 - Bots on one Computer share its Workspace and are not isolated from each other.
 
