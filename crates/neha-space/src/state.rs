@@ -42,6 +42,7 @@ mod bots;
 mod chats;
 mod computers;
 mod mcp;
+mod memory;
 mod pages;
 mod plugins;
 mod providers;
@@ -2983,159 +2984,9 @@ impl Projection for State {
             EventData::PluginRemoved(data) => plugins::apply_removed(self, data)?,
             EventData::PluginEnabled(data) => plugins::apply_enabled(self, data)?,
             EventData::PluginDisabled(data) => plugins::apply_disabled(self, data)?,
-            EventData::MemoryAdded(data) => {
-                let owner = self
-                    .bots
-                    .get(&data.bot)
-                    .map(|bot| bot.owner)
-                    .ok_or("a memory entry must belong to an existing Bot")?;
-                if !matches!(event.author, Author::Bot(author) if author == data.bot) {
-                    return Err("a memory entry is written by its Bot".to_owned());
-                }
-                if event.acting != Some(data.acting) {
-                    return Err("a memory entry names the User the Bot acts for".to_owned());
-                }
-                // The scope follows from the conversation the entry was
-                // written in: the owner's entries are `owner`, and a User's
-                // entries live in that User's own Chat with the Bot.
-                match data.scope {
-                    MemoryScope::Owner => {
-                        if data.acting != owner {
-                            return Err("an owner entry is written for the Bot's owner".to_owned());
-                        }
-                    }
-                    MemoryScope::User => {
-                        let Some(scope) = data.scope_id else {
-                            return Err("a user entry names its Chat".to_owned());
-                        };
-                        let chat = self
-                            .chats
-                            .get(&scope)
-                            .ok_or("a user entry belongs to one of the Bot's Chats")?;
-                        if chat.bot != data.bot {
-                            return Err("a user entry belongs to one of the Bot's Chats".to_owned());
-                        }
-                        if chat.owner != data.acting || data.acting == owner {
-                            return Err(
-                                "a user entry belongs to the acting User's own Chat".to_owned()
-                            );
-                        }
-                    }
-                    MemoryScope::Group => {}
-                }
-                if self
-                    .memories
-                    .iter()
-                    .any(|entry| entry.memory == data.memory)
-                {
-                    return Err("a memory entry is recorded once".to_owned());
-                }
-                // The write replaces only entries the acting User may remove,
-                // so a rule cannot be replaced by someone it does not bind.
-                for replaced in &data.replaces {
-                    let target = self
-                        .memories
-                        .iter()
-                        .find(|entry| entry.memory == *replaced && entry.bot == data.bot)
-                        .ok_or("a replaced entry must belong to the Bot's memory")?;
-                    if target.superseded {
-                        return Err("a replaced entry must still apply".to_owned());
-                    }
-                    if !target.removable_by(data.acting, owner) {
-                        return Err("only the acting User's entries can be replaced".to_owned());
-                    }
-                }
-                for replaced in &data.replaces {
-                    if let Some(target) = self
-                        .memories
-                        .iter_mut()
-                        .find(|entry| entry.memory == *replaced)
-                    {
-                        target.superseded = true;
-                        target.superseded_by = Some(data.memory);
-                    }
-                }
-                self.memories.push(MemoryView {
-                    memory: data.memory,
-                    bot: data.bot,
-                    kind: data.kind,
-                    scope: data.scope,
-                    scope_id: data.scope_id,
-                    author: data.author,
-                    author_bot: data.author_bot,
-                    acting: data.acting,
-                    source: data.source,
-                    source_kind: data.source_kind,
-                    text: data.text,
-                    seq: event.seq,
-                    superseded: false,
-                    superseded_by: None,
-                });
-            }
-            EventData::MemoryRemoved(data) => {
-                let position = self
-                    .memories
-                    .iter()
-                    .position(|entry| entry.memory == data.memory)
-                    .ok_or("a removed memory entry must exist")?;
-                if self.memories[position].superseded {
-                    return Err("a removed memory entry must still apply".to_owned());
-                }
-                let entry = self.memories[position].clone();
-                let owner = self
-                    .bots
-                    .get(&entry.bot)
-                    .map(|bot| bot.owner)
-                    .ok_or("a memory entry must belong to an existing Bot")?;
-                match event.author {
-                    // The Bot removes a note it wrote for the User it acts
-                    // for; it never removes a rule on its own.
-                    Author::Bot(bot) => {
-                        if bot != entry.bot {
-                            return Err("the Bot removes only its own memory".to_owned());
-                        }
-                        let acting = event
-                            .acting
-                            .ok_or("a Bot's removal names the User it acts for")?;
-                        if entry.kind != MemoryKind::Note
-                            || !entry.author_bot
-                            || entry.acting != acting
-                        {
-                            return Err("a Bot removes only its own note".to_owned());
-                        }
-                    }
-                    Author::User(user) => {
-                        let acting = event.acting.unwrap_or(user);
-                        if !entry.removable_by(acting, owner) {
-                            return Err("only an entry its remover may clear".to_owned());
-                        }
-                    }
-                }
-                self.memories.remove(position);
-            }
-            EventData::MemoryAnswered(data) => {
-                let (bot, acting) = self
-                    .runs
-                    .get(&data.run)
-                    .map(|run| (run.bot, run.acting))
-                    .ok_or("a memory answer must belong to an existing run")?;
-                if !matches!(event.author, Author::Bot(author) if author == bot) {
-                    return Err("a memory answer is written by the run's Bot".to_owned());
-                }
-                if event.acting != Some(acting) {
-                    return Err("a memory answer names the User the run acts for".to_owned());
-                }
-                if data.call.trim().is_empty() {
-                    return Err("a memory answer names its call".to_owned());
-                }
-                if self
-                    .memory_answers
-                    .insert((data.run, data.step, data.call), data.answer)
-                    .is_some()
-                {
-                    return Err("a memory answer is recorded once".to_owned());
-                }
-            }
+            EventData::MemoryAdded(data) => memory::apply_added(self, event, data)?,
+            EventData::MemoryRemoved(data) => memory::apply_removed(self, event, data)?,
+            EventData::MemoryAnswered(data) => memory::apply_answered(self, event, data)?,
             EventData::ChatCompacted(data) => chats::apply_compacted(self, event, data)?,
             EventData::RunWaiting(data) => {
                 let (author, acting) = (event.author, event.acting);
