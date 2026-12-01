@@ -34,7 +34,7 @@ use futures_util::{SinkExt, StreamExt};
 use neha::error::ErrorCode;
 use neha::file::MAX_FILE_BYTES;
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind, MAX_PAGE_BYTES, McpScope};
+use neha::record::{Author, EventDraft, EventKind, MAX_PAGE_BYTES};
 use neha::surface::{
     BOT_PICTURE_CAPABILITY, ClientFrame, CommandCall, MAX_FRAME_BYTES, PROTOCOL_VERSION,
     ServerFrame, THINKING_CAPABILITY, VAULT_UPDATE_CAPABILITY,
@@ -56,6 +56,10 @@ use tracing::Instrument as _;
 use crate::blobs::{Blobs, BlobsError};
 use crate::catalog::CatalogStore;
 use crate::commands;
+use crate::commands::{
+    PendingSignIn, SIGN_IN_CANCELLED, SIGN_IN_EXPIRED, SIGN_IN_INCOMPLETE, SIGN_IN_TTL,
+    SignInStatus,
+};
 use crate::computer_link::{self, AccessCapabilities, ComputerLinks};
 use crate::config::{Config, ConfigError, Storage};
 use crate::diagnostics::{sanitize_value, scrub_error, storage_kind};
@@ -103,83 +107,12 @@ const COMPUTER_PING: Duration = Duration::from_secs(15);
 /// How long a Computer may stay silent before the channel is dropped.
 const COMPUTER_IDLE: Duration = Duration::from_secs(60);
 
-/// How long a browser sign-in stays usable, in seconds.
-///
-/// The browser flow is a person's walk through an authorization server; ten
-/// minutes covers it without leaving a state token acceptable for long.
-pub(crate) const SIGN_IN_TTL: Duration = Duration::from_secs(600);
-
-/// The fixed explanation a sign-in the person cancelled or the authority
-/// refused reports.
-pub(crate) const SIGN_IN_CANCELLED: &str = "the sign-in was cancelled or refused";
-
-/// The fixed explanation a sign-in whose exchange did not finish reports.
-pub(crate) const SIGN_IN_INCOMPLETE: &str = "the sign-in could not be completed";
-
-/// The fixed explanation an unknown or expired sign-in reports.
-pub(crate) const SIGN_IN_EXPIRED: &str = "the sign-in expired or is unknown";
-
-/// The fixed explanation a browser sign-in a newer one replaced reports.
-///
-/// The Space keeps one pending browser flow per account: a second start
-/// supersedes the first, whose callback then finds its state refused and whose
-/// poll reads this sentence.
-pub(crate) const SIGN_IN_REPLACED: &str = "a newer sign-in replaced this one";
-
 /// The prefix of the cookie that binds a browser flow to its browser.
 ///
 /// The sign-in's id is appended to the name (see [`sign_in_cookie_name`]), so
 /// one flow's binding is only ever written or cleared by that flow's own
 /// steps.
 const SIGN_IN_COOKIE_PREFIX: &str = "neha_signin";
-
-/// The most browser sign-ins one Space keeps at once.
-pub(crate) const MAX_PENDING_SIGN_INS: usize = 64;
-
-/// A browser sign-in the Space is waiting on.
-pub(crate) struct PendingSignIn {
-    /// The account that started it, and the only account that may read it.
-    pub account: Id,
-    /// An existing server it attaches a credential to; `None` registers a new
-    /// one when it finishes.
-    pub server: Option<Id>,
-    /// The name a new server takes.
-    pub name: Option<String>,
-    /// The address the sign-in speaks to.
-    pub url: String,
-    /// Where the credential belongs.
-    pub scope: McpScope,
-    /// The browser flow the OAuth client planned.
-    pub plan: crate::oauth::SignInPlan,
-    /// The random value the initiating browser's cookie must return.
-    pub nonce: String,
-    /// Whether a command line owns the redirect instead of the browser
-    /// callback.
-    pub cli: bool,
-    /// When the client asked for the sign-in.
-    pub created_at: Instant,
-    /// What the client polls.
-    pub status: SignInStatus,
-}
-
-/// What became of a browser sign-in.
-pub(crate) enum SignInStatus {
-    /// The browser has not answered yet.
-    Pending,
-    /// A callback or command line finish admitted the flow and is exchanging
-    /// its code; the sign-ins lock is not held while the token endpoint runs.
-    Executing,
-    /// The credential is in the Vault and the record holds the server.
-    Finished {
-        /// The connected server.
-        server: Id,
-    },
-    /// The sign-in did not finish.
-    Failed {
-        /// A fixed explanation the client may show.
-        reason: String,
-    },
-}
 
 /// A Space ready to answer clients.
 pub struct SpaceServer {
@@ -2412,41 +2345,19 @@ async fn mcp_sign_in_callback(
         // executing are one step under the lock, so a replayed callback finds
         // nothing and a newer sign-in can still replace the flow while the
         // token request runs outside the lock.
-        pending.plan.state.clear();
-        pending.status = SignInStatus::Executing;
-        commands::PendingExchange {
-            sign_in,
-            account: pending.account,
-            server: pending.server,
-            name: pending.name.clone(),
-            url: pending.url.clone(),
-            scope: pending.scope,
-            plan: pending.plan.clone(),
-        }
+        pending.begin_exchange(sign_in)
     };
     let code = query.code.as_deref().unwrap_or_default();
-    let token = match server.oauth.finish(&pending.plan, code).await {
-        Ok(token) => token,
-        Err(_) => {
-            // The token endpoint's own error is not a client's to read. A
-            // replacement that already wrote a terminal status keeps it, and
-            // this stale answer clears no cookie.
-            let owned = commands::fail_executing_sign_in(&server.signins, pending.sign_in).await;
-            return sign_in_failed_response(&server, pending.sign_in, owned);
-        }
-    };
-    if !neha::record::McpServerAdded::valid_credential(&token) {
-        let owned = commands::fail_executing_sign_in(&server.signins, pending.sign_in).await;
-        return sign_in_failed_response(&server, pending.sign_in, owned);
-    }
     let writes = commands::SignInWrites {
         store: &server.store,
         state: &server.state,
         secrets: &server.secrets,
         library: &server.library,
     };
-    match commands::commit_executing_sign_in(&server.signins, &pending, &token, writes).await {
-        commands::SignInCommit::Committed { events } => {
+    match commands::exchange_and_commit(&server.oauth, &server.signins, &pending, code, writes)
+        .await
+    {
+        Ok(commands::SignInCommit::Committed { events }) => {
             broadcast(&server, &events);
             sign_in_response(
                 &server,
@@ -2456,7 +2367,7 @@ async fn mcp_sign_in_callback(
             )
         }
         // The record did not change, so the client reads a fixed sentence.
-        commands::SignInCommit::Failed { .. } => sign_in_response(
+        Ok(commands::SignInCommit::Failed { .. }) => sign_in_response(
             &server,
             pending.sign_in,
             StatusCode::BAD_REQUEST,
@@ -2465,9 +2376,12 @@ async fn mcp_sign_in_callback(
         // A newer sign-in replaced this flow while its token was in flight:
         // the token is discarded and no binding is cleared. The newer flow's
         // cookie is its own name, so this answer cannot disturb it.
-        commands::SignInCommit::Discarded => {
+        Ok(commands::SignInCommit::Discarded) => {
             sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE)
         }
+        // The token endpoint's own error is not a client's to read. Only a
+        // delivery that still owns this flow clears its binding cookie.
+        Err(failure) => sign_in_failed_response(&server, pending.sign_in, failure.owned),
     }
 }
 
@@ -8542,7 +8456,7 @@ pub mod test_support {
     pub const SIGN_IN_INCOMPLETE: &str = super::SIGN_IN_INCOMPLETE;
 
     /// The fixed explanation a replaced sign-in reports.
-    pub const SIGN_IN_REPLACED: &str = super::SIGN_IN_REPLACED;
+    pub const SIGN_IN_REPLACED: &str = crate::commands::SIGN_IN_REPLACED;
 
     /// The largest answer one MCP call may read.
     pub const MAX_ANSWER_BYTES: usize = crate::mcp::MAX_ANSWER_BYTES;
