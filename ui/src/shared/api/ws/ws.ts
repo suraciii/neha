@@ -1,5 +1,5 @@
 import { uuidv7 } from "@/shared/lib/uuid";
-import type { RecordEvent } from "../wire";
+import type { CommandCall, RecordEvent } from "../wire";
 
 /**
  * The protocol version this client speaks. It states the version in its hello
@@ -67,6 +67,12 @@ export interface SubscribeOptions {
 // one. These two lists mirror every variant of `CommandCall`
 // (crates/neha/src/surface.rs), and `commandPayload` is their only reader, so
 // the client never guesses a shape from a caller.
+type WireCommandName = CommandCall["name"];
+type UnitVariantName = {
+  [K in WireCommandName]: Extract<CommandCall, { name: K }> extends { args: unknown } ? never : K;
+}[WireCommandName];
+type ArgumentVariantName = Exclude<WireCommandName, UnitVariantName>;
+
 const UNIT_COMMAND_NAMES = [
   "catalog_list",
   "catalog_status",
@@ -87,7 +93,7 @@ const UNIT_COMMAND_NAMES = [
   "authenticator_start",
   "session_list",
   "session_revoke_all",
-] as const;
+] as const satisfies readonly UnitVariantName[];
 
 const ARGUMENT_COMMAND_NAMES = [
   "provider_add",
@@ -173,7 +179,9 @@ const ARGUMENT_COMMAND_NAMES = [
   "space_quotas_update",
   "session_revoke",
   "password_change",
-] as const;
+  "control_release",
+  "vault_set",
+] as const satisfies readonly ArgumentVariantName[];
 
 /** A command whose frame carries no `args` object. */
 export type UnitCommandName = (typeof UNIT_COMMAND_NAMES)[number];
@@ -181,6 +189,13 @@ export type UnitCommandName = (typeof UNIT_COMMAND_NAMES)[number];
 export type ArgumentCommandName = (typeof ARGUMENT_COMMAND_NAMES)[number];
 /** Every command the Space's decoder knows. */
 export type CommandName = UnitCommandName | ArgumentCommandName;
+
+// A new Rust command must be classified in one of the two lists above. The
+// empty record has a required property for every missing command, so the
+// assignment fails to compile while the generated union is not fully listed.
+type MissingCommandName = Exclude<CommandCall["name"], UnitCommandName | ArgumentCommandName>;
+const COMMAND_NAMES_COMPLETE: Record<MissingCommandName, never> = {};
+void COMMAND_NAMES_COMPLETE;
 
 /** The production commands a frame must leave `args` off. */
 export const UNIT_COMMANDS: ReadonlySet<string> = new Set(UNIT_COMMAND_NAMES);

@@ -600,7 +600,7 @@ describe("App library views", () => {
     const command = FakeCommands.prototype.command;
     vi.spyOn(FakeCommands.prototype, "command").mockImplementation(function (
       this: FakeCommands,
-      name: string,
+      name: Parameters<FakeCommands["command"]>[0],
       args?: unknown,
     ) {
       if (name === "mcp_remove") return Promise.reject(new Error("the server is in use"));
