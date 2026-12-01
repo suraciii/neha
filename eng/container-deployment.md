@@ -99,7 +99,7 @@ Workers share the host kernel. A deployment that serves untrusted Users on the s
 
 The Supervisor needs the Docker API and therefore has host-root authority. It runs on an internal network, accepts only a token-protected internal API, and publishes no port. The Space never mounts the Docker socket.
 
-The whole stack belongs on a host dedicated to Neha. A host that also runs untrusted workloads is not a safe place for this Supervisor.
+The Supervisor can create containers with host authority, so the host's Docker daemon is its trust boundary. This deployment provides no separation from other workloads on the same host.
 
 ## Network
 
