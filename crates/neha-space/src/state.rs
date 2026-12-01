@@ -1105,7 +1105,7 @@ pub struct VaultView {
     pub bots: VaultBots,
     /// The sealed generation that holds the value the record names, when the
     /// record names one; `None` is an entry written before generations existed,
-    /// whose value is the legacy file.
+    /// which has no imported SQLite value.
     pub sealed: Option<Id>,
     /// The cursor of `neha.vault.saved`.
     pub seq: Seq,

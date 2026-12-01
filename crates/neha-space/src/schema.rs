@@ -8,7 +8,7 @@ use sqlx::{Connection, Row, SqliteConnection};
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 18;
+pub const SCHEMA_VERSION: i64 = 19;
 
 /// The statements that create the tables of schema version 1.
 ///
@@ -196,6 +196,12 @@ const VERSION_EIGHTEEN_STATEMENTS: [&str; 1] =
     ["CREATE UNIQUE INDEX IF NOT EXISTS accounts_name_lower \
       ON accounts(lower(display_name))"];
 
+/// Version 19 stores Vault values in SQLite so their writes commit with the
+/// record events that name them. Old value files are deliberately not imported.
+const VERSION_NINETEEN_STATEMENTS: [&str; 1] = ["CREATE TABLE IF NOT EXISTS vault_values (\
+         entry TEXT PRIMARY KEY, owner TEXT NOT NULL, sealed TEXT NOT NULL, \
+         ciphertext BLOB NOT NULL)"];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -222,8 +228,8 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_SIXTEEN_STATEMENTS,
     &VERSION_SEVENTEEN_STATEMENTS,
     &[],
+    &VERSION_NINETEEN_STATEMENTS,
 ];
-
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
@@ -349,7 +355,7 @@ mod tests {
     use sqlx::sqlite::SqliteConnectOptions;
     use sqlx::{Connection, SqliteConnection};
 
-    const TABLES: [&str; 12] = [
+    const TABLES: [&str; 14] = [
         "meta",
         "events",
         "commands",
@@ -362,6 +368,8 @@ mod tests {
         "computer_tickets",
         "run_continuations",
         "device_logins",
+        "authenticators",
+        "vault_values",
     ];
 
     async fn connection() -> SqliteConnection {
@@ -445,7 +453,6 @@ mod tests {
 
         connection
     }
-
     async fn connection_at_version_seventeen() -> SqliteConnection {
         let mut connection = connection_at_version_fifteen().await;
         for statement in VERSION_SIXTEEN_STATEMENTS {
@@ -540,7 +547,6 @@ mod tests {
             "nothing was upgraded"
         );
     }
-
     async fn connection_at_version_nine() -> SqliteConnection {
         let mut connection = connection_at_version_eight().await;
         for statement in VERSION_NINE_STATEMENTS {
@@ -1155,7 +1161,6 @@ mod tests {
             assert!(table_exists(&mut connection, table).await, "no {table}");
         }
     }
-
     #[tokio::test]
     async fn upgrades_a_version_fifteen_database_and_labels_its_invitations() {
         let mut connection = connection_at_version_fifteen().await;
@@ -1180,5 +1185,31 @@ mod tests {
         for table in TABLES {
             assert!(table_exists(&mut connection, table).await, "no {table}");
         }
+    }
+    #[tokio::test]
+    async fn upgrades_a_version_fifteen_database_with_writable_vault_values() {
+        let mut connection = connection_at_version_fifteen().await;
+        assert!(!table_exists(&mut connection, "vault_values").await);
+
+        migrate(&mut connection).await.unwrap();
+
+        assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+        assert!(table_exists(&mut connection, "vault_values").await);
+        sqlx::query(
+            "INSERT INTO vault_values (entry, owner, sealed, ciphertext) \
+             VALUES ('entry', 'owner', 'sealed', x'0001')",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        let (owner, sealed, ciphertext): (String, String, Vec<u8>) = sqlx::query_as(
+            "SELECT owner, sealed, ciphertext FROM vault_values WHERE entry = 'entry'",
+        )
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(owner, "owner");
+        assert_eq!(sealed, "sealed");
+        assert_eq!(ciphertext, vec![0, 1]);
     }
 }

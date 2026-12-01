@@ -8619,24 +8619,6 @@ async fn the_cli_replaces_a_vault_value() {
     provider_task.abort();
 }
 
-/// Returns the sealed value files of one Vault entry in a Space home.
-fn sealed_vault_files(home: &Path, entry: &str) -> Vec<PathBuf> {
-    let prefix = format!("vault-{entry}-");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(home.join("secrets"))
-        .unwrap_or_else(|error| panic!("the Space's secrets directory is readable: {error}"))
-        .flatten()
-        .map(|sealed| sealed.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".key"))
-        })
-        .collect();
-    files.sort();
-
-    files
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unreadable_vault_entry_needs_attention_until_its_value_is_replaced() {
     const NEW_VALUE: &str = "rotated-key-9f2c";
@@ -8692,13 +8674,25 @@ async fn an_unreadable_vault_entry_needs_attention_until_its_value_is_replaced()
     let row = vault_row(&run(&home, &credential, &["vault", "list"]), &entry);
     assert!(!row.contains("needs attention"), "{row}");
 
-    // Stop the Space so its home lock is free, then remove the sealed
-    // generation its record names: the value can no longer be read.
+    // Stop the Space so its home lock is free, then corrupt the row its record
+    // names: the metadata still lists the entry, but the value cannot open.
     let port = space_port(&url);
     drop(server);
-    let sealed = sealed_vault_files(&home, &entry);
-    assert_eq!(sealed.len(), 1, "one sealed value exists: {sealed:?}");
-    std::fs::remove_file(&sealed[0]).expect("the sealed value file is removed");
+    {
+        use sqlx::Connection as _;
+
+        let resolved = neha_space::Home::resolve(&home).expect("the test home resolves");
+        let mut connection =
+            sqlx::SqliteConnection::connect(resolved.db_path().to_string_lossy().as_ref())
+                .await
+                .expect("the record opens");
+        sqlx::query("UPDATE vault_values SET ciphertext = x'00' WHERE entry = ?")
+            .bind(&entry)
+            .execute(&mut connection)
+            .await
+            .expect("the stored value is corrupted");
+        connection.close().await.expect("the record closes");
+    }
     let (server, _url, _invite) = serve_on(&home, port);
 
     // The listing marks the entry as needing attention and still prints its

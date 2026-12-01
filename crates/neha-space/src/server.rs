@@ -418,9 +418,7 @@ impl SpaceServer {
             Some(Invite::generate())
         };
         let secrets = Secrets::load(&home)?;
-        // A start serves the home exclusively, so no other Space can be reading
-        // a sealed file: whatever the projection does not name is a leftover.
-        sweep_vault_files(&state, &secrets);
+        warn_legacy_vault_files(&home);
         let push_contact = public_url
             .clone()
             .unwrap_or_else(|| "mailto:neha@localhost".to_owned());
@@ -782,32 +780,43 @@ impl Drop for Running {
     }
 }
 
-/// Removes every sealed Vault file the projection does not name.
+/// Notes old Vault files without importing or deleting them.
 ///
-/// A start is exclusive and the sweep runs after replay, so the projection is
-/// the whole record: a file it does not name cannot be one a reader is about to
-/// open. A leftover removal failure is logged and the start continues; the
-/// files are best-effort cleanup, not a condition for serving.
-fn sweep_vault_files(state: &SpaceState, secrets: &Secrets) {
-    let referenced: HashMap<Id, Option<Id>> = state
-        .vault
-        .iter()
-        .map(|entry| (entry.entry, entry.sealed))
-        .collect();
-    match secrets.sweep_vault_files(&referenced) {
-        Ok(0) => {}
-        Ok(removed) => tracing::info!(
+/// SQLite is authoritative after the upgrade. Old files may be the only copy of
+/// a pre-upgrade value, so the start leaves them in place and tells the operator
+/// that affected entries need to be filled again.
+fn warn_legacy_vault_files(home: &Home) {
+    let directory = home.root().join("secrets");
+    let listing = match std::fs::read_dir(&directory) {
+        Ok(listing) => listing,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::vault",
+                event = "vault.legacy_files.unreadable",
+                error = %error,
+                "cannot check for old Vault files; the start continues"
+            );
+            return;
+        }
+    };
+    let mut found = 0usize;
+    for file in listing.flatten() {
+        if file
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with("vault-") && name.ends_with(".key"))
+        {
+            found += 1;
+        }
+    }
+    if found > 0 {
+        tracing::warn!(
             target: "neha::vault",
-            event = "vault.sweep",
-            removed,
-            "removed sealed Vault files the record does not name"
-        ),
-        Err(error) => tracing::warn!(
-            target: "neha::vault",
-            event = "vault.sweep.failed",
-            error = %error,
-            "the sealed Vault files could not be swept; the start continues"
-        ),
+            event = "vault.legacy_files",
+            files = found,
+            "old Vault files are ignored; affected entries need to be filled again"
+        );
     }
 }
 
@@ -9310,51 +9319,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_start_sweep_keeps_only_the_generation_the_projection_names() {
-        let directory = tempfile::tempdir().unwrap();
-        let home = crate::home::Home::open(directory.path()).unwrap();
-        let secrets = crate::secrets::Secrets::load(&home).unwrap();
-        let secrets_directory = home.root().join("secrets");
-        let entry = Id::new();
-        let named = Id::new();
-        let leftover = Id::new();
-        secrets
-            .store_vault_value(entry, named, "sk-named-value")
-            .unwrap();
-        secrets
-            .store_vault_value(entry, leftover, "sk-leftover-value")
-            .unwrap();
-        let mut state = crate::state::State::default();
-        state.vault.push(crate::state::VaultView {
-            entry,
-            owner: Id::new(),
-            kind: neha::vault::VaultKind::Secret,
-            name: "site-api-key".to_owned(),
-            label: "Site API key".to_owned(),
-            hint: "Use it.".to_owned(),
-            bots: neha::vault::VaultBots::All,
-            sealed: Some(named),
-            seq: neha::seq::Seq::ZERO,
-        });
-
-        super::sweep_vault_files(&state, &secrets);
-
-        assert!(
-            secrets_directory
-                .join(format!("vault-{entry}-{named}.key"))
-                .exists(),
-            "the named generation stays"
-        );
-        assert!(
-            !secrets_directory
-                .join(format!("vault-{entry}-{leftover}.key"))
-                .exists(),
-            "a generation the record does not name is swept"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_start_survives_a_vault_sweep_failure() {
+    async fn a_start_warns_about_legacy_vault_files_and_leaves_them() {
         use std::sync::{Arc, Mutex};
 
         use tracing::Subscriber;
@@ -9377,7 +9342,7 @@ mod tests {
         }
         impl<S: Subscriber> Layer<S> for Fields {
             fn on_event(&self, event: &tracing::Event<'_>, _context: Context<'_, S>) {
-                let mut record = Record(Vec::new());
+                let mut record = Record(vec![format!("level={}", event.metadata().level())]);
                 event.record(&mut record);
                 self.0.lock().unwrap().push(record.0);
             }
@@ -9385,24 +9350,32 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
-        // A directory named like a Vault leftover cannot be removed as a file:
-        // the sweep reports the failure and the start still serves.
-        std::fs::create_dir_all(home.root().join("secrets").join("vault-blocked")).unwrap();
+        let legacy = home
+            .root()
+            .join("secrets")
+            .join(format!("vault-{}.key", Id::new()));
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        std::fs::write(&legacy, b"old sealed value").unwrap();
         let fields = Fields::default();
         let subscriber = tracing_subscriber::registry().with(fields.clone());
         let _guard = tracing::subscriber::set_default(subscriber);
 
         let server = super::SpaceServer::open(home)
             .await
-            .expect("a sweep failure does not fail the start");
+            .expect("old Vault files do not fail the start");
         drop(server);
 
+        assert!(legacy.exists(), "the old value is never deleted");
         let events = fields.0.lock().unwrap();
-        assert!(
-            events.iter().any(|record| record
+        assert!(events.iter().any(|record| {
+            record
                 .iter()
-                .any(|field| field == "event=vault.sweep.failed")),
-            "the sweep failure is logged: {events:?}"
+                .any(|field| field == "event=vault.legacy_files")
+        }));
+        assert!(
+            events
+                .iter()
+                .any(|record| record.iter().any(|field| field == "level=WARN"))
         );
     }
 

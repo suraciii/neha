@@ -243,20 +243,15 @@ A client reads the state from a snapshot and follows the live events from the sn
 
 ## Secrets
 
-The Vault and the keys of Providers are encrypted on disk. The key that decrypts them lives in the operating system's key store, or in a file that only the Space's account can read where no key store exists.
+The Vault, Provider keys, MCP credentials, and VAPID key use AES-256-GCM under one Space master key. The key comes from `NEHA_MASTER_KEY`, or from `secrets/master.key`, which the Space creates with mode 0600.
 
-A Vault entry's value is sealed under the Vault's master key, in an immutable file named `vault-<entry>-<generation>.key` with mode 0600. Every reader opens the generation the record names, never an older one. A generation the reader cannot open is an error, never a fallback to an older value.
+A Vault value lives in the SQLite `vault_values` table as `nonce || ciphertext || tag`. Its associated data is `b"neha/vault/v1\0" + entry + b"\0" + owner + b"\0" + sealed`, so a row copied under another entry, owner, or generation cannot be opened.
 
-A record written before generations existed names none, and its value is the legacy `vault-<entry>.key` file. A start sweeps every sealed Vault file the record does not name, under the home lock:
+The value row and the event that names it commit in one `BEGIN IMMEDIATE` transaction. A replacement upserts the same entry with its new owner, generation, and ciphertext; a removal deletes the row. A failed transaction leaves neither the event nor the value change.
 
-- an unreferenced generation;
-- a superseded legacy file;
-- a stale `.key.next` or `.pending` file from the pre-generation design;
-- an unparsable `vault-*` file.
+Readers query only needed entries and require the row's owner and generation to match the projection. A missing or unreadable row needs attention; no older value is substituted. A start performs no Vault sweep or old-file import: `secrets/vault-*.key` stays in place and is reported once so affected entries can be refilled.
 
-It keeps the generation the record names and the legacy file of a record that names no generation. A scan or removal that fails is logged and never fails the start.
-
-A replacement writes and syncs a new generation before its event; the event makes it current, and the old generation is discarded after.
+Provider keys, MCP credentials, and the VAPID key remain private files under `secrets/`.
 
 ## Who can read the record
 

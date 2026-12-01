@@ -3,6 +3,7 @@
 //! SQLite holds the record. One writer task owns the write connection and
 //! assigns sequence numbers; readers use a pool and resume from a cursor.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use neha::event::EventClass;
@@ -45,6 +46,40 @@ pub struct AppendRequest {
     /// Provider-native state to write in the same transaction, when this
     /// append records a Model reply.
     pub continuation: Option<ContinuationWrite>,
+    /// Vault values to write with the events that name them.
+    pub vault_writes: Vec<VaultValueWrite>,
+}
+
+/// One Vault value change that commits with a command's events.
+#[derive(Clone, Debug)]
+pub enum VaultValueWrite {
+    /// Saves or replaces one entry's current value.
+    Upsert {
+        /// The entry whose value changes.
+        entry: Id,
+        /// The User whose Vault owns it.
+        owner: Id,
+        /// The value generation the record event names.
+        sealed: Id,
+        /// The AES-256-GCM sealed value.
+        ciphertext: Vec<u8>,
+    },
+    /// Removes one entry's current value; an absent row is already clean.
+    Delete {
+        /// The entry whose value is removed.
+        entry: Id,
+    },
+}
+
+/// One current Vault value read from SQLite.
+#[derive(Clone, Debug)]
+pub struct StoredVaultValue {
+    /// The User whose Vault owns the entry.
+    pub owner: Id,
+    /// The generation the stored value belongs to.
+    pub sealed: Id,
+    /// The AES-256-GCM sealed value.
+    pub ciphertext: Vec<u8>,
 }
 
 /// Provider-native state recorded beside the Model reply that produced it.
@@ -78,6 +113,7 @@ impl AppendRequest {
             result: None,
             confirmations: Vec::new(),
             continuation: None,
+            vault_writes: Vec::new(),
         }
     }
 
@@ -99,6 +135,13 @@ impl AppendRequest {
     #[must_use]
     pub fn with_continuation(mut self, continuation: ContinuationWrite) -> Self {
         self.continuation = Some(continuation);
+        self
+    }
+
+    /// Writes Vault values in the same transaction as the command's events.
+    #[must_use]
+    pub fn with_vault_writes(mut self, writes: Vec<VaultValueWrite>) -> Self {
+        self.vault_writes = writes;
         self
     }
 }
@@ -310,6 +353,65 @@ impl Store {
             last_seq,
             result,
         }))
+    }
+
+    /// Reads the current values of the named Vault entries.
+    ///
+    /// Queries are batched below SQLite's bind-variable limit. No values are
+    /// cached: a caller gets the rows that exist when its query runs.
+    pub async fn vault_values_for(
+        &self,
+        entries: &[Id],
+    ) -> Result<HashMap<Id, StoredVaultValue>, StoreError> {
+        let mut values = HashMap::new();
+        for batch in entries.chunks(500) {
+            let placeholders = std::iter::repeat_n("?", batch.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT entry, owner, sealed, ciphertext FROM vault_values \
+                 WHERE entry IN ({placeholders})"
+            );
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+            for entry in batch {
+                query = query.bind(entry.to_string());
+            }
+            let rows = query.fetch_all(&self.reader).await?;
+            for row in rows {
+                // One malformed row must not fail the whole batch: the entries
+                // that decode still reach the action, and the malformed one is
+                // left out as unreadable.
+                let parsed = (|| {
+                    let entry = row.try_get::<String, _>("entry").ok()?;
+                    let entry = entry.parse::<Id>().ok()?;
+                    let owner = row.try_get::<String, _>("owner").ok()?;
+                    let owner = owner.parse::<Id>().ok()?;
+                    let sealed = row.try_get::<String, _>("sealed").ok()?;
+                    let sealed = sealed.parse::<Id>().ok()?;
+                    let ciphertext = row.try_get::<Vec<u8>, _>("ciphertext").ok()?;
+                    Some((
+                        entry,
+                        StoredVaultValue {
+                            owner,
+                            sealed,
+                            ciphertext,
+                        },
+                    ))
+                })();
+                match parsed {
+                    Some((entry, value)) => {
+                        values.insert(entry, value);
+                    }
+                    None => tracing::warn!(
+                        target: "neha::vault",
+                        event = "vault.row.malformed",
+                        "skipping a malformed Vault row"
+                    ),
+                }
+            }
+        }
+
+        Ok(values)
     }
 
     /// Records a command's result without appending events.
@@ -752,6 +854,35 @@ async fn append(
             }
         }
     }
+    for write in request.vault_writes {
+        match write {
+            VaultValueWrite::Upsert {
+                entry,
+                owner,
+                sealed,
+                ciphertext,
+            } => {
+                sqlx::query(
+                    "INSERT INTO vault_values (entry, owner, sealed, ciphertext) \
+                     VALUES (?, ?, ?, ?) \
+                     ON CONFLICT(entry) DO UPDATE SET owner = excluded.owner, \
+                     sealed = excluded.sealed, ciphertext = excluded.ciphertext",
+                )
+                .bind(entry.to_string())
+                .bind(owner.to_string())
+                .bind(sealed.to_string())
+                .bind(ciphertext)
+                .execute(&mut *transaction)
+                .await?;
+            }
+            VaultValueWrite::Delete { entry } => {
+                sqlx::query("DELETE FROM vault_values WHERE entry = ?")
+                    .bind(entry.to_string())
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+        }
+    }
     transaction.commit().await?;
 
     crate::runs::observe_recorded_events(&events);
@@ -943,10 +1074,10 @@ mod tests {
     use neha::id::Id;
     use neha::record::{Author, Event, EventDraft, EventKind};
     use neha::seq::Seq;
-    use sqlx::Connection as _;
     use sqlx::sqlite::SqliteConnectOptions;
+    use sqlx::{Connection as _, SqliteConnection};
 
-    use super::{AppendRequest, ContinuationWrite, Projection, Store, StoreError};
+    use super::{AppendRequest, ContinuationWrite, Projection, Store, StoreError, VaultValueWrite};
     use crate::home::Home;
 
     async fn open() -> (tempfile::TempDir, Home, Store) {
@@ -1562,6 +1693,147 @@ mod tests {
 
     fn request(events: Vec<EventDraft>) -> AppendRequest {
         AppendRequest::new(Id::new(), "fingerprint", events)
+    }
+
+    #[tokio::test]
+    async fn vault_values_commit_and_delete_with_their_events() {
+        let (_dir, _home, store) = open().await;
+        let entry = Id::new();
+        let owner = Id::new();
+        let sealed = Id::new();
+        let command = Id::new();
+        let appended = store
+            .append(
+                AppendRequest::new(command, "save", vec![draft(EventKind::UserJoined)])
+                    .with_vault_writes(vec![VaultValueWrite::Upsert {
+                        entry,
+                        owner,
+                        sealed,
+                        ciphertext: vec![1, 2, 3],
+                    }]),
+            )
+            .await
+            .unwrap();
+        assert!(!appended.existing);
+        let rows = store.vault_values_for(&[entry]).await.unwrap();
+        let row = rows.get(&entry).expect("the saved row");
+        assert_eq!(row.owner, owner);
+        assert_eq!(row.sealed, sealed);
+        assert_eq!(row.ciphertext, vec![1, 2, 3]);
+
+        store
+            .append(
+                AppendRequest::new(Id::new(), "remove", vec![draft(EventKind::VaultRemoved)])
+                    .with_vault_writes(vec![VaultValueWrite::Delete { entry }]),
+            )
+            .await
+            .unwrap();
+        assert!(store.vault_values_for(&[entry]).await.unwrap().is_empty());
+        // Deleting an already absent row is success too.
+        store
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    "remove-again",
+                    vec![draft(EventKind::VaultRemoved)],
+                )
+                .with_vault_writes(vec![VaultValueWrite::Delete { entry }]),
+            )
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_vault_write_failure_rolls_back_the_whole_append() {
+        let (_dir, home, store) = open().await;
+        let mut connection = SqliteConnection::connect(home.db_path().to_string_lossy().as_ref())
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER reject_vault_value BEFORE INSERT ON vault_values \
+             BEGIN SELECT RAISE(ABORT, 'rejected'); END",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        let command = Id::new();
+        let entry = Id::new();
+
+        let result = store
+            .append(
+                AppendRequest::new(command, "save", vec![draft(EventKind::UserJoined)])
+                    .with_vault_writes(vec![VaultValueWrite::Upsert {
+                        entry,
+                        owner: Id::new(),
+                        sealed: Id::new(),
+                        ciphertext: vec![1],
+                    }]),
+            )
+            .await;
+
+        assert!(result.is_err());
+        assert_eq!(store.last_seq().await.unwrap(), Seq::ZERO);
+        assert!(store.command(command).await.unwrap().is_none());
+        assert!(
+            store
+                .events_from(Seq::ZERO, 10)
+                .await
+                .unwrap()
+                .events
+                .is_empty()
+        );
+        assert!(store.vault_values_for(&[entry]).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_malformed_vault_row_does_not_hide_healthy_entries() {
+        let (_dir, home, store) = open().await;
+        let healthy = Id::new();
+        let bad_owner = Id::new();
+        let bad_sealed = Id::new();
+        store
+            .append(
+                AppendRequest::new(Id::new(), "save", vec![draft(EventKind::UserJoined)])
+                    .with_vault_writes(vec![VaultValueWrite::Upsert {
+                        entry: healthy,
+                        owner: Id::new(),
+                        sealed: Id::new(),
+                        ciphertext: vec![1, 2, 3],
+                    }]),
+            )
+            .await
+            .unwrap();
+
+        let mut connection = SqliteConnection::connect(home.db_path().to_string_lossy().as_ref())
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO vault_values (entry, owner, sealed, ciphertext) \
+             VALUES (?, 'not-an-id', ?, x'00')",
+        )
+        .bind(bad_owner.to_string())
+        .bind(Id::new().to_string())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO vault_values (entry, owner, sealed, ciphertext) \
+             VALUES (?, ?, 'not-an-id', x'00')",
+        )
+        .bind(bad_sealed.to_string())
+        .bind(Id::new().to_string())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+        let values = store
+            .vault_values_for(&[healthy, bad_owner, bad_sealed])
+            .await
+            .unwrap();
+
+        assert_eq!(values.get(&healthy).unwrap().ciphertext, vec![1, 2, 3]);
+        assert!(!values.contains_key(&bad_owner));
+        assert!(!values.contains_key(&bad_sealed));
     }
 
     #[tokio::test]
