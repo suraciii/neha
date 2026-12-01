@@ -1419,8 +1419,8 @@ async fn screen_action(
         .await
         {
             Ok(picture) => screenshot_result(picture),
-            Err(_) => (
-                ActionResult::failed("the screen did not show a browser window"),
+            Err(error) => (
+                ActionResult::failed(format!("the screen did not show a browser window: {error}")),
                 None,
             ),
         };
