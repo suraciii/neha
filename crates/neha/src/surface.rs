@@ -9,7 +9,9 @@ use ts_rs::TS;
 
 use crate::error::ErrorCode;
 use crate::id::Id;
-use crate::record::{Author, BotAccess, ComputerSharing, Event, RuleEffect, SkillLibrary};
+use crate::record::{
+    Author, BotAccess, ComputerSharing, Event, PageAccess, RuleEffect, SkillLibrary,
+};
 use crate::seq::Seq;
 use crate::time::Timestamp;
 use crate::vault::{VaultBots, VaultKind};
@@ -53,13 +55,16 @@ pub const VAULT_UPDATE_CAPABILITY: &str = "vault_update";
 /// who holds a screen, why a run stands aside for it, and when it works again.
 pub const SCREEN_CAPABILITY: &str = "screen";
 
+/// The capability a caller names to receive the Page event kinds.
+pub const PAGE_CAPABILITY: &str = "page";
+
 /// Returns the capability a caller must name to read one event kind the
 /// protocol version does not already carry.
 ///
 /// A kind this function does not name is one every caller of the current
 /// protocol version reads; the memory, compaction, plan, package-report, vault,
-/// vault-update, and screen kinds are the later Presentation kinds a capability
-/// admits.
+/// vault-update, screen, and page kinds are the later Presentation kinds a
+/// capability admits.
 #[must_use]
 pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static str> {
     match kind {
@@ -79,6 +84,11 @@ pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static
         crate::record::EventKind::ScreenControl
         | crate::record::EventKind::RunWaiting
         | crate::record::EventKind::RunResumed => Some(SCREEN_CAPABILITY),
+        crate::record::EventKind::PageCreated
+        | crate::record::EventKind::PageSaved
+        | crate::record::EventKind::PageRenamed
+        | crate::record::EventKind::PageAccessChanged
+        | crate::record::EventKind::PageDeleted => Some(PAGE_CAPABILITY),
         _ => None,
     }
 }
@@ -247,6 +257,35 @@ pub enum CommandCall {
     FileList {
         /// The Chat.
         chat: Id,
+    },
+    /// Shows one Page the caller may read.
+    PageShow {
+        /// The Page.
+        page: Id,
+    },
+    /// Lists a Bot's Pages and delivered Files that the caller may read.
+    PageLibrary {
+        /// The Bot.
+        bot: Id,
+    },
+    /// Changes who may read a Page. Only its owner may call this.
+    PageSharing {
+        /// The Page.
+        page: Id,
+        /// Who may read it besides the owner.
+        access: PageAccess,
+    },
+    /// Renames a Page. Only its owner may call this.
+    PageRename {
+        /// The Page.
+        page: Id,
+        /// Its new title.
+        title: String,
+    },
+    /// Deletes a Page. Only its owner may call this.
+    PageDelete {
+        /// The Page.
+        page: Id,
     },
     /// Reads a Chat's Messages.
     ChatRead {
@@ -2533,4 +2572,72 @@ pub struct FileSummary {
     pub at: Timestamp,
     /// The cursor of the event that recorded it.
     pub seq: Seq,
+}
+
+/// One Page as a client reads it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct PageView {
+    /// The Page.
+    pub id: Id,
+    /// The Chat the Page came from.
+    pub chat: Id,
+    /// The User who owns it and controls its sharing.
+    pub owner: Id,
+    /// The Bot that authored it.
+    pub bot: Id,
+    /// Its current title.
+    pub title: String,
+    /// Who may read it besides the owner.
+    pub access: PageAccess,
+    /// Its current content version.
+    pub current_version: u32,
+    /// The current version's media type.
+    pub media_type: String,
+    /// The current version's size in bytes.
+    pub size: u64,
+    /// The current version's lowercase hex SHA-256.
+    pub sha256: String,
+    /// When the record first held it.
+    pub created: Timestamp,
+    /// When its current version was saved or it was renamed.
+    pub updated: Timestamp,
+    /// The cursor of the latest event that changed it.
+    pub seq: Seq,
+}
+
+/// One Page as a Library row reads it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct PageSummary {
+    /// The Page.
+    pub id: Id,
+    /// The Chat the Page came from.
+    pub chat: Id,
+    /// Its current title.
+    pub title: String,
+    /// Its current content version.
+    pub current_version: u32,
+    /// The User who owns it.
+    pub owner: Id,
+    /// The Bot that authored it.
+    pub bot: Id,
+    /// Who may read it besides the owner.
+    pub access: PageAccess,
+    /// Whether the viewer is not its owner.
+    pub shared: bool,
+    /// When its current version was saved or it was renamed.
+    pub updated: Timestamp,
+}
+
+/// One Bot's Library: the Pages it hosts and the Files it delivered.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct PageLibraryView {
+    /// The Bot whose Library this is.
+    pub bot: Id,
+    /// The Pages the caller may read.
+    pub pages: Vec<PageSummary>,
+    /// The Files the Bot delivered in Chats the caller may read.
+    pub files: Vec<FileSummary>,
 }

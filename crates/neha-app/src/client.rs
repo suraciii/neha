@@ -698,6 +698,16 @@ pub struct BotPost {
     pub file: Option<FileSummary>,
 }
 
+/// What a Bot's Page save wrote.
+pub struct PageSaveResult {
+    /// The Page.
+    pub page: Id,
+    /// The version it saved.
+    pub version: u32,
+    /// The Message that carries the Page Card, on the first save.
+    pub message: Option<Id>,
+}
+
 impl BotSession {
     /// Reads the environment a Bot's run injects, when this is such a shell.
     pub fn from_env() -> Result<Option<Self>> {
@@ -783,6 +793,61 @@ impl BotSession {
             .json()
             .await
             .context("the Space's answer does not describe a File")
+    }
+
+    /// Saves one Page version, creating the Page when `page` is absent.
+    pub async fn save_page(
+        &self,
+        path: &Path,
+        title: Option<&str>,
+        page: Option<Id>,
+    ) -> Result<PageSaveResult> {
+        let bytes = read_for_upload(path)?;
+        if bytes.len() as u64 > neha::record::MAX_PAGE_BYTES {
+            bail!("a Page must be at most 2 MiB");
+        }
+        let command = Id::new();
+        let url = page.map_or_else(
+            || format!("{}/api/bot/pages", self.url),
+            |page| format!("{}/api/bot/pages/{page}", self.url),
+        );
+        let mut request = self
+            .request(reqwest::Method::POST, url)
+            .query(&[("command", command.to_string())])
+            .header(reqwest::header::CONTENT_TYPE, "text/html; charset=utf-8")
+            .bearer_auth(&self.token)
+            .body(bytes);
+        if let Some(title) = title {
+            request = request.query(&[("title", title)]);
+        }
+        let response = accepted(
+            request
+                .send()
+                .await
+                .context("the Space could not be reached")?,
+        )
+        .await?;
+        let value = response
+            .json::<Value>()
+            .await
+            .context("the Space's answer does not describe a Page")?;
+        let page = value["page"]
+            .as_str()
+            .and_then(|page| page.parse().ok())
+            .context("the Space's answer has no Page id")?;
+        let version = value["version"]
+            .as_u64()
+            .and_then(|version| u32::try_from(version).ok())
+            .context("the Space's answer has no Page version")?;
+        let message = value["message"]
+            .as_str()
+            .and_then(|message| message.parse().ok());
+
+        Ok(PageSaveResult {
+            page,
+            version,
+            message,
+        })
     }
 
     /// Sends a Message, with an optional File, as the Bot.

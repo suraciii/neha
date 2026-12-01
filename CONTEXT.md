@@ -200,6 +200,18 @@ _Avoid_: nested thread, thread (as a Chat or Group)
 An image, document, or other artifact the Space holds for a Chat or Group. A File lives in the Space, whatever Computer produced it. A Message can carry a File, and a File belongs to the Chat or Group it was sent in.
 _Avoid_: attachment, artifact, upload, block
 
+**Page**:
+A durable item a Bot authors for one User in a Chat: a report, memo, dashboard, or tracker with an id and title. The User owns it and controls its sharing; only the Bot changes its content, and each change appends a Page version. A Page is not a File.
+_Avoid_: document, canvas, library item, client page (use view)
+
+**Page version**:
+One immutable copy of a Page's content, numbered from one and written only by the Page's Bot acting for its owner. A Page opens its current version; older versions are kept in the record but have no browser in the first release.
+_Avoid_: revision, snapshot, draft
+
+**Page Card**:
+A Card that names a Page and the version its Message showed. The Card opens the Page's current version; it carries no Page content, and it is not a File.
+_Avoid_: page link, document card, preview
+
 **Card**:
 Structured content in a Message that is more than text: an approval request, a question, a page, a dashboard, a credential request.
 _Avoid_: block, widget, embed, canvas

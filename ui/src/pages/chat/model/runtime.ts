@@ -66,6 +66,7 @@ import { attentionId } from "./attention";
 import { readCard } from "./cards";
 import { isRequestAnswered, vaultRequested } from "./credentials";
 import { preserveMessages, previewOf } from "./messages";
+import { isPageEvent } from "./pages";
 import { emptyMemories } from "./panels";
 import type { ChatPane, FrozenChat } from "./panes";
 import { CHAT_HANDOFF_MS } from "./panes";
@@ -192,6 +193,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   } = deps;
 
   const [pageBotId, setPageBotId] = createSignal<string | null>(null);
+  // How many Page changes the record reported. A Page Card and an open Page
+  // viewer re-read the Page they show when this moves, so another client's
+  // save, rename, sharing change, or deletion reaches them without polling.
+  const [pageEvents, setPageEvents] = createSignal(0);
   // Which opening of a Bot page the User is on. A write that lands after they
   // opened another Bot belongs to the page they left, so every answer checks
   // this before it writes: the User may have moved on while it was on its way.
@@ -1198,6 +1203,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
     if (event.kind === "neha.provider.models_updated") {
       setProviderEvents((count) => count + 1);
+      return;
+    }
+    // A Page change: every Page Card, and the viewer when one is open, reads
+    // its Page again. The Card and the viewer keep a generation guard, so an
+    // answer about an older Page never overwrites a newer one, and a Page the
+    // reader may no longer read closes instead of showing the last answer.
+    if (isPageEvent(event.kind)) {
+      setPageEvents((count) => count + 1);
       return;
     }
     // An event that changed what a library holds or who may use it: the views
@@ -3037,6 +3050,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     openBotChat,
     openBotPanel,
     pageBotId,
+    pageEvents,
     panes,
     refreshComputers,
     refreshVault,

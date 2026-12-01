@@ -610,3 +610,29 @@ describe("the phone sheets", () => {
     expect(panel).toContain('class="page__identity"');
   });
 });
+
+describe("the phone Page viewer", () => {
+  it("fills the viewport, keeps its safe areas clear, and leaves the Chat mounted", () => {
+    const viewer = rule(styles, ".page-viewer");
+    expect(declaration(viewer, "position")).toBe("fixed");
+    expect(declaration(viewer, "inset")).toBe("0");
+    expect(declaration(viewer, "z-index")).toBe("30");
+    // The notch and the home indicator stay clear at every width; the phone
+    // band adds the side insets its floating surfaces use.
+    expect(declaration(rule(styles, ".page-viewer__head"), "padding")).toContain(
+      "env(safe-area-inset-top",
+    );
+    expect(declaration(media(styles, PHONE, ".page-viewer__head"), "padding-left")).toContain(
+      "env(safe-area-inset-left",
+    );
+    expect(declaration(rule(styles, ".page-viewer__body"), "padding-bottom")).toContain(
+      "env(safe-area-inset-bottom",
+    );
+    // The phone head keeps the title's room by making the owner's controls
+    // icons.
+    expect(declaration(media(styles, PHONE, ".page-viewer__action-label"), "display")).toBe("none");
+    // The viewer is an overlay the Chat renders beneath, not a route: the Chat
+    // column stays on the page while the Page is open.
+    expect(chatView).toContain("<Show when={openPage()}>");
+  });
+});

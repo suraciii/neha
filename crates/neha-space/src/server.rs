@@ -34,7 +34,7 @@ use futures_util::{SinkExt, StreamExt};
 use neha::error::ErrorCode;
 use neha::file::MAX_FILE_BYTES;
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind, McpScope};
+use neha::record::{Author, EventDraft, EventKind, MAX_PAGE_BYTES, McpScope};
 use neha::surface::{
     ClientFrame, CommandCall, MAX_FRAME_BYTES, PROTOCOL_VERSION, ServerFrame, THINKING_CAPABILITY,
     VAULT_UPDATE_CAPABILITY,
@@ -683,6 +683,15 @@ impl SpaceServer {
                 post(bot_file_upload).layer(DefaultBodyLimit::max(MAX_FILE_BYTES as usize)),
             )
             .route("/api/bot/files/{id}", get(bot_file_download))
+            .route(
+                "/api/bot/pages",
+                post(bot_page_create).layer(DefaultBodyLimit::max(MAX_PAGE_BYTES as usize)),
+            )
+            .route(
+                "/api/bot/pages/{page}",
+                post(bot_page_save).layer(DefaultBodyLimit::max(MAX_PAGE_BYTES as usize)),
+            )
+            .route("/api/pages/{page}/content", get(page_content))
             .route("/api/mcp/signin/bind", get(mcp_sign_in_bind))
             .route("/api/mcp/signin/{key}/callback", get(mcp_sign_in_callback))
             .route("/api/mcp/card/sandbox", get(mcp_card_sandbox))
@@ -3569,6 +3578,143 @@ async fn bot_file_download(
         ))
         .map_err(|_| ApiError::internal("the File has no usable name"))?,
     );
+
+    Ok(response)
+}
+
+/// The query a Bot's Page save names.
+#[derive(Deserialize)]
+struct PageSaveQuery {
+    /// The caller's command identifier, so a retry changes nothing new.
+    command: Id,
+    /// The title a create uses. An update keeps the Page's current title.
+    #[serde(default)]
+    title: Option<String>,
+}
+
+/// Reads a Page save's body, refusing the sizes the route does not accept.
+fn page_body(body: Result<Bytes, BytesRejection>) -> Result<Vec<u8>, ApiError> {
+    match body {
+        Ok(bytes) => Ok(bytes.to_vec()),
+        Err(BytesRejection::FailedToBufferBody(FailedToBufferBody::LengthLimitError(_))) => {
+            Err(ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                ErrorCode::InvalidArgument,
+                "a Page must be at most 2 MiB",
+            ))
+        }
+        Err(_) => Err(ApiError::invalid_argument(
+            "the request body could not be read",
+        )),
+    }
+}
+
+/// Creates a Page as the Bot whose run token authorized the request.
+async fn bot_page_create(
+    State(server): State<Arc<SpaceServer>>,
+    headers: HeaderMap,
+    query: Result<Query<PageSaveQuery>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let token = bot_bearer(&server, &headers)?;
+    let Query(query) =
+        query.map_err(|_| ApiError::invalid_argument("a Page needs a command and a title"))?;
+    let bytes = page_body(body)?;
+    let _library = server.library.lock().await;
+    let outcome = commands::bot_page_save(
+        &server.store,
+        &server.state,
+        &server.blobs,
+        &token,
+        commands::PageSave {
+            page: None,
+            title: query.title,
+            bytes,
+            command: query.command,
+        },
+    )
+    .await?;
+    broadcast(&server, &outcome.events);
+
+    Ok(Json(outcome.result))
+}
+
+/// Saves the next version of a Page as the Bot whose run token authorized it.
+async fn bot_page_save(
+    State(server): State<Arc<SpaceServer>>,
+    headers: HeaderMap,
+    PathParams(page): PathParams<String>,
+    query: Result<Query<PageSaveQuery>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let token = bot_bearer(&server, &headers)?;
+    let page = page
+        .parse()
+        .map_err(|_| ApiError::not_found("no such Page"))?;
+    let Query(query) =
+        query.map_err(|_| ApiError::invalid_argument("a Page save needs a command"))?;
+    let bytes = page_body(body)?;
+    let _library = server.library.lock().await;
+    let outcome = commands::bot_page_save(
+        &server.store,
+        &server.state,
+        &server.blobs,
+        &token,
+        commands::PageSave {
+            page: Some(page),
+            title: query.title,
+            bytes,
+            command: query.command,
+        },
+    )
+    .await?;
+    broadcast(&server, &outcome.events);
+
+    Ok(Json(outcome.result))
+}
+
+/// Serves the current HTML of a Page the account may read.
+///
+/// The document is sandboxed by the client and carries its own strict policy:
+/// no network, no host resources, no frames, no forms, and no navigation. The
+/// route is authorized on every request, so revoking access takes effect for
+/// a frame that is already open when it reloads.
+async fn page_content(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { account, .. }: Authed,
+    PathParams(page): PathParams<String>,
+) -> Result<Response, ApiError> {
+    let page = page
+        .parse::<Id>()
+        .map_err(|_| ApiError::not_found("no such Page"))?;
+    let current = {
+        let state = server
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .reads_page(page, account.id)
+            .map(|view| (view.sha256.clone(), view.media_type.clone()))
+            .ok_or_else(|| ApiError::not_found("no such Page"))?
+    };
+    let bytes = server.blobs.get(&current.0).await?;
+    let mut response = bytes.into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_str(&current.1)
+            .map_err(|_| ApiError::internal("the Page has no usable media type"))?,
+    );
+    headers.insert(
+        "content-security-policy",
+        HeaderValue::from_static(
+            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; \
+             img-src data:; font-src data:; media-src data:; object-src 'none'; \
+             base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+        ),
+    );
+    headers.insert("x-frame-options", HeaderValue::from_static("SAMEORIGIN"));
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
 
     Ok(response)
 }
@@ -6898,7 +7044,12 @@ async fn catch_up(
         let mut view = view;
         let mut events: Vec<neha::record::Event> = Vec::new();
         for event in page.events {
-            if event.kind == neha::record::EventKind::BotAccessChanged {
+            if matches!(
+                event.kind,
+                neha::record::EventKind::BotAccessChanged
+                    | neha::record::EventKind::PageAccessChanged
+                    | neha::record::EventKind::PageDeleted
+            ) {
                 view = visibility();
             }
             if visible_to(account, &event, &view) && admits(capabilities, event.kind) {
@@ -7002,6 +7153,8 @@ pub(crate) struct Visibility {
     pub(crate) readable_chats: HashSet<Id>,
     /// The Runs whose Chat the account owns and may still open.
     pub(crate) readable_runs: HashSet<Id>,
+    /// The Pages the account may read.
+    pub(crate) readable_pages: HashSet<Id>,
     /// Whether `readable_chats` and `readable_runs` are the projection's answer
     /// rather than a test hook's role-only filter.
     pub(crate) readable_chats_known: bool,
@@ -7033,6 +7186,12 @@ fn visibility(server: &SpaceServer, account: Id) -> Visibility {
                 .filter(|run| state.reads_chat(run.chat, account).is_some())
                 .map(|run| run.id)
                 .collect(),
+            readable_pages: state
+                .pages
+                .values()
+                .filter(|page| page.view.access.allows(page.view.owner, account))
+                .map(|page| page.view.id)
+                .collect(),
             readable_chats_known: true,
         },
         Err(_) => Visibility {
@@ -7040,6 +7199,7 @@ fn visibility(server: &SpaceServer, account: Id) -> Visibility {
             usable_bots: HashSet::new(),
             readable_chats: HashSet::new(),
             readable_runs: HashSet::new(),
+            readable_pages: HashSet::new(),
             readable_chats_known: true,
         },
     }
@@ -7110,6 +7270,46 @@ fn visible_to(account: Id, event: &neha::record::Event, view: &Visibility) -> bo
             | EventKind::PluginReported
     ) {
         return administers;
+    }
+    // Page content is read through its own ACL, not through the source Chat
+    // or the Bot that authored it. A Page event names no Chat once it has been
+    // saved, so the projection's readable Pages decide.
+    if matches!(
+        event.kind,
+        EventKind::PageCreated | EventKind::PageSaved | EventKind::PageRenamed
+    ) {
+        return event
+            .data
+            .get("page")
+            .and_then(Value::as_str)
+            .and_then(|page| page.parse::<Id>().ok())
+            .is_some_and(|page| view.readable_pages.contains(&page));
+    }
+    // A sharing change tells both the People who lost access and those who
+    // gained it, so either side of the change admits it. The event carries no
+    // Page title or content.
+    if event.kind == EventKind::PageAccessChanged {
+        let neha::record::Author::User(owner) = event.author else {
+            return false;
+        };
+        let previous = event
+            .data
+            .get("previous")
+            .cloned()
+            .and_then(|value| serde_json::from_value::<neha::record::PageAccess>(value).ok());
+        let access = event
+            .data
+            .get("access")
+            .cloned()
+            .and_then(|value| serde_json::from_value::<neha::record::PageAccess>(value).ok());
+        return owner == account
+            || previous.is_some_and(|access| access.allows(owner, account))
+            || access.is_some_and(|access| access.allows(owner, account));
+    }
+    // A deletion carries only the Page identifier. Every client that reads
+    // Page events refreshes; the capability gate keeps older clients out.
+    if event.kind == EventKind::PageDeleted {
+        return true;
     }
     if matches!(event.author, neha::record::Author::User(author) if author == account) {
         return true;
@@ -8079,6 +8279,7 @@ pub mod test_support {
             usable_bots: std::collections::HashSet::new(),
             readable_chats: std::collections::HashSet::new(),
             readable_runs: std::collections::HashSet::new(),
+            readable_pages: std::collections::HashSet::new(),
             readable_chats_known: false,
         };
         super::catch_up(reader, out, cursor, limit, account, capabilities, &allows)
@@ -8390,6 +8591,7 @@ mod tests {
             usable_bots: HashSet::from([bot]),
             readable_chats: HashSet::from([chat]),
             readable_runs: HashSet::new(),
+            readable_pages: HashSet::new(),
             readable_chats_known: true,
         };
         assert!(super::visible_to(account, &message, &allowed));
@@ -8399,6 +8601,7 @@ mod tests {
             usable_bots: HashSet::new(),
             readable_chats: HashSet::new(),
             readable_runs: HashSet::new(),
+            readable_pages: HashSet::new(),
             readable_chats_known: true,
         };
         assert!(
@@ -8421,6 +8624,7 @@ mod tests {
             usable_bots: HashSet::from([bot]),
             readable_chats: HashSet::from([chat]),
             readable_runs: HashSet::from([run]),
+            readable_pages: HashSet::new(),
             readable_chats_known: true,
         };
         assert!(super::visible_to(account, &reply, &run_readable));
@@ -8444,6 +8648,104 @@ mod tests {
             serde_json::json!({"bot": bot, "access": {"kind": "owner_only"}}),
         );
         assert!(super::visible_to(account, &changed, &revoked));
+    }
+
+    #[test]
+    fn a_page_event_follows_page_access_not_the_chat() {
+        use neha::record::{Author, EventKind};
+        use std::collections::HashSet;
+
+        let owner = Id::new();
+        let member = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let page = Id::new();
+        let created = event(
+            EventKind::PageCreated,
+            Author::Bot(bot),
+            Some(owner),
+            serde_json::json!({
+                "page": page,
+                "owner": owner,
+                "bot": bot,
+                "source_chat": chat,
+                "title": "Q3 report",
+            }),
+        );
+        let view = super::Visibility {
+            administers: false,
+            usable_bots: HashSet::new(),
+            readable_chats: HashSet::new(),
+            readable_runs: HashSet::new(),
+            readable_pages: HashSet::from([page]),
+            readable_chats_known: true,
+        };
+        assert!(
+            super::visible_to(owner, &created, &view),
+            "the Page's owner reads it without the source Chat"
+        );
+        let member_view = super::Visibility {
+            administers: false,
+            usable_bots: HashSet::new(),
+            readable_chats: HashSet::new(),
+            readable_runs: HashSet::new(),
+            readable_pages: HashSet::new(),
+            readable_chats_known: true,
+        };
+        assert!(
+            !super::visible_to(member, &created, &member_view),
+            "the source Chat and the Bot's access grant no Page access"
+        );
+
+        let shared = event(
+            EventKind::PageAccessChanged,
+            Author::User(owner),
+            None,
+            serde_json::json!({
+                "page": page,
+                "previous": {"kind": "owner_only"},
+                "access": {"kind": "space"},
+            }),
+        );
+        assert!(
+            super::visible_to(member, &shared, &member_view),
+            "a newly shared reader learns about the change"
+        );
+        let revoked = event(
+            EventKind::PageAccessChanged,
+            Author::User(owner),
+            None,
+            serde_json::json!({
+                "page": page,
+                "previous": {"kind": "space"},
+                "access": {"kind": "owner_only"},
+            }),
+        );
+        assert!(
+            super::visible_to(member, &revoked, &member_view),
+            "a revoked reader learns to drop the Page"
+        );
+        let private_change = event(
+            EventKind::PageAccessChanged,
+            Author::User(owner),
+            None,
+            serde_json::json!({
+                "page": page,
+                "previous": {"kind": "owner_only"},
+                "access": {"kind": "owner_only"},
+            }),
+        );
+        assert!(
+            !super::visible_to(member, &private_change, &member_view),
+            "an unrelated member learns nothing from a private Page"
+        );
+        let deleted = event(
+            EventKind::PageDeleted,
+            Author::User(owner),
+            None,
+            serde_json::json!({"page": page}),
+        );
+        assert!(super::visible_to(member, &deleted, &member_view));
     }
 
     /// A demotion between two catch-up pages hides the later invitation
@@ -8489,6 +8791,7 @@ mod tests {
             usable_bots: std::collections::HashSet::new(),
             readable_chats: std::collections::HashSet::new(),
             readable_runs: std::collections::HashSet::new(),
+            readable_pages: std::collections::HashSet::new(),
             readable_chats_known: false,
         };
         super::catch_up(

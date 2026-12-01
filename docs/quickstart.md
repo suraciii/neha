@@ -237,7 +237,7 @@ target/debug/neha bot create Runner --computer local
 
 The panel shows the Bot's name, its picture drawn from that name, its Computer with its name, kind, sharing, and whether it is online, its Model and thinking level, and its access. Change the name in the Info tab. Choose another Model or thinking level for the Bot; without one it uses the Space's default, and clearing one puts it back on that default. Move the Bot to another Computer you own from the Computer tab.
 
-For a Bot on a Local Computer, the Computer tab shows the folders the Bot may write and whether it has full access. Grant a folder there, or turn full access on: the panel states the risk and asks you to confirm before anything changes. The Library tab lists the Bot's Ask and Allow rules, and you can add and remove them there.
+For a Bot on a Local Computer, the Computer tab shows the folders the Bot may write and whether it has full access. Grant a folder there, or turn full access on: the panel states the risk and asks you to confirm before anything changes. The Rules & memory tab lists the Bot's Ask and Allow rules, and you can add and remove them there.
 
 Settings shows the Space's Providers and Models, the catalog's state, and the Computers you added or created with each one's name, kind, sharing, and whether it is online. The built-in Space Computer is not listed there: it needs no setup or management.
 

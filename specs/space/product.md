@@ -10,9 +10,9 @@ Owned by space. Every other topic depends on a Space to hold its record.
 2. The record lives in the Space and nowhere else.
 3. An Admin configures the model providers a Space offers.
 
-## Deliverables
+## Distribution
 
-| Deliverable | Platforms | Role |
+| Form | Platforms | Role |
 | --- | --- | --- |
 | Desktop app | Windows first | Client; starts a Local Space or connects to a Space |
 | Android app | Android first, iOS later | A full client; connects to a Space |

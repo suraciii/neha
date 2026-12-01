@@ -23,6 +23,7 @@ Contracts live in [../specs/](../specs/). Domain terms live in [../CONTEXT.md](.
 - [Memory](memory.md) — what a Bot keeps as rules and notes, the scope each entry applies in, and how to read or clear one.
 - [Vault](vault.md) — ask a Bot for a credential, answer the Card, and see, edit, replace, or remove your Vault entries.
 - [Send and receive Files](files.md) — send a file in a Chat, download a File, and let a Bot take and deliver Files.
+- [Pages](pages.md) — ask a Bot for a report, share it, rename it, and delete it.
 - [Storage](storage.md) — where a Space keeps the bytes of its Files, and how to use an S3-compatible bucket.
 - [Upgrade a Space](upgrading.md) — back up the Space's home, replace the binary and the client, and read what the schema migration and the version check do.
 

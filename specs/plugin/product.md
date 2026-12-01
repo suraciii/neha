@@ -88,9 +88,9 @@ A tool MAY answer with an interactive Card in the Chat. The Card cannot read the
 
 A skill adds no authority: its instructions carry only what the Bot was already allowed to do.
 
-A package can carry skills; installing it creates their entries in the Space's library.
+A package can carry skills; installing it adds them to the Space's skills.
 
-An Admin adds a skill to the Space's library; a Bot's owner adds one to that Bot's library and enables skills for the Bot. A skill that a Bot wrote itself is not installed; [Bot](../bot/product.md) covers it.
+An Admin adds a skill for the Space; a Bot's owner adds one for that Bot and enables that skill for the Bot. A skill that a Bot wrote itself is not installed; [Bot](../bot/product.md) covers it.
 
 A script that a skill carries runs only as one of the Bot's actions, and its first run for the Bot and the acting User asks before it proceeds.
 

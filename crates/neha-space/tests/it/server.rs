@@ -11904,6 +11904,103 @@ async fn a_bot_run_token_only_reaches_its_own_chat() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_bot_page_save_posts_a_card_and_serves_current_html() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, session) = admin(&running, &invite).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+    let acting = {
+        let state = running.test_fields().state.lock().unwrap();
+        state.bots[&bot].owner
+    };
+    let bot_token = {
+        let mut state = running.test_fields().state.lock().unwrap();
+        state.issue_bot_token(neha_space::state::BotToken {
+            bot,
+            chat,
+            run: Id::new(),
+            acting,
+            expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        })
+    };
+    let client = reqwest::Client::new();
+    let command_id = Id::new();
+    let saved: Value = client
+        .post(format!("{}/api/bot/pages", running.url()))
+        .query(&[
+            ("command", command_id.to_string()),
+            ("title", "Q3 report".to_owned()),
+        ])
+        .bearer_auth(&bot_token)
+        .body("<h1>Q3</h1>")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let page: Id = serde_json::from_value(saved["page"].clone()).unwrap();
+    let card: Id = serde_json::from_value(saved["message"].clone()).unwrap();
+    assert_eq!(saved["version"], 1);
+
+    let shown = command(&mut socket, Id::new(), CommandCall::PageShow { page }).await;
+    assert_eq!(shown["title"], "Q3 report");
+    assert_eq!(shown["current_version"], 1);
+    let messages = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ChatRead { chat, from: None },
+    )
+    .await;
+    let message = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["id"] == json!(card))
+        .unwrap();
+    assert_eq!(message["card"]["kind"], "page");
+    assert_eq!(message["card"]["input"]["page"], json!(page));
+    assert_eq!(message["card"]["input"]["version"], 1);
+
+    let library = command(&mut socket, Id::new(), CommandCall::PageLibrary { bot }).await;
+    assert_eq!(library["pages"].as_array().unwrap().len(), 1);
+    assert!(library["files"].as_array().unwrap().is_empty());
+
+    let content = client
+        .get(format!("{}/api/pages/{page}/content", running.url()))
+        .bearer_auth(&session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(content.status(), reqwest::StatusCode::OK);
+    let policy = content
+        .headers()
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(policy.contains("default-src 'none'"));
+    assert_eq!(content.text().await.unwrap(), "<h1>Q3</h1>");
+    let unauthenticated = client
+        .get(format!("{}/api/pages/{page}/content", running.url()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauthenticated.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    command(&mut socket, Id::new(), CommandCall::PageDelete { page }).await;
+    let gone = client
+        .get(format!("{}/api/pages/{page}/content", running.url()))
+        .bearer_auth(&session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(gone.status(), reqwest::StatusCode::NOT_FOUND);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_bot_file_message_names_the_run_that_sent_it() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;

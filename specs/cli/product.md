@@ -109,7 +109,7 @@ A package that changed between the report and the install is refused, and an ins
 
 `neha plugin list` prints each package, its commit, and what it brought.
 
-`neha skill add <path> [--bot <bot>]` adds a skill to the Space's library or to a Bot's. `neha bot mcp enable <bot> <server>` and `neha bot skill enable <bot> <skill>` give a Bot a server or a skill; `disable` takes it away.
+`neha skill add <path> [--bot <bot>]` adds a skill for the Space or for a Bot. `neha bot mcp enable <bot> <server>` and `neha bot skill enable <bot> <skill>` give a Bot a server or a skill; `disable` takes it away.
 
 ## Computers
 
@@ -225,6 +225,24 @@ A `neha chat send` while the Bot works or waits redirects the work: the Run in p
 The command that was waiting on the redirected Run prints `The run was stopped before it finished.` and its stopped status, and exits normally. A send that finds earlier requests queued joins the queue behind them and prints its place.
 
 A `neha chat send` that meets a waiting Credential request asks for the value with a prompt that hides it and submits it.
+
+## Pages
+
+A Bot's shell saves a Page with `neha page save --file <path> --title <title>`; the Page belongs to the User the run acts for. `--page <id>` appends a version to the Bot's Page and takes no title. Only a Bot's run token creates or updates Page content.
+
+A User's credential reads and manages Pages:
+
+| Command | What it does |
+| --- | --- |
+| `neha page show <id>` | Prints the Page's metadata |
+| `neha page list --bot <id>` | Prints the Bot's Pages and delivered Files |
+| `neha page rename <id> <title>` | Renames the Page; owner only |
+| `neha page share <id> --people <ids>…` | Shares with named Users; owner only |
+| `neha page share <id> --space` | Shares with the Space; owner only |
+| `neha page share <id>` | Makes the Page private; owner only |
+| `neha page delete <id>` | Deletes the Page; owner only |
+
+A shared Page is readable through `page show` and in its viewer, not only through the source Chat. [Page](../page/product.md) owns access and versions.
 
 ## Search
 

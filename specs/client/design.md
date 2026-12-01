@@ -106,6 +106,14 @@ Joining and signing in set the session cookie. The cookie carries the same devic
 
 The `Authorization` header remains for the CLI and other native clients. The browser client does not use it.
 
+## Pages
+
+A Page Card carries only the Page identifier and the version its Message showed. The client reads the Page's current metadata when it shows the Card and requests the HTML only when the reader opens it.
+
+The Page HTML is a separate authorized response, never part of the record or the client's own document. It is rendered in an iframe with `sandbox="allow-scripts"` and no same-origin, forms, popups, or top-level navigation. The route carries a policy that forbids network loads and access to the Space.
+
+The client does not insert Page HTML with `innerHTML` or `srcdoc`. A failed or unauthorized content request shows the unavailable state and keeps no title or bytes.
+
 ## Limits
 
 The client has one command connection. It loads its view, then follows the record from a cursor. A reconnect resumes from the last cursor; a cursor the Space can no longer serve gives the client a fresh snapshot.

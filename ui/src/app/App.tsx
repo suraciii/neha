@@ -154,6 +154,7 @@ export default function App() {
     openBotChat,
     openBotPanel,
     pageBotId,
+    pageEvents,
     panes,
     refreshComputers,
     refreshVault,
@@ -443,6 +444,9 @@ export default function App() {
                 </Show>
                 <ChatPage
                   account={account}
+                  users={chatState.users}
+                  commands={commands}
+                  pageEvents={pageEvents()}
                   showManage={showManage}
                   libraryView={libraryView}
                   panes={panes}

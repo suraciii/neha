@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account, Approval, Bot, ChatStatus, Computer, Message } from "@/shared/api";
+import type { Account, Approval, Bot, ChatStatus, Commands, Computer, Message } from "@/shared/api";
 import { timeOfDay } from "@/shared/lib/format";
 import ChatView from "./ChatView";
 
@@ -43,6 +43,10 @@ const computer: Computer = {
   supports_grants: true,
   supports_full_access: false,
 };
+
+// The Chat's Page Cards read through the command transport. This view's tests
+// show no Page Card, so the transport answers none.
+const commands = { command: vi.fn() } as unknown as Commands;
 
 // One Message the record holds. The author names the turn's owner and `acting`
 // names the User a Bot worked for.
@@ -115,6 +119,9 @@ function view(overrides: Overrides = {}) {
   const onSend: ChatViewProps["onSend"] = overrides.onSend ?? (async () => "sent");
   const base = {
     account,
+    users: [],
+    commands,
+    pageEvents: 0,
     bot,
     computer: overrides.computer === undefined ? computer : overrides.computer,
     messages: overrides.messages ?? [],
@@ -645,6 +652,9 @@ describe("ChatView", () => {
       const screen = render(() => (
         <ChatView
           account={account}
+          users={[]}
+          commands={commands}
+          pageEvents={0}
           bot={bot}
           computer={computer}
           messages={messages()}
