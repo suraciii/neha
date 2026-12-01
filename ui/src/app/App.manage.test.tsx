@@ -847,7 +847,7 @@ describe("App management", () => {
     // The primary never reads as broken: pressing it empty says what it needs.
     press(view, "Connect Provider");
     await waitFor(() =>
-      expect(element(view, ".field__hint--warn").textContent).toContain("Choose a vendor"),
+      expect(element(view, ".field__hint--warn").textContent).toContain("Choose a Provider"),
     );
     expect(space.connects).toHaveLength(0);
     choose(view, "vendor", "openai");
@@ -921,7 +921,7 @@ describe("App management", () => {
 
     expect(rowValue(view, "Catalog", "Source")).toContain("https://models.dev/api.json");
     expect(rowValue(view, "Catalog", "Fetched")).toContain("Nov");
-    expect(rowValue(view, "Catalog", "Vendors")).toBe("42");
+    expect(rowValue(view, "Catalog", "Providers")).toBe("42");
     expect(rowValue(view, "Catalog", "Models")).toBe("900");
     // A cache that is due says so.
     expect(rowValue(view, "Catalog", "Freshness")).toContain("A newer catalog is due.");
