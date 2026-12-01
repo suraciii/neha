@@ -7,6 +7,7 @@
 //! two different rule sets.
 
 use neha::error::ErrorCode;
+use neha::record::ComputerSharing;
 
 use crate::identity::PairingRequest;
 use crate::server::identity_error;
