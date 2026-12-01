@@ -11,7 +11,6 @@ describe("the live avatar motion", () => {
       for (const value of Object.values(frame)) expect(Number.isFinite(value)).toBe(true);
     }
     expect(liveFrame("idle", 0, 7)).not.toEqual(liveFrame("idle", 1, 7));
-    expect(liveFrame("blocked", 0.8, 7).lid).toBeLessThan(1);
   });
 
   it("stills for reduced motion", () => {
@@ -21,7 +20,6 @@ describe("the live avatar motion", () => {
       scaleY: 1,
       dx: 0,
       dy: 0,
-      lid: 1,
     });
   });
 

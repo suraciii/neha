@@ -1,10 +1,10 @@
 /* The Bot's picture.
  *
- * Every Bot is drawn as Neha's own cat: broad ears that flow into the cheeks,
- * dark almond eyes, a cream muzzle, and a soft chin. The persisted shape
- * chooses one of thirteen cat faces; the persisted colour chooses one of
- * eleven coats. The wrapper supplies the fill, state, size, and live/still
- * choice. No halo, ring, or breathing outline is drawn around the body.
+ * Every Bot is a d20: a central triangular face carries the roll, a faceted surround
+ * gives it the dice silhouette, and a cream numeral sits inside the
+ * face. The persisted colour chooses the die, and a persisted 1–20 result
+ * chooses the numeral. The wrapper supplies the fill, state, size, and
+ * live/still choice. No halo, ring, or breathing outline is drawn around it.
  *
  * The colour tokens in styles.css carry the measured palette, including its
  * dark variants; they are hex because they are the artwork's own colours, not
@@ -17,7 +17,6 @@
   /* The ground the picture stands on, so the state dot reads as a badge on it
    * rather than as part of the shape. The roster sets it per row. */
   --bav-ground: var(--raised);
-  --cat-inner: var(--cat-muzzle);
   position: relative;
   display: inline-grid;
   place-items: center;
@@ -53,7 +52,7 @@
   height: 100%;
 }
 
-/* The cat SVG fills the slot. */
+/* The d20 SVG fills the slot. */
 .bav__art > svg {
   display: block;
   width: 100%;
@@ -128,10 +127,17 @@
   background: var(--danger);
 }
 
-/* The cat engine. The head and its broad ears are one continuous outline; the
- * dark almond eyes stay separate so the live layer can blink them. */
-.bav__cat {
+/* The dice engine. The SVG contains the whole d20; the live layer only
+ * transforms its [data-die-live] group. */
+.bav__die {
   display: block;
   width: 100%;
   height: 100%;
+}
+
+/* A 26px avatar is smaller than the numeral's design size can comfortably
+ * carry. The class raises the scaled numeral so a two-digit result still has
+ * a readable stroke; the central face has room for it. */
+.bav--sm .bav__die text {
+  font-size: 32px;
 }

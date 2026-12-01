@@ -32,17 +32,17 @@ use neha::record::{
 };
 use neha::seq::Seq;
 use neha::surface::{
-    BotComputer, BotCreate, BotSharing, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate,
-    FileSummary, McpSignInStart, MessageSend, ModelSpec, ProviderAdd, ProviderConnect,
-    ProviderProtocol, ProviderUpdate, Search, SearchGroup, SearchKind, SearchResult, SearchResults,
-    SkillAdd, Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, VaultSet,
-    VaultUpdate,
+    BotComputer, BotCreate, BotPicture, BotPictureColour, BotPictureShape, BotSharing, BotUpdate,
+    CommandCall, ComputerCreate, ComputerUpdate, FileSummary, McpSignInStart, MessageSend,
+    ModelSpec, ProviderAdd, ProviderConnect, ProviderProtocol, ProviderUpdate, Search, SearchGroup,
+    SearchKind, SearchResult, SearchResults, SkillAdd, Thinking, ThinkingApi, ThinkingLevel,
+    ThinkingLevelInput, ThinkingOption, VaultSet, VaultUpdate,
 };
 use neha::vault::{
     MAX_ENTRIES as MAX_VAULT_ENTRIES, VaultBots, VaultKind, check_bots, check_hint,
     check_kind_usable, check_label, check_name, check_value, secret_variable,
 };
-use rand::Rng as _;
+use rand::{Rng as _, RngExt as _};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -11623,6 +11623,43 @@ async fn open_chat_outcome(
     }))
 }
 
+fn random_bot_picture() -> BotPicture {
+    const COLOURS: [BotPictureColour; 11] = [
+        BotPictureColour::Black,
+        BotPictureColour::Blue,
+        BotPictureColour::Brown,
+        BotPictureColour::Cyan,
+        BotPictureColour::Gray,
+        BotPictureColour::Green,
+        BotPictureColour::Magenta,
+        BotPictureColour::Orange,
+        BotPictureColour::Red,
+        BotPictureColour::Violet,
+        BotPictureColour::Yellow,
+    ];
+    let colour = COLOURS[rand::rng().random_range(0..COLOURS.len())];
+    BotPicture {
+        shape: BotPictureShape::Sparkle,
+        colour,
+        value: Some(rand::rng().random_range(1..=20)),
+    }
+}
+
+// A create that names no picture still gets a persisted identity: a colour and
+// a d20 result, so the face does not change when the Bot is renamed. A picture
+// that already names a result keeps it; an older picture that names only shape
+// and colour gains a result.
+fn bot_picture_for_create(picture: Option<BotPicture>) -> BotPicture {
+    match picture {
+        Some(picture) if picture.value.is_some() => picture,
+        Some(picture) => BotPicture {
+            value: Some(rand::rng().random_range(1..=20)),
+            ..picture
+        },
+        None => random_bot_picture(),
+    }
+}
+
 async fn bot_create(
     context: &CommandContext<'_>,
     account: &Account,
@@ -11633,6 +11670,13 @@ async fn bot_create(
     let name = arguments.name.trim().to_owned();
     if name.is_empty() {
         return Err(ApiError::invalid_argument("a Bot needs a name"));
+    }
+    if let Some(value) = arguments.picture.and_then(|picture| picture.value)
+        && !(1..=20).contains(&value)
+    {
+        return Err(ApiError::invalid_argument(
+            "a Bot picture's d20 result is 1 through 20",
+        ));
     }
     // A recorded create answers only its creator: its result names the Bot,
     // the Chat, and the Computer, so another account that knows the command
@@ -11749,10 +11793,11 @@ async fn bot_create(
     if let Some(draft) = created_computer {
         drafts.push(draft);
     }
+    let picture = bot_picture_for_create(arguments.picture);
     drafts.push(EventDraft::new(
         EventKind::BotCreated,
         Author::User(account.id),
-        json!({"bot": bot, "owner": account.id, "name": name, "computer": computer, "chat": chat, "thinking": arguments.thinking, "model": arguments.model, "picture": arguments.picture}),
+        json!({"bot": bot, "owner": account.id, "name": name, "computer": computer, "chat": chat, "thinking": arguments.thinking, "model": arguments.model, "picture": picture}),
     ));
     drafts.push(EventDraft::new(
         EventKind::ChatCreated,
@@ -11772,7 +11817,7 @@ async fn bot_create(
             "grants": Vec::<String>::new(),
             "thinking": arguments.thinking,
             "model": arguments.model,
-            "picture": arguments.picture,
+            "picture": picture,
         },
         "computer": computer_view,
         "chat": {"id": chat, "owner": account.id, "bot": bot},
@@ -11849,6 +11894,7 @@ pub async fn welcome_bot(
     let bot = Id::new();
     let chat = Id::new();
     let name = "My Bot".to_owned();
+    let picture = random_bot_picture();
     let (computer, created_computer) = ensure_space_computer(context, account)?;
     let workspace = created_computer
         .as_ref()
@@ -11860,7 +11906,7 @@ pub async fn welcome_bot(
     drafts.push(EventDraft::new(
         EventKind::BotCreated,
         Author::User(account.id),
-        json!({"bot": bot, "owner": account.id, "name": name, "computer": computer.id, "chat": chat, "thinking": null, "model": null}),
+        json!({"bot": bot, "owner": account.id, "name": name, "computer": computer.id, "chat": chat, "thinking": null, "model": null, "picture": picture}),
     ));
     drafts.push(EventDraft::new(
         EventKind::ChatCreated,
@@ -11880,6 +11926,7 @@ pub async fn welcome_bot(
             "grants": Vec::<String>::new(),
             "thinking": null,
             "model": null,
+            "picture": picture,
         },
         "computer": viewed_computer(&computer, context.links, context.worker),
         "chat": {"id": chat, "owner": account.id, "bot": bot},

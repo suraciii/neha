@@ -12,11 +12,12 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 
 useView();
 
-function pictureOf(node: Element): { shape: string; colour: string } {
+function pictureOf(node: Element): { shape: string; colour: string; value: string | null } {
   const shape = Array.from(node.classList).find((name) => name.startsWith("bav-shape--"));
   const colour = Array.from(node.classList).find((name) => name.startsWith("bav-c--"));
-  if (!shape || !colour) throw new Error("the node is not a Bot picture");
-  return { shape, colour };
+  const value = node.querySelector("svg[data-die-value]")?.getAttribute("data-die-value") ?? null;
+  if (!shape || !colour || value === null) throw new Error("the node is not a Bot picture");
+  return { shape, colour, value };
 }
 
 describe("Bot pictures", () => {
@@ -33,10 +34,10 @@ describe("Bot pictures", () => {
   });
 
   it("keeps a chosen picture in the header, row, and empty state", async () => {
-    space.bot.picture = { shape: "star", colour: "green" };
+    space.bot.picture = { shape: "star", colour: "green", value: 13 };
     const view = await openChat();
 
-    const expected = { shape: "bav-shape--star", colour: "bav-c--green" };
+    const expected = { shape: "bav-shape--star", colour: "bav-c--green", value: "13" };
     expect(pictureOf(element(view, ".chat__head .bav"))).toEqual(expected);
     expect(pictureOf(element(view, ".roster__row.is-active .bav"))).toEqual(expected);
     expect(pictureOf(element(view, ".chat__empty-avatar .bav"))).toEqual(expected);

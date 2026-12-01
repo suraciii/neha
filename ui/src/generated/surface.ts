@@ -28,24 +28,32 @@ model?: string | null,
 /**
  * The picture the User chose, if any.
  *
- * An absent value leaves the picture to the client, which derives it from
- * the Bot's name. A picture set here is kept with the Bot and wins over
- * that derivation.
+ * An absent picture gets one from the Space, which persists a colour and
+ * a d20 result with the Bot. A picture set here is kept with the Bot; a
+ * picture recorded before the dice engine derives its result from the
+ * name.
  */
 picture?: BotPicture | null, };
 
 /**
- * A Bot's picture: one of the product's shapes and colours.
+ * A Bot's picture: one of the product's shapes and colours, and the d20
+ * result it shows.
  */
 export type BotPicture = { 
 /**
- * The body shape.
+ * The body shape. Kept for pictures recorded before the dice engine; the
+ * dice silhouette does not use it.
  */
 shape: BotPictureShape, 
 /**
  * The body colour.
  */
-colour: BotPictureColour, };
+colour: BotPictureColour, 
+/**
+ * The d20 result, 1 through 20. Absent on pictures recorded before the
+ * dice engine; the client derives one from the name.
+ */
+value?: number | null, };
 
 /**
  * The colours a Bot's picture may use.

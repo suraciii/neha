@@ -1,8 +1,7 @@
 // The live preview's motion. The reference engine's Idle_B, Working_B,
 // Blocked_A, Done_A, and Done_B recipes drive the states this client shows.
-// This layer samples their position/rotation/squash/expression tracks into the
-// cat's body and blink; the desktop's separate zoom/scale channel is not
-// applied.
+// This layer samples their position/rotation/squash tracks into the d20's
+// body; the desktop's separate zoom/scale channel is not applied.
 import { type Clip, type ClipName, type ClipTrack, OFFICIAL_CLIPS } from "./officialClips";
 
 export type LiveState = "idle" | "working" | "waiting" | "blocked" | "thinking" | "done" | "unread";
@@ -13,7 +12,6 @@ export interface LiveFrame {
   scaleY: number;
   dx: number;
   dy: number;
-  lid: number;
 }
 
 const CLIP_FOR_STATE: Record<LiveState, ClipName> = {
@@ -68,39 +66,6 @@ function sample<T extends number[]>(
   return tracks.at(-1)?.v ?? fallback;
 }
 
-function expressionAt(clip: Clip, at: number): string | null {
-  let value: string | null = null;
-  for (const track of clip.tracks.expression ?? []) {
-    if (track.t <= at) value = track.v;
-  }
-  return value;
-}
-
-function blinkAt(clip: Clip, at: number): number {
-  let amount = 0;
-  for (const track of clip.tracks.expression ?? []) {
-    if (track.v !== "blink" || at < track.t) continue;
-    const local = at - track.t;
-    if (local < 0.16) amount = Math.max(amount, Math.sin((local / 0.16) * Math.PI));
-  }
-  return amount;
-}
-
-function baseLid(expression: string | null): number {
-  switch (expression) {
-    case "happy":
-      return 0.58;
-    case "confused":
-      return 0.5;
-    case "inspect":
-      return 0.85;
-    case "sleepy":
-      return 0.35;
-    default:
-      return 1;
-  }
-}
-
 function clamp(value: number, low: number, high: number): number {
   return Math.max(low, Math.min(high, value));
 }
@@ -123,7 +88,7 @@ export function liveFrame(
   reduced = false,
 ): LiveFrame {
   if (reduced) {
-    return { rotate: 0, scaleX: 1, scaleY: 1, dx: 0, dy: 0, lid: 1 };
+    return { rotate: 0, scaleX: 1, scaleY: 1, dx: 0, dy: 0 };
   }
   const clip = OFFICIAL_CLIPS[CLIP_FOR_STATE[state]];
   const offset = ((seed % 997) / 997) * clip.duration;
@@ -131,16 +96,13 @@ export function liveFrame(
   const position = sample<number[]>(clip.tracks.position, at, [0, 0]);
   const rotation = sample<number[]>(clip.tracks.rotation, at, [0, 0, 0]);
   const squash = sample<number[]>(clip.tracks.squash, at, [1, 1]);
-  const expression = expressionAt(clip, at);
   const yaw = rotation[1] ?? 0;
   const roll = rotation[2] ?? 0;
-  const blink = blinkAt(clip, at);
   return {
     rotate: clamp(yaw * 0.35 + roll * 0.15, -14, 14),
     scaleX: squash[0] ?? 1,
     scaleY: squash[1] ?? 1,
     dx: (position[0] ?? 0) * 24,
     dy: -(position[1] ?? 0) * 24,
-    lid: Math.max(0.04, baseLid(expression) * (1 - blink * 0.95)),
   };
 }

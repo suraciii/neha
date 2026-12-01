@@ -8390,7 +8390,7 @@ mod tests {
                     "name": "Scout",
                     "computer": computer,
                     "chat": chat,
-                    "picture": {"shape": "sparkle", "colour": "violet"},
+                    "picture": {"shape": "sparkle", "colour": "violet", "value": 20},
                 }),
                 2,
             ))
@@ -8401,6 +8401,7 @@ mod tests {
             Some(neha::surface::BotPicture {
                 shape: neha::surface::BotPictureShape::Sparkle,
                 colour: neha::surface::BotPictureColour::Violet,
+                value: Some(20),
             })
         );
     }

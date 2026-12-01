@@ -351,6 +351,7 @@ export default function SearchDialog(props: SearchDialogProps) {
                                         name={name()}
                                         shape={known?.picture?.shape}
                                         colour={known?.picture?.colour}
+                                        value={known?.picture?.value ?? undefined}
                                         size="sm"
                                       />
                                     );

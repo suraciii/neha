@@ -10,7 +10,7 @@ import "./ActivityCard.css";
 interface ActivityCardProps {
   activity: RunActivity;
   botName: string;
-  botPicture?: { shape: BotShape; colour: BotColour };
+  botPicture?: { shape: BotShape; colour: BotColour; value?: number | null };
   // The Chat's Files, so a produced File can name itself.
   files: Record<string, FileSummary>;
   // The Run failed; the card opens itself, because the reason is why it failed
@@ -95,6 +95,7 @@ export default function ActivityCard(props: ActivityCardProps) {
           name={props.botName}
           shape={props.botPicture?.shape}
           colour={props.botPicture?.colour}
+          value={props.botPicture?.value ?? undefined}
           size="sm"
         />
         <Show when={!props.failed && !props.stopped}>

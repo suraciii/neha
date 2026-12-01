@@ -7,7 +7,7 @@ import Icon from "@/shared/ui/Icon";
 interface CredentialCardProps {
   request: VaultRequest;
   botName: string;
-  botPicture?: { shape: BotShape; colour: BotColour };
+  botPicture?: { shape: BotShape; colour: BotColour; value?: number | null };
   // The answer for this request is on its way to the Space.
   pending: boolean;
   // Saves the typed value: it leaves with the command and is never kept on this
@@ -53,6 +53,7 @@ export default function CredentialCard(props: CredentialCardProps) {
           name={props.botName}
           shape={props.botPicture?.shape}
           colour={props.botPicture?.colour}
+          value={props.botPicture?.value ?? undefined}
           size="sm"
         />
         <div class="approval__head-text">

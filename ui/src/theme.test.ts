@@ -472,9 +472,8 @@ describe("the theme's palette", () => {
     // are listed as forbidden.
     const CHROMATIC = new Set([
       ...PICTURE_COLORS,
-      "--cat-eye",
-      "--cat-muzzle",
-      "--cat-pupil",
+      "--die-ink",
+      "--die-number",
       "--danger",
       "--danger-soft",
       "--danger-line",

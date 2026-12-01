@@ -2476,6 +2476,18 @@ async fn a_member_joining_a_space_with_a_model_receives_my_bot() {
     assert_eq!(bot["name"], "My Bot");
     assert_eq!(bot["owner"], json!(member));
     assert_eq!(bot["access"], json!({"kind": "owner_only"}));
+    let value = bot["picture"]["value"]
+        .as_u64()
+        .expect("a welcome d20 result");
+    assert!(
+        (1..=20).contains(&value),
+        "the welcome rolls a face: {value}"
+    );
+    assert!(
+        bot["picture"]["colour"].is_string(),
+        "the welcome stores a colour: {}",
+        bot["picture"]
+    );
 
     // Its Chat belongs to the Member.
     let chat: Id = serde_json::from_value(bot["chat"].clone()).unwrap();
@@ -2895,6 +2907,7 @@ async fn a_created_bot_keeps_the_chosen_picture() {
             picture: Some(neha::surface::BotPicture {
                 shape: neha::surface::BotPictureShape::Sparkle,
                 colour: neha::surface::BotPictureColour::Violet,
+                value: Some(20),
             }),
         }),
     )
@@ -2902,13 +2915,76 @@ async fn a_created_bot_keeps_the_chosen_picture() {
 
     assert_eq!(
         created["bot"]["picture"],
-        serde_json::json!({"shape": "sparkle", "colour": "violet"})
+        serde_json::json!({"shape": "sparkle", "colour": "violet", "value": 20})
     );
     let listed = command(&mut socket, Id::new(), CommandCall::BotList).await;
     assert_eq!(
         listed[0]["picture"],
-        serde_json::json!({"shape": "sparkle", "colour": "violet"})
+        serde_json::json!({"shape": "sparkle", "colour": "violet", "value": 20})
     );
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_created_without_a_picture_gets_a_persisted_d20() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+        }),
+    )
+    .await;
+    let picture = &created["bot"]["picture"];
+    let value = picture["value"].as_u64().expect("a stored d20 result");
+    assert!((1..=20).contains(&value), "the Space rolls a face: {value}");
+    assert!(
+        picture["colour"].is_string(),
+        "the Space stores a colour: {picture}"
+    );
+
+    let listed = command(&mut socket, Id::new(), CommandCall::BotList).await;
+    assert_eq!(
+        listed[0]["picture"], *picture,
+        "the result survives the list"
+    );
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_picture_result_outside_the_d20_is_refused() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    for value in [0, 21] {
+        let refused = try_command(
+            &mut socket,
+            Id::new(),
+            CommandCall::BotCreate(BotCreate {
+                name: "Scout".to_owned(),
+                computer: None,
+                thinking: None,
+                model: None,
+                picture: Some(neha::surface::BotPicture {
+                    shape: neha::surface::BotPictureShape::Sparkle,
+                    colour: neha::surface::BotPictureColour::Violet,
+                    value: Some(value),
+                }),
+            }),
+        )
+        .await;
+        assert!(
+            matches!(refused, Err((ErrorCode::InvalidArgument, _))),
+            "a d20 result of {value} is not a face"
+        );
+    }
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
@@ -2931,6 +3007,7 @@ async fn a_restart_keeps_the_record_and_the_sign_in() {
             picture: Some(neha::surface::BotPicture {
                 shape: neha::surface::BotPictureShape::Heart,
                 colour: neha::surface::BotPictureColour::Magenta,
+                value: Some(7),
             }),
         }),
     )
@@ -2963,7 +3040,7 @@ async fn a_restart_keeps_the_record_and_the_sign_in() {
     assert_eq!(bots.as_array().unwrap().len(), 1);
     assert_eq!(
         bots[0]["picture"],
-        serde_json::json!({"shape": "heart", "colour": "magenta"})
+        serde_json::json!({"shape": "heart", "colour": "magenta", "value": 7})
     );
     socket.close(None).await.unwrap();
     second.shutdown().await;
@@ -8257,6 +8334,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
             picture: Some(neha::surface::BotPicture {
                 shape: neha::surface::BotPictureShape::Sparkle,
                 colour: neha::surface::BotPictureColour::Violet,
+                value: Some(20),
             }),
         }),
     )
@@ -8274,7 +8352,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
     assert_eq!(event.data["thinking"], json!("high"));
     assert_eq!(
         event.data["picture"],
-        json!({"shape": "sparkle", "colour": "violet"})
+        json!({"shape": "sparkle", "colour": "violet", "value": 20})
     );
     current_live.push(event);
 

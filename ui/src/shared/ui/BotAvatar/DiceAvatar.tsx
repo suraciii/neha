@@ -1,27 +1,24 @@
 import { createEffect, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 
-import type { BotShape } from "./BotAvatar";
-import { catArt } from "./catArt";
+import { diceArt } from "./diceArt";
 import { hashSeed, type LiveState, liveFrame } from "./liveMotion";
 import { subscribe } from "./liveTicker";
 
-interface CatAvatarProps {
-  shape: BotShape;
+interface DiceAvatarProps {
+  value: number;
   state: LiveState;
   name: string;
   live?: boolean;
 }
 
-function catTransform(frame: ReturnType<typeof liveFrame>): string {
-  return `translate(${frame.dx} ${frame.dy}) translate(64 70) rotate(${frame.rotate * 0.7}) scale(${frame.scaleX} ${frame.scaleY}) translate(-64 -70)`;
+function dieTransform(frame: ReturnType<typeof liveFrame>): string {
+  return `translate(${frame.dx} ${frame.dy}) translate(64 64) rotate(${frame.rotate * 0.8}) scale(${frame.scaleX} ${frame.scaleY}) translate(-64 -64)`;
 }
 
-export default function CatAvatar(props: CatAvatarProps) {
+export default function DiceAvatar(props: DiceAvatarProps) {
   const [reduced, setReduced] = createSignal(false);
   let host!: HTMLDivElement;
   let body: SVGGElement | null = null;
-  let eyes: SVGGElement[] = [];
-  let centers: { x: number; y: number }[] = [];
   let unsubscribe: (() => void) | null = null;
   let disposed = false;
   let started = 0;
@@ -29,21 +26,11 @@ export default function CatAvatar(props: CatAvatarProps) {
   const render = (time: number) => {
     if (body == null) return;
     if (!props.live) {
-      body.setAttribute("transform", "");
-      for (const eye of eyes) eye.removeAttribute("transform");
+      body.removeAttribute("transform");
       return;
     }
     const frame = liveFrame(props.state, time, hashSeed(props.name), untrack(reduced));
-    body.setAttribute("transform", catTransform(frame));
-    for (let index = 0; index < eyes.length; index += 1) {
-      const eye = eyes[index];
-      const center = centers[index];
-      if (eye == null || center == null) continue;
-      eye.setAttribute(
-        "transform",
-        `translate(${center.x} ${center.y}) scale(1 ${frame.lid}) translate(${-center.x} ${-center.y})`,
-      );
-    }
+    body.setAttribute("transform", dieTransform(frame));
   };
 
   const stop = () => {
@@ -65,19 +52,13 @@ export default function CatAvatar(props: CatAvatarProps) {
   const rebuild = () => {
     stop();
     if (host == null) return;
-    const art = catArt(props.shape);
-    host.innerHTML = art.markup;
-    body = host.querySelector<SVGGElement>("[data-cat-body]");
-    eyes = Array.from(host.querySelectorAll<SVGGElement>("[data-cat-eye]"));
-    centers = eyes.map((eye) => ({
-      x: Number(eye.dataset.cx ?? 64),
-      y: Number(eye.dataset.cy ?? 68),
-    }));
+    host.innerHTML = diceArt(props.value).markup;
+    body = host.querySelector<SVGGElement>("[data-die-live]");
     start();
   };
 
   createEffect(
-    () => props.shape,
+    () => props.value,
     () => rebuild(),
   );
   createEffect(
@@ -108,5 +89,5 @@ export default function CatAvatar(props: CatAvatarProps) {
     stop();
   });
 
-  return <div class="bav__art bav__art--cat" aria-hidden="true" ref={host} />;
+  return <div class="bav__art bav__art--dice" aria-hidden="true" ref={host} />;
 }

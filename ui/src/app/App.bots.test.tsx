@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ProtocolError } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
@@ -14,6 +14,16 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 type View = ReturnType<typeof renderApp>;
 
 useView();
+
+// The create form rolls a fresh d20. Pinning randomness makes the picture in
+// the payload and the preview's value deterministic without testing Math.random.
+beforeEach(() => {
+  vi.spyOn(Math, "random").mockReturnValue(0.01);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 // The button the test names, by what it says, or none when the page holds none.
 function button(view: View, text: string): HTMLButtonElement | null {
@@ -128,13 +138,14 @@ describe("App bots", () => {
     const reads = space.asked.filter((asked) => asked === "bot_list").length;
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
 
-    // The Bot is asked for by its name and nothing else: a Bot that names no
-    // Computer starts on its owner's Space Computer, so the arguments at the
-    // boundary are the whole of what was sent.
-    await waitFor(() =>
-      expect(frames("bot_create")).toEqual([{ name: "bot_create", args: { name: "Nova" } }]),
-    );
-    expect(space.creates).toEqual([{ name: "Nova" }]);
+    // The Bot is asked for by its name and its rolled picture: a Bot that
+    // names no Computer starts on its owner's Space Computer.
+    await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
+    expect(frames("bot_create")[0]?.args).toMatchObject({
+      name: "Nova",
+      picture: { value: 1 },
+    });
+    expect(space.creates[0]).toMatchObject({ name: "Nova" });
     // The Space records the create as its own events, and the client reads the
     // workspace again for each of them.
     await waitFor(() =>
@@ -171,11 +182,12 @@ describe("App bots", () => {
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
 
     // The Computer the User picked travels with the name, by its identifier.
-    await waitFor(() =>
-      expect(frames("bot_create")).toEqual([
-        { name: "bot_create", args: { name: "Nova", computer: space.computer.id } },
-      ]),
-    );
+    await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
+    expect(frames("bot_create")[0]?.args).toMatchObject({
+      name: "Nova",
+      computer: space.computer.id,
+      picture: { value: 1 },
+    });
     // The Bot's details panel says which Computer the Bot works on; the Chat
     // header no longer repeats it.
     await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Nova"));
@@ -196,9 +208,12 @@ describe("App bots", () => {
     type(view, "bot_name", "Nova");
     await readyToCreate(view);
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
-    await waitFor(() =>
-      expect(frames("bot_create")).toEqual([{ name: "bot_create", args: { name: "Nova" } }]),
-    );
+    await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
+    expect(frames("bot_create")[0]?.args).toMatchObject({
+      name: "Nova",
+      picture: { value: 1 },
+    });
+    expect(frames("bot_create")[0]?.args).not.toHaveProperty("computer");
   });
 
   it("names a Local Computer the Space names no workspace for", async () => {
@@ -239,9 +254,12 @@ describe("App bots", () => {
     type(view, "bot_name", "Nova");
     await readyToCreate(view);
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
-    await waitFor(() =>
-      expect(frames("bot_create")).toEqual([{ name: "bot_create", args: { name: "Nova" } }]),
-    );
+    await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
+    expect(frames("bot_create")[0]?.args).toMatchObject({
+      name: "Nova",
+      picture: { value: 1 },
+    });
+    expect(frames("bot_create")[0]?.args).not.toHaveProperty("computer");
   });
 
   it("tells two Computers apart when their identifiers begin alike", async () => {
@@ -275,11 +293,12 @@ describe("App bots", () => {
     type(view, "bot_name", "Nova");
     await readyToCreate(view);
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
-    await waitFor(() =>
-      expect(frames("bot_create")).toEqual([
-        { name: "bot_create", args: { name: "Nova", computer: space.otherComputer.id } },
-      ]),
-    );
+    await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
+    expect(frames("bot_create")[0]?.args).toMatchObject({
+      name: "Nova",
+      computer: space.otherComputer.id,
+      picture: { value: 1 },
+    });
   });
 
   it("keeps a Bot it made when the lists cannot be read again", async () => {
@@ -294,7 +313,7 @@ describe("App bots", () => {
     // The create was asked for once, and its own answer put the Bot on screen.
     await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Nova"));
     expect(frames("bot_create")).toHaveLength(1);
-    expect(space.creates).toEqual([{ name: "Nova" }]);
+    expect(space.creates[0]).toMatchObject({ name: "Nova" });
     // The form is gone: there is nothing to submit again.
     await waitFor(() => expect(view.container.querySelector('[name="bot_name"]')).toBeNull());
     expect(view.container.querySelector(".roster__form")).toBeNull();
@@ -393,7 +412,10 @@ describe("App bots", () => {
     // The refusal was asked for once, and the answer that follows is the one the
     // Space gives now.
     await waitFor(() => expect(frames("bot_create")).toHaveLength(2));
-    expect(frames("bot_create").at(-1)).toEqual({ name: "bot_create", args: { name: "Nova" } });
+    expect(frames("bot_create").at(-1)?.args).toMatchObject({
+      name: "Nova",
+      picture: { value: 1 },
+    });
   });
 
   it("closes the form without making a Bot", async () => {
@@ -443,7 +465,7 @@ describe("App bots", () => {
     await drain();
   });
 
-  it("offers the reference's create picture and sends the chosen shape and colour", async () => {
+  it("rolls a d20 and sends the result with the chosen colour", async () => {
     history.replaceState(null, "");
     mobile();
     space.chats = [];
@@ -451,38 +473,49 @@ describe("App bots", () => {
     flush(() => fireEvent.click(pressed(view, "New Bot")));
     await waitFor(() => expect(view.container.querySelector(".roster__form--create")).toBeTruthy());
 
-    // The create page offers the desktop's curated thirteen shapes and eleven
-    // colours, and opens on its sparkle/violet starting picture.
-    expect(view.container.querySelectorAll(".create-bot__shape")).toHaveLength(13);
+    // The create page no longer asks for a shape: the d20 is the identity. It
+    // still offers the eleven colours and opens on the name-derived sparkle /
+    // violet picture with the first roll.
+    expect(view.container.querySelectorAll(".create-bot__shape")).toHaveLength(0);
     expect(view.container.querySelectorAll(".create-bot__colour")).toHaveLength(11);
     const preview = () => view.container.querySelector(".create-bot__preview .bav");
     expect(preview()?.classList.contains("bav-shape--sparkle")).toBe(true);
     expect(preview()?.classList.contains("bav-c--violet")).toBe(true);
+    expect(
+      view.container.querySelector("svg[data-die-value]")?.getAttribute("data-die-value"),
+    ).toBe("1");
 
     type(view, "bot_name", "Nova");
     await readyToCreate(view);
-    flush(() =>
-      fireEvent.click(element<HTMLButtonElement>(view, '.create-bot__shape[aria-label="Starry"]')),
-    );
     flush(() =>
       fireEvent.click(element<HTMLButtonElement>(view, '.create-bot__colour[aria-label="Green"]')),
     );
     expect(preview()?.classList.contains("bav-shape--star")).toBe(true);
     expect(preview()?.classList.contains("bav-c--green")).toBe(true);
 
+    // A reroll replaces the result, and the twenty draws the crit star.
+    vi.spyOn(Math, "random").mockReturnValue(0.999);
+    flush(() => fireEvent.click(pressed(view, "Roll again")));
+    expect(
+      view.container.querySelector("svg[data-die-value]")?.getAttribute("data-die-value"),
+    ).toBe("20");
+    expect(preview()?.querySelector("svg[data-die-value]")?.getAttribute("data-die-value")).toBe(
+      "20",
+    );
+
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
     await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
     expect(frames("bot_create")[0]?.args).toMatchObject({
       name: "Nova",
-      picture: { shape: "star", colour: "green" },
+      picture: { shape: "star", colour: "green", value: 20 },
     });
     expect(space.creates.at(-1)).toMatchObject({
       name: "Nova",
-      picture: { shape: "star", colour: "green" },
+      picture: { shape: "star", colour: "green", value: 20 },
     });
   });
 
-  it("highlights the face an aliased or padded name actually draws", async () => {
+  it("keeps the roll through name and colour edits", async () => {
     history.replaceState(null, "");
     mobile();
     space.chats = [];
@@ -490,23 +523,23 @@ describe("App bots", () => {
     flush(() => fireEvent.click(pressed(view, "New Bot")));
     await waitFor(() => expect(view.container.querySelector(".roster__form--create")).toBeTruthy());
 
-    const preview = () => view.container.querySelector(".create-bot__preview .bav");
-    const selectedFace = () =>
-      view.container
-        .querySelector<HTMLButtonElement>('.create-bot__shape[aria-pressed="true"]')
-        ?.getAttribute("aria-label");
-
+    const shown = () =>
+      view.container.querySelector("svg[data-die-value]")?.getAttribute("data-die-value");
+    expect(shown()).toBe("1");
     type(view, "bot_name", "Kite");
-    await readyToCreate(view);
-    expect(preview()?.classList.contains("bav-shape--egg")).toBe(true);
-    expect(selectedFace()).toBe("Round");
-
+    expect(shown()).toBe("1");
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(view, '.create-bot__colour[aria-label="Green"]')),
+    );
+    expect(shown()).toBe("1");
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    flush(() => fireEvent.click(pressed(view, "Roll again")));
+    expect(shown()).toBe("11");
     type(view, "bot_name", "Nova ");
-    expect(preview()?.classList.contains("bav-shape--star")).toBe(true);
-    expect(selectedFace()).toBe("Starry");
+    expect(shown()).toBe("11");
   });
 
-  it("pins both chosen fields when only the colour is picked", async () => {
+  it("keeps the rolled result when only the colour is picked", async () => {
     history.replaceState(null, "");
     mobile();
     space.chats = [];
@@ -522,7 +555,7 @@ describe("App bots", () => {
     await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
     expect(frames("bot_create")[0]?.args).toMatchObject({
       name: "Nova",
-      picture: { shape: "star", colour: "green" },
+      picture: { shape: "star", colour: "green", value: 1 },
     });
   });
 

@@ -591,6 +591,7 @@ export default function ChatView(props: ChatViewProps) {
                   size="sm"
                   shape={bot().picture?.shape}
                   colour={bot().picture?.colour}
+                  value={bot().picture?.value ?? undefined}
                 />
               </button>
             )}
@@ -709,6 +710,7 @@ export default function ChatView(props: ChatViewProps) {
                       size="lg"
                       shape={bot().picture?.shape}
                       colour={bot().picture?.colour}
+                      value={bot().picture?.value ?? undefined}
                     />
                   </div>
                 )}
@@ -877,6 +879,7 @@ export default function ChatView(props: ChatViewProps) {
             {(card) => (
               <TakeoverCard
                 botName={botName()}
+                botPicture={props.bot?.picture ?? undefined}
                 text={card().text}
                 accepted={card().accepted}
                 pending={props.takeoverPending}
