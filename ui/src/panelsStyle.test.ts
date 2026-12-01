@@ -181,6 +181,13 @@ describe("the Settings dialog", () => {
     expect(declaration(rule(styles, ".settings-section__title"), "font-weight")).toBe("600");
   });
 
+  it("puts a footer's one action at the end", () => {
+    // The modifier and the base rule share a specificity, so the modifier only
+    // wins the cascade when it follows the base rule.
+    expect(styles.indexOf(".panel__foot {")).toBeLessThan(styles.indexOf(".panel__foot--end {"));
+    expect(declaration(rule(styles, ".panel__foot--end"), "justify-content")).toBe("flex-end");
+  });
+
   it("keeps the sheet's rows on the body step with hairlines", () => {
     const row = rule(styles, ".row");
     expect(declaration(row, "padding")).toBe("12px 0");

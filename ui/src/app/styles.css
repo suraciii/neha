@@ -2075,11 +2075,6 @@ button.page-card:active {
   margin-top: var(--sp-6);
 }
 
-/* A footer that holds one action: the action sits at the end. */
-.panel__foot--end {
-  justify-content: flex-end;
-}
-
 /* A form inside a panel keeps the panel's own rhythm. */
 .panel__form {
   display: grid;
@@ -2454,6 +2449,12 @@ button.page-card:active {
   gap: var(--sp-4);
   padding: 14px var(--sp-5);
   border-top: 1px solid var(--line-soft);
+}
+
+/* A footer that holds one action: the action sits at the end. It follows the
+   base rule so the modifier wins at equal specificity. */
+.panel__foot--end {
+  justify-content: flex-end;
 }
 
 .panel__note {
