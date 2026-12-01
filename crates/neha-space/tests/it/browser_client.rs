@@ -83,6 +83,20 @@ async fn the_space_serves_the_browser_client() {
         format!("{}/", running.browser_url())
     );
 
+    // A device link's code rides through the redirect to the page.
+    let device_link = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+        .get(format!("{}/device?code=ABCD-EFGH", running.url()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        device_link.headers()["location"],
+        format!("{}/device?code=ABCD-EFGH", running.browser_url())
+    );
+
     running.shutdown().await;
 }
 

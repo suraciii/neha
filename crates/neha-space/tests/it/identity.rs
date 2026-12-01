@@ -129,6 +129,39 @@ async fn logs_in_with_the_password() {
 }
 
 #[tokio::test]
+async fn a_name_signs_in_in_any_case_and_is_taken_in_any_case() {
+    let (_dir, _home, identity) = identity().await;
+    identity
+        .create_owner("Grace", "correct horse battery")
+        .await
+        .unwrap();
+
+    // The name was chosen once; how it is typed at sign-in does not matter.
+    for typed in ["grace", "GRACE", "Grace"] {
+        let (account, _token) = identity
+            .login(typed, "correct horse battery")
+            .await
+            .unwrap();
+        assert_eq!(account.display_name, "Grace", "typed {typed}");
+    }
+    // Another account cannot take the name in any case.
+    for taken in ["grace", "GRACE"] {
+        assert!(matches!(
+            identity
+                .create_invited(Id::new(), taken, "correct horse battery")
+                .await,
+            Err(neha_space::identity::IdentityError::NameTaken)
+        ));
+    }
+    assert!(
+        identity
+            .create_invited(Id::new(), "Graça", "correct horse battery")
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
 async fn rejects_a_wrong_password() {
     let (_dir, _home, identity) = identity().await;
     identity

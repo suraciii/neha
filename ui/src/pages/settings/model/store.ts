@@ -53,6 +53,8 @@ export interface SettingsState {
   adminComputers: AdminComputer[];
   // The Account section: the clients signed in as this User.
   sessions: Session[];
+  // The terminal code the User is approving in the Devices section.
+  deviceCode: string;
   // A management read or write is in flight.
   managing: boolean;
   // What the last failed management command said.
@@ -77,6 +79,7 @@ export function emptySettingsState(): SettingsState {
     },
     adminComputers: [],
     sessions: [],
+    deviceCode: "",
     managing: false,
     manageError: null,
   };

@@ -8,7 +8,7 @@ use sqlx::{Connection, Row, SqliteConnection};
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 17;
+pub const SCHEMA_VERSION: i64 = 18;
 
 /// The statements that create the tables of schema version 1.
 ///
@@ -187,6 +187,14 @@ const VERSION_SEVENTEEN_STATEMENTS: [&str; 1] = ["CREATE TABLE IF NOT EXISTS aut
         account_id TEXT PRIMARY KEY, sealed BLOB NOT NULL, \
         confirmed INTEGER NOT NULL, last_step INTEGER NOT NULL DEFAULT -1, \
         created_at INTEGER NOT NULL)"];
+
+/// Version 18 keeps one account per display name however its ASCII letters
+/// are cased. `lower` folds the whole value, where `COLLATE NOCASE` stops at
+/// an embedded NUL, so the index and every lookup agree with the ASCII
+/// comparison the rest of the Space uses.
+const VERSION_EIGHTEEN_STATEMENTS: [&str; 1] =
+    ["CREATE UNIQUE INDEX IF NOT EXISTS accounts_name_lower \
+      ON accounts(lower(display_name))"];
 
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
@@ -731,11 +739,36 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
         }
+        // Version 17 has every table; version 18 adds the unique name index,
+        // which the block after this match builds.
+        17 => {}
         _ => {
             return Err(SchemaError::TooNew {
                 found: version,
                 supported: SCHEMA_VERSION,
             });
+        }
+    }
+    if version < 18 {
+        // The unique index cannot be built over names that differ only in
+        // case. The colliding names are reported and the upgrade rolls back,
+        // because the record still names both accounts.
+        let twins: Vec<String> = sqlx::query_scalar(
+            "SELECT display_name FROM accounts \
+             WHERE lower(display_name) IN ( \
+                 SELECT lower(display_name) FROM accounts \
+                 GROUP BY lower(display_name) HAVING COUNT(*) > 1 \
+             ) \
+             ORDER BY lower(display_name), display_name",
+        )
+        .fetch_all(&mut *transaction)
+        .await?;
+        if !twins.is_empty() {
+            transaction.rollback().await?;
+            return Err(SchemaError::CaseTwins(twins.join(", ")));
+        }
+        for statement in VERSION_EIGHTEEN_STATEMENTS {
+            sqlx::query(statement).execute(&mut *transaction).await?;
         }
     }
     if version < 10 {
@@ -778,6 +811,12 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
 /// The database schema cannot be created.
 #[derive(Debug, Error)]
 pub enum SchemaError {
+    /// Accounts whose names differ only in case block the upgrade that keeps
+    /// one account per name. The value names them.
+    #[error(
+        "these accounts share a name in different ASCII cases: {0}; the database is left as it was and this build will not open it"
+    )]
+    CaseTwins(String),
     /// SQLite failed.
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
@@ -797,9 +836,9 @@ mod tests {
         SCHEMA_VERSION, SchemaError, VERSION_EIGHT_STATEMENTS, VERSION_ELEVEN_STATEMENTS,
         VERSION_FIFTEEN_STATEMENTS, VERSION_FIVE_STATEMENTS, VERSION_FOUR_STATEMENTS,
         VERSION_FOURTEEN_STATEMENTS, VERSION_NINE_STATEMENTS, VERSION_ONE_STATEMENTS,
-        VERSION_SEVEN_STATEMENTS, VERSION_SIX_STATEMENTS, VERSION_TEN_STATEMENTS,
-        VERSION_THIRTEEN_STATEMENTS, VERSION_THREE_STATEMENTS, VERSION_TWELVE_STATEMENTS,
-        VERSION_TWO_STATEMENTS, migrate,
+        VERSION_SEVEN_STATEMENTS, VERSION_SEVENTEEN_STATEMENTS, VERSION_SIX_STATEMENTS,
+        VERSION_SIXTEEN_STATEMENTS, VERSION_TEN_STATEMENTS, VERSION_THIRTEEN_STATEMENTS,
+        VERSION_THREE_STATEMENTS, VERSION_TWELVE_STATEMENTS, VERSION_TWO_STATEMENTS, migrate,
     };
     use sqlx::sqlite::SqliteConnectOptions;
     use sqlx::{Connection, SqliteConnection};
@@ -899,6 +938,101 @@ mod tests {
             .unwrap();
 
         connection
+    }
+
+    async fn connection_at_version_seventeen() -> SqliteConnection {
+        let mut connection = connection_at_version_fifteen().await;
+        for statement in VERSION_SIXTEEN_STATEMENTS {
+            sqlx::query(statement)
+                .execute(&mut connection)
+                .await
+                .unwrap();
+        }
+        for statement in VERSION_SEVENTEEN_STATEMENTS {
+            sqlx::query(statement)
+                .execute(&mut connection)
+                .await
+                .unwrap();
+        }
+        sqlx::query("PRAGMA user_version = 17")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+
+        connection
+    }
+
+    /// Adds an account with the name, answering whether the record allowed it.
+    async fn insert_named_account(
+        connection: &mut SqliteConnection,
+        name: &str,
+    ) -> Result<sqlx::sqlite::SqliteQueryResult, sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at, role) \
+             VALUES (lower(hex(randomblob(16))), ?, 'hash', 0, 1, 'member')",
+        )
+        .bind(name)
+        .execute(&mut *connection)
+        .await
+    }
+
+    #[tokio::test]
+    async fn upgrades_a_version_seventeen_database_and_keeps_one_name_per_case() {
+        let mut connection = connection_at_version_seventeen().await;
+        insert_named_account(&mut connection, "Grace")
+            .await
+            .unwrap();
+        insert_named_account(&mut connection, "Ada").await.unwrap();
+
+        migrate(&mut connection).await.unwrap();
+
+        assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+        // A name taken in one case is taken in every ASCII case from now on.
+        let twin = insert_named_account(&mut connection, "GRACE").await;
+        assert!(twin.is_err(), "the index refused the case twin");
+        // The comparison folds ASCII letters only, and it folds the whole
+        // value: a NUL inside a name does not divide it.
+        insert_named_account(&mut connection, "Éva").await.unwrap();
+        insert_named_account(&mut connection, "éva").await.unwrap();
+        insert_named_account(&mut connection, "Gr\u{0}axe")
+            .await
+            .unwrap();
+        assert!(
+            insert_named_account(&mut connection, "gr\u{0}axe")
+                .await
+                .is_err(),
+            "a NUL inside a name does not divide it"
+        );
+        assert!(
+            insert_named_account(&mut connection, "gr\u{0}AYE")
+                .await
+                .is_ok(),
+            "the text after a NUL still counts"
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_a_version_seventeen_database_whose_names_differ_only_in_case() {
+        let mut connection = connection_at_version_seventeen().await;
+        insert_named_account(&mut connection, "Grace")
+            .await
+            .unwrap();
+        insert_named_account(&mut connection, "grace")
+            .await
+            .unwrap();
+
+        let refused = migrate(&mut connection).await.unwrap_err();
+
+        assert_eq!(
+            refused.to_string(),
+            "these accounts share a name in different ASCII cases: Grace, grace; the database is left as it was and this build will not open it",
+        );
+        assert!(matches!(refused, SchemaError::CaseTwins(_)), "{refused}");
+        assert_eq!(
+            user_version(&mut connection).await,
+            17,
+            "nothing was upgraded"
+        );
     }
 
     async fn connection_at_version_nine() -> SqliteConnection {

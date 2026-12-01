@@ -7245,15 +7245,19 @@ fn a_cli_signs_in_with_a_device_code_from_another_terminal() {
         .recv_timeout(Duration::from_secs(10))
         .unwrap_or_else(|_| panic!("the CLI prints a device code: {}", child.id()));
     assert!(
-        line.starts_with(&format!("To sign in, open {url} and enter code ")),
-        "the CLI names the Space and the code: {line}"
+        line.starts_with(&format!("To sign in, open {url}/device?code=")),
+        "the CLI names a one-step link for the Space and the code: {line}"
     );
     let code = line
-        .split("enter code ")
+        .split("/device?code=")
         .nth(1)
-        .and_then(|rest| rest.split(" under").next())
+        .and_then(|rest| rest.split(" and approve").next())
         .expect("the line carries a code")
         .to_owned();
+    assert!(
+        line.contains(&format!("or enter code {code} under Settings, Devices")),
+        "the code can still be typed: {line}"
+    );
 
     // The signed-in Admin approves the terminal from this one.
     let approved = run(&home, &admin, &["device", "approve", &code]);

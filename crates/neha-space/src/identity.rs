@@ -475,6 +475,8 @@ impl Identity {
     ) -> Result<Account, IdentityError> {
         let password_hash = hash_password(password)?;
         let created_at = Timestamp::now().as_microseconds();
+        // The unique index on the name compares without case, so a repeat in
+        // any case is a unique violation.
         let inserted = sqlx::query(
             "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at, role) \
              VALUES (?, ?, ?, ?, ?, ?)",
@@ -525,9 +527,12 @@ impl Identity {
         display_name: &str,
         password: &str,
     ) -> Result<(Account, String), IdentityError> {
+        // A User signs in with the name as it was typed: names differ only
+        // in ASCII case nowhere in the Space, and the unique index over
+        // `lower` keeps it so.
         let row = sqlx::query(
             "SELECT id, display_name, is_admin, role, password_hash FROM accounts \
-             WHERE display_name = ?",
+             WHERE lower(display_name) = lower(?)",
         )
         .bind(display_name)
         .fetch_optional(&self.pool)

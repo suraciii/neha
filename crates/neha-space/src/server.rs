@@ -2506,7 +2506,12 @@ async fn client_file(
             .public_url
             .clone()
             .unwrap_or_else(|| format!("http://{}{}", server.browser_host, port));
-        let location = format!("{}{}", base.trim_end_matches('/'), uri.path());
+        // The query rides along: a device link's code must reach the page.
+        let query = uri
+            .query()
+            .map(|query| format!("?{query}"))
+            .unwrap_or_default();
+        let location = format!("{}{}{}", base.trim_end_matches('/'), uri.path(), query);
         return (StatusCode::TEMPORARY_REDIRECT, [("location", location)]).into_response();
     }
     let Some(configured) = &server.ui else {
@@ -8040,18 +8045,25 @@ struct LoginLimiter {
 }
 
 impl LoginLimiter {
+    /// The key a name counts under: names sign in in any ASCII case, so every
+    /// spelling of one account shares its budget, and accounts the schema
+    /// keeps apart keep theirs.
+    fn key(display_name: &str) -> String {
+        display_name.to_ascii_lowercase()
+    }
+
     fn allows(&mut self, display_name: &str, source: IpAddr) -> bool {
         self.prune();
+        let key = Self::key(display_name);
         let account_ok = self
             .failures
-            .get(display_name)
+            .get(&key)
             .is_none_or(|failures| failures.len() < LOGIN_ATTEMPTS);
         let source_ok = self
             .sources
             .get(&source)
             .is_none_or(|failures| failures.len() < SOURCE_ATTEMPTS);
-        let room_for_name =
-            self.failures.contains_key(display_name) || self.failures.len() < LOGIN_NAMES;
+        let room_for_name = self.failures.contains_key(&key) || self.failures.len() < LOGIN_NAMES;
 
         account_ok && source_ok && room_for_name
     }
@@ -8059,7 +8071,7 @@ impl LoginLimiter {
     fn record(&mut self, display_name: &str, source: IpAddr) {
         let now = Instant::now();
         self.failures
-            .entry(display_name.to_owned())
+            .entry(Self::key(display_name))
             .or_default()
             .push(now);
         self.sources.entry(source).or_default().push(now);
@@ -8067,10 +8079,10 @@ impl LoginLimiter {
 
     /// Takes back an attempt that succeeded.
     fn release(&mut self, display_name: &str, source: IpAddr) {
-        if let Some(failures) = self.failures.get_mut(display_name) {
+        if let Some(failures) = self.failures.get_mut(&Self::key(display_name)) {
             failures.pop();
             if failures.is_empty() {
-                self.failures.remove(display_name);
+                self.failures.remove(&Self::key(display_name));
             }
         }
         if let Some(failures) = self.sources.get_mut(&source) {

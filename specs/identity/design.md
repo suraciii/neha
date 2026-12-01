@@ -39,6 +39,12 @@ Changing a password verifies the current password, stores the new Argon2id hash,
 
 A password command's fingerprint is keyed by the Space's own secret, so a retry with the same payload matches while the command table holds nothing a password guess could confirm.
 
+## Display names
+
+The record keeps one account per display name, comparing names with the case of their ASCII letters folded away. The fold covers the whole name, so a name is never compared as a prefix.
+
+A database whose names already collide under that comparison is refused rather than opened with one of the accounts chosen by chance.
+
 ## Authenticator
 
 The seed is 160 random bits. The Space seals it with its own key and stores it beside the account, unconfirmed until one code confirms it. The answer that creates the seed is the only place it appears.

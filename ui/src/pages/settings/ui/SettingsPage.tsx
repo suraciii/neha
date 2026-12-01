@@ -74,6 +74,8 @@ export default function SettingsPage(props: SettingsPageProps) {
         adminComputers={props.state.adminComputers}
         sessions={props.state.sessions}
         vault={props.state.vault}
+        deviceCode={props.state.deviceCode}
+        onDeviceCode={settings.setDeviceCode}
         section={section()}
         mobile={mobile()}
         busy={props.state.managing}

@@ -12,7 +12,7 @@ Owned by identity. [Space](../space/product.md) holds the accounts; [CLI](../cli
 
 ## Accounts
 
-An account has a display name, a picture, and one or more ways to sign in. An email address is optional and never the account's identity.
+An account has a display name, a picture, and one or more ways to sign in. An email address is optional and never the account's identity. A display name is taken regardless of the case of its ASCII letters, and a User signs in with it however those are cased.
 
 The first User of a Space becomes its Space Owner. A Local Space creates the first account through the invitation page; a Hosted Space creates it with the invitation link that it prints when it starts.
 
@@ -75,7 +75,7 @@ Every Space offers invitations. A Local Space's link works only from a device th
 
 The CLI signing in shows a code.
 
-The terminal runs `neha login --device-code`, prints the code, and waits. A signed-in User enters the code in an app or a browser, or with `neha device approve`, and the CLI joins the Space on that User's behalf and acts as the User.
+The terminal runs `neha login --device-code`, prints the code and a link, and waits. The link opens the Space's Devices section with the code entered; a signed-in User approves it there, or runs `neha device approve`. The CLI then joins the Space on that User's behalf and acts as the User.
 
 The code admits one terminal token once, expires after fifteen minutes, and never returns the token itself. The Space keeps only the token's hash, and the terminal saves its credential only after the Space accepts it for an authenticated command.
 

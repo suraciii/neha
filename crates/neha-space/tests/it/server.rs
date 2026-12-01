@@ -3253,6 +3253,34 @@ async fn repeated_wrong_passwords_are_rate_limited() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn wrong_passwords_in_any_case_share_one_budget() {
+    let (_dir, running, invite) = running().await;
+    let _session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let client = reqwest::Client::new();
+    // The name signs in however it is cased, so every spelling shares the
+    // account's five attempts.
+    for typed in ["Ada", "ada", "ADA", "aDa", "AdA"] {
+        let wrong = client
+            .post(format!("{}/api/login", running.url()))
+            .json(&json!({"display_name": typed, "password": "wrong password"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), reqwest::StatusCode::UNAUTHORIZED, "{typed}");
+    }
+
+    let limited = client
+        .post(format!("{}/api/login", running.url()))
+        .json(&json!({"display_name": "ADA", "password": "correct horse battery"}))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(limited.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_source_is_rate_limited_across_names() {
     let (_dir, running, invite) = running().await;
     let _session = join(&running, &invite, "Ada", "correct horse battery").await;
