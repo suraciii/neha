@@ -293,9 +293,9 @@ enum ProviderCommand {
         #[arg(long, conflicts_with = "models")]
         discover: bool,
     },
-    /// Connect a vendor the catalog knows.
+    /// Connect a Provider the catalog knows.
     Connect {
-        /// The catalog vendor id, such as openai or deepseek.
+        /// The catalog id of the Provider, such as openai or deepseek.
         vendor: String,
         /// Override the preset base URL.
         #[arg(long)]
