@@ -2147,6 +2147,7 @@ describe("App management", () => {
     await waitFor(() =>
       expect(element(view, ".dialog__note").textContent).toBe("Terminal signed in"),
     );
+    await waitFor(() => expect(code?.value).toBe(""));
   });
 
   it("says when one Provider offers no Models", async () => {

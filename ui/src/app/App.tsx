@@ -1,4 +1,4 @@
-import { createStore, onCleanup, onSettled, Show } from "solid-js";
+import { createEffect, createStore, onCleanup, onSettled, Show, untrack } from "solid-js";
 import { createRoute } from "@/app/model/route";
 import { createSession } from "@/app/model/session";
 import { emptyShellState, type ShellState } from "@/app/model/store";
@@ -53,6 +53,10 @@ export default function App() {
   const commands = new Commands();
   let chatRuntime!: ReturnType<typeof createChatRuntime>;
   let session!: ReturnType<typeof createSession>;
+  // The one-step device link belongs to the page until a session can show it.
+  // Keeping it outside the settings store lets a signed-out browser sign in
+  // without losing the code, while leaving a URL keeps nothing behind.
+  let pendingDeviceCode: string | null = null;
 
   // The route first: it owns the signals and history the chat runtime reads,
   // and the chat it asks for is the runtime created just below.
@@ -217,11 +221,32 @@ export default function App() {
     leaveSession,
   } = session;
 
+  createEffect(
+    () => !offline() && shellState.account !== null,
+    (signedIn) => {
+      if (!signedIn || pendingDeviceCode === null) return;
+      updateSettings({ deviceCode: pendingDeviceCode });
+      pendingDeviceCode = null;
+      // The route is opened once for the consumed link, not followed while it
+      // changes. Opening first lets the phone's section choice replace the
+      // Settings history step rather than being cleared by the sheet's open.
+      untrack(() => {
+        openSettings();
+        chooseSettingsSection("devices");
+      });
+    },
+  );
+
   // The title reads the waiting Bots, so it starts after the runtime exists.
   route.start();
 
   onSettled(() => {
     const secret = location.hash.replace(/^#/, "");
+    if (location.pathname === "/device") {
+      pendingDeviceCode = new URLSearchParams(location.search).get("code");
+      // The code lives in the page now; a refresh starts at the client root.
+      history.replaceState({}, "", "/");
+    }
     if (location.pathname === "/invite") {
       // The invitation page joins a new User, so it wins over the account this
       // browser already has: opening a link never hides it behind the

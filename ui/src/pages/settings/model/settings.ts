@@ -664,12 +664,16 @@ export function createSettings(deps: SettingsDeps) {
     patch({ managing: true, manageError: null });
     try {
       await commands.command("device_approve", { code });
-      patch({ managing: false });
+      patch({ managing: false, deviceCode: "" });
       return true;
     } catch (reason) {
       patch({ manageError: reason, managing: false });
       return false;
     }
+  }
+
+  function setDeviceCode(code: string): void {
+    patch({ deviceCode: code });
   }
 
   async function revokeComputer(computer: string): Promise<boolean> {
@@ -793,6 +797,7 @@ export function createSettings(deps: SettingsDeps) {
     addComputer,
     revokeComputer,
     approveDevice,
+    setDeviceCode,
     connectVendor,
     replaceProviderKey,
     removeProvider,

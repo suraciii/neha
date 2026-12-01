@@ -1417,9 +1417,9 @@ async fn login_with_device_code(server: String) -> Result<()> {
             .await
             .context("the device login could not start")?;
     let minutes = (started.expires_in / 60).max(1);
+    let code = computer::display_pairing_code(&started.code);
     println!(
-        "To sign in, open {server} and enter code {} under Settings, Devices (expires in {minutes} minutes).",
-        computer::display_pairing_code(&started.code)
+        "To sign in, open {server}/device?code={code} and approve, or enter code {code} under Settings, Devices (expires in {minutes} minutes).",
     );
     println!("Waiting for approval...");
 
@@ -1542,9 +1542,13 @@ async fn resolve_user(credential: &Credential, user: &str, by_id: bool) -> Resul
     let users = result
         .as_array()
         .with_context(|| "the answer carries no User list")?;
-    let named = users
-        .iter()
-        .find(|entry| entry["display_name"].as_str() == Some(user));
+    // A name matches in any case, as it does at sign-in; the unique index
+    // keeps one account per name however it is cased.
+    let named = users.iter().find(|entry| {
+        entry["display_name"]
+            .as_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(user))
+    });
     let parsed = user.parse::<Id>().ok();
     let identified = parsed.and_then(|id| {
         users

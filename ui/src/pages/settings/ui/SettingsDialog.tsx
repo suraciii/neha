@@ -129,6 +129,9 @@ interface SettingsDialogProps {
   sessions: Session[];
   // The signed-in User's Vault entries. A value is never part of one.
   vault: VaultEntry[];
+  // The terminal code the Devices form holds and approves.
+  deviceCode: string;
+  onDeviceCode: (code: string) => void;
   // The section the dialog shows on the right, or null until the User chooses
   // one. The dialog remembers the choice while the page lives.
   section: SettingsSection | null;
@@ -642,10 +645,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   }
 
   async function approveDevice() {
-    if (props.busy || deviceCode().trim() === "") return;
+    if (props.busy || props.deviceCode.trim() === "") return;
     setNote(null);
-    if (await props.onApproveDevice(deviceCode().trim())) {
-      setDeviceCode("");
+    if (await props.onApproveDevice(props.deviceCode.trim())) {
       setNote(t("settings.devices.approved"));
     }
   }
@@ -894,8 +896,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   const [pairingCode, setPairingCode] = createSignal("");
   // Revoking access disconnects a machine, so it asks twice.
   const [armedComputerRevoke, setArmedComputerRevoke] = createSignal<string | null>(null);
-  // The code a terminal without a session shows.
-  const [deviceCode, setDeviceCode] = createSignal("");
   // The Account panel: whether the way to end every session is armed by a first
   // press, and the password form the User types into. A change shows its own
   // error and its own note, because a refused password is not another panel's
@@ -1833,8 +1833,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                           spellcheck={false}
                           maxlength={16}
                           placeholder={t("settings.devices.placeholder")}
-                          value={deviceCode()}
-                          onInput={(event) => setDeviceCode(event.currentTarget.value)}
+                          value={props.deviceCode}
+                          onInput={(event) => props.onDeviceCode(event.currentTarget.value)}
                         />
                       </label>
                     </div>
@@ -1842,7 +1842,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                       <button
                         class="btn btn--primary"
                         type="submit"
-                        disabled={props.busy || deviceCode().trim() === ""}
+                        disabled={props.busy || props.deviceCode.trim() === ""}
                       >
                         {props.busy
                           ? t("settings.devices.approving")
