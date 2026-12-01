@@ -58,8 +58,8 @@ The Space home stays one directory on a host bind mount:
 
 ```text
 data/
-  db/                  SQLite record
-  secrets/             sealed Vault and provider keys
+  db/                  SQLite record and encrypted Vault values
+  secrets/             master key and sealed Provider, MCP, and VAPID keys
   blobs/               local File store, when used
   state/               private Space state
   state/workers/       one Computer token per worker, mode 0600

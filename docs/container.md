@@ -75,7 +75,7 @@ sudo chown -R 10001:10001 data
 
 The one-shot `init` service repeats the directory and ownership setup before the Space and Supervisor start. It repairs a fresh host where Docker created `data/workspaces` as root, and it is why a first `up` does not need a second one.
 
-The Supervisor mounts only `data/workspaces` at `/workspaces`, read-only. It resolves and verifies the Computer's Workspace there, then maps the verified relative path onto the host path in `NEHA_HOST_DATA_DIR` for Docker. It cannot read the record, the sealed Vault, the File store, or a worker token. It runs as root only because the Docker socket needs that authority.
+The Supervisor mounts only `data/workspaces` at `/workspaces`, read-only. It resolves and verifies the Computer's Workspace there, then maps the verified relative path onto the host path in `NEHA_HOST_DATA_DIR` for Docker. It cannot read the record, Vault values, the File store, or a worker token. It runs as root only because the Docker socket needs that authority.
 
 ## Start the stack
 
@@ -144,8 +144,8 @@ Every durable part of the deployment is under `deploy/data`:
 
 ```text
 data/
-  db/                 the SQLite record
-  secrets/            the sealed Vault and Provider keys
+  db/                 the SQLite record and encrypted Vault values
+  secrets/            the master key and sealed Provider, MCP, and VAPID keys
   blobs/              local File bytes, when the Space uses local storage
   state/workers/      one worker token per Computer, mode 0600
   workspaces/<computer-id>/<bot-id>/   each Bot's files

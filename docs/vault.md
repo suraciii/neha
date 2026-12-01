@@ -4,7 +4,7 @@ A Bot can ask you for a credential in a Chat, such as an API key. The value goes
 
 ## What the Vault is
 
-The Vault is the Space's store of passwords and keys. Each item is a Vault entry: it has a kind, a name, a label, a hint on when to use it, and the Bots that may use it. A value is sealed on disk, and no client shows it again after you save it.
+The Vault is the Space's store of passwords and keys. Each item is a Vault entry: it has a kind, a name, a label, a hint on when to use it, and the Bots that may use it. A value is encrypted in the Space's database, and no client shows it again after you save it.
 
 An entry's name never changes: it becomes the environment variable and is how the Bot names the entry. You can change its label, hint, and Bots, and replace its value.
 
@@ -118,13 +118,13 @@ The value comes from `NEHA_VAULT_VALUE` or a prompt that hides it, never from th
 
 ### If the Space stops during a replacement
 
-A replacement is safe to interrupt, and the entry is never unavailable. If the Space stops before the change reaches the record, the old value remains. If the Space stops after the change reaches the record, the new value is used, because its bytes were already sealed on disk.
+A replacement is safe to interrupt, and the entry is never unavailable. If the Space stops before the transaction commits, the old value remains. If it stops after the transaction commits, the new value is used, because the stored value and the record change committed together.
 
 The entry never holds a half-written value.
 
 ## If an entry needs attention
 
-The Space cannot read an entry's value when its sealed file is missing or damaged, for example after a restore with a different master key. Settings shows a needs-attention warning on the row, and `neha vault list` marks the entry `needs attention`.
+The Space cannot read an entry's value when its stored value is missing or damaged, for example after a restore with a different master key. Settings shows a needs-attention warning on the row, and `neha vault list` marks the entry `needs attention`.
 
 An ordinary Bot action keeps working while an entry needs attention: the Space leaves that variable out, delivers the other entries, and the action runs; no error about the value reaches the Bot.
 
@@ -133,6 +133,8 @@ If the Bot's Computer already received an earlier copy of that entry, a later ac
 Two paths refuse instead of running with a partial selection: a call to an MCP server whose answer must be scrubbed of the entry, and a recovered action whose output must be scrubbed of it. Their failure names the entry, never the value.
 
 Repair the entry by replacing its value in Settings or with `neha vault replace`; the warning clears when the new value is readable. If you no longer need the entry, remove it instead.
+
+An upgrade from a version that kept Vault values in `secrets/vault-*.key` files does not import them. The Space leaves those files in place and logs one warning; entries created by that version need to be filled again.
 
 ## Rotate a value
 
@@ -153,7 +155,7 @@ The entry is offered to every Bot that acts for you. An entry a Bot asked for is
 
 ## Back up, restore, and recover
 
-A backup of a Space is its home directory with the objects in its File store, and it must include the Vault's master key. [Storage](storage.md#backup) covers the backup and the key.
+A backup of a Space is its home directory with the objects in its File store, and it must include the Vault's master key. The database in the home holds the encrypted Vault values. [Storage](storage.md#backup) covers the backup and the key.
 
 A restore with the same home and master key restores the entries with their values. A master key that changed or was lost leaves the entries in place but makes their sealed values unreadable; to use an entry again, replace its value with a current one from the service.
 

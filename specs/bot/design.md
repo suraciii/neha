@@ -330,7 +330,7 @@ A change of the Bots reaches the next action through the record, and `list_vault
 
 The Space puts the value in each action's environment under the derived variable. This covers shell, file, and skill-script actions on a Local Computer and a Hosted Computer.
 
-A Vault value the Space cannot read, such as a missing or corrupt generation, is left out of that action's environment only. The other entries are still delivered, the action runs, and the run continues; no error and no value reaches the Model.
+A Vault value the Space cannot read, such as a missing or corrupt stored value, is left out of that action's environment only. The other entries are still delivered, the action runs, and the run continues; no error and no value reaches the Model.
 
 When an unreadable entry was already delivered to the action's Computer, the Space replaces that action's output with a neutral note and keeps its status. The action still runs, the run continues, and no Vault diagnosis reaches the Model. A value the action never received cannot appear in its output, so its result is scrubbed as usual.
 

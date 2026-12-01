@@ -1739,9 +1739,9 @@ replace?: string | null, };
  * The data of `neha.vault.saved`.
  *
  * One entry the acting User saved: its metadata, the request it answers when a
- * card asked for it, and the entry it replaces. The value is not here: the
- * Space seals it into a generation of its own store, and `sealed` makes one of
- * them the entry's active value.
+ * card asked for it, and the entry it replaces. The value is not here: the Space
+ * seals it into SQLite, and `sealed` identifies the value generation the row
+ * must match.
  */
 export type VaultSaved = { 
 /**
@@ -1782,8 +1782,8 @@ request?: string | null,
 replaced?: string | null, 
 /**
  * The sealed generation that holds the entry's value, when this write
- * names one; absent on a record written before generations existed, whose
- * value is the legacy `vault-<entry>.key` file.
+ * names one; absent on a record written before generations existed. Such an
+ * old record has no imported SQLite value and needs to be filled again.
  */
 sealed?: string | null, };
 
@@ -1793,10 +1793,10 @@ sealed?: string | null, };
  * One change the acting User made to an entry they own: the label and hint the
  * User reads, and the Bots that may use it. `value_replaced` says whether the
  * same command replaced the sealed value; `sealed` names the generation that
- * holds it, so the committed record selects the entry's active value. The value
- * itself is never part of an event. The entry keeps its identifier, kind, and
- * name, so a Bot's environment variable keeps naming the same entry after an
- * edit.
+ * holds it, so the committed record selects the entry's active SQLite row. The
+ * value itself is never part of an event. The entry keeps its identifier, kind,
+ * and name, so a Bot's environment variable keeps naming the same entry after
+ * an edit.
  */
 export type VaultUpdated = { 
 /**

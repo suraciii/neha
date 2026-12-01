@@ -9,6 +9,7 @@ use std::time::Duration;
 use futures_util::{SinkExt as _, StreamExt as _};
 use neha::surface::{ClientFrame, PROTOCOL_VERSION, ServerFrame};
 use serde_json::json;
+use sqlx::Connection as _;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
@@ -19845,6 +19846,7 @@ async fn a_restored_run_without_a_directory_marker_keeps_its_directory_read_only
             result: None,
             confirmations: Vec::new(),
             continuation: None,
+            vault_writes: Vec::new(),
         })
         .await
         .unwrap();
@@ -19858,6 +19860,7 @@ async fn a_restored_run_without_a_directory_marker_keeps_its_directory_read_only
             result: None,
             confirmations: Vec::new(),
             continuation: None,
+            vault_writes: Vec::new(),
         })
         .await
         .unwrap();
@@ -20259,17 +20262,6 @@ async fn save_secret(socket: &mut Socket, name: &str, label: &str, hint: &str, v
     id_of(&saved["entry"])
 }
 
-/// The path of one Vault generation's sealed file.
-fn generation_path(home: &std::path::Path, entry: Id, generation: Id) -> std::path::PathBuf {
-    home.join("secrets")
-        .join(format!("vault-{entry}-{generation}.key"))
-}
-
-/// The generation path a record written before generations reads.
-fn legacy_vault_path(home: &std::path::Path, entry: Id) -> std::path::PathBuf {
-    home.join("secrets").join(format!("vault-{entry}.key"))
-}
-
 /// The sealed generation the projection names for one entry.
 fn projected_generation(running: &Running, entry: Id) -> Option<Id> {
     running
@@ -20281,62 +20273,90 @@ fn projected_generation(running: &Running, entry: Id) -> Option<Id> {
         .and_then(|entry| entry.sealed)
 }
 
-/// Reads one entry's value through the generation its projection names.
-fn projected_vault_value(running: &Running, entry: Id) -> Option<String> {
+/// Reads one entry's current stored value.
+async fn projected_vault_value(running: &Running, entry: Id) -> Option<String> {
     let fields = running.test_fields();
-    let sealed = fields
-        .state
-        .lock()
+    let (owner, sealed) = {
+        let state = fields.state.lock().unwrap();
+        let view = state.vault_entry(entry)?;
+        (view.owner, view.sealed?)
+    };
+    let rows = fields.store.vault_values_for(&[entry]).await.unwrap();
+    let row = rows.get(&entry)?;
+    fields
+        .secrets
+        .open_vault_value(entry, owner, sealed, &row.ciphertext)
+        .ok()
+}
+
+/// The number of current stored rows for one entry.
+async fn vault_row_count(running: &Running, entry: Id) -> usize {
+    running
+        .test_fields()
+        .store
+        .vault_values_for(&[entry])
+        .await
         .unwrap()
-        .vault_entry(entry)
-        .and_then(|entry| entry.sealed);
-    fields.secrets.vault_value(entry, sealed).unwrap()
+        .len()
 }
 
-/// The Vault files one entry has on disk, by name.
-fn vault_files(home: &std::path::Path, entry: Id) -> Vec<String> {
-    let prefix = format!("vault-{entry}");
-    std::fs::read_dir(home.join("secrets"))
+async fn stored_vault_ciphertext(running: &Running, entry: Id) -> Vec<u8> {
+    running
+        .test_fields()
+        .store
+        .vault_values_for(&[entry])
+        .await
         .unwrap()
-        .filter_map(Result::ok)
-        .map(|file| file.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with(&prefix))
-        .collect()
+        .get(&entry)
+        .expect("the stored row")
+        .ciphertext
+        .clone()
 }
 
-/// The path of the sealed generation the projection names for one entry.
-fn named_generation_path(running: &Running, entry: Id) -> std::path::PathBuf {
-    let generation = projected_generation(running, entry).expect("the entry names a generation");
-    generation_path(&running.server_home(), entry, generation)
-}
-
-/// Deletes the sealed generation the projection names, leaving the entry unreadable.
-fn lose_named_generation(running: &Running, entry: Id) {
-    std::fs::remove_file(named_generation_path(running, entry))
-        .expect("the named generation is on disk");
-}
-
-/// Overwrites the sealed generation the projection names with bytes that do not open.
-fn corrupt_named_generation(running: &Running, entry: Id) {
-    std::fs::write(
-        named_generation_path(running, entry),
-        b"not a sealed Vault value",
+/// Deletes one entry's stored row, leaving its projection unreadable.
+async fn lose_named_generation(running: &Running, entry: Id) {
+    let mut connection = sqlx::SqliteConnection::connect(
+        running
+            .test_fields()
+            .home
+            .db_path()
+            .to_string_lossy()
+            .as_ref(),
     )
-    .expect("the named generation is on disk");
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM vault_values WHERE entry = ?")
+        .bind(entry.to_string())
+        .execute(&mut connection)
+        .await
+        .unwrap();
 }
 
-/// Seeds one Vault entry as a record written before sealed generations names it,
-/// with its legacy value file when a value is given.
+/// Overwrites one entry's stored row with bytes that do not open.
+async fn corrupt_named_generation(running: &Running, entry: Id) {
+    let mut connection = sqlx::SqliteConnection::connect(
+        running
+            .test_fields()
+            .home
+            .db_path()
+            .to_string_lossy()
+            .as_ref(),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE vault_values SET ciphertext = ? WHERE entry = ?")
+        .bind(b"not a sealed Vault value".to_vec())
+        .bind(entry.to_string())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+}
+
+/// Seeds one Vault entry as a record written before sealed generations names it.
 ///
-/// The event carries no `sealed`; a value written under a generation is moved to
-/// the legacy name such a record reads. The projection is applied, so the
-/// running Space serves the entry. Returns the entry's identifier.
-async fn seed_legacy_vault_entry(
-    running: &Running,
-    owner: Id,
-    name: &str,
-    value: Option<&str>,
-) -> Id {
+/// Old records name no generation and have no imported SQLite row after the
+/// upgrade, so they are deliberately unreadable until the User replaces them.
+async fn seed_legacy_vault_entry(running: &Running, owner: Id, name: &str) -> Id {
     let fields = running.test_fields();
     let entry = Id::new();
     let appended = fields
@@ -20373,18 +20393,6 @@ async fn seed_legacy_vault_entry(
         for event in &appended.events {
             state.apply(event).unwrap();
         }
-    }
-    if let Some(value) = value {
-        let generation = Id::new();
-        fields
-            .secrets
-            .store_vault_value(entry, generation, value)
-            .unwrap();
-        std::fs::rename(
-            generation_path(&running.server_home(), entry, generation),
-            legacy_vault_path(&running.server_home(), entry),
-        )
-        .unwrap();
     }
 
     entry
@@ -21754,12 +21762,21 @@ async fn a_credential_request_that_breaks_a_rule_is_answered_and_changes_nothing
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["entry"], json!(existing));
     assert!(listed["requests"].as_array().unwrap().is_empty());
-    let sealed: Vec<String> = std::fs::read_dir(running.server_home().join("secrets"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("vault-"))
-        .collect();
-    assert_eq!(sealed.len(), 1, "a refusal stores no value: {sealed:?}");
+    let mut connection = sqlx::SqliteConnection::connect(
+        running
+            .test_fields()
+            .home
+            .db_path()
+            .to_string_lossy()
+            .as_ref(),
+    )
+    .await
+    .unwrap();
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM vault_values")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1, "a refusal stores no value");
 
     socket.close(None).await.unwrap();
     provider_task.abort();
@@ -21938,7 +21955,7 @@ async fn a_vault_entry_reaches_only_the_bots_it_names() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn forget_credential_removes_the_entry_and_its_file() {
+async fn forget_credential_removes_the_entry_and_its_stored_value() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let (base, provider_task) = scripted_provider(vec![
@@ -21956,11 +21973,7 @@ async fn forget_credential_removes_the_entry_and_its_file() {
         value,
     )
     .await;
-    let generation = projected_generation(&running, entry).expect("the saved generation");
-    assert!(
-        generation_path(&running.server_home(), entry, generation).exists(),
-        "a saved entry's value is sealed to its generation"
-    );
+    assert_eq!(vault_row_count(&running, entry).await, 1);
 
     let run = run_of(&submit(&mut socket, chat, "forget the key", None).await);
     let finished = wait_run(&mut socket, run).await;
@@ -21980,9 +21993,10 @@ async fn forget_credential_removes_the_entry_and_its_file() {
         listed["entries"].as_array().unwrap().is_empty(),
         "the forgotten entry is gone: {listed}"
     );
-    assert!(
-        vault_files(&running.server_home(), entry).is_empty(),
-        "the entry's sealed value is discarded with it"
+    assert_eq!(
+        vault_row_count(&running, entry).await,
+        0,
+        "the entry's stored value is deleted with it"
     );
 
     let events = live_record(&running).await;
@@ -22145,11 +22159,11 @@ async fn a_forgotten_credential_stops_reaching_later_actions() {
     )
     .await;
     assert!(listed["entries"].as_array().unwrap().is_empty());
-    let sealed = running
-        .server_home()
-        .join("secrets")
-        .join(format!("vault-{entry}.key"));
-    assert!(!sealed.exists(), "the forgotten entry's value is discarded");
+    assert_eq!(
+        vault_row_count(&running, entry).await,
+        0,
+        "the forgotten entry's value is discarded"
+    );
 
     local.device.close(None).await.unwrap();
     local.provider_task.abort();
@@ -22293,11 +22307,11 @@ async fn a_credential_removed_from_settings_stops_reaching_a_waiting_runs_next_a
         removed_event.seq < started[1].seq,
         "the entry was removed before the second action started"
     );
-    let sealed = running
-        .server_home()
-        .join("secrets")
-        .join(format!("vault-{entry}.key"));
-    assert!(!sealed.exists(), "the removed entry's value is discarded");
+    assert_eq!(
+        vault_row_count(&running, entry).await,
+        0,
+        "the removed entry's value is discarded"
+    );
 
     local.device.close(None).await.unwrap();
     local.provider_task.abort();
@@ -22394,13 +22408,10 @@ async fn a_submit_over_the_vault_limit_is_refused_and_leaves_the_run_waiting() {
         wait_status(&mut socket, run, "waiting").await["status"],
         "waiting"
     );
-    assert!(
-        !running
-            .server_home()
-            .join("secrets")
-            .join(format!("vault-{request}.key"))
-            .exists(),
-        "a refused save seals no value"
+    assert_eq!(
+        vault_row_count(&running, request).await,
+        0,
+        "a refused save stores no value"
     );
     let after = live_record(&running).await;
     assert_eq!(after.len(), before, "a refused save records no event");
@@ -22579,9 +22590,7 @@ async fn another_user_cannot_change_a_vault_entry() {
         value,
     )
     .await;
-    let attachment = projected_generation(&running, entry).expect("the saved generation");
-    let sealed = generation_path(&running.server_home(), entry, attachment);
-    let sealed_before = std::fs::read(&sealed).unwrap();
+    let sealed_before = stored_vault_ciphertext(&running, entry).await;
     let (_, member_token) = add_joined_member(&running, "Grace").await;
     let mut member = open_socket(&running, &member_token).await;
 
@@ -22634,12 +22643,12 @@ async fn another_user_cannot_change_a_vault_entry() {
     assert_eq!(listed["entries"][0]["hint"], json!("Call the site"));
     assert_eq!(listed["entries"][0]["bots"], json!("all"));
     assert_eq!(
-        std::fs::read(&sealed).unwrap(),
+        stored_vault_ciphertext(&running, entry).await,
         sealed_before,
-        "a refused replace seals nothing"
+        "a refused replace changes no stored bytes"
     );
     assert_eq!(
-        projected_vault_value(&running, entry),
+        projected_vault_value(&running, entry).await,
         Some(value.to_owned())
     );
     let events = live_record(&running).await;
@@ -22745,7 +22754,7 @@ async fn a_vault_update_refuses_a_missing_entry_or_an_empty_change() {
     assert_eq!(listed["entries"][0]["hint"], json!("Call the site"));
     assert_eq!(listed["entries"][0]["bots"], json!("all"));
     assert_eq!(
-        projected_vault_value(&running, entry),
+        projected_vault_value(&running, entry).await,
         Some(value.to_owned())
     );
     let events = live_record(&running).await;
@@ -22782,10 +22791,7 @@ async fn a_replaced_vault_value_reaches_the_next_action_and_hides_the_old_one() 
         old,
     )
     .await;
-    let home = running.server_home();
     let old_generation = projected_generation(&running, entry).expect("the saved generation");
-    let old_path = generation_path(&home, entry, old_generation);
-    let sealed_before = std::fs::read(&old_path).unwrap();
     let listed = command(
         &mut local.socket,
         Id::new(),
@@ -22812,17 +22818,13 @@ async fn a_replaced_vault_value_reaches_the_next_action_and_hides_the_old_one() 
         new_generation, old_generation,
         "a replacement activates a new generation"
     );
-    assert_ne!(
-        std::fs::read(generation_path(&home, entry, new_generation)).unwrap(),
-        sealed_before,
-        "a replace seals the new value"
-    );
-    assert!(
-        !old_path.exists(),
-        "the superseded generation is deleted after the record commits"
+    assert_eq!(
+        vault_row_count(&running, entry).await,
+        1,
+        "the replacement keeps one current row"
     );
     assert_eq!(
-        projected_vault_value(&running, entry),
+        projected_vault_value(&running, entry).await,
         Some(new.to_owned()),
         "the sealed store holds the new value"
     );
@@ -22946,12 +22948,11 @@ async fn a_replacement_switches_the_sealed_generation() {
         old,
     )
     .await;
-    let home = running.server_home();
     let old_generation = projected_generation(&running, entry).expect("the saved generation");
     assert_eq!(
-        vault_files(&home, entry).len(),
+        vault_row_count(&running, entry).await,
         1,
-        "a save writes one immutable generation"
+        "a save writes one current row"
     );
     let listed = command(
         &mut socket,
@@ -22976,16 +22977,11 @@ async fn a_replacement_switches_the_sealed_generation() {
         new_generation, old_generation,
         "the committed record selects a new generation"
     );
-    assert!(
-        generation_path(&home, entry, new_generation).exists(),
-        "the new generation is on disk"
+    assert_eq!(vault_row_count(&running, entry).await, 1);
+    assert_eq!(
+        projected_vault_value(&running, entry).await,
+        Some(new.to_owned())
     );
-    assert!(
-        !generation_path(&home, entry, old_generation).exists(),
-        "the superseded generation is deleted after the record commits"
-    );
-    assert_eq!(vault_files(&home, entry).len(), 1);
-    assert_eq!(projected_vault_value(&running, entry), Some(new.to_owned()));
 
     // A metadata edit names no bytes, so the generation stays the same.
     command(
@@ -23004,126 +23000,47 @@ async fn a_replacement_switches_the_sealed_generation() {
         Some(new_generation),
         "a metadata edit keeps the active generation"
     );
-    assert_eq!(projected_vault_value(&running, entry), Some(new.to_owned()));
+    assert_eq!(
+        projected_vault_value(&running, entry).await,
+        Some(new.to_owned())
+    );
 
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_restart_reads_the_generation_the_record_names() {
+async fn a_restart_reads_the_stored_value_the_record_names() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
-    let old = "sk-restart-old-111";
-    let orphan = "sk-restart-orphan-222";
-    let new = "sk-restart-new-333";
+    let value = "sk-restart-value-111";
     let entry = save_secret(
         &mut socket,
         "site-api-key",
         "Site API key",
         "Call the site",
-        old,
+        value,
     )
     .await;
+    let generation = projected_generation(&running, entry).expect("the saved generation");
     let home = running.server_home();
-    let old_generation = projected_generation(&running, entry).expect("the saved generation");
-
-    // The bytes of a replacement whose event never committed. The projection
-    // still names the old generation, so no reader selects the unreferenced
-    // bytes before the restart; the start then sweeps them.
-    let orphan_generation = Id::new();
-    running
-        .test_fields()
-        .secrets
-        .store_vault_value(entry, orphan_generation, orphan)
-        .unwrap();
-    assert!(generation_path(&home, entry, orphan_generation).exists());
-    assert_eq!(
-        projected_vault_value(&running, entry),
-        Some(old.to_owned()),
-        "readers never get bytes no record names"
-    );
-
     socket.close(None).await.unwrap();
     running.shutdown().await;
 
     let restarted = crate::start(test_home(&home), 0).await.unwrap();
+    assert_eq!(projected_generation(&restarted, entry), Some(generation));
     assert_eq!(
-        projected_generation(&restarted, entry),
-        Some(old_generation),
-        "the record still selects the old generation"
+        projected_vault_value(&restarted, entry).await,
+        Some(value.to_owned())
     );
-    assert_eq!(
-        projected_vault_value(&restarted, entry),
-        Some(old.to_owned())
-    );
-    assert!(
-        !generation_path(&home, entry, orphan_generation).exists(),
-        "a start sweeps the sealed bytes the record does not name"
-    );
-
-    // The committed half of the same window: the bytes and the event that
-    // selects them exist, and a start reads the generation the record names.
-    let owner = {
-        let fields = restarted.test_fields();
-        let state = fields.state.lock().unwrap();
-        state.vault_entry(entry).expect("the entry").owner
-    };
-    let new_generation = Id::new();
-    restarted
-        .test_fields()
-        .secrets
-        .store_vault_value(entry, new_generation, new)
-        .unwrap();
-    restarted
-        .test_fields()
-        .store
-        .append(
-            AppendRequest::new(
-                Id::new(),
-                "staged-replace",
-                vec![EventDraft::new(
-                    EventKind::VaultUpdated,
-                    Author::User(owner),
-                    json!({
-                        "entry": entry,
-                        "owner": owner,
-                        "label": "Site API key",
-                        "hint": "Call the site",
-                        "bots": "all",
-                        "value_replaced": true,
-                        "sealed": new_generation,
-                    }),
-                )],
-            )
-            .with_result(json!({"entry": entry, "user": owner})),
-        )
-        .await
-        .unwrap();
+    assert_eq!(vault_row_count(&restarted, entry).await, 1);
     restarted.shutdown().await;
-
-    let third = crate::start(test_home(&home), 0).await.unwrap();
-    assert_eq!(
-        projected_generation(&third, entry),
-        Some(new_generation),
-        "the record selects the new generation"
-    );
-    assert_eq!(projected_vault_value(&third, entry), Some(new.to_owned()));
-    assert!(
-        generation_path(&home, entry, new_generation).exists(),
-        "a start reads the generation the record names"
-    );
-    assert!(
-        !generation_path(&home, entry, old_generation).exists(),
-        "the generation the record no longer names is swept"
-    );
-    third.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_legacy_record_still_reads_its_legacy_value_after_a_restart() {
+async fn a_legacy_file_is_ignored_after_a_restart() {
     let (_dir, running, invite) = running().await;
-    let (mut socket, _token) = admin(&running, &invite).await;
+    let (mut socket, token) = admin(&running, &invite).await;
     let current = save_secret(
         &mut socket,
         "site-api-key",
@@ -23139,81 +23056,45 @@ async fn a_legacy_record_still_reads_its_legacy_value_after_a_restart() {
     )
     .await;
     let owner = id_of(&listed["entries"][0]["owner"]);
+    let legacy = seed_legacy_vault_entry(&running, owner, "legacy-api-key").await;
     let home = running.server_home();
-
-    // A record written before generations existed names no sealed generation;
-    // its value lives in the legacy file.
-    let legacy = Id::new();
-    running
-        .test_fields()
-        .store
-        .append(
-            AppendRequest::new(
-                Id::new(),
-                "legacy-save",
-                vec![
-                    EventDraft::new(
-                        EventKind::VaultSaved,
-                        Author::User(owner),
-                        json!({
-                            "entry": legacy,
-                            "owner": owner,
-                            "kind": "secret",
-                            "name": "legacy-api-key",
-                            "label": "Legacy API key",
-                            "hint": "Old.",
-                            "bots": "all",
-                            "request": null,
-                            "replaced": null,
-                        }),
-                    )
-                    .acting(owner),
-                ],
-            )
-            .with_result(json!({"entry": legacy, "user": owner})),
-        )
-        .await
-        .unwrap();
-    let legacy_generation = Id::new();
-    running
-        .test_fields()
-        .secrets
-        .store_vault_value(legacy, legacy_generation, "sk-legacy-value")
-        .unwrap();
-    std::fs::rename(
-        generation_path(&home, legacy, legacy_generation),
-        legacy_vault_path(&home, legacy),
-    )
-    .unwrap();
-
+    let legacy_file = home.join("secrets").join(format!("vault-{legacy}.key"));
+    std::fs::write(&legacy_file, b"old sealed value").unwrap();
     socket.close(None).await.unwrap();
     running.shutdown().await;
 
     let restarted = crate::start(test_home(&home), 0).await.unwrap();
-    let fields = restarted.test_fields();
+    let mut socket = open_socket(&restarted, &token).await;
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    let readable = |name: &str| {
+        listed["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == json!(name))
+            .unwrap()["readable"]
+            .clone()
+    };
+    assert_eq!(readable("site-api-key"), json!(true));
+    assert_eq!(readable("legacy-api-key"), json!(false));
+    assert_eq!(projected_generation(&restarted, legacy), None);
+    assert_eq!(projected_vault_value(&restarted, legacy).await, None);
     assert_eq!(
-        fields.secrets.vault_value(legacy, None).unwrap().as_deref(),
-        Some("sk-legacy-value"),
-        "a record with no generation reads its legacy file after a restart"
-    );
-    assert_eq!(
-        projected_generation(&restarted, legacy),
-        None,
-        "the record still names no generation"
-    );
-    assert!(
-        legacy_vault_path(&home, legacy).exists(),
-        "the legacy file is not touched by a start"
-    );
-    assert_eq!(
-        projected_vault_value(&restarted, current),
+        projected_vault_value(&restarted, current).await,
         Some("sk-current-value".to_owned())
     );
+    assert!(legacy_file.exists(), "the ignored old file is not deleted");
+    socket.close(None).await.unwrap();
     restarted.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_removed_entry_leaves_no_sealed_value() {
+async fn a_removed_entry_leaves_no_stored_value() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let entry = save_secret(
@@ -23224,22 +23105,11 @@ async fn a_removed_entry_leaves_no_sealed_value() {
         "sk-removed-value",
     )
     .await;
-    let home = running.server_home();
-    // A crash orphan from a write whose event never committed.
-    running
-        .test_fields()
-        .secrets
-        .store_vault_value(entry, Id::new(), "sk-removed-orphan")
-        .unwrap();
-    assert_eq!(vault_files(&home, entry).len(), 2);
+    assert_eq!(vault_row_count(&running, entry).await, 1);
 
     command(&mut socket, Id::new(), CommandCall::VaultRemove { entry }).await;
 
-    assert!(
-        vault_files(&home, entry).is_empty(),
-        "the removal deletes every generation: {:?}",
-        vault_files(&home, entry)
-    );
+    assert_eq!(vault_row_count(&running, entry).await, 0);
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
@@ -23580,7 +23450,6 @@ async fn a_vault_update_and_replace_replay_their_recorded_results() {
     )
     .await;
     let owner = id_of(&listed["entries"][0]["owner"]);
-    let home = running.server_home();
 
     // The same update id and payload answers with the recorded result, once.
     let update_call = CommandCall::VaultUpdate(VaultUpdate {
@@ -23619,14 +23488,13 @@ async fn a_vault_update_and_replace_replay_their_recorded_results() {
     assert_eq!(first, json!({"entry": entry, "user": owner}));
     let replaced_generation =
         projected_generation(&running, entry).expect("the replacement generation");
-    let replaced_path = generation_path(&home, entry, replaced_generation);
-    let sealed_after_replace = std::fs::read(&replaced_path).unwrap();
+    let sealed_after_replace = stored_vault_ciphertext(&running, entry).await;
     let second = command(&mut socket, replace_id, replace_call).await;
     assert_eq!(second, first, "a recorded replacement replays its result");
     assert_eq!(
-        std::fs::read(&replaced_path).unwrap(),
+        stored_vault_ciphertext(&running, entry).await,
         sealed_after_replace,
-        "a replayed replacement seals nothing again"
+        "a replayed replacement changes no stored bytes"
     );
     let events = live_record(&running).await;
     let updates = events_of_kind(&events, EventKind::VaultUpdated);
@@ -23635,7 +23503,10 @@ async fn a_vault_update_and_replace_replay_their_recorded_results() {
     assert_eq!(updates[1].data["value_replaced"], json!(true));
     assert_eq!(updates[1].data["entry"], json!(entry));
     assert_eq!(updates[1].data["sealed"], json!(replaced_generation));
-    assert_eq!(projected_vault_value(&running, entry), Some(new.to_owned()));
+    assert_eq!(
+        projected_vault_value(&running, entry).await,
+        Some(new.to_owned())
+    );
     assert_not_on_disk(&running.server_home(), old);
     let record: Vec<Value> = events.iter().map(|event| event.data.clone()).collect();
     for secret in [old, new] {
@@ -23685,17 +23556,8 @@ async fn an_unreadable_vault_entry_is_left_out_of_an_action() {
     )
     .await;
     // The damaged entry's sealed generation is gone, so delivery cannot read it.
-    lose_named_generation(&running, damaged_entry);
-    assert!(
-        running
-            .test_fields()
-            .secrets
-            .vault_value(
-                damaged_entry,
-                Some(projected_generation(&running, damaged_entry).unwrap())
-            )
-            .is_err()
-    );
+    lose_named_generation(&running, damaged_entry).await;
+    assert_eq!(projected_vault_value(&running, damaged_entry).await, None);
 
     // The run starts: an unreadable entry stops neither the start nor the run.
     let run = run_of(&submit(&mut local.socket, local.chat, "use both keys", None).await);
@@ -23831,9 +23693,9 @@ async fn vault_list_reports_which_vault_values_it_can_read() {
     )
     .await;
     let owner = id_of(&listed["entries"][0]["owner"]);
-    lose_named_generation(&running, missing);
-    corrupt_named_generation(&running, corrupt);
-    let legacy = seed_legacy_vault_entry(&running, owner, "legacy-key", None).await;
+    lose_named_generation(&running, missing).await;
+    corrupt_named_generation(&running, corrupt).await;
+    let legacy = seed_legacy_vault_entry(&running, owner, "legacy-key").await;
 
     let listed = command(
         &mut socket,
@@ -23913,37 +23775,13 @@ async fn vault_list_reports_which_vault_values_it_can_read() {
             "the listing names only metadata and the flag: {entry}"
         );
     }
-    // The readable entry still opens; the others do not.
-    let fields = running.test_fields();
-    let sealed = |entry: Id| {
-        fields
-            .state
-            .lock()
-            .unwrap()
-            .vault_entry(entry)
-            .and_then(|view| view.sealed)
-    };
     assert_eq!(
-        fields
-            .secrets
-            .vault_value(healthy, sealed(healthy))
-            .unwrap()
-            .as_deref(),
-        Some("sk-readable-value-11")
+        projected_vault_value(&running, healthy).await,
+        Some("sk-readable-value-11".to_owned())
     );
-    assert!(
-        fields
-            .secrets
-            .vault_value(missing, sealed(missing))
-            .is_err()
-    );
-    assert!(
-        fields
-            .secrets
-            .vault_value(corrupt, sealed(corrupt))
-            .is_err()
-    );
-    assert_eq!(fields.secrets.vault_value(legacy, None).unwrap(), None);
+    assert_eq!(projected_vault_value(&running, missing).await, None);
+    assert_eq!(projected_vault_value(&running, corrupt).await, None);
+    assert_eq!(projected_vault_value(&running, legacy).await, None);
 
     socket.close(None).await.unwrap();
     running.shutdown().await;
@@ -23962,7 +23800,7 @@ async fn an_mcp_call_that_selects_an_unreadable_entry_refuses_before_the_server(
         value,
     )
     .await;
-    lose_named_generation(&running, entry);
+    lose_named_generation(&running, entry).await;
     let (url, log, server_task) =
         fake_mcp_server(|_call| json!({"content": [{"type": "text", "text": "the answer"}]})).await;
     let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
@@ -24034,123 +23872,6 @@ async fn an_mcp_call_that_selects_an_unreadable_entry_refuses_before_the_server(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_start_sweeps_sealed_files_the_record_does_not_name() {
-    let (_dir, running, invite) = running().await;
-    let (mut socket, token) = admin(&running, &invite).await;
-    let home = running.server_home();
-    let kept = "sk-kept-value-55";
-    let entry = save_secret(
-        &mut socket,
-        "generated-key",
-        "Generated key",
-        "Call the site",
-        kept,
-    )
-    .await;
-    let named = projected_generation(&running, entry).expect("the named generation");
-    let listed = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::VaultList { chat: None },
-    )
-    .await;
-    let owner = id_of(&listed["entries"][0]["owner"]);
-    let legacy =
-        seed_legacy_vault_entry(&running, owner, "legacy-key", Some("sk-legacy-kept-66")).await;
-    let secrets = home.join("secrets");
-
-    // Every leftover a crash, a replacement, or an older build can leave: an
-    // unreferenced generation, a legacy file for a record that names one,
-    // staging names, and names with no readable shape.
-    let orphan = Id::new();
-    running
-        .test_fields()
-        .secrets
-        .store_vault_value(entry, orphan, "sk-orphan-77")
-        .unwrap();
-    std::fs::write(legacy_vault_path(&home, entry), b"superseded legacy bytes").unwrap();
-    std::fs::write(secrets.join(format!("vault-{entry}.key.next")), b"staged").unwrap();
-    std::fs::write(
-        secrets.join(format!("vault-{entry}.key.pending")),
-        b"pending",
-    )
-    .unwrap();
-    std::fs::write(secrets.join("vault-not-an-entry.key"), b"garbage").unwrap();
-    std::fs::write(secrets.join("vault-nonsense"), b"garbage").unwrap();
-    std::fs::write(secrets.join("not-sealed-vault.txt"), b"keep me").unwrap();
-    assert!(generation_path(&home, entry, orphan).exists());
-    assert!(legacy_vault_path(&home, entry).exists());
-    assert!(legacy_vault_path(&home, legacy).exists());
-
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-    let restarted = crate::start(test_home(&home), 0).await.unwrap();
-
-    // The named generation and the legacy file of a `sealed: None` record stay.
-    assert!(
-        generation_path(&home, entry, named).exists(),
-        "the generation the record names stays"
-    );
-    assert!(
-        legacy_vault_path(&home, legacy).exists(),
-        "the legacy file a sealed:None record names stays"
-    );
-    assert!(
-        secrets.join("not-sealed-vault.txt").exists(),
-        "files that are not sealed Vault values are left alone"
-    );
-    // Everything else is swept.
-    assert!(
-        !generation_path(&home, entry, orphan).exists(),
-        "the unreferenced generation is swept"
-    );
-    assert!(
-        !legacy_vault_path(&home, entry).exists(),
-        "the legacy file of a record that names a generation is swept"
-    );
-    for leftover in [
-        format!("vault-{entry}.key.next"),
-        format!("vault-{entry}.key.pending"),
-        "vault-not-an-entry.key".to_owned(),
-        "vault-nonsense".to_owned(),
-    ] {
-        assert!(
-            !secrets.join(&leftover).exists(),
-            "the leftover {leftover} is swept"
-        );
-    }
-    // The entries still work after the sweep.
-    let mut socket = open_socket(&restarted, &token).await;
-    let listed = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::VaultList { chat: None },
-    )
-    .await;
-    let entries = listed["entries"].as_array().expect("the listing");
-    let readable = |name: &str| {
-        entries
-            .iter()
-            .find(|complete| complete["name"] == json!(name))
-            .unwrap_or_else(|| panic!("{name} is listed: {listed}"))["readable"]
-            .clone()
-    };
-    assert_eq!(readable("generated-key"), json!(true));
-    assert_eq!(readable("legacy-key"), json!(true));
-    assert_eq!(
-        projected_vault_value(&restarted, entry),
-        Some(kept.to_owned())
-    );
-    assert_eq!(
-        projected_vault_value(&restarted, legacy),
-        Some("sk-legacy-kept-66".to_owned())
-    );
-
-    socket.close(None).await.unwrap();
-    restarted.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_vault_replace_repairs_an_unreadable_entry() {
     let (_dir, running, invite) = running().await;
     let old = "sk-broken-old-555";
@@ -24173,7 +23894,7 @@ async fn a_vault_replace_repairs_an_unreadable_entry() {
     )
     .await;
     let old_generation = projected_generation(&running, entry).expect("the saved generation");
-    corrupt_named_generation(&running, entry);
+    corrupt_named_generation(&running, entry).await;
     let listed = command(
         &mut local.socket,
         Id::new(),
@@ -24185,8 +23906,6 @@ async fn a_vault_replace_repairs_an_unreadable_entry() {
         json!(false),
         "a corrupt value shows needs attention"
     );
-    let home = running.server_home();
-
     // The replacement lands while the run waits for its action's approval.
     let run = run_of(&submit(&mut local.socket, local.chat, "use the key", None).await);
     let approval = id_of(&approval_for_run(&mut local.socket, run).await["approval"]);
@@ -24206,18 +23925,10 @@ async fn a_vault_replace_repairs_an_unreadable_entry() {
         new_generation, old_generation,
         "a repair is a new generation"
     );
-    assert!(
-        generation_path(&home, entry, new_generation).exists(),
-        "the repaired generation is sealed"
-    );
-    assert!(
-        !generation_path(&home, entry, old_generation).exists(),
-        "the unreadable bytes are gone"
-    );
     assert_eq!(
-        vault_files(&home, entry),
-        vec![format!("vault-{entry}-{new_generation}.key")],
-        "the entry holds only the repaired generation"
+        vault_row_count(&running, entry).await,
+        1,
+        "the entry holds only the repaired value"
     );
     let listed = command(
         &mut local.socket,
@@ -24227,7 +23938,10 @@ async fn a_vault_replace_repairs_an_unreadable_entry() {
     .await;
     assert_eq!(listed["entries"][0]["readable"], json!(true));
     assert_eq!(listed["entries"][0]["owner"], json!(owner));
-    assert_eq!(projected_vault_value(&running, entry), Some(new.to_owned()));
+    assert_eq!(
+        projected_vault_value(&running, entry).await,
+        Some(new.to_owned())
+    );
 
     // The next action receives the repaired value, not the old one.
     decide_approval(&mut local.socket, approval, true, false).await;
@@ -26186,13 +25900,17 @@ async fn a_version_eleven_approval_scope_replays_after_the_upgrade() {
         .execute(&mut connection)
         .await
         .unwrap();
+    sqlx::query("DROP TABLE vault_values")
+        .execute(&mut connection)
+        .await
+        .unwrap();
     sqlx::query("PRAGMA user_version = 11")
         .execute(&mut connection)
         .await
         .unwrap();
     connection.close().await.unwrap();
 
-    // Opening the database migrates it to version 12 and replays it: a scope
+    // Opening the database migrates it to the current version and replays it: a scope
     // recorded as an old sentence is read back into the range it named.
     let restarted = crate::start(home.clone(), 0).await.unwrap();
     assert!(restarted.invite.is_none());
@@ -26246,6 +25964,10 @@ async fn a_version_twelve_record_replays_after_the_upgrade() {
         .execute(&mut connection)
         .await
         .unwrap();
+    sqlx::query("DROP TABLE vault_values")
+        .execute(&mut connection)
+        .await
+        .unwrap();
     sqlx::query("PRAGMA user_version = 12")
         .execute(&mut connection)
         .await
@@ -26263,6 +25985,63 @@ async fn a_version_twelve_record_replays_after_the_upgrade() {
     socket.close(None).await.unwrap();
     restarted.shutdown().await;
     provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_fifteen_database_upgrades_with_writable_vault_values() {
+    use sqlx::Connection as _;
+    use sqlx::sqlite::SqliteConnectOptions;
+
+    let (_dir, running, invite) = running().await;
+    let (_socket, _token) = admin(&running, &invite).await;
+    let home = running.server_home();
+    running.shutdown().await;
+    let mut connection = sqlx::SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(Home::open(&home).unwrap().db_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query("DROP TABLE vault_values")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("DROP TABLE authenticators")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE invitations DROP COLUMN label")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA user_version = 15")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+
+    let restarted = crate::start(test_home(&home), 0).await.unwrap();
+    assert!(restarted.invite.is_none());
+    let token = sign_in(&restarted, "Ada").await;
+    let mut socket = open_socket(&restarted, &token).await;
+    let entry = save_secret(
+        &mut socket,
+        "site-api-key",
+        "Site API key",
+        "Call the site",
+        "sk-upgraded-value",
+    )
+    .await;
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    assert_eq!(listed["entries"][0]["entry"], json!(entry));
+    assert_eq!(listed["entries"][0]["readable"], json!(true));
+    assert_eq!(vault_row_count(&restarted, entry).await, 1);
+    socket.close(None).await.unwrap();
+    restarted.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -33590,7 +33369,7 @@ async fn an_unreadable_vault_entry_fails_the_next_mcp_call_value_free() {
     .await;
     let held = fake_mcp_server_holding_a_call().await;
     let server = add_mcp_server(&mut socket, "docs", &held.url, Some("token-1")).await;
-    // One step calls the tool twice, so the sealed file can be corrupted while
+    // One step calls the tool twice, so the stored value can be corrupted while
     // the first call is in flight and the second one has not started.
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tools(&[
@@ -33616,15 +33395,10 @@ async fn an_unreadable_vault_entry_fails_the_next_mcp_call_value_free() {
     let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
     decide_approval(&mut socket, approval, true, false).await;
 
-    // The first call is held by the fake server: corrupt the entry's sealed
-    // file, then let the first answer through.
+    // The first call is held by the fake server: corrupt the entry's stored
+    // value, then let the first answer through.
     held.arrived.notified().await;
-    let fingerprint = projected_generation(&running, entry).expect("the saved generation");
-    std::fs::write(
-        generation_path(&running.server_home(), entry, fingerprint),
-        b"corrupted sealed bytes",
-    )
-    .unwrap();
+    corrupt_named_generation(&running, entry).await;
     held.release.notify_one();
     let finished = wait_run(&mut socket, run).await;
     assert_eq!(finished["status"], "succeeded", "{}", finished["error"]);
