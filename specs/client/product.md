@@ -395,7 +395,7 @@ The Skills view lists the skills the Space holds and the skills of the User's Bo
 
 The account menu opens the Space's settings in a dialog over the client. Each section states who reads it and who changes it.
 
-The dialog is a white sheet. It shows one quiet list of sections, each with its icon, on the left and the chosen section on the right: Providers, Models, Computers, Vault, Members, Invitations, Devices, Catalog, Account, and Appearance. The chosen list row is a soft filled pill, and the chosen section's title is a small semibold line over hairline rows.
+The dialog is a white sheet. It shows one quiet list of sections, each with its icon, on the left and the chosen section on the right: Model, Computers, Vault, Members, Invitations, Devices, Catalog, Account, and Appearance. The chosen list row is a soft filled pill, and the chosen section's title is a small semibold line over hairline rows.
 
 On a wide viewport it shows the section the User chose last while the page lives, and the first section when the page has none; the narrow sheet opens on its list.
 
@@ -403,17 +403,17 @@ The dialog is modal. It states its role as `dialog`, marks itself `aria-modal`, 
 
 On a viewport 900 CSS pixels or narrower, the dialog is a full-screen sheet with rounded top corners and one pane at a time: the list of sections, then the chosen section with Back returning to the list.
 
-The Providers section lists the Space's Providers, each with its protocol and address. An Admin connects a Provider there and refreshes its Models, and the connect action stays usable while it says what the form still needs.
+The Model section states the Space's default Model and lists the Providers the Space connected. A Provider's row opens in place into its editor: the stored API key, the Models it offers, and the action that asks it for them again. [Model](../model/product.md#providers) covers connecting one.
 
-The Models section lists the Models each Provider offers. [Model](../model/product.md#providers) covers connecting one.
+A Space with no Provider shows that empty state with the action that connects one.
 
 The Catalog section shows the catalog's state: the snapshot or the cache in use, its age, and whether it is stale. An Admin refreshes the catalog there. [Model](../model/product.md#catalog) covers the catalog.
 
-An Admin sets the Space's default Model in the Models section. [Model](../model/product.md#choosing) covers the default and what a Bot inherits.
+An Admin sets the Space's default Model in the Model section. [Model](../model/product.md#choosing) covers the default and what a Bot inherits.
 
-An Admin edits the value each thinking level of a manual Provider's Model sends. The Model row opens a Thinking levels editor; a value left empty sends no reasoning control. A catalog vendor's Model states its own values and offers no editor.
+An Admin edits the value each thinking level of a manual Provider's Model sends. The Model's row opens a Thinking levels editor; a value left empty sends no reasoning control. A catalog Provider's Model states its own values and offers no editor.
 
-A Space with no Provider shows that empty state with the action that connects one. Each Provider's Models list shows its own empty state when it offers none.
+Each Provider shows its own empty state when it offers no Models.
 
 The Devices section accepts the code a terminal shows after `neha login --device-code`. The User confirms that the terminal acts as their account, and the section says the sign-in succeeded. [Identity](../identity/product.md#devices) covers the code.
 

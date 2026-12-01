@@ -52,9 +52,9 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
 
-    // The dialog's data settles first: a control that is busy is disabled, and
+    // The dialog's data settles first: the section offers its one action, and
     // the trap walks the controls that can take focus now.
-    await waitFor(() => expect(button(view, "Refresh Models").disabled).toBe(false));
+    await waitFor(() => expect(button(view, "Add Provider")).toBeTruthy());
     const stops = () => focusables(view);
     const first = () => stops()[0];
     const last = () => stops()[stops().length - 1];
@@ -191,7 +191,6 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
     const names = [
-      "Providers",
       "Models",
       "Computers",
       "Vault",

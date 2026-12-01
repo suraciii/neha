@@ -30,7 +30,6 @@ import type { AdminComputer, DesktopCapability, SettingsState } from "./store";
 // theme this browser draws. The dialog shows one list of sections, and the
 // chosen section beside it.
 export type SettingsSection =
-  | "providers"
   | "models"
   | "computers"
   | "vault"

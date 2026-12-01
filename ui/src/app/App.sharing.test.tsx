@@ -244,7 +244,7 @@ describe("the Settings split", () => {
     ];
     record("neha.user.updated", { user: "u1", role: "member" });
     await waitFor(() => expect(() => settingsSection(view, "Invitations")).toThrow());
-    await waitFor(() => expect(panelText(view, "Providers")).toBeTruthy());
+    await waitFor(() => expect(panelText(view, "Models")).toBeTruthy());
     // A Member changes no role and transfers nothing.
     flush(() => fireEvent.click(settingsSection(view, "Members")));
     await waitFor(() => expect(panelText(view, "Members")).toContain("Grace"));
