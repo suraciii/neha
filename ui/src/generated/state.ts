@@ -343,6 +343,14 @@ space: boolean,
  */
 screen: boolean, 
 /**
+ * Whether a worker-backed Desktop is asleep.
+ */
+asleep: boolean, 
+/**
+ * Whether a worker-backed Desktop is starting.
+ */
+starting: boolean, 
+/**
  * Whether its owner may grant it folders and name a run's directory.
  *
  * A real Computer declares this in its channel greeting; the projection

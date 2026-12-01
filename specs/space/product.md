@@ -10,9 +10,9 @@ Owned by space. Every other topic depends on a Space to hold its record.
 2. The record lives in the Space and nowhere else.
 3. An Admin configures the model providers a Space offers.
 
-## Deliverables
+## Distribution
 
-| Deliverable | Platforms | Role |
+| Form | Platforms | Role |
 | --- | --- | --- |
 | Desktop app | Windows first | Client; starts a Local Space or connects to a Space |
 | Android app | Android first, iOS later | A full client; connects to a Space |
@@ -66,6 +66,14 @@ Whoever runs a Space can read its record and what passes through it from a Compu
 ## Users
 
 Users join a Space as [Identity](../identity/product.md) describes.
+
+## Settings
+
+The Space Owner or an Admin changes the Space's settings. Every User reads the settings.
+
+First Bot decides whether a User who joins receives My Bot; it is on by default. [Bot](../bot/product.md#creating-a-bot) covers what a join creates.
+
+The Space Owner or an Admin sets the Space's Desktop quotas, per User and per Space. The operator's defaults apply until one does.
 
 ## Model providers
 

@@ -13,6 +13,7 @@ import {
   button,
   drain,
   element,
+  maybeButton,
   openChat,
   openSettingsSection,
   openSettingsSurface,
@@ -176,10 +177,23 @@ async function openBotLoading(): Promise<View> {
 
 // Opens the Settings surface on the section the test names: Providers, Models,
 // Computers, Devices, or the catalog.
-async function openSettings(section = "Providers"): Promise<View> {
+async function openSettings(section = "Models"): Promise<View> {
   const view = renderApp();
   await openSettingsSection(view, section);
   return view;
+}
+
+// Opens one Provider's row in the Model section: the row's own action opens it
+// in place, and the row is found by the name the section gives it.
+function openProvider(view: View, name: string) {
+  const row = Array.from(view.container.querySelectorAll<HTMLElement>(".rows .row")).find((known) =>
+    known.querySelector(".provider-line__name")?.textContent?.startsWith(name),
+  );
+  const action = Array.from(row?.querySelectorAll<HTMLButtonElement>(".row-action") ?? []).find(
+    (known) => known.textContent === "Edit" || known.textContent === "View",
+  );
+  if (!action) throw new Error(`no ${name} Provider row in the view`);
+  flush(() => fireEvent.click(action));
 }
 
 // Opens the Bot the test names: its Chat from the roster, then its page from
@@ -839,6 +853,10 @@ describe("App management", () => {
     const view = await openSettings();
 
     expect(element(view, ".side-empty__title").textContent).toBe("No Provider yet");
+    // The form is one action under the list, never a form that sits open.
+    expect(view.container.querySelector('[name="vendor"]')).toBeNull();
+    press(view, "Add Provider");
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
     const vendors = field<HTMLSelectElement>(view, "vendor");
     expect(vendors.options).toHaveLength(2);
     expect(vendors.options[1]?.textContent).toBe("OpenAI");
@@ -846,7 +864,7 @@ describe("App management", () => {
     // The primary never reads as broken: pressing it empty says what it needs.
     press(view, "Connect Provider");
     await waitFor(() =>
-      expect(element(view, ".field__hint--warn").textContent).toContain("Choose a vendor"),
+      expect(element(view, ".field__error").textContent).toContain("Choose a Provider"),
     );
     expect(space.connects).toHaveLength(0);
     choose(view, "vendor", "openai");
@@ -861,14 +879,13 @@ describe("App management", () => {
     press(view, "Connect Provider");
     await waitFor(() => expect(space.connects).toHaveLength(1));
     expect(space.connects[0]).toMatchObject({ vendor: "openai", api_key: "sk-test" });
-    // The new Provider is listed, and the key is never shown again.
+    // The new Provider is listed under the name a reader knows, and the key is
+    // never shown again: the form it was typed into is gone.
     await waitFor(() =>
-      expect(element(view, ".row__name").textContent).toBe("https://api.openai.com/v1"),
+      expect(element(view, ".provider-line__name").textContent).toContain("OpenAI"),
     );
-    await waitFor(() => expect(field<HTMLInputElement>(view, "api_key").value).toBe(""));
-    await waitFor(() =>
-      expect(element(view, ".dialog__note").textContent).toBe("Models refreshed"),
-    );
+    await waitFor(() => expect(view.container.querySelector('[name="api_key"]')).toBeNull());
+    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Provider added."));
   });
 
   it("makes one Model the default every Bot starts from", async () => {
@@ -882,25 +899,29 @@ describe("App management", () => {
         thinking_levels: ["low"],
       },
     ];
-    const view = await openSettings("Models");
+    const view = await openSettings();
 
-    // The default Model says so, and the others offer the change.
-    const rows = view.container.querySelectorAll(".row");
-    expect(rows[0]?.textContent).toContain("Space default");
-    expect(rows[1]?.textContent).toContain("Make default");
-    expect(rows[0]?.textContent).toContain("Context 400000");
+    // The section states the default Model, and the chooser offers the change.
+    expect(element(view, ".model-default").textContent).toContain("Space default");
+    expect(element(view, ".model-default").textContent).toContain("Atlas");
+    flush(() => fireEvent.click(element(view, ".model-default")));
+    await waitFor(() => expect(view.container.querySelector(".model-picker")).toBeTruthy());
+    const radios = () =>
+      view.container.querySelectorAll<HTMLInputElement>('input[name="default_model"]');
+    expect(radios()).toHaveLength(2);
+    expect(radios()[0]?.checked).toBe(true);
+    expect(radios()[1]?.checked).toBe(false);
 
-    press(view, "Make default");
+    flush(() => fireEvent.click(radios()[1] as HTMLInputElement));
     await waitFor(() => expect(space.defaults).toEqual(["m2"]));
     await waitFor(() =>
       expect(element(view, ".dialog__note").textContent).toBe("Default Model saved"),
     );
-    // The default moved to the Model that was chosen.
-    await waitFor(() => {
-      const after = view.container.querySelectorAll(".row");
-      expect(after[1]?.textContent).toContain("Space default");
-      expect(after[0]?.textContent).toContain("Make default");
-    });
+    // The default moved to the Model that was chosen, and the chooser closed.
+    await waitFor(() =>
+      expect(element(view, ".model-default").textContent).toContain("Atlas mini"),
+    );
+    expect(view.container.querySelector(".model-picker")).toBeNull();
   });
 
   it("shows what the catalog's cache holds and refreshes it", async () => {
@@ -920,7 +941,7 @@ describe("App management", () => {
 
     expect(rowValue(view, "Catalog", "Source")).toContain("https://models.dev/api.json");
     expect(rowValue(view, "Catalog", "Fetched")).toContain("Nov");
-    expect(rowValue(view, "Catalog", "Vendors")).toBe("42");
+    expect(rowValue(view, "Catalog", "Providers")).toBe("42");
     expect(rowValue(view, "Catalog", "Models")).toBe("900");
     // A cache that is due says so.
     expect(rowValue(view, "Catalog", "Freshness")).toContain("A newer catalog is due.");
@@ -934,12 +955,61 @@ describe("App management", () => {
   it("refreshes the Models a Provider offers", async () => {
     space.models = [thinker];
     const view = await openSettings();
-    expect(element(view, ".row__name").textContent).toBe("http://provider");
+    expect(element(view, ".provider-line__name").textContent).toContain("provider");
 
+    // Refreshing is the Provider's own action, so its row opens first.
+    openProvider(view, "provider");
+    await waitFor(() => expect(button(view, "Refresh Models")).toBeTruthy());
     press(view, "Refresh Models");
     await waitFor(() => expect(space.refreshes).toEqual(["v1"]));
     await waitFor(() =>
       expect(element(view, ".dialog__note").textContent).toBe("Models refreshed"),
+    );
+  });
+
+  it("replaces a Provider's key and never shows it again", async () => {
+    space.models = [thinker];
+    const view = await openSettings();
+    openProvider(view, "provider");
+    press(view, "Replace");
+    await waitFor(() => expect(field<HTMLInputElement>(view, "replace_api_key")).toBeTruthy());
+    // The primary says what it still needs instead of reading as broken.
+    expect(button(view, "Save").disabled).toBe(true);
+
+    type(view, "replace_api_key", "sk-new");
+    press(view, "Save");
+    await waitFor(() => expect(space.replaces).toEqual([{ provider: "v1", api_key: "sk-new" }]));
+    // The field that held the key closes, and the section says what happened.
+    await waitFor(() =>
+      expect(view.container.querySelector('[name="replace_api_key"]')).toBeNull(),
+    );
+    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Key replaced."));
+  });
+
+  it("removes a Provider after a second press", async () => {
+    space.models = [{ ...thinker, is_default: false }];
+    const view = await openSettings();
+    expect(element(view, ".provider-line__name").textContent).toBe("provider");
+
+    // Removing drops every Model the Provider offers, so the first press only
+    // arms it.
+    press(view, "Remove");
+    await waitFor(() => expect(button(view, "Remove Provider")).toBeTruthy());
+    expect(space.removals).toEqual([]);
+    press(view, "Remove Provider");
+    await waitFor(() => expect(space.removals).toEqual(["v1"]));
+    await waitFor(() =>
+      expect(element(view, ".side-empty__title").textContent).toBe("No Provider yet"),
+    );
+  });
+
+  it("keeps the Provider that holds the Space's default", async () => {
+    space.models = [thinker];
+    const view = await openSettings();
+    const remove = button(view, "Remove");
+    expect(remove.disabled).toBe(true);
+    expect(remove.getAttribute("title")).toBe(
+      "The Space's default Model is this Provider's; choose another default first.",
     );
   });
 
@@ -975,20 +1045,16 @@ describe("App management", () => {
     expect(element(view, ".side-empty__title").textContent).toBe("No Bots yet");
     expect(view.container.querySelector(".bot-panel")).toBeNull();
 
-    // The Providers are empty until one is connected.
+    // One section holds Providers and their Models: with no Provider, it says
+    // what is missing and offers the one action that fixes it.
     await openSettingsSurface(view);
-    flush(() => fireEvent.click(button(view, "Providers")));
+    flush(() => fireEvent.click(button(view, "Models")));
     await waitFor(() =>
       expect(element(view, ".settings__pane .side-empty__title").textContent).toBe(
         "No Provider yet",
       ),
     );
-
-    // So are the Models, which come with them.
-    flush(() => fireEvent.click(button(view, "Models")));
-    await waitFor(() =>
-      expect(element(view, ".settings__pane .side-empty__title").textContent).toBe("No Model yet"),
-    );
+    expect(button(view, "Add Provider")).toBeTruthy();
   });
 
   it("shows a rename another client made", async () => {
@@ -1158,6 +1224,7 @@ describe("App management", () => {
 
   it("lists every Computer the browser client shows in Settings", async () => {
     space.bot.computer = "p1";
+    space.computersCapability.desktops = true;
     space.otherBot.computer = "p9";
     const view = await openSettings("Computers");
 
@@ -1192,6 +1259,7 @@ describe("App management", () => {
     space.computers = [space.hostedComputer];
     space.bot.computer = "p5";
     space.otherBot.computer = "p5";
+    space.computersCapability.desktops = true;
     const view = await openSettings("Computers");
 
     expect(view.container.querySelector(".side-empty__title")?.textContent).toBe(
@@ -1243,32 +1311,601 @@ describe("App management", () => {
   });
 
   it("creates a shared Hosted Computer from the Computers list", async () => {
+    space.computersCapability.desktops = true;
     const view = await openSettings("Computers");
 
     // The form asks for a name and who may use it, and waits for the name.
-    await waitFor(() => expect(button(view, "Create Computer").disabled).toBe(true));
+    await waitFor(() => expect(button(view, "Create Desktop").disabled).toBe(true));
 
     type(view, "computer_name", "Build Box");
     choose(view, "computer_sharing", "shared");
-    await waitFor(() => expect(button(view, "Create Computer").disabled).toBe(false));
+    await waitFor(() => expect(button(view, "Create Desktop").disabled).toBe(false));
 
-    press(view, "Create Computer");
+    press(view, "Create Desktop");
     await waitFor(() =>
       expect(space.computerCreates).toEqual([{ name: "Build Box", sharing: "shared" }]),
     );
     // The new Computer is listed with the name and sharing it was given.
     await waitFor(() => {
-      const rows = view.container.querySelectorAll(".rows .row");
+      const rows = view.container.querySelectorAll(".computer-rows .row");
       const created = rows[rows.length - 1];
       expect(created?.querySelector(".row__name")?.textContent).toBe("Build Box");
       expect(created?.textContent).toContain("Hosted Computer");
       expect(created?.textContent).toContain("Shared");
     });
-    await waitFor(() =>
-      expect(element(view, ".dialog__note").textContent).toBe("Computer created"),
-    );
+    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Desktop created"));
     // The form starts over, so a second Computer needs a name of its own.
     expect(field<HTMLInputElement>(view, "computer_name").value).toBe("");
+  });
+
+  it("hides Desktop creation when this Space runs no managed Desktops", async () => {
+    space.computers = [space.hostedComputer];
+    const view = await openSettings("Computers");
+
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("This Space does not run managed Desktops"),
+    );
+    expect(view.container.textContent).toContain(
+      "Pair a Computer when a Bot needs its own machine.",
+    );
+    expect(view.container.textContent).not.toContain(
+      "Create a Hosted Computer when a Bot needs its own.",
+    );
+    expect(view.container.textContent).not.toContain("Create Desktop");
+    expect(view.container.textContent).not.toContain("Desktops used");
+    expect(view.container.textContent).not.toContain("Desktop quotas");
+  });
+
+  it("lets an Admin set the Space's Desktop quotas", async () => {
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      space_limit: 10,
+      space_used: 0,
+      always_on: false,
+    };
+    space.adminComputers = [
+      {
+        id: "c1",
+        owner: "u3",
+        owner_name: "Linus",
+        name: "Linus Box",
+        space: false,
+        online: true,
+        screen: true,
+        asleep: false,
+        starting: false,
+        bots: [],
+      },
+    ];
+    const view = await openSettings("Computers");
+
+    await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("Desktop quotas"));
+    expect(anyPanelText(view, "Computers")).toContain("3 per User · 10 per Space");
+    press(view, "Change quotas");
+    await waitFor(() =>
+      expect(view.container.querySelector('[name="desktop_quotas_per_user"]')).toBeTruthy(),
+    );
+    expect(field<HTMLInputElement>(view, "desktop_quotas_per_user").value).toBe("3");
+    expect(field<HTMLInputElement>(view, "desktop_quotas_per_space").value).toBe("10");
+
+    type(view, "desktop_quotas_per_user", "0");
+    await waitFor(() => expect(button(view, "Save").disabled).toBe(true));
+    type(view, "desktop_quotas_per_user", "1");
+    type(view, "desktop_quotas_per_space", "2");
+    await waitFor(() => expect(button(view, "Save").disabled).toBe(false));
+
+    fireEvent.keyDown(field<HTMLInputElement>(view, "desktop_quotas_per_space"), {
+      key: "Enter",
+    });
+    await waitFor(() =>
+      expect(space.spaceQuotasUpdates).toEqual([{ desktops_per_user: 1, desktops_per_space: 2 }]),
+    );
+    await waitFor(() =>
+      expect(anyPanelText(view, "Computers")).toContain("1 per User · 2 per Space"),
+    );
+    await waitFor(() =>
+      expect(element(view, ".dialog__note").textContent).toBe("Desktop quotas saved"),
+    );
+  });
+
+  it("does not show Desktop quotas to a Member", async () => {
+    space.account.is_admin = false;
+    space.account.role = "member";
+    space.users = space.users.map((user) =>
+      user.id === space.account.id ? { ...user, role: "member" } : user,
+    );
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      space_limit: 10,
+      space_used: 0,
+      always_on: false,
+    };
+    const view = await openSettings("Computers");
+
+    await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("0 of 3 Desktops used"));
+    expect(view.container.textContent).not.toContain("Desktop quotas");
+    expect(view.container.textContent).not.toContain("Change quotas");
+    expect(view.container.querySelector(".admin-computers")).toBeNull();
+  });
+
+  it("reads Desktop quotas again when another Admin changes them", async () => {
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      space_limit: 10,
+      space_used: 0,
+      always_on: false,
+    };
+    const view = await openSettings("Computers");
+    await waitFor(() =>
+      expect(anyPanelText(view, "Computers")).toContain("3 per User · 10 per Space"),
+    );
+
+    space.computersCapability.limit = 1;
+    space.computersCapability.space_limit = 2;
+    record("neha.space.quotas_updated", { desktops_per_user: 1, desktops_per_space: 2 });
+
+    await waitFor(() =>
+      expect(anyPanelText(view, "Computers")).toContain("1 per User · 2 per Space"),
+    );
+  });
+
+  it("lists every managed Computer for an Admin", async () => {
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      space_limit: 10,
+      space_used: 0,
+      always_on: false,
+    };
+    space.adminComputers = [
+      {
+        id: "c1",
+        owner: "u3",
+        owner_name: "Linus",
+        name: "Linus Box",
+        space: false,
+        online: true,
+        screen: true,
+        asleep: false,
+        starting: false,
+        bots: [{ id: "b9", name: "Quill" }],
+      },
+      {
+        id: "c2",
+        owner: "u3",
+        owner_name: "Linus",
+        name: "Linus Space",
+        space: true,
+        online: false,
+        screen: true,
+        asleep: true,
+        starting: false,
+        bots: [],
+      },
+    ];
+    const view = await openSettings("Computers");
+
+    await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("Managed Computers"));
+    const block = view.container.querySelector<HTMLElement>(".admin-computers");
+    if (block === null) throw new Error("no Managed Computers block");
+    expect(block.textContent).toContain("Linus Box");
+    expect(block.textContent).toContain("Linus");
+    expect(block.textContent).toContain("Quill");
+    expect(block.textContent).toContain("Linus Space");
+    expect(block.textContent).toContain("Space Computer");
+    expect(block.textContent).toContain("No Bots");
+  });
+
+  it("force-stops a managed Computer after a second press", async () => {
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      space_limit: 10,
+      space_used: 0,
+      always_on: false,
+    };
+    space.adminComputers = [
+      {
+        id: "c1",
+        owner: "u3",
+        owner_name: "Linus",
+        name: "Linus Box",
+        space: false,
+        online: true,
+        screen: true,
+        asleep: false,
+        starting: false,
+        bots: [{ id: "b9", name: "Quill" }],
+      },
+    ];
+    const view = await openSettings("Computers");
+
+    await waitFor(() => expect(view.container.querySelector(".admin-computers")).toBeTruthy());
+    const block = () => {
+      const found = view.container.querySelector<HTMLElement>(".admin-computers");
+      if (found === null) throw new Error("no Managed Computers block");
+      return found;
+    };
+    const adminButton = (text: string) => {
+      const found = Array.from(block().querySelectorAll<HTMLButtonElement>("button")).find(
+        (known) => known.textContent?.trim() === text,
+      );
+      if (!found) throw new Error(`no ${text} button in Managed Computers`);
+      return found;
+    };
+
+    fireEvent.click(adminButton("Stop"));
+    await waitFor(() => expect(adminButton("Stop worker?")).toBeTruthy());
+    fireEvent.click(adminButton("Stop worker?"));
+    await waitFor(() => expect(space.adminStops).toEqual(["c1"]));
+    await waitFor(() => expect(block().textContent).toContain("Asleep"));
+    await waitFor(() =>
+      expect(element(view, ".dialog__note").textContent).toBe("Desktop worker stopped"),
+    );
+  });
+
+  it("offers no Stop on managed Computers when the Space keeps them awake", async () => {
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      space_limit: 10,
+      space_used: 0,
+      always_on: true,
+    };
+    space.adminComputers = [
+      {
+        id: "c1",
+        owner: "u3",
+        owner_name: "Linus",
+        name: "Linus Box",
+        space: false,
+        online: true,
+        screen: true,
+        asleep: false,
+        starting: false,
+        bots: [],
+      },
+    ];
+    const view = await openSettings("Computers");
+
+    await waitFor(() => expect(view.container.querySelector(".admin-computers")).toBeTruthy());
+    const block = view.container.querySelector<HTMLElement>(".admin-computers");
+    if (block === null) throw new Error("no Managed Computers block");
+    expect(block.textContent).toContain("Stop is off.");
+    expect(
+      Array.from(block.querySelectorAll("button")).some(
+        (known) =>
+          known.textContent?.trim() === "Stop" || known.textContent?.trim() === "Stop worker?",
+      ),
+    ).toBe(false);
+  });
+
+  it("refreshes Managed Computers after an Admin creates and deletes a Desktop", async () => {
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      space_limit: 10,
+      space_used: 0,
+      always_on: false,
+    };
+    space.adminComputers = [];
+    const view = await openSettings("Computers");
+
+    await waitFor(() =>
+      expect(anyPanelText(view, "Computers")).toContain("No managed Computers yet."),
+    );
+    type(view, "computer_name", "Work");
+    press(view, "Create Desktop");
+    await waitFor(() =>
+      expect(space.computerCreates).toEqual([{ name: "Work", sharing: "exclusive" }]),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector(".admin-computers")?.textContent).toContain("Work"),
+    );
+    await waitFor(() => expect(button(view, "Delete").disabled).toBe(false));
+
+    press(view, "Delete");
+    await waitFor(() => expect(button(view, "Delete Work?")).toBeTruthy());
+    press(view, "Delete Work?");
+    await waitFor(() => expect(space.computerDeletes.length).toBe(1));
+    await waitFor(() =>
+      expect(view.container.querySelector(".admin-computers")?.textContent).toContain(
+        "No managed Computers yet.",
+      ),
+    );
+  });
+
+  it("refreshes Managed Computers when another client changes one", async () => {
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      space_limit: 10,
+      space_used: 0,
+      always_on: false,
+    };
+    space.adminComputers = [];
+    const view = await openSettings("Computers");
+    await waitFor(() => expect(view.container.querySelector(".admin-computers")).toBeTruthy());
+
+    space.adminComputers = [
+      {
+        id: "remote",
+        owner: "u3",
+        owner_name: "Linus",
+        name: "Remote Box",
+        space: false,
+        online: true,
+        screen: true,
+        asleep: false,
+        starting: false,
+        bots: [],
+      },
+    ];
+    record("neha.computer.created", {
+      computer: "remote",
+      owner: "u3",
+      kind: "hosted",
+      name: "Remote Box",
+    });
+
+    await waitFor(() =>
+      expect(view.container.querySelector(".admin-computers")?.textContent).toContain("Remote Box"),
+    );
+  });
+
+  it("reloads Managed Computers when the section opens again", async () => {
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      space_limit: 10,
+      space_used: 0,
+      always_on: false,
+    };
+    space.adminComputers = [];
+    const view = await openSettings("Computers");
+    await waitFor(() => expect(view.container.querySelector(".admin-computers")).toBeTruthy());
+
+    flush(() => fireEvent.click(settingsSection(view, "Models")));
+    await waitFor(() => expect(view.container.querySelector('[name="computer_name"]')).toBeNull());
+    space.adminComputers = [
+      {
+        id: "switched",
+        owner: "u3",
+        owner_name: "Linus",
+        name: "Switched Box",
+        space: false,
+        online: true,
+        screen: true,
+        asleep: false,
+        starting: false,
+        bots: [],
+      },
+    ];
+    flush(() => fireEvent.click(settingsSection(view, "Computers")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".admin-computers")?.textContent).toContain(
+        "Switched Box",
+      ),
+    );
+  });
+
+  it("wakes, stops, and deletes an empty Desktop", async () => {
+    const desktop = {
+      ...space.hostedComputer,
+      id: "d1",
+      name: "Build Box",
+      space: false,
+      screen: true,
+      online: false,
+      asleep: true,
+      starting: false,
+    };
+    space.computers = [desktop];
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      space_limit: 10,
+      space_used: 0,
+      always_on: false,
+    };
+    const view = await openSettings("Computers");
+
+    await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("Asleep"));
+    expect(anyPanelText(view, "Computers")).toContain("1 of 3 Desktops used");
+
+    press(view, "Wake");
+    await waitFor(() => expect(space.computerWakes).toEqual(["d1"]));
+    await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("Setting up"));
+
+    await waitFor(() => expect(button(view, "Stop").disabled).toBe(false));
+    press(view, "Stop");
+    await waitFor(() => expect(space.computerStops).toEqual(["d1"]));
+    await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("Asleep"));
+
+    // Deleting a Desktop is not reversible, so it arms on the first press.
+    await waitFor(() => expect(button(view, "Delete").disabled).toBe(false));
+    press(view, "Delete");
+    await waitFor(() => expect(button(view, "Delete Build Box?")).toBeTruthy());
+    expect(space.computerDeletes).toEqual([]);
+    press(view, "Delete Build Box?");
+    await waitFor(() => expect(space.computerDeletes).toEqual(["d1"]));
+    await waitFor(() => expect(anyPanelText(view, "Computers")).not.toContain("Build Box"));
+  });
+
+  it("shows an awake Desktop with Stop", async () => {
+    const desktop = {
+      ...space.hostedComputer,
+      id: "d2",
+      name: "Build Box",
+      space: false,
+      screen: true,
+      online: true,
+      asleep: false,
+      starting: false,
+    };
+    space.computers = [desktop];
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      space_limit: 10,
+      space_used: 0,
+      always_on: false,
+    };
+    const view = await openSettings("Computers");
+
+    await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("Awake"));
+    expect(button(view, "Stop")).toBeTruthy();
+    expect(view.container.textContent).not.toContain("Wake");
+  });
+
+  it("hides Stop when the Space keeps Desktops awake", async () => {
+    const desktop = {
+      ...space.hostedComputer,
+      id: "d3",
+      name: "Build Box",
+      space: false,
+      screen: true,
+      online: true,
+      asleep: false,
+      starting: false,
+    };
+    space.computers = [desktop];
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      space_limit: 10,
+      space_used: 0,
+      always_on: true,
+    };
+    const view = await openSettings("Computers");
+
+    await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("Awake"));
+    expect(maybeButton(view, "Stop")).toBeNull();
+    expect(maybeButton(view, "Stop worker?")).toBeNull();
+  });
+
+  it("renames a Desktop in its row", async () => {
+    const desktop = {
+      ...space.hostedComputer,
+      id: "d4",
+      name: "Work",
+      space: false,
+      screen: true,
+      online: false,
+      asleep: true,
+      starting: false,
+    };
+    space.computers = [desktop];
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      space_limit: 10,
+      space_used: 0,
+      always_on: false,
+    };
+    const view = await openSettings("Computers");
+
+    await waitFor(() => expect(button(view, "Rename")).toBeTruthy());
+    press(view, "Rename");
+    await waitFor(() =>
+      expect(view.container.querySelector('[name="computer_rename"]')).toBeTruthy(),
+    );
+    expect(field<HTMLInputElement>(view, "computer_rename").value).toBe("Work");
+
+    type(view, "computer_rename", "   ");
+    await waitFor(() => expect(button(view, "Save").disabled).toBe(true));
+    type(view, "computer_rename", "Work 2");
+    await waitFor(() => expect(button(view, "Save").disabled).toBe(false));
+
+    fireEvent.keyDown(field<HTMLInputElement>(view, "computer_rename"), {
+      key: "Enter",
+    });
+    await waitFor(() =>
+      expect(space.computerRenames).toEqual([{ computer: "d4", name: "Work 2" }]),
+    );
+    await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("Work 2"));
+    expect(view.container.querySelector('[name="computer_rename"]')).toBeNull();
+  });
+
+  it("cancels a Desktop rename with Escape and keeps Settings open", async () => {
+    const desktop = {
+      ...space.hostedComputer,
+      id: "d5",
+      name: "Work",
+      space: false,
+      screen: true,
+      online: false,
+      asleep: true,
+      starting: false,
+    };
+    space.computers = [desktop];
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      space_limit: 10,
+      space_used: 0,
+      always_on: false,
+    };
+    const view = await openSettings("Computers");
+
+    await waitFor(() => expect(button(view, "Rename")).toBeTruthy());
+    press(view, "Rename");
+    await waitFor(() =>
+      expect(view.container.querySelector('[name="computer_rename"]')).toBeTruthy(),
+    );
+    fireEvent.keyDown(field<HTMLInputElement>(view, "computer_rename"), {
+      key: "Escape",
+    });
+
+    await waitFor(() =>
+      expect(view.container.querySelector('[name="computer_rename"]')).toBeNull(),
+    );
+    expect(element(view, ".settings")).toBeTruthy();
+    expect(space.computerRenames).toEqual([]);
+  });
+
+  it("opens a Bot's Chat and Screen from its Desktop row", async () => {
+    space.hostedComputer.space = false;
+    space.bot.computer = "p5";
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      space_limit: 10,
+      space_used: 0,
+      always_on: false,
+    };
+    const view = await openSettings("Computers");
+
+    await waitFor(() =>
+      expect(view.container.querySelector('button[aria-label="Open Scout desktop"]')).toBeTruthy(),
+    );
+    const chip = view.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open Scout desktop"]',
+    );
+    if (chip === null) throw new Error("no Open Scout desktop button");
+    fireEvent.click(chip);
+
+    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(element(view, ".chat__name").textContent).toBe("Scout"));
+    await waitFor(() => expect(view.container.querySelector(".chat__screen--open")).toBeTruthy());
   });
 
   it("makes an exclusive Hosted Computer shared", async () => {
@@ -1388,34 +2025,42 @@ describe("App management", () => {
       { id: "v2", protocol: "chat_completions", base_url: "http://two", vendor: null },
     ];
     space.models = [thinker];
-    const view = await openSettings("Models");
+    const view = await openSettings();
 
     const rows = view.container.querySelectorAll(".rows .row");
-    // The Provider with Models lists them, and the one without says so where
-    // its Models would be.
+    // The row names the Provider, and the one without Models says so in place.
     expect(rows).toHaveLength(2);
-    expect(rows[0]?.textContent).toContain("Atlas");
-    expect(rows[0]?.textContent).toContain("http://one");
+    expect(rows[0]?.querySelector(".provider-line__name")?.textContent).toContain("one");
     expect(rows[1]?.textContent).toContain("This Provider offers no Models yet.");
+    // The Provider that has Models lists them when its row is opened.
+    openProvider(view, "one");
+    await waitFor(() => expect(element(view, ".model-line__name").textContent).toBe("Atlas"));
     // A Space with no Provider at all keeps its own empty state, which the
     // "says when nothing is connected yet" test reads.
   });
 
   it("keeps a Model that cannot call tools from being the default", async () => {
     space.models = [thinker, quiet];
-    const view = await openSettings("Models");
+    const view = await openSettings();
 
-    const rows = view.container.querySelectorAll(".row");
-    expect(rows[0]?.textContent).toContain("Space default");
-    // The quiet Model cannot answer a Chat, so the Space would refuse it.
-    const offer = rows[1]?.querySelector("button") as HTMLButtonElement;
-    expect(offer.textContent).toBe("Make default");
+    expect(element(view, ".model-default").textContent).toContain("Space default");
+    flush(() => fireEvent.click(element(view, ".model-default")));
+    await waitFor(() => expect(view.container.querySelector(".model-picker")).toBeTruthy());
+    const radios = view.container.querySelectorAll<HTMLInputElement>('input[name="default_model"]');
+    expect(radios[0]?.checked).toBe(true);
+    // The quiet Model cannot answer a Chat, so the Space would refuse it: its
+    // choice stays out of reach and says why.
+    const offer = radios[1] as HTMLInputElement;
     expect(offer.disabled).toBe(true);
-    expect(offer.title).toBe("This Model cannot call tools, so it cannot be the default.");
-    // Pressing it writes nothing.
-    flush(() => fireEvent.click(offer));
+    expect(offer.closest("label")?.title).toBe(
+      "This Model cannot call tools, so it cannot be the default.",
+    );
+    // A press on it is a browser's press on a disabled control: it selects
+    // nothing, so the Space is never asked.
+    flush(() => offer.click());
     await drain();
     expect(space.defaults).toEqual([]);
+    expect(radios[0]?.checked).toBe(true);
   });
 
   it("edits a manual Model's thinking values and the Bot page accepts the level", async () => {
@@ -1436,14 +2081,20 @@ describe("App management", () => {
       },
       { ...plain, id: "m3", provider: "v2", thinking: null, thinking_levels: [] },
     ];
-    const view = await openSettings("Models");
+    const view = await openSettings();
 
     // Only a manual Provider's Model is editable; the catalog's keeps its own
-    // values.
-    const rows = view.container.querySelectorAll(".rows .row");
-    expect(rows[0]?.textContent).toContain("Thinking levels");
-    expect(rows[1]?.querySelector(".link-btn")).toBeNull();
+    // values, so its row offers no editor.
+    openProvider(view, "api.openai.com");
+    await waitFor(() => expect(element(view, ".model-line__name").textContent).toBe("Atlas plain"));
+    expect(
+      Array.from(view.container.querySelectorAll("button")).some(
+        (known) => known.textContent?.trim() === "Thinking levels",
+      ),
+    ).toBe(false);
 
+    openProvider(view, "manual");
+    await waitFor(() => expect(button(view, "Thinking levels")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Thinking levels")));
     await waitFor(() => expect(field<HTMLInputElement>(view, "thinking_api_high")).toBeTruthy());
     expect(field<HTMLInputElement>(view, "thinking_api_high").value).toBe("high");
@@ -1508,7 +2159,9 @@ describe("App management", () => {
         thinking_levels: ["low", "high"],
       },
     ];
-    const view = await openSettings("Models");
+    const view = await openSettings();
+    openProvider(view, "manual");
+    await waitFor(() => expect(button(view, "Thinking levels")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Thinking levels")));
     await waitFor(() =>
       expect(field<HTMLInputElement>(view, "thinking_offered_low").checked).toBe(true),
@@ -1553,7 +2206,9 @@ describe("App management", () => {
         thinking_levels: ["low", "high"],
       },
     ];
-    const view = await openSettings("Models");
+    const view = await openSettings();
+    openProvider(view, "manual");
+    await waitFor(() => expect(button(view, "Thinking levels")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Thinking levels")));
     await waitFor(() =>
       expect(field<HTMLInputElement>(view, "thinking_offered_low").checked).toBe(true),
@@ -1606,6 +2261,8 @@ describe("App management", () => {
 
     // The same page opens Settings > Models and the Model offers its editor.
     await openSettingsSection(view, "Models");
+    openProvider(view, "127.0.0.1");
+    await waitFor(() => expect(button(view, "Thinking levels")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Thinking levels")));
     await waitFor(() =>
       expect(field<HTMLInputElement>(view, "thinking_offered_high")).toBeTruthy(),
@@ -1638,9 +2295,9 @@ describe("App management", () => {
       { id: "v1", protocol: "chat_completions", base_url: "http://manual", vendor: null },
     ];
     space.models = [{ ...plain, id: "m1", provider: "v1", thinking: null }];
-    const view = await openSettings("Models");
-
-    expect(element(view, ".row--model").textContent).toContain("Atlas plain");
+    const view = await openSettings();
+    openProvider(view, "manual");
+    await waitFor(() => expect(element(view, ".model-line__name").textContent).toBe("Atlas plain"));
     flush(() => fireEvent.click(button(view, "Thinking levels")));
     await waitFor(() =>
       expect(field<HTMLInputElement>(view, "thinking_offered_high")).toBeTruthy(),
@@ -1648,12 +2305,9 @@ describe("App management", () => {
     for (const level of ["off", "minimal", "low", "medium", "high", "max"]) {
       expect(field<HTMLInputElement>(view, `thinking_offered_${level}`).checked).toBe(false);
     }
-    // Reset needs a mapping to restore, and only a non-Off level enables Save.
-    expect(
-      Array.from(view.container.querySelectorAll("button")).some(
-        (known) => known.textContent?.trim() === "Reset levels",
-      ),
-    ).toBe(false);
+    // A Model with no mapping has nothing to reset, and only a non-Off level
+    // enables Save.
+    expect(view.container.textContent).not.toContain("Reset levels");
     expect(button(view, "Save").disabled).toBe(true);
     flush(() => fireEvent.click(field<HTMLInputElement>(view, "thinking_offered_off")));
     expect(button(view, "Save").disabled).toBe(true);
@@ -1694,10 +2348,14 @@ describe("App management", () => {
     };
     delete legacy.thinking;
     space.models = [legacy as unknown as Model];
-    const view = await openSettings("Models");
-
-    expect(element(view, ".row--model").textContent).toContain("Atlas");
-    expect(view.container.querySelector(".link-btn")).toBeNull();
+    const view = await openSettings();
+    openProvider(view, "manual");
+    await waitFor(() => expect(element(view, ".model-line__name").textContent).toBe("Atlas"));
+    expect(
+      Array.from(view.container.querySelectorAll("button")).some(
+        (known) => known.textContent?.trim() === "Thinking levels",
+      ),
+    ).toBe(false);
     expect(view.container.querySelector(".model-thinking")).toBeNull();
     expect(space.frames.some((frame) => frame.name === "model_thinking_set")).toBe(false);
   });
@@ -1718,6 +2376,8 @@ describe("App management", () => {
       },
     ];
     const view = await openSettings();
+    press(view, "Add Provider");
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
     choose(view, "vendor", "openai");
     type(view, "api_key", "sk-test");
 
@@ -1730,7 +2390,7 @@ describe("App management", () => {
     expect(space.connects[0]).not.toHaveProperty("thinking");
     // The new Provider carries the catalog's preset, not one the page made up.
     await waitFor(() =>
-      expect(element(view, ".row__name").textContent).toBe("https://api.openai.com/v1"),
+      expect(element(view, ".provider-line__name").textContent).toContain("OpenAI"),
     );
   });
 
@@ -1763,6 +2423,8 @@ describe("App management", () => {
     const view = await openSettings();
 
     // The Admin connected one vendor through an override they filled in.
+    press(view, "Add Provider");
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
     choose(view, "vendor", "openai");
     type(view, "api_key", "sk-openai");
     press(view, "Advanced");
@@ -1773,15 +2435,23 @@ describe("App management", () => {
       vendor: "openai",
       base_url: "https://proxy.example/v1",
     });
-    // The key and the override are never shown again once they are spent.
-    await waitFor(() => expect(field<HTMLInputElement>(view, "api_key").value).toBe(""));
-    await waitFor(() => expect(field<HTMLInputElement>(view, "connect_base_url").value).toBe(""));
+    // The key and the override are never shown again once they are spent: the
+    // form that held them closes.
+    await waitFor(() => expect(view.container.querySelector('[name="api_key"]')).toBeNull());
 
-    // The next vendor is chosen and only its own key is pasted. The base URL
-    // and the overrides of the first vendor are gone with it.
+    // The next vendor starts from an empty form, so the first vendor's key and
+    // override cannot travel with it.
+    press(view, "Add Provider");
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
+    // An override belongs to the vendor it was typed for: switching vendors
+    // drops it, the same way it drops the key.
+    press(view, "Advanced");
+    type(view, "connect_base_url", "https://proxy.example/v1");
+    choose(view, "vendor", "openai");
+    expect(field<HTMLInputElement>(view, "connect_base_url").value).toBe("");
     choose(view, "vendor", "anthropic");
     expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
-    expect(field<HTMLInputElement>(view, "connect_base_url").value).toBe("");
     type(view, "api_key", "sk-anthropic");
     press(view, "Connect Provider");
     await waitFor(() => expect(space.connects).toHaveLength(2));
@@ -1875,20 +2545,18 @@ describe("App management", () => {
         thinking_levels: ["low"],
       },
     ];
-    const view = await openSettings("Models");
+    const view = await openSettings();
 
-    const before = view.container.querySelectorAll(".row");
-    expect(before[0]?.textContent).toContain("Space default");
-    expect(before[1]?.textContent).toContain("Make default");
+    expect(element(view, ".model-default").textContent).toContain("Space default");
+    expect(element(view, ".model-default").textContent).toContain("Atlas");
+    expect(element(view, ".model-default").textContent).not.toContain("mini");
 
     // Another client made the second Model the one every Bot starts from.
     space.models = space.models.map((known) => ({ ...known, is_default: known.id === "m2" }));
     record("neha.provider.models_updated", { provider: "v1" });
-    await waitFor(() => {
-      const after = view.container.querySelectorAll(".row");
-      expect(after[0]?.textContent).toContain("Make default");
-      expect(after[1]?.textContent).toContain("Space default");
-    });
+    await waitFor(() =>
+      expect(element(view, ".model-default").textContent).toContain("Atlas mini"),
+    );
   });
 
   it("marks a reply that arrived while a management page was open", async () => {
@@ -1977,8 +2645,10 @@ describe("App management", () => {
     expect(dialog.getAttribute("role")).toBe("dialog");
     expect(dialog.getAttribute("aria-modal")).toBe("true");
     expect(dialog.getAttribute("aria-labelledby")).toBe("settings-title");
-    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(10);
-    expect(element(view, ".settings__item").textContent).toBe("Providers");
+    // One Models section holds the Providers and their Models; Providers has
+    // no row of its own.
+    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(9);
+    expect(element(view, ".settings__item").textContent).toBe("Models");
     // Members and Invitations are two sections now, in the product's order.
     expect(settingsSection(view, "Members")).toBeTruthy();
     expect(settingsSection(view, "Invitations")).toBeTruthy();

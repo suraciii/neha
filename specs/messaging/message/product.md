@@ -26,10 +26,14 @@ A Card has a kind. Neha provides six kinds, and a Plugin can add more.
 | --- | --- | --- |
 | Approval | An action and its details | Allows, always allows, or denies |
 | Question | A question and its options | Answers |
-| Page | A document or report | Opens it |
-| Dashboard | Live figures | Reads them |
+| Page | A Page and the version the Message showed | Opens it |
+| Dashboard | A Page that shows live figures | Reads it |
 | App | An interactive tool from an MCP server | Uses it |
 | Credential request | A Vault entry a Bot asks for | Saves a value or declines |
+
+A Page Card names a Page and the version its Message showed. It carries no Page content, title, or HTML, and it is not a File. It opens the Page's current version, never the version it names; when the current version is newer, the Card says **New updates available**.
+
+A reader without Page access sees a generic **Private page** Card. It shows no title or version, and requests no Page content. [Page](../../page/product.md) owns who reads a Page, its versions, and the viewer.
 
 An Approval card names one action of one run. Its heading is a sentence about the Bot, such as "Allow Ada to run a command on your computer?". The client derives that sentence from the action's tool and the reason the Bot asks.
 

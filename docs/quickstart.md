@@ -71,14 +71,14 @@ target/debug/neha whoami
 
 ## Connect a Provider
 
-Neha ships the models.dev catalog. Connect a vendor it knows; the vendor's address, protocol, Models, and capabilities come from the catalog:
+Neha ships the models.dev catalog. Connect a Provider it knows; its address, protocol, Models, and capabilities come from the catalog:
 
 ```bash
 target/debug/neha catalog list
 NEHA_PROVIDER_KEY=sk-... target/debug/neha provider connect openai
 ```
 
-`neha catalog status` shows whether the built-in snapshot or a cached catalog is in use. `neha catalog refresh` fetches it again; a failed fetch keeps the last good copy. A vendor Neha cannot connect is listed with `(not connectable)`; an unsupported protocol is one reason, and a templated address or no tool-calling Model is another.
+`neha catalog status` shows whether the built-in snapshot or a cached catalog is in use. `neha catalog refresh` fetches it again; a failed fetch keeps the last good copy. A Provider Neha cannot connect is listed with `(not connectable)`; an unsupported protocol is one reason, and a templated address or no tool-calling Model is another.
 
 For any other OpenAI-compatible endpoint, add it explicitly. `--discover` asks the endpoint for its Models; without it, name each Model:
 
@@ -237,11 +237,11 @@ target/debug/neha bot create Runner --computer local
 
 The panel shows the Bot's name, its picture (chosen at creation or drawn from its name), its Computer with its name, kind, sharing, and whether it is online, its Model and thinking level, and its access. Change the name in the Info tab. Choose another Model or thinking level for the Bot; without one it uses the Space's default, and clearing one puts it back on that default. Move the Bot to another Computer you own from the Computer tab.
 
-For a Bot on a Local Computer, the Computer tab shows the folders the Bot may write and whether it has full access. Grant a folder there, or turn full access on: the panel states the risk and asks you to confirm before anything changes. The Library tab lists the Bot's Ask and Allow rules, and you can add and remove them there.
+For a Bot on a Local Computer, the Computer tab shows the folders the Bot may write and whether it has full access. Grant a folder there, or turn full access on: the panel states the risk and asks you to confirm before anything changes. The Rules & memory tab lists the Bot's Ask and Allow rules, and you can add and remove them there.
 
 Settings shows the Space's Providers and Models, the catalog's state, and the Computers you added or created with each one's name, kind, sharing, and whether it is online. The built-in Space Computer is not listed there: it needs no setup or management.
 
-Create a Hosted Computer there, choosing its name and whether it is shared or exclusive, and make an exclusive one shared. Set the Space's default Model there.
+On a Space that runs managed Desktops ([container](container.md)), create one there, choosing its name and whether it is shared or exclusive, and rename it or open a Bot's Chat and Screen from its row. An Admin also sets the per-User and per-Space Desktop quotas there. A Local Space creates Hosted Computers with `neha computer create` or `neha bot create --computer hosted`. Set the Space's default Model there.
 
 A Hosted Computer you created offers a reset in that list; it asks for confirmation first, and it clears every Bot's directory in the Computer's Workspace. A Bot moves on the details panel's Computer tab.
 
@@ -275,7 +275,7 @@ target/debug/neha invitation revoke <invitation-id>
 
 The invited person opens the link in an app or a browser, sets a display name and a password, and joins as a Member. A used or revoked invitation admits no one. In a Local Space, the link works only from a device that can reach the machine that runs the Space.
 
-On a Space that already has a default Model, the join also creates My Bot on the Member's own Space Computer, with a Chat the browser opens on a wide viewport. Rename it from its details panel, or with `neha bot rename`.
+On a Space that already has a default Model, the join also creates My Bot on the Member's own Space Computer, with a Chat the browser opens on a wide viewport. Rename it from its details panel, or with `neha bot rename`. The Space Owner or an Admin can turn First Bot off in Settings → Members, so joining creates no Bot.
 
 The Space Owner can make the new Member an Admin in Settings → Members, or from the CLI:
 

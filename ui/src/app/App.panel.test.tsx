@@ -1,4 +1,4 @@
-// The Bot's details panel: the four tabs, what each one says, and the focus the
+// The Bot's details panel: the five tabs, what each one says, and the focus the
 // Chat header gives it and takes back.
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
@@ -33,7 +33,7 @@ function plan(total: number, done: number): PlanEntry[] {
   }));
 }
 
-// The Ask rule the Bot holds, which its Library tab lists.
+// The Ask rule the Bot holds, which its Rules & memory tab lists.
 function askRule(): Rule {
   return {
     rule: "rule1",
@@ -129,6 +129,7 @@ describe("the Bot details panel", () => {
       "Activity",
       "Computer",
       "Info",
+      "Rules & memory",
       "Library",
     ]);
     expect(tabs()[0]?.getAttribute("aria-selected")).toBe("true");
@@ -145,8 +146,8 @@ describe("the Bot details panel", () => {
 
     // Home and End go to either end of the strip.
     flush(() => fireEvent.keyDown(tabs()[1]!, { key: "End" }));
-    await waitFor(() => expect(tabs()[3]?.getAttribute("aria-selected")).toBe("true"));
-    flush(() => fireEvent.keyDown(tabs()[3]!, { key: "Home" }));
+    await waitFor(() => expect(tabs()[4]?.getAttribute("aria-selected")).toBe("true"));
+    flush(() => fireEvent.keyDown(tabs()[4]!, { key: "Home" }));
     await waitFor(() => expect(tabs()[0]?.getAttribute("aria-selected")).toBe("true"));
 
     // A tab also opens on a press.
@@ -154,6 +155,7 @@ describe("the Bot details panel", () => {
     await waitFor(() => expect(tabs()[2]?.getAttribute("aria-selected")).toBe("true"));
     await openBotTab(view, "info");
     expect(element(view, "#bot-tabpanel-info").hasAttribute("hidden")).toBe(false);
+    expect(element(view, "#bot-tabpanel-library").hasAttribute("hidden")).toBe(true);
   });
 
   it("says what the Bot is doing, and how far its plan has come", async () => {
@@ -212,12 +214,12 @@ describe("the Bot details panel", () => {
     expect(tabText(view, "Model")).toContain("Space default");
   });
 
-  it("lists the rules and the memory the Bot keeps under Library", async () => {
+  it("lists the rules and the memory the Bot keeps under Rules & memory", async () => {
     space.rules = [askRule()];
     space.memories = { b1: [memoryOf("Remember the release train.")] };
     const view = await openChat();
     await openBotPanel(view);
-    await openBotTab(view, "library");
+    await openBotTab(view, "rules");
 
     expect(panelText(view, "Ask and Allow rules")).toContain("Ask");
     expect(panelText(view, "Ask and Allow rules")).toContain("git");

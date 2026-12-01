@@ -1,0 +1,282 @@
+// A Bot's Library: the fifth tab lists the Pages it hosts and the Files it
+// delivered, narrowed by kind, grouped by when the Space reported them, with
+// this viewer's own pins and the Page viewer behind each Page row.
+import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { pinStorageKey } from "@/pages/chat/model/library";
+import type { PageView } from "@/shared/api";
+import { fileOf, pageOf, space } from "@/test/fakeSpace";
+import {
+  button,
+  element,
+  openBotPanel,
+  openBotTab,
+  openChat,
+  record,
+  useView,
+  type View,
+} from "@/test/view";
+
+vi.mock("@/shared/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/api")>()),
+  Commands: (await import("@/test/fakeSpace")).FakeCommands,
+}));
+
+useView();
+
+beforeEach(() => {
+  // A pin is a browser preference: each test starts with a fresh viewer.
+  localStorage.clear();
+});
+
+// One Page the Library lists, last changed now unless the test says otherwise.
+function page(overrides: Partial<PageView> = {}): PageView {
+  return pageOf({ updated: new Date().toISOString(), ...overrides });
+}
+
+// Opens the Chat, the Bot panel, and its Library tab.
+async function openLibrary(): Promise<View> {
+  const view = await openChat();
+  await openBotPanel(view);
+  await openBotTab(view, "library");
+  return view;
+}
+
+// The groups the Library draws, in order.
+function groupTitles(view: View): string[] {
+  return Array.from(view.container.querySelectorAll<HTMLElement>(".bot-library__group-title")).map(
+    (title) => title.textContent ?? "",
+  );
+}
+
+// One group's row keys, page:<id> or file:<id>.
+function groupKeys(view: View, title: string): string[] {
+  const group = Array.from(
+    view.container.querySelectorAll<HTMLElement>(".bot-library__group"),
+  ).find((known) => known.querySelector(".bot-library__group-title")?.textContent === title);
+  if (!group) throw new Error(`no ${title} group in the Library`);
+  return Array.from(
+    group.querySelectorAll<HTMLElement>("[data-library-page], [data-library-file]"),
+  ).map((row) => {
+    const pageId = row.getAttribute("data-library-page");
+    return pageId !== null ? `page:${pageId}` : `file:${row.getAttribute("data-library-file")}`;
+  });
+}
+
+describe("the Bot's Library tab", () => {
+  it("lists the Bot's Pages and the Files it delivered", async () => {
+    space.pages = [page({ id: "pg1", title: "Q3 report", current_version: 2 })];
+    space.files = [fileOf({ id: "lf1", name: "report.html", size: 2048 })];
+    const view = await openLibrary();
+
+    await waitFor(() => expect(element(view, '[data-library-page="pg1"]')).toBeTruthy());
+    expect(element(view, '[data-library-page="pg1"] .bot-library__name').textContent).toBe(
+      "Q3 report",
+    );
+    const pageMeta = element(view, '[data-library-page="pg1"] .bot-library__meta').textContent;
+    expect(pageMeta).toContain("Page");
+    expect(pageMeta).toContain("Version 2");
+    expect(pageMeta).not.toContain("Shared");
+
+    const link = element<HTMLAnchorElement>(view, '[data-library-file="lf1"]');
+    expect(link.getAttribute("href")).toBe("/api/files/lf1");
+    expect(link.getAttribute("download")).toBe("report.html");
+    expect(link.textContent).toContain("2.0 KiB");
+    // The row carries the time the record reported the File.
+    expect(link.textContent).toContain("Today");
+    // The Bot's page stays mounted under the Library the reader is on.
+    expect(element(view, ".bot-panel")).toBeTruthy();
+  });
+
+  it("narrows to All, Pages, Files, or Shared", async () => {
+    space.pages = [
+      page({ id: "own", title: "Own report" }),
+      page({ id: "shared", title: "Shared report", owner: "u2", access: { kind: "space" } }),
+    ];
+    space.files = [fileOf({ id: "lf1" })];
+    const view = await openLibrary();
+    await waitFor(() => expect(element(view, '[data-library-page="own"]')).toBeTruthy());
+
+    // Shared is marked on the row the reader does not own.
+    const sharedMeta = element(view, '[data-library-page="shared"] .bot-library__meta').textContent;
+    expect(sharedMeta).toContain("Shared");
+
+    flush(() => fireEvent.click(button(view, "Pages")));
+    expect(element(view, '[data-library-page="own"]')).toBeTruthy();
+    expect(view.container.querySelector('[data-library-file="lf1"]')).toBeNull();
+
+    flush(() => fireEvent.click(button(view, "Files")));
+    expect(view.container.querySelector('[data-library-page="own"]')).toBeNull();
+    expect(element(view, '[data-library-file="lf1"]')).toBeTruthy();
+
+    flush(() => fireEvent.click(button(view, "Shared")));
+    expect(element(view, '[data-library-page="shared"]')).toBeTruthy();
+    expect(view.container.querySelector('[data-library-page="own"]')).toBeNull();
+    // Shared is a Page narrowing: no File survives it.
+    expect(view.container.querySelector('[data-library-file="lf1"]')).toBeNull();
+
+    flush(() => fireEvent.click(button(view, "All")));
+    expect(element(view, '[data-library-page="own"]')).toBeTruthy();
+    expect(element(view, '[data-library-file="lf1"]')).toBeTruthy();
+  });
+
+  it("pins an item into its own group without repeating it in a time group", async () => {
+    space.pages = [page({ id: "pg1", title: "Q3 report" })];
+    space.files = [fileOf({ id: "lf1", name: "report.html" })];
+    const view = await openLibrary();
+    await waitFor(() => expect(element(view, '[data-library-page="pg1"]')).toBeTruthy());
+
+    const pin = element<HTMLButtonElement>(view, 'button[aria-label="Pin Q3 report"]');
+    expect(pin.getAttribute("aria-pressed")).toBe("false");
+    pin.focus();
+    flush(() => fireEvent.click(pin));
+
+    await waitFor(() => expect(groupTitles(view)[0]).toBe("Pinned"));
+    // The row moves to another group; the keyboard follows the same pin.
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Unpin Q3 report"),
+    );
+    expect(groupKeys(view, "Pinned")).toEqual(["page:pg1"]);
+    expect(groupKeys(view, "Today")).not.toContain("page:pg1");
+    // The pinned row appears once, not again under Today.
+    expect(view.container.querySelectorAll('[data-library-page="pg1"]')).toHaveLength(1);
+    expect(
+      view.container
+        .querySelector<HTMLButtonElement>('button[aria-label="Unpin Q3 report"]')
+        ?.getAttribute("aria-pressed"),
+    ).toBe("true");
+    // The pin is this viewer's preference, kept outside the record.
+    expect(localStorage.getItem(pinStorageKey("u1", "b1"))).toContain("page:pg1");
+
+    // Pressing it again returns the row to its time group.
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(view, 'button[aria-label="Unpin Q3 report"]')),
+    );
+    await waitFor(() => expect(groupTitles(view)).not.toContain("Pinned"));
+    expect(groupKeys(view, "Today")).toContain("page:pg1");
+  });
+
+  it("groups the remaining rows into Today, This week, and Older", async () => {
+    space.pages = [page({ id: "today" })];
+    space.files = [
+      fileOf({ id: "older", at: new Date(Date.now() - 40 * 24 * 60 * 60 * 1000).toISOString() }),
+    ];
+    const view = await openLibrary();
+    await waitFor(() => expect(element(view, '[data-library-page="today"]')).toBeTruthy());
+
+    expect(groupTitles(view)).toEqual(["Today", "Older"]);
+    expect(groupKeys(view, "Today")).toEqual(["page:today"]);
+    expect(groupKeys(view, "Older")).toEqual(["file:older"]);
+  });
+
+  it("opens a Page row in the viewer and returns to the Library", async () => {
+    space.pages = [page({ id: "pg1", title: "Q3 report", current_version: 3 })];
+    const view = await openLibrary();
+    await waitFor(() => expect(element(view, '[data-library-page="pg1"]')).toBeTruthy());
+    const row = element<HTMLButtonElement>(view, '[data-library-page="pg1"]');
+    row.focus();
+    flush(() => fireEvent.click(row));
+
+    await waitFor(() => expect(element(view, ".page-viewer__frame")).toBeTruthy());
+    expect(element(view, ".page-viewer__title").textContent).toBe("Q3 report");
+    expect(element<HTMLIFrameElement>(view, ".page-viewer__frame").getAttribute("src")).toBe(
+      "/api/pages/pg1/content?v=3",
+    );
+
+    flush(() => fireEvent.click(element(view, ".page-viewer__back")));
+    await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
+    // Back returns to the Library tab it was opened from, with its row in
+    // place and the keyboard on that row again.
+    expect(element(view, "#bot-tabpanel-library").hasAttribute("hidden")).toBe(false);
+    expect(element(view, '[data-library-page="pg1"]')).toBeTruthy();
+    expect(document.activeElement).toBe(row);
+  });
+
+  it("says when the Library or a narrowing is empty", async () => {
+    const view = await openLibrary();
+    await waitFor(() =>
+      expect(element(view, ".bot-library__empty").textContent).toBe("This Library is empty."),
+    );
+
+    // A File the Bot delivers while the Library is open comes from the record.
+    space.files = [fileOf({ id: "lf1", name: "report.html" })];
+    record("neha.file.added", {
+      file: "lf1",
+      chat: "h1",
+      name: "report.html",
+      media_type: "text/html",
+      size: 1200,
+      sha256: "ab".repeat(32),
+    });
+    await waitFor(() => expect(element(view, '[data-library-file="lf1"]')).toBeTruthy());
+
+    flush(() => fireEvent.click(button(view, "Pages")));
+    expect(element(view, ".bot-library__empty").textContent).toBe(
+      "Nothing here matches this filter.",
+    );
+  });
+
+  it("refreshes on a Page event and closes the viewer when access is lost", async () => {
+    space.pages = [page({ id: "pg1", title: "Q3 report" })];
+    const view = await openLibrary();
+    await waitFor(() => expect(element(view, '[data-library-page="pg1"]')).toBeTruthy());
+
+    // Another client renames the Page: the row reads its answer again.
+    space.pages = [page({ id: "pg1", title: "Q4 report" })];
+    record("neha.page.renamed", { page: "pg1", title: "Q4 report" });
+    await waitFor(() => expect(element(view, ".bot-library__name").textContent).toBe("Q4 report"));
+
+    flush(() => fireEvent.click(element(view, '[data-library-page="pg1"]')));
+    await waitFor(() => expect(element(view, ".page-viewer__frame")).toBeTruthy());
+
+    // Access is revoked while the viewer is open: the viewer closes, and the
+    // next answer no longer lists the Page.
+    space.pagePrivate.pg1 = true;
+    record("neha.page.access.changed", {
+      page: "pg1",
+      previous: { kind: "space" },
+      access: { kind: "owner_only" },
+    });
+    await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-library-page="pg1"]')).toBeNull(),
+    );
+    expect(element(view, ".bot-library__empty").textContent).toBe("This Library is empty.");
+  });
+
+  it("reads while the Library opens, and tries again after a failed read", async () => {
+    space.pages = [page({ id: "pg1", title: "Q3 report" })];
+    space.refuse.page_library = new Error("the Space failed");
+    const view = await openLibrary();
+    await waitFor(() =>
+      expect(element(view, ".bot-library__state").textContent).toContain(
+        "The Space cannot complete this request.",
+      ),
+    );
+
+    delete space.refuse.page_library;
+    flush(() => fireEvent.click(button(view, "Try again")));
+    await waitFor(() => expect(element(view, '[data-library-page="pg1"]')).toBeTruthy());
+  });
+
+  it("says it is loading until the first answer lands", async () => {
+    space.pages = [page({ id: "pg1", title: "Q3 report" })];
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    space.pageLibraryDelay = () => held;
+    try {
+      const view = await openLibrary();
+      await waitFor(() =>
+        expect(element(view, ".bot-library .rows__empty").textContent).toBe("Loading Library…"),
+      );
+      release();
+      await waitFor(() => expect(element(view, '[data-library-page="pg1"]')).toBeTruthy());
+    } finally {
+      release();
+      space.pageLibraryDelay = null;
+    }
+  });
+});

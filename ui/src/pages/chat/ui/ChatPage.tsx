@@ -10,9 +10,11 @@ import type {
   Approval,
   Bot,
   ChatStatus,
+  Commands,
   RunActivity,
   RunWait,
   SendOutcome,
+  User,
   VaultRequest,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -24,6 +26,13 @@ import ComputerPanel from "./ComputerPanel";
 export interface ChatPageProps {
   // The signed-in account.
   account: Accessor<Account>;
+  // The Space's Users, and the command transport the Page viewer and Page
+  // Cards read through.
+  users: User[];
+  commands: Commands;
+  // Moves when the record reports a Page change, so Page Cards and an open
+  // Page viewer read their Page again.
+  pageEvents: number;
   // The chat page's own state and setter; the page writes through them.
   chat: ChatState;
   setChat: ChatSetter;
@@ -77,6 +86,7 @@ export interface ChatPageProps {
 export default function ChatPage(props: ChatPageProps) {
   const {
     account,
+    commands,
     chat,
     setChat,
     showManage,
@@ -238,6 +248,9 @@ export default function ChatPage(props: ChatPageProps) {
             >
               <ChatView
                 account={account()}
+                users={props.users}
+                commands={commands}
+                pageEvents={props.pageEvents}
                 bot={bot()}
                 computer={computer()}
                 messages={messages()}

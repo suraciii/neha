@@ -46,12 +46,24 @@ pub enum EventKind {
     /// secret: authorized clients refresh the pending invitation from it.
     #[serde(rename = "neha.invitation.changed")]
     InvitationChanged,
+    /// An Admin changed the Space's settings.
+    #[serde(rename = "neha.space.updated")]
+    SpaceUpdated,
+    /// An Admin changed the Space's Desktop quotas.
+    #[serde(rename = "neha.space.quotas_updated")]
+    SpaceQuotasUpdated,
     /// The Admin connected a Provider.
     #[serde(rename = "neha.provider.added")]
     ProviderAdded,
     /// The Admin refreshed a Provider's Models or chose their default.
     #[serde(rename = "neha.provider.models_updated")]
     ProviderModelsUpdated,
+    /// The Admin replaced a Provider's API key.
+    #[serde(rename = "neha.provider.key_replaced")]
+    ProviderKeyReplaced,
+    /// The Admin removed a Provider and its Models.
+    #[serde(rename = "neha.provider.removed")]
+    ProviderRemoved,
     /// A Bot was created.
     #[serde(rename = "neha.bot.created")]
     BotCreated,
@@ -73,6 +85,12 @@ pub enum EventKind {
     /// A Computer's owner changed its sharing.
     #[serde(rename = "neha.computer.updated")]
     ComputerUpdated,
+    /// A Desktop's owner renamed it.
+    #[serde(rename = "neha.computer.renamed")]
+    ComputerRenamed,
+    /// A Desktop was deleted.
+    #[serde(rename = "neha.computer.deleted")]
+    ComputerDeleted,
     /// A Chat was created.
     #[serde(rename = "neha.chat.created")]
     ChatCreated,
@@ -82,6 +100,21 @@ pub enum EventKind {
     /// A File was added to a Chat or Group.
     #[serde(rename = "neha.file.added")]
     FileAdded,
+    /// A Bot created a Page in a Chat.
+    #[serde(rename = "neha.page.created")]
+    PageCreated,
+    /// A Bot saved a Page in a Chat.
+    #[serde(rename = "neha.page.saved")]
+    PageSaved,
+    /// A Page's owner renamed it.
+    #[serde(rename = "neha.page.renamed")]
+    PageRenamed,
+    /// A Page's owner changed who may read it.
+    #[serde(rename = "neha.page.access.changed")]
+    PageAccessChanged,
+    /// A Page's owner deleted it.
+    #[serde(rename = "neha.page.deleted")]
+    PageDeleted,
     /// A run entered its Bot's queue.
     #[serde(rename = "neha.run.queued")]
     RunQueued,
@@ -219,8 +252,12 @@ impl EventKind {
             Self::UserUpdated => "neha.user.updated",
             Self::UserTransferred => "neha.user.transferred",
             Self::InvitationChanged => "neha.invitation.changed",
+            Self::SpaceUpdated => "neha.space.updated",
+            Self::SpaceQuotasUpdated => "neha.space.quotas_updated",
             Self::ProviderAdded => "neha.provider.added",
             Self::ProviderModelsUpdated => "neha.provider.models_updated",
+            Self::ProviderKeyReplaced => "neha.provider.key_replaced",
+            Self::ProviderRemoved => "neha.provider.removed",
             Self::BotCreated => "neha.bot.created",
             Self::BotMoved => "neha.bot.moved",
             Self::BotUpdated => "neha.bot.updated",
@@ -228,9 +265,16 @@ impl EventKind {
             Self::BotAccessChanged => "neha.bot.access.changed",
             Self::ComputerCreated => "neha.computer.created",
             Self::ComputerUpdated => "neha.computer.updated",
+            Self::ComputerRenamed => "neha.computer.renamed",
+            Self::ComputerDeleted => "neha.computer.deleted",
             Self::ChatCreated => "neha.chat.created",
             Self::MessageAdded => "neha.message.added",
             Self::FileAdded => "neha.file.added",
+            Self::PageCreated => "neha.page.created",
+            Self::PageSaved => "neha.page.saved",
+            Self::PageRenamed => "neha.page.renamed",
+            Self::PageAccessChanged => "neha.page.access.changed",
+            Self::PageDeleted => "neha.page.deleted",
             Self::RunQueued => "neha.run.queued",
             Self::RunStarted => "neha.run.started",
             Self::RunContext => "neha.run.context",
@@ -282,6 +326,11 @@ impl EventKind {
         match self {
             Self::MessageAdded
             | Self::FileAdded
+            | Self::PageCreated
+            | Self::PageSaved
+            | Self::PageRenamed
+            | Self::PageAccessChanged
+            | Self::PageDeleted
             | Self::RunQueued
             | Self::RunStarted
             | Self::RunFinished => EventClass::Presentation,
@@ -354,13 +403,19 @@ impl EventKind {
             Self::UserJoined
             | Self::UserUpdated
             | Self::UserTransferred
+            | Self::SpaceUpdated
+            | Self::SpaceQuotasUpdated
             | Self::ProviderAdded
             | Self::ProviderModelsUpdated
+            | Self::ProviderKeyReplaced
+            | Self::ProviderRemoved
             | Self::BotCreated
             | Self::BotMoved
             | Self::BotUpdated
             | Self::ComputerCreated
             | Self::ComputerUpdated
+            | Self::ComputerRenamed
+            | Self::ComputerDeleted
             | Self::ChatCreated => EventClass::Authority,
         }
     }
@@ -375,8 +430,12 @@ impl FromStr for EventKind {
             "neha.user.updated" => Ok(Self::UserUpdated),
             "neha.user.transferred" => Ok(Self::UserTransferred),
             "neha.invitation.changed" => Ok(Self::InvitationChanged),
+            "neha.space.updated" => Ok(Self::SpaceUpdated),
+            "neha.space.quotas_updated" => Ok(Self::SpaceQuotasUpdated),
             "neha.provider.added" => Ok(Self::ProviderAdded),
             "neha.provider.models_updated" => Ok(Self::ProviderModelsUpdated),
+            "neha.provider.key_replaced" => Ok(Self::ProviderKeyReplaced),
+            "neha.provider.removed" => Ok(Self::ProviderRemoved),
             "neha.bot.created" => Ok(Self::BotCreated),
             "neha.bot.moved" => Ok(Self::BotMoved),
             "neha.bot.updated" => Ok(Self::BotUpdated),
@@ -384,9 +443,16 @@ impl FromStr for EventKind {
             "neha.bot.access.changed" => Ok(Self::BotAccessChanged),
             "neha.computer.created" => Ok(Self::ComputerCreated),
             "neha.computer.updated" => Ok(Self::ComputerUpdated),
+            "neha.computer.renamed" => Ok(Self::ComputerRenamed),
+            "neha.computer.deleted" => Ok(Self::ComputerDeleted),
             "neha.chat.created" => Ok(Self::ChatCreated),
             "neha.message.added" => Ok(Self::MessageAdded),
             "neha.file.added" => Ok(Self::FileAdded),
+            "neha.page.created" => Ok(Self::PageCreated),
+            "neha.page.saved" => Ok(Self::PageSaved),
+            "neha.page.renamed" => Ok(Self::PageRenamed),
+            "neha.page.access.changed" => Ok(Self::PageAccessChanged),
+            "neha.page.deleted" => Ok(Self::PageDeleted),
             "neha.run.queued" => Ok(Self::RunQueued),
             "neha.run.started" => Ok(Self::RunStarted),
             "neha.run.context" => Ok(Self::RunContext),
@@ -508,13 +574,15 @@ mod tests {
         ComputerUpdated, EventData, EventDataError, EventDraft, EventKind, FileAdded, FileError,
         MAX_CARD_CSP_BYTES, MAX_CARD_VALUE_BYTES, MAX_MCP_ARG_BYTES, MAX_MCP_ARGS,
         MAX_MCP_ARGS_BYTES, MAX_MCP_COMMAND_BYTES, MAX_MCP_ENV, MAX_MCP_ENV_VALUE_BYTES,
-        MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES,
-        MAX_PLUGIN_SKIPPED_LINES, MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES, McpScope,
-        McpServerAdded, McpTransport, MemoryAdded, MemoryAnswered, MemoryRemoved, PlanEntry,
-        PlanState, PluginReported, RunAccess, RunPlanned, RunQueued, RunResumeReason, RunResumed,
-        RunStep, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, SkillAdded,
-        SkillLibrary, SkillScript, SkippedCall, TakeoverAnswer, VaultAnswered, VaultDeclined,
-        VaultKind, VaultRemoved, VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
+        MAX_PAGE_BYTES, MAX_PAGE_TITLE_BYTES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES,
+        MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES, MAX_RESUME_INSTRUCTION_BYTES,
+        MAX_TAKEOVER_TEXT_BYTES, McpScope, McpServerAdded, McpTransport, MemoryAdded,
+        MemoryAnswered, MemoryRemoved, PAGE_CARD_KIND, PageCardReference, PageCreated, PageSaved,
+        PlanEntry, PlanState, PluginReported, RunAccess, RunPlanned, RunQueued, RunResumeReason,
+        RunResumed, RunStep, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction,
+        SkillAdded, SkillLibrary, SkillScript, SkippedCall, TakeoverAnswer, VaultAnswered,
+        VaultDeclined, VaultKind, VaultRemoved, VaultRequested, VaultSaved, VaultUpdated,
+        VaultUsed, check_page_title,
     };
     use crate::event::EventClass;
     use crate::file::MAX_FILE_BYTES;
@@ -931,8 +999,12 @@ mod tests {
             EventKind::UserUpdated,
             EventKind::UserTransferred,
             EventKind::InvitationChanged,
+            EventKind::SpaceUpdated,
+            EventKind::SpaceQuotasUpdated,
             EventKind::ProviderAdded,
             EventKind::ProviderModelsUpdated,
+            EventKind::ProviderKeyReplaced,
+            EventKind::ProviderRemoved,
             EventKind::BotCreated,
             EventKind::BotMoved,
             EventKind::BotUpdated,
@@ -940,6 +1012,8 @@ mod tests {
             EventKind::BotAccessChanged,
             EventKind::ComputerCreated,
             EventKind::ComputerUpdated,
+            EventKind::ComputerRenamed,
+            EventKind::ComputerDeleted,
             EventKind::ChatCreated,
             EventKind::MessageAdded,
             EventKind::FileAdded,
@@ -1011,6 +1085,8 @@ mod tests {
         assert_eq!(EventKind::UserJoined.class(), EventClass::Authority);
         assert_eq!(EventKind::UserUpdated.class(), EventClass::Authority);
         assert_eq!(EventKind::UserTransferred.class(), EventClass::Authority);
+        assert_eq!(EventKind::SpaceUpdated.class(), EventClass::Authority);
+        assert_eq!(EventKind::SpaceQuotasUpdated.class(), EventClass::Authority);
         assert_eq!(
             EventKind::InvitationChanged.class(),
             EventClass::Presentation
@@ -1746,6 +1822,103 @@ mod tests {
         let card = data.card.as_ref().expect("the Message carries its Card");
         assert_eq!(card.kind, "future");
         assert_eq!(card.input, Some(serde_json::json!({"query": "hi"})));
+    }
+
+    #[test]
+    fn a_message_may_carry_a_page_card_without_content() {
+        let chat = Id::new();
+        let page = Id::new();
+        let value = serde_json::json!({
+            "message": Id::new(),
+            "chat": chat,
+            "text": "",
+            "card": {
+                "kind": "page",
+                "input": {"page": page, "version": 2},
+            },
+        });
+
+        let EventData::MessageAdded(data) = EventKind::MessageAdded.decode(&value).unwrap() else {
+            panic!("expected a Message");
+        };
+        let card = data.card.as_ref().expect("the Message carries its Card");
+        assert_eq!(card.kind, PAGE_CARD_KIND);
+        assert_eq!(card.file, None);
+        assert_eq!(
+            serde_json::from_value::<PageCardReference>(card.input.clone().unwrap()).unwrap(),
+            PageCardReference { page, version: 2 }
+        );
+        assert!(
+            CardData {
+                kind: PAGE_CARD_KIND.to_owned(),
+                file: None,
+                input: Some(serde_json::json!({"page": page})),
+                result: None,
+                csp: None,
+            }
+            .validate()
+            .is_err(),
+            "a Page Card names a version"
+        );
+        assert!(
+            CardData {
+                kind: PAGE_CARD_KIND.to_owned(),
+                file: Some(Id::new()),
+                input: Some(serde_json::json!({"page": page, "version": 1})),
+                result: None,
+                csp: None,
+            }
+            .validate()
+            .is_err(),
+            "a Page Card is not a File Card"
+        );
+    }
+
+    #[test]
+    fn a_page_holds_a_bounded_version() {
+        let page = Id::new();
+        let saved = PageSaved {
+            page,
+            version: 1,
+            media_type: "text/html".to_owned(),
+            size: 5,
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".to_owned(),
+        };
+        assert!(saved.validate().is_ok());
+        assert!(
+            PageCreated {
+                page,
+                owner: Id::new(),
+                bot: Id::new(),
+                source_chat: Id::new(),
+                title: "Q3".to_owned(),
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(check_page_title(" ").is_err());
+        assert!(check_page_title(&"a".repeat(MAX_PAGE_TITLE_BYTES + 1)).is_err());
+        let mut empty = saved.clone();
+        empty.size = 0;
+        assert!(empty.validate().is_err());
+        let mut large = saved.clone();
+        large.size = MAX_PAGE_BYTES + 1;
+        assert!(large.validate().is_err());
+        assert_eq!(
+            EventKind::PageSaved.class(),
+            EventClass::Presentation,
+            "an older reader skips Page content and reads on"
+        );
+        assert_eq!(
+            crate::surface::event_capability(EventKind::PageSaved),
+            Some(crate::surface::PAGE_CAPABILITY),
+            "a Page event reaches only a caller that declares the Page capability"
+        );
+        assert_eq!(
+            EventKind::PageSaved.as_str(),
+            "neha.page.saved",
+            "the Page kind keeps its wire name"
+        );
     }
 
     #[test]
@@ -3638,10 +3811,18 @@ pub enum EventData {
     UserTransferred(UserTransferred),
     /// An Admin changed the pending invitation.
     InvitationChanged(InvitationChanged),
+    /// An Admin changed the Space's settings.
+    SpaceUpdated(SpaceUpdated),
+    /// An Admin changed the Space's Desktop quotas.
+    SpaceQuotasUpdated(SpaceQuotasUpdated),
     /// A Provider was connected.
     ProviderAdded(ProviderAdded),
     /// A Provider's Models were refreshed.
     ProviderModelsUpdated(ProviderModelsUpdated),
+    /// A Provider's API key was replaced.
+    ProviderKeyReplaced(ProviderKeyReplaced),
+    /// A Provider and its Models were removed.
+    ProviderRemoved(ProviderRemoved),
     /// A Bot was created.
     BotCreated(BotCreated),
     /// A Bot moved to another Computer.
@@ -3656,12 +3837,26 @@ pub enum EventData {
     ComputerCreated(ComputerCreated),
     /// A Computer's owner changed its sharing.
     ComputerUpdated(ComputerUpdated),
+    /// A Desktop's owner renamed it.
+    ComputerRenamed(ComputerRenamed),
+    /// A Desktop was deleted.
+    ComputerDeleted(ComputerDeleted),
     /// A Chat was created.
     ChatCreated(ChatCreated),
     /// A Message was added.
     MessageAdded(MessageAdded),
     /// A File was added.
     FileAdded(FileAdded),
+    /// A Bot created a Page.
+    PageCreated(PageCreated),
+    /// A Bot saved a Page.
+    PageSaved(PageSaved),
+    /// A Page's owner renamed it.
+    PageRenamed(PageRenamed),
+    /// A Page's owner changed who may read it.
+    PageAccessChanged(PageAccessChanged),
+    /// A Page's owner deleted it.
+    PageDeleted(PageDeleted),
     /// A run entered its Bot's queue.
     RunQueued(RunQueued),
     /// A run started.
@@ -3772,8 +3967,12 @@ impl EventKind {
             }
             Self::UserTransferred => EventData::UserTransferred(decode(data)?),
             Self::InvitationChanged => EventData::InvitationChanged(decode(data)?),
+            Self::SpaceUpdated => EventData::SpaceUpdated(decode(data)?),
+            Self::SpaceQuotasUpdated => EventData::SpaceQuotasUpdated(decode(data)?),
             Self::ProviderAdded => EventData::ProviderAdded(decode(data)?),
             Self::ProviderModelsUpdated => EventData::ProviderModelsUpdated(decode(data)?),
+            Self::ProviderKeyReplaced => EventData::ProviderKeyReplaced(decode(data)?),
+            Self::ProviderRemoved => EventData::ProviderRemoved(decode(data)?),
             Self::BotCreated => EventData::BotCreated(decode(data)?),
             Self::BotMoved => EventData::BotMoved(decode(data)?),
             Self::BotUpdated => EventData::BotUpdated(decode(data)?),
@@ -3785,6 +3984,8 @@ impl EventKind {
             }
             Self::ComputerCreated => EventData::ComputerCreated(decode(data)?),
             Self::ComputerUpdated => EventData::ComputerUpdated(decode(data)?),
+            Self::ComputerRenamed => EventData::ComputerRenamed(decode(data)?),
+            Self::ComputerDeleted => EventData::ComputerDeleted(decode(data)?),
             Self::ChatCreated => EventData::ChatCreated(decode(data)?),
             Self::MessageAdded => {
                 let data: MessageAdded = decode(data)?;
@@ -3796,6 +3997,31 @@ impl EventKind {
                 data.validate()?;
 
                 EventData::FileAdded(data)
+            }
+            Self::PageCreated => {
+                let data: PageCreated = decode(data)?;
+                data.validate()?;
+                EventData::PageCreated(data)
+            }
+            Self::PageSaved => {
+                let data: PageSaved = decode(data)?;
+                data.validate()?;
+                EventData::PageSaved(data)
+            }
+            Self::PageRenamed => {
+                let data: PageRenamed = decode(data)?;
+                data.validate()?;
+                EventData::PageRenamed(data)
+            }
+            Self::PageAccessChanged => {
+                let data: PageAccessChanged = decode(data)?;
+                data.validate()?;
+                EventData::PageAccessChanged(data)
+            }
+            Self::PageDeleted => {
+                let data: PageDeleted = decode(data)?;
+                data.validate()?;
+                EventData::PageDeleted(data)
             }
             Self::RunQueued => EventData::RunQueued(decode(data)?),
             Self::RunStarted => EventData::RunStarted(decode(data)?),
@@ -3935,8 +4161,12 @@ impl EventKind {
             | Self::UserUpdated
             | Self::UserTransferred
             | Self::InvitationChanged
+            | Self::SpaceUpdated
+            | Self::SpaceQuotasUpdated
             | Self::ProviderAdded
             | Self::ProviderModelsUpdated
+            | Self::ProviderKeyReplaced
+            | Self::ProviderRemoved
             | Self::BotCreated
             | Self::BotMoved
             | Self::BotUpdated
@@ -3944,6 +4174,8 @@ impl EventKind {
             | Self::BotAccessChanged
             | Self::ComputerCreated
             | Self::ComputerUpdated
+            | Self::ComputerRenamed
+            | Self::ComputerDeleted
             | Self::ChatCreated
             | Self::SkillAdded
             | Self::SkillRemoved
@@ -3968,6 +4200,16 @@ impl EventKind {
                 (Author::User(_), None) | (Author::Bot(_), Some(_)) => {}
                 _ => return Err(EventDataError::Author),
             },
+            Self::PageCreated | Self::PageSaved => {
+                if !matches!(author, Author::Bot(_)) || acting.is_none() {
+                    return Err(EventDataError::Author);
+                }
+            }
+            Self::PageRenamed | Self::PageAccessChanged | Self::PageDeleted => {
+                if !matches!(author, Author::User(_)) || acting.is_some() {
+                    return Err(EventDataError::Author);
+                }
+            }
             Self::RunQueued
             | Self::RunStarted
             | Self::RunContext
@@ -4183,6 +4425,26 @@ pub struct UserTransferred {
 #[serde(deny_unknown_fields)]
 pub struct InvitationChanged {}
 
+/// The data of `neha.space.updated`.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct SpaceUpdated {
+    /// Whether a User who joins receives their first Bot.
+    pub welcome_bot: bool,
+}
+
+/// The data of `neha.space.quotas_updated`.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct SpaceQuotasUpdated {
+    /// How many Desktops one User may hold.
+    pub desktops_per_user: u32,
+    /// How many Desktops the whole Space may hold.
+    pub desktops_per_space: u32,
+}
+
 /// The data of `neha.provider.added`.
 #[derive(Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -4263,6 +4525,24 @@ pub struct ProviderModelsUpdated {
     /// The Model the Space uses by default now.
     #[serde(default)]
     pub default_model: Option<Id>,
+}
+
+/// The data of `neha.provider.key_replaced`.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ProviderKeyReplaced {
+    /// The Provider whose key was replaced.
+    pub provider: Id,
+}
+
+/// The data of `neha.provider.removed`.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ProviderRemoved {
+    /// The Provider that was removed.
+    pub provider: Id,
 }
 
 /// The data of `neha.bot.created`.
@@ -4531,6 +4811,26 @@ pub struct ComputerUpdated {
     pub sharing: ComputerSharing,
 }
 
+/// The data of `neha.computer.renamed`.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ComputerRenamed {
+    /// The Desktop.
+    pub computer: Id,
+    /// Its name for its owner.
+    pub name: String,
+}
+
+/// The data of `neha.computer.deleted`.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ComputerDeleted {
+    /// The Desktop.
+    pub computer: Id,
+}
+
 /// The data of `neha.chat.created`.
 #[derive(Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -4580,6 +4880,20 @@ impl MessageAdded {
 /// The kind of Card an MCP tool's app makes.
 pub const APP_CARD_KIND: &str = "app";
 
+/// The kind of Card that opens a Page.
+pub const PAGE_CARD_KIND: &str = "page";
+
+/// The Page and version a `page` Card names in its input.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct PageCardReference {
+    /// The Page.
+    pub page: Id,
+    /// The version the Message showed.
+    pub version: u32,
+}
+
 /// The largest JSON a Card carries for its input or its result.
 pub const MAX_CARD_VALUE_BYTES: usize = 64 * 1024;
 
@@ -4626,6 +4940,29 @@ impl CardData {
                 "an app Card must carry the File that holds its HTML".to_owned(),
             ));
         }
+        if self.kind == PAGE_CARD_KIND {
+            if self.file.is_some() || self.result.is_some() || self.csp.is_some() {
+                return Err(EventDataError::Data(
+                    "a page Card carries only its Page reference".to_owned(),
+                ));
+            }
+            let Some(input) = &self.input else {
+                return Err(EventDataError::Data(
+                    "a page Card must carry its Page reference".to_owned(),
+                ));
+            };
+            let reference: PageCardReference =
+                serde_json::from_value(input.clone()).map_err(|_| {
+                    EventDataError::Data(
+                        "a page Card's input must name its Page and version".to_owned(),
+                    )
+                })?;
+            if reference.version == 0 {
+                return Err(EventDataError::Data(
+                    "a page Card's version must be positive".to_owned(),
+                ));
+            }
+        }
         for (what, value) in [("input", &self.input), ("result", &self.result)] {
             let Some(value) = value else {
                 continue;
@@ -4668,6 +5005,18 @@ impl CardData {
 
 /// The largest name a File carries.
 pub const MAX_FILE_NAME_BYTES: usize = 255;
+
+/// The largest title a Page may carry.
+pub const MAX_PAGE_TITLE_BYTES: usize = 200;
+
+/// The largest HTML document a Page version may carry.
+pub const MAX_PAGE_BYTES: u64 = 2 * 1024 * 1024;
+
+/// The most people one Page may be shared with.
+pub const MAX_PAGE_PEOPLE: usize = 100;
+
+/// The media type of every Page version.
+pub const PAGE_MEDIA_TYPE: &str = "text/html";
 /// The largest media type a File carries.
 const MAX_MEDIA_TYPE_BYTES: usize = 127;
 
@@ -4754,6 +5103,213 @@ impl FileAdded {
         }
 
         Ok(())
+    }
+}
+
+/// A Page does not fit the bounds a Space accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PageError {
+    /// The title is empty, too long, or has a control character.
+    #[error("a Page title must be 1 to 200 bytes with no control characters")]
+    Title,
+    /// The version is not a positive number.
+    #[error("a Page version must be positive")]
+    Version,
+    /// The document is empty or over the largest Page a Space accepts.
+    #[error("a Page must be between 1 byte and 2 MiB")]
+    Size,
+    /// The media type is not the HTML Page type.
+    #[error("a Page version must be text/html")]
+    MediaType,
+    /// The digest is not a lowercase hex SHA-256.
+    #[error("a Page's sha256 must be 64 lowercase hexadecimal digits")]
+    Digest,
+    /// The people named do not make a usable sharing list.
+    #[error("a Page may be shared with 1 to 100 distinct people")]
+    People,
+}
+
+impl From<PageError> for EventDataError {
+    fn from(error: PageError) -> Self {
+        Self::Data(error.to_string())
+    }
+}
+
+/// Checks a Page title before a Space keeps it.
+pub fn check_page_title(title: &str) -> Result<(), PageError> {
+    if title.trim().is_empty()
+        || title.len() > MAX_PAGE_TITLE_BYTES
+        || title.chars().any(char::is_control)
+    {
+        return Err(PageError::Title);
+    }
+
+    Ok(())
+}
+
+/// Who may read a Page, besides its owner.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PageAccess {
+    /// Only the owner may read it.
+    #[default]
+    OwnerOnly,
+    /// The owner and the named Users may read it.
+    People {
+        /// The Users the owner named.
+        users: Vec<Id>,
+    },
+    /// Every member of the Space may read it.
+    Space,
+}
+
+impl PageAccess {
+    /// Whether this access lets one account read the Page.
+    #[must_use]
+    pub fn allows(&self, owner: Id, account: Id) -> bool {
+        if owner == account {
+            return true;
+        }
+        match self {
+            Self::OwnerOnly => false,
+            Self::People { users } => users.contains(&account),
+            Self::Space => true,
+        }
+    }
+
+    /// Checks the bounds of a sharing list.
+    pub fn validate(&self) -> Result<(), PageError> {
+        let Self::People { users } = self else {
+            return Ok(());
+        };
+        if users.is_empty() || users.len() > MAX_PAGE_PEOPLE {
+            return Err(PageError::People);
+        }
+        let mut unique = std::collections::HashSet::with_capacity(users.len());
+        if users.iter().any(|person| !unique.insert(*person)) {
+            return Err(PageError::People);
+        }
+
+        Ok(())
+    }
+}
+
+/// The data of `neha.page.created`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct PageCreated {
+    /// The Page identifier.
+    pub page: Id,
+    /// The User who owns it and controls its sharing.
+    pub owner: Id,
+    /// The Bot that authored it.
+    pub bot: Id,
+    /// The Chat it came from.
+    pub source_chat: Id,
+    /// Its initial title.
+    pub title: String,
+}
+
+impl PageCreated {
+    /// Checks the fields a Page's creation carries.
+    pub fn validate(&self) -> Result<(), PageError> {
+        check_page_title(&self.title)
+    }
+}
+
+/// The data of `neha.page.saved`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct PageSaved {
+    /// The Page identifier.
+    pub page: Id,
+    /// The content version this save appends.
+    pub version: u32,
+    /// The lowercase hex SHA-256 of the HTML.
+    pub sha256: String,
+    /// The HTML size in bytes.
+    pub size: u64,
+    /// Its media type, which is `text/html`.
+    pub media_type: String,
+}
+
+impl PageSaved {
+    /// Checks the fields every Page version carries.
+    pub fn validate(&self) -> Result<(), PageError> {
+        if self.version == 0 {
+            return Err(PageError::Version);
+        }
+        if self.size == 0 || self.size > MAX_PAGE_BYTES {
+            return Err(PageError::Size);
+        }
+        if self.media_type != PAGE_MEDIA_TYPE {
+            return Err(PageError::MediaType);
+        }
+        if !is_sha256(&self.sha256) {
+            return Err(PageError::Digest);
+        }
+
+        Ok(())
+    }
+}
+
+/// The data of `neha.page.renamed`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct PageRenamed {
+    /// The Page.
+    pub page: Id,
+    /// Its new title.
+    pub title: String,
+}
+
+impl PageRenamed {
+    /// Checks the title a rename writes.
+    pub fn validate(&self) -> Result<(), PageError> {
+        check_page_title(&self.title)
+    }
+}
+
+/// The data of `neha.page.access.changed`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct PageAccessChanged {
+    /// The Page.
+    pub page: Id,
+    /// The access the Page had before this change.
+    pub previous: PageAccess,
+    /// The access it has now.
+    pub access: PageAccess,
+}
+
+impl PageAccessChanged {
+    /// Checks the bounds of a Page's access list.
+    pub fn validate(&self) -> Result<(), PageError> {
+        self.previous.validate()?;
+        self.access.validate()
+    }
+}
+
+/// The data of `neha.page.deleted`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct PageDeleted {
+    /// The Page.
+    pub page: Id,
+    /// The access the Page had when it was deleted.
+    pub access: PageAccess,
+}
+
+impl PageDeleted {
+    /// Checks the sharing list a deletion carries.
+    pub fn validate(&self) -> Result<(), PageError> {
+        self.access.validate()
     }
 }
 

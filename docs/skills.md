@@ -34,7 +34,7 @@ target/debug/neha skill add ./weekly-report
 target/debug/neha skill add ./weekly-report --bot <bot-id>
 ```
 
-Without `--bot` the skill joins the Space's library, which only an Admin may add to. With `--bot` it joins that Bot's library, and only the Bot's owner may add it there. A library holds one skill under each name; remove the old one before adding another under the same name.
+Without `--bot` the skill is kept for the Space, and only an Admin may add it. With `--bot` it is kept for that Bot, and only the Bot's owner may add it. A Space or a Bot holds one skill under each name; remove the old one before adding another under the same name.
 
 Adding a skill from a directory needs the CLI on a Unix machine; that machine may run the CLI against any Space. A Windows build refuses the command instead of reading a path a racing writer could change.
 
@@ -45,7 +45,7 @@ target/debug/neha skill remove <skill-id>
 
 ## Give a skill to a Bot
 
-A skill in the Space's library reaches a Bot only when the owner enables it. A skill in a Bot's own library reaches it the same way.
+A skill kept for the Space reaches a Bot only when the owner enables it. A skill kept for a Bot reaches it the same way.
 
 ```bash
 target/debug/neha bot skill enable <bot-id> <skill-id>
@@ -56,11 +56,11 @@ Removing a skill takes it away from every Bot that enabled it.
 
 ## In the browser client
 
-The Skills view lists the Space's library and the library of each Bot you own. A
+The Skills view lists the skills kept for the Space and for each Bot you own. A
 row shows the skill's name, its description, the scripts it carries, and the
-package that brought it when one did. An Admin adds a skill to the Space's
-library; a Bot's owner adds one to that Bot's library and turns skills on or off
-for it. The browser takes a name, a description, the instructions, and optional
+package that brought it when one did. An Admin adds a skill for the Space; a
+Bot's owner adds one for that Bot and turns its skills on or off. The browser
+takes a name, a description, the instructions, and optional
 scripts, and the Space records them as one `SKILL.md`.
 
 Adding a skill loads nothing and runs nothing. A script a skill carries still
@@ -95,7 +95,7 @@ The body says which script to run and what to pass. The Bot names the script by 
 
 ## What this milestone does not do
 
-- A package installs the skills it carries into the Space's library; see
+- A package installs the skills it carries for the Space; see
   [Plugins](plugins.md). A skill added directly still comes from one directory
   the User names.
 - A skill cannot require a tool, and no frontmatter field other than `name` and

@@ -130,7 +130,7 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Roster row | Bot picture, name, time, and one line: the Chat's state or the latest Message's preview | Idle, selected, waiting, working, unread | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Search entry | Magnifier, placeholder, field-shaped pill | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Account menu | Name, role, Settings, Sign out | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
-| Bot details panel | Compact head with Back, Bot picture and name; four quiet tab pills; label-value rows with hairlines | Activity, Computer, Info, Library; working, failed, loading | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
+| Bot details panel | Compact head with Back, Bot picture and name; five quiet tab pills; label-value rows with hairlines | Activity, Computer, Info, Rules & memory, Library; working, failed, loading | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
 | Details row | Label, optional explanation, value or control | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
 | Settings dialog | Small semibold title, quiet section list with icons, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
 | Appearance section | Heading, three theme choices with the chosen one marked | System, Light, Dark | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
@@ -151,6 +151,9 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Attachment | File icon, name, size, remove | Attached | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | App Card | Raised card shell around a framed Card document | Loading, ready, failed | [AppCard.tsx](../../ui/src/pages/chat/ui/AppCard.tsx) |
 | File card | Download link, name, size, download icon; a 10px row inside the Message bubble, with no shell or answers of its own | Ready, metadata pending | [FileCard.tsx](../../ui/src/pages/chat/ui/FileCard.tsx) |
+| Page Card | Raised row in the Message bubble: Page label, title, current version, and a quiet update badge | Loading, ready, new updates, private, unavailable | [PageCard.tsx](../../ui/src/pages/chat/ui/PageCard.tsx) |
+| Page viewer | Main-area surface with Back, title, version, owner actions, and a framed Page document | Loading, ready, unavailable, failed | [PageViewer.tsx](../../ui/src/pages/chat/ui/PageViewer.tsx) |
+| Library | Bot details tab: quiet filters, a pinned group, time groups, and hairline Page and File rows with a pin control | Loading, empty, no match, failed | [BotLibrary.tsx](../../ui/src/pages/chat/ui/BotLibrary.tsx) |
 | Package page | Back, icon, title, facts, preview image, contents rows | Compatible, incompatible, loading, failed | [PackageDetailView.tsx](../../ui/src/pages/library/ui/PackageDetailView.tsx) |
 | Browse list | Tabs, search, index warning, category groups, entry rows | Loading, empty, no match, index unavailable | [PluginBrowseView.tsx](../../ui/src/pages/library/ui/PluginBrowseView.tsx) |
 The Approval Card's fields and answers are owned by [the message specification](../messaging/message/product.md). This page owns their visual presentation.
@@ -245,6 +248,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 - Narrow Chat: one surface at a time, floating Back and name circles over the ground, and the composer at the foot.
 - Search: one field over the grouped matches, with the narrowings under it; the field and the narrowings stay in place while the matches scroll.
 - Management: the Bot's details panel is surface of the main area with one tab at a time; the Settings dialog is modal and holds the keyboard until it closes.
+- Page: the Card stays a compact row in the stream; the viewer covers the main area with Back in its head. Owner actions sit in the head, and a private Card is text-only.
 - Mobile: 40px primary controls, including the screen's Take control and I'm done and the takeover Card's actions, 44px circles for navigation and attachment, a 44px attachment row, and safe-area padding.
 - Mobile fields: form fields use at least 16px text so the browser does not zoom on focus.
 - Installed: the client fills the dynamic viewport and keeps the composer above the keyboard.

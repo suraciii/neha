@@ -26,10 +26,11 @@ import { setTheme, type ThemePreference, themePreference } from "@/shared/lib/th
 import Icon from "@/shared/ui/Icon";
 import { reachesOnlyLocally } from "../model/reach";
 import type { SettingsSection } from "../model/settings";
+import type { AdminComputer, DesktopCapability } from "../model/store";
 import { sameVaultBots } from "../model/vault";
+import ModelSection from "./ModelSection";
 // What each section is called in the User's words, and the glyph its row shows.
 export const SETTINGS_SECTIONS: { section: SettingsSection; icon: string }[] = [
-  { section: "providers", icon: "server" },
   { section: "models", icon: "cpu" },
   { section: "computers", icon: "monitor" },
   { section: "vault", icon: "lock" },
@@ -69,19 +70,6 @@ const THEME_CHOICES: {
   },
 ];
 
-// The protocols a connection may name under Advanced.
-const PROTOCOLS = ["chat_completions", "openai_responses", "anthropic_messages"] as const;
-
-// What each protocol is called in the Admin's words.
-const PROTOCOL_LABEL: Record<string, MessageKey> = {
-  chat_completions: "settings.protocol.chat_completions",
-  openai_responses: "settings.protocol.openai_responses",
-  anthropic_messages: "settings.protocol.anthropic_messages",
-};
-
-// How much thought a Model can give, cheapest first.
-const LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "max"];
-
 // What each role is called in the User's words.
 const ROLE_LABEL: Record<Role, MessageKey> = {
   owner: "settings.people.role.owner",
@@ -111,6 +99,13 @@ interface SettingsDialogProps {
   // Admins read the invitation.
   users: User[];
   invitation: Invitation | null;
+  // Whether a User who joins receives My Bot. Every User reads it; only the
+  // Space Owner and the Admins change it.
+  welcomeBot: boolean;
+  // Whether this Space runs managed Desktops and how many the caller may hold.
+  computersCapability: DesktopCapability;
+  // Every Hosted Computer, for the Space Owner or an Admin.
+  adminComputers: AdminComputer[];
   // The clients signed in as this User, which the Account section lists.
   sessions: Session[];
   // The signed-in User's Vault entries. A value is never part of one.
@@ -131,6 +126,19 @@ interface SettingsDialogProps {
   onClose: () => void;
   // Creates a Hosted Computer with the name and sharing the User chooses.
   onCreate: (input: { name: string; sharing: Computer["sharing"] }) => Promise<boolean>;
+  // Renames a Desktop.
+  onRename: (computer: string, name: string) => Promise<boolean>;
+  // Changes the Space's Desktop quotas; only the Space Owner or an Admin may.
+  onSetDesktopQuotas: (perUser: number, perSpace: number) => Promise<boolean>;
+  // Force-stops any listed Hosted Computer's worker.
+  onStopAdminComputer: (computer: string) => Promise<boolean>;
+  // Opens one Bot's Chat and Screen from its Desktop row.
+  onOpenDesktop: (bot: string) => void;
+  // Wakes or stops a managed Desktop.
+  onWake: (computer: string) => Promise<boolean>;
+  onStop: (computer: string) => Promise<boolean>;
+  // Deletes an empty Desktop, once its owner confirms it.
+  onDelete: (computer: string) => Promise<boolean>;
   // Makes an exclusive Hosted Computer shared, so another Bot may use it.
   onShare: (computer: string) => Promise<boolean>;
   // Clears a Hosted Computer's Workspace, once the Admin confirms it.
@@ -149,6 +157,8 @@ interface SettingsDialogProps {
     thinking: ThinkingLevel | null;
   }) => Promise<boolean>;
   onRefresh: (provider: string) => Promise<boolean>;
+  onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
+  onRemove: (provider: string) => Promise<boolean>;
   onDefault: (model: string) => Promise<boolean>;
   // Replaces the values a manual Model sends for its thinking levels, or
   // resets them to the protocol's defaults when the levels are null.
@@ -166,6 +176,8 @@ interface SettingsDialogProps {
   onSetRole: (user: string, role: "admin" | "member") => Promise<boolean>;
   // Gives the Space to another User; only the Space Owner may.
   onTransfer: (user: string) => Promise<boolean>;
+  // Turns the First Bot setting on or off; only the Space Owner or an Admin may.
+  onWelcomeBot: (value: boolean) => Promise<boolean>;
   // Ends one of the User's other sessions.
   onRevokeSession: (session: string) => Promise<boolean>;
   // Signs this client out, or every client of the User out.
@@ -246,10 +258,6 @@ function InvitationQr(props: { link: string }) {
 }
 
 // Where a Model comes from, which is the base URL of its Provider.
-function baseUrlOf(providers: Provider[], model: Model): string {
-  return providers.find((known) => known.id === model.provider)?.base_url ?? "";
-}
-
 // Who may use a Vault entry: every Bot of this Space, or the ones the User
 // chose. A chosen Bot the Space no longer names keeps its identifier, so the row
 // never silently says fewer Bots than the entry allows.
@@ -600,233 +608,23 @@ function sharingOf(computer: Computer): string {
     : t("computer.sharing.shared");
 }
 
-// One level of a Model's thinking mapping in the editor: whether the Model
-// offers it, and the value it sends. The two are separate: an offered level
-// with an empty value sends no reasoning control, while a level that is not
-// offered is removed from the mapping.
-interface ThinkingRow {
-  offered: boolean;
-  api: string;
-}
-
-// A draft that offers nothing: what a Model without a mapping starts from.
-function emptyThinkingRows(): Record<string, ThinkingRow> {
-  const rows: Record<string, ThinkingRow> = {};
-  for (const level of LEVELS) rows[level] = { offered: false, api: "" };
-  return rows;
-}
-
-// The draft a mapped Model starts from: every level off, then the levels the
-// Model offers with the values it sends.
-function thinkingRows(thinking: NonNullable<Model["thinking"]>): Record<string, ThinkingRow> {
-  const rows = emptyThinkingRows();
-  for (const option of thinking.levels) {
-    rows[option.level] = {
-      offered: true,
-      api: option.api === null ? "" : String(option.api),
-    };
+// What a Computer is doing now: a Desktop has a worker phase, and a Computer
+// without a screen keeps the online/offline word.
+function stateOf(computer: Computer): string {
+  if (computer.screen) {
+    if (computer.starting) return t("computer.state.starting");
+    if (computer.asleep) return t("computer.state.asleep");
+    return t("computer.state.awake");
   }
-  return rows;
+  return computer.online ? t("chat.online") : t("chat.offline");
 }
 
-// One Model, with what it can do and the offer to make it the default. A Model
-// that cannot call tools cannot answer a Chat, so the Space refuses it as the
-// default, and the page says so rather than offering a change that fails.
-//
-// A manual Provider's Model may state a thinking mapping, and an Admin edits it
-// here. A current Space answers `thinking: null` for a Model without one (a
-// freshly onboarded Provider names no capabilities): the editor opens empty,
-// and saving a mapping is what makes the Model think. A Space written before
-// the field omits `thinking` entirely; that reader cannot tell a mapping from a
-// guess, so it offers no editor. A catalog vendor's Model keeps the values its
-// catalog entry derives, so no editor is offered for it either.
-function ModelRow(props: {
-  model: Model;
-  baseUrl: string;
-  admin: boolean;
-  busy: boolean;
-  manual: boolean;
-  onDefault: (model: string) => void;
-  onThinking: (
-    model: string,
-    levels: { level: ThinkingLevel; api: string | null }[] | null,
-  ) => Promise<boolean>;
-}) {
-  const model = () => props.model;
-  // A current Space always sends `thinking` (null for a Model without a
-  // mapping); an older Space omits it, and its omission is the only sign that
-  // this client cannot edit the Model's thinking.
-  const knownThinking = () => model() as Model & { thinking?: Model["thinking"] };
-  const hasThinkingField = () => "thinking" in knownThinking();
-  const mapped = () => hasThinkingField() && knownThinking().thinking != null;
-  const [open, setOpen] = createSignal(false);
-  const [saved, setSaved] = createSignal(false);
-  // The editor starts from what the Model sends now, or empty when it sends
-  // null. The draft is derived in the effect's compute function, because a
-  // signal initializer must not read the Model's signal.
-  const [rows, setRows] = createSignal<Record<string, ThinkingRow> | null>(null);
-  createEffect(
-    () => {
-      const known = knownThinking();
-      if (!("thinking" in known)) return null;
-      const thinking = known.thinking;
-      return thinking == null ? emptyThinkingRows() : thinkingRows(thinking);
-    },
-    (draft) => {
-      setRows(draft);
-    },
-  );
-  const row = (level: ThinkingLevel): ThinkingRow => rows()?.[level] ?? { offered: false, api: "" };
-  // A mapping needs a level other than off to make a Model a thinking Model.
-  const canSave = () => LEVELS.some((level) => level !== "off" && row(level).offered);
-
-  function setRow(level: ThinkingLevel, next: ThinkingRow) {
-    setRows({ ...rows(), [level]: next });
-    setSaved(false);
-  }
-
-  async function saveThinking() {
-    if (props.busy || !canSave()) return;
-    const levels = LEVELS.filter((level) => row(level).offered).map((level) => {
-      const value = row(level).api.trim();
-      return { level, api: level === "off" || value === "" ? null : value };
-    });
-    if (await props.onThinking(model().id, levels)) setSaved(true);
-  }
-
-  async function resetThinking() {
-    if (props.busy) return;
-    if (await props.onThinking(model().id, null)) setSaved(true);
-  }
-
-  return (
-    <div class="row row--model">
-      <span class="row__text">
-        <span class="row__name mono">{model().name}</span>
-        <span class="row__meta">{props.baseUrl}</span>
-        <span class="chips">
-          <span class="chip">{t("bot.model.context", { limit: model().context_limit })}</span>
-          <span class="chip">{t("bot.model.output", { limit: model().max_output })}</span>
-          <span class="chip">
-            {model().reads_images ? t("bot.model.readsImages") : t("bot.model.noImages")}
-          </span>
-          <span class="chip">
-            {model().tools ? t("bot.model.callsTools") : t("bot.model.noTools")}
-          </span>
-          <Show when={model().is_default}>
-            <span class="chip chip--default">{t("settings.models.default")}</span>
-          </Show>
-        </span>
-      </span>
-      <Show when={props.admin && !model().is_default}>
-        <button
-          class="btn btn--quiet"
-          type="button"
-          disabled={props.busy || !model().tools}
-          title={model().tools ? undefined : t("settings.models.setDefault.noTools")}
-          onClick={() => props.onDefault(model().id)}
-        >
-          {t("settings.models.setDefault")}
-        </button>
-      </Show>
-      <Show when={props.admin && props.manual && hasThinkingField()}>
-        <button
-          class="link-btn"
-          type="button"
-          aria-expanded={open() ? "true" : "false"}
-          onClick={() => setOpen((shown) => !shown)}
-        >
-          <Icon name={open() ? "chevron-up" : "chevron-down"} size="sm" />
-          {t("settings.models.thinking")}
-        </button>
-      </Show>
-      <Show when={open()}>
-        <div class="model-thinking">
-          <span class="field__hint">{t("settings.models.thinking.hint")}</span>
-          <div class="model-thinking__rows">
-            <For each={LEVELS}>
-              {(level) => (
-                <div class="model-thinking__row">
-                  <label class="check">
-                    <input
-                      type="checkbox"
-                      name={`thinking_offered_${level}`}
-                      checked={row(level).offered}
-                      disabled={props.busy}
-                      onChange={(event) =>
-                        setRow(level, { ...row(level), offered: event.currentTarget.checked })
-                      }
-                    />
-                    <span>{t(`level.${level}`)}</span>
-                  </label>
-                  <input
-                    class="input mono"
-                    name={`thinking_api_${level}`}
-                    value={level === "off" ? t("settings.models.thinking.off") : row(level).api}
-                    placeholder={t("settings.models.thinking.value")}
-                    aria-label={t("settings.models.thinking.valueFor", {
-                      level: t(`level.${level}`),
-                    })}
-                    disabled={props.busy || level === "off" || !row(level).offered}
-                    onInput={(event) =>
-                      setRow(level, { ...row(level), api: event.currentTarget.value })
-                    }
-                  />
-                </div>
-              )}
-            </For>
-          </div>
-          <div class="panel__foot panel__foot--end">
-            <Show when={mapped()}>
-              <button
-                class="btn btn--quiet"
-                type="button"
-                disabled={props.busy}
-                onClick={() => void resetThinking()}
-              >
-                {t("settings.models.thinking.reset")}
-              </button>
-            </Show>
-            <button
-              class="btn btn--primary"
-              type="button"
-              disabled={props.busy || !canSave()}
-              onClick={() => void saveThinking()}
-            >
-              {t("common.save")}
-            </button>
-          </div>
-          <Show when={saved()}>
-            <span class="field__hint">{t("settings.models.thinking.done")}</span>
-          </Show>
-        </div>
-      </Show>
-    </div>
-  );
-}
-
-// The protocol a connection names, in the Admin's words.
-function protocolLabel(protocol: string): string {
-  const key = PROTOCOL_LABEL[protocol];
-  return key === undefined ? protocol : t(key);
-}
-
-// When the cache was last written, in the reader's language.
 function stamp(seconds: number | null): string {
   if (seconds === null) return t("settings.catalog.never");
   return dayLabel(new Date(seconds * 1_000).toISOString(), locale());
 }
 
 export default function SettingsDialog(props: SettingsDialogProps) {
-  const [vendor, setVendor] = createSignal("");
-  const [apiKey, setApiKey] = createSignal("");
-  const [baseUrl, setBaseUrl] = createSignal("");
-  // An empty choice keeps the catalog's preset: an override travels only when
-  // the Admin opens Advanced and fills it.
-  const [protocol, setProtocol] = createSignal<string>("");
-  const [thinking, setThinking] = createSignal<string>("");
-  const [advanced, setAdvanced] = createSignal(false);
-  // What the last accepted change did, so a quiet write still answers.
   const [note, setNote] = createSignal<string | null>(null);
   // The invitation this page last made, with the secret it showed. The Space
   // answers a create once, so the page keeps the link only until a reload or
@@ -844,71 +642,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // The Vault entry whose editor is open, and which form it holds. The section
   // holds one editor at a time.
   const [vaultEditor, setVaultEditor] = createSignal<VaultEditor | null>(null);
-
-  // A refused connect says what the form needs instead of leaving a primary
-  // button disabled, which reads as broken.
-  const [connectError, setConnectError] = createSignal<string | null>(null);
-  const connectable = () => props.vendors.filter((known) => known.selectable);
-  // The Models each Provider offers, in the Providers' own order, so a Provider
-  // that offers none still says so where its Models would be. A Model whose
-  // Provider the list does not name keeps its own place, so no Model is lost.
-  const modelGroups = () => {
-    const named = new Set(props.providers.map((known) => known.id));
-    const groups = props.providers.map((provider) => ({
-      label: provider.base_url,
-      models: props.models.filter((model) => model.provider === provider.id),
-    }));
-    const rest = props.models.filter((model) => !named.has(model.provider));
-    return rest.length === 0 ? groups : [...groups, { label: "", models: rest }];
-  };
-
-  async function connect() {
-    if (props.busy || !props.account.is_admin) return;
-    if (vendor() === "" || apiKey() === "") {
-      setConnectError(t("settings.providers.connect.required"));
-      return;
-    }
-    setConnectError(null);
-    setNote(null);
-    // An override travels only when the Admin opened Advanced and filled it.
-    // The catalog's own preset stands otherwise, so a key never reaches a base
-    // URL the Admin did not ask for.
-    const done = await props.onConnect({
-      vendor: vendor(),
-      apiKey: apiKey(),
-      baseUrl: advanced() && baseUrl().trim() !== "" ? baseUrl().trim() : null,
-      protocol: advanced() && protocol() !== "" ? protocol() : null,
-      thinking: advanced() && thinking() !== "" ? (thinking() as ThinkingLevel) : null,
-    });
-    // The key is never shown again, so the form starts over either way.
-    setConnectError(null);
-    setApiKey("");
-    setBaseUrl("");
-    if (done) setNote(t("settings.providers.refreshed"));
-  }
-
-  async function refresh(provider: string) {
-    if (props.busy) return;
-    setNote(null);
-    if (await props.onRefresh(provider)) setNote(t("settings.providers.refreshed"));
-  }
-
-  async function makeDefault(model: string) {
-    if (props.busy) return;
-    setNote(null);
-    if (await props.onDefault(model)) setNote(t("settings.models.setDefault.done"));
-  }
-
-  async function saveThinking(
-    model: string,
-    levels: { level: ThinkingLevel; api: string | null }[] | null,
-  ): Promise<boolean> {
-    if (props.busy) return false;
-    setNote(null);
-    const done = await props.onThinking(model, levels);
-    if (done) setNote(t("settings.models.thinking.done"));
-    return done;
-  }
 
   async function catalog() {
     if (props.busy) return;
@@ -930,6 +663,16 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // transfers the Space.
   const administers = () => props.account.is_admin;
   const owns = () => props.account.role === "owner";
+  // The switch shows the value the Admin just chose while the write is on its
+  // way: a switch that snapped back would say the press did nothing. When the
+  // answer lands, the Space's value is the one it shows again.
+  const [welcomeWanted, setWelcomeWanted] = createSignal<boolean | null>(null);
+  const welcomeOn = () => welcomeWanted() ?? props.welcomeBot;
+  async function chooseWelcomeBot(value: boolean) {
+    setWelcomeWanted(value);
+    await props.onWelcomeBot(value);
+    setWelcomeWanted(null);
+  }
   // The one-time link the page last created. A second create replaces it, a
   // reload forgets it, and a revoke or a used invitation takes it away: the
   // link only lives while it is the pending invitation.
@@ -1055,12 +798,12 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     if (chosen !== null && sections().some((entry) => entry.section === chosen)) {
       return chosen;
     }
-    return "providers";
+    return "models";
   };
   // The section the list marks as the one open. A narrow viewport starts on the
   // list, where no section is open yet.
   const active = (): SettingsSection | null =>
-    props.section === null ? (props.mobile ? null : "providers") : shown();
+    props.section === null ? (props.mobile ? null : "models") : shown();
 
   // The Computers the browser client lists here: every User has one built-in
   // Space Computer, which has no control in this list.
@@ -1100,6 +843,18 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // The Computer whose reset the Admin armed with a first press. Clearing a
   // Workspace deletes its files, so it asks twice wherever it is asked from.
   const [armedReset, setArmedReset] = createSignal<string | null>(null);
+  // Deleting a Desktop removes its worker and files, so it asks twice too.
+  const [armedDesktopDelete, setArmedDesktopDelete] = createSignal<string | null>(null);
+  // The Desktop whose name the row edits, and the draft it holds.
+  const [renaming, setRenaming] = createSignal<string | null>(null);
+  const [renameDraft, setRenameDraft] = createSignal("");
+  // The Desktop quotas an Admin is changing. Values stay text until Save, so
+  // an empty field is not read as a zero.
+  const [editingQuotas, setEditingQuotas] = createSignal(false);
+  const [quotaUserDraft, setQuotaUserDraft] = createSignal("1");
+  const [quotaSpaceDraft, setQuotaSpaceDraft] = createSignal("1");
+  // The managed Computer whose Stop the Admin armed with a first press.
+  const [armedAdminStop, setArmedAdminStop] = createSignal<string | null>(null);
   // The Hosted Computer the User is naming, and who may use it. It starts
   // exclusive, like the CLI's default, and can be made shared in the list.
   const [computerName, setComputerName] = createSignal("");
@@ -1130,6 +885,90 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       setComputerName("");
       setComputerSharing("exclusive");
       setNote(t("settings.computers.create.done"));
+    }
+  }
+
+  function beginRename(computer: Computer) {
+    setRenaming(computer.id);
+    setRenameDraft(computer.name);
+  }
+
+  function cancelRename() {
+    setRenaming(null);
+    setRenameDraft("");
+  }
+
+  async function saveRename() {
+    const computer = renaming();
+    const name = renameDraft().trim();
+    if (computer === null || name === "" || props.busy) return;
+    setNote(null);
+    if (await props.onRename(computer, name)) {
+      cancelRename();
+      setNote(t("settings.computers.rename.done"));
+    }
+  }
+
+  function beginQuotas() {
+    setQuotaUserDraft(String(props.computersCapability.limit));
+    setQuotaSpaceDraft(String(props.computersCapability.space_limit));
+    setEditingQuotas(true);
+  }
+
+  function cancelQuotas() {
+    setEditingQuotas(false);
+  }
+
+  const quotasValid = () => {
+    const perUser = Number(quotaUserDraft());
+    const perSpace = Number(quotaSpaceDraft());
+    return (
+      Number.isInteger(perUser) &&
+      Number.isInteger(perSpace) &&
+      perUser >= 1 &&
+      perSpace >= 1 &&
+      perUser <= perSpace
+    );
+  };
+
+  async function saveQuotas() {
+    if (!quotasValid() || props.busy) return;
+    const perUser = Number(quotaUserDraft());
+    const perSpace = Number(quotaSpaceDraft());
+    setNote(null);
+    if (await props.onSetDesktopQuotas(perUser, perSpace)) {
+      setEditingQuotas(false);
+      setNote(t("settings.computers.quotas.done"));
+    }
+  }
+
+  function onQuotaKey(event: KeyboardEvent) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (quotasValid()) void saveQuotas();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelQuotas();
+    }
+  }
+
+  function adminComputerState(computer: AdminComputer): string {
+    if (computer.starting) return t("computer.state.starting");
+    if (computer.asleep) return t("computer.state.asleep");
+    return t("computer.state.awake");
+  }
+
+  async function stopAdminComputer(computer: AdminComputer) {
+    if (props.busy) return;
+    if (armedAdminStop() !== computer.id) {
+      setArmedAdminStop(computer.id);
+      return;
+    }
+    setArmedAdminStop(null);
+    setNote(null);
+    if (await props.onStopAdminComputer(computer.id)) {
+      setNote(t("settings.computers.admin.stop.done"));
     }
   }
 
@@ -1170,6 +1009,19 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     }
     setArmedReset(null);
     if (await props.onReset(computer)) setNote(t("settings.computers.reset.done"));
+  }
+
+  async function deleteDesktop(computer: string) {
+    if (props.busy) return;
+    if (armedDesktopDelete() !== computer) {
+      setArmedDesktopDelete(computer);
+      return;
+    }
+    setArmedDesktopDelete(null);
+    setNote(null);
+    if (await props.onDelete(computer)) {
+      setNote(t("settings.computers.desktop.delete.done"));
+    }
   }
 
   // Ends another client's session. Signing in again brings it back, so the row
@@ -1303,221 +1155,20 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   {t("common.back")}
                 </button>
               </Show>
-              <Show when={shown() === "providers"}>
-                <section class="settings-section">
-                  <h2 class="settings-section__title">{t("settings.section.providers")}</h2>
-                  <Show
-                    when={props.providers.length > 0}
-                    fallback={
-                      <div class="side-empty">
-                        <p class="side-empty__title">{t("settings.providers.empty.title")}</p>
-                        <p class="side-empty__text">{t("settings.providers.empty.text")}</p>
-                      </div>
-                    }
-                  >
-                    <div class="rows">
-                      <For each={props.providers}>
-                        {(provider) => (
-                          <div class="row">
-                            <span class="row__text">
-                              <span class="row__name mono">{provider.base_url}</span>
-                              <span class="row__meta">
-                                {provider.vendor
-                                  ? `${provider.vendor} · ${protocolLabel(provider.protocol)}`
-                                  : protocolLabel(provider.protocol)}
-                              </span>
-                            </span>
-                            <Show when={props.account.is_admin}>
-                              <button
-                                class="btn btn--quiet"
-                                type="button"
-                                disabled={props.busy}
-                                onClick={() => void refresh(provider.id)}
-                              >
-                                <Icon name="repeat" size="sm" />
-                                {props.busy
-                                  ? t("settings.providers.refreshing")
-                                  : t("settings.providers.refresh")}
-                              </button>
-                            </Show>
-                          </div>
-                        )}
-                      </For>
-                    </div>
-                  </Show>
-
-                  <Show
-                    when={props.account.is_admin}
-                    fallback={<p class="panel__note">{t("settings.providers.adminOnly")}</p>}
-                  >
-                    <form
-                      class="panel__form"
-                      onSubmit={(event) => {
-                        event.preventDefault();
-                        void connect();
-                      }}
-                    >
-                      <label class="field">
-                        <span class="field__label">{t("settings.providers.vendor")}</span>
-                        <select
-                          class="input"
-                          name="vendor"
-                          value={vendor()}
-                          onChange={(event) => {
-                            setVendor(event.currentTarget.value);
-                            // A key, a base URL, and an override belong to the vendor
-                            // they were given for.
-                            setApiKey("");
-                            setBaseUrl("");
-                            setProtocol("");
-                            setThinking("");
-                          }}
-                        >
-                          <option value="">{t("settings.providers.connect")}</option>
-                          <For each={connectable()}>
-                            {(known) => <option value={known.id}>{known.name}</option>}
-                          </For>
-                        </select>
-                        <span class="field__hint">
-                          {connectable().length === 0
-                            ? t("settings.providers.vendor.empty")
-                            : t("setup.provider.lede")}
-                        </span>
-                      </label>
-                      <label class="field">
-                        <span class="field__label">{t("setup.apiKey")}</span>
-                        <input
-                          class="input"
-                          name="api_key"
-                          type="password"
-                          autocomplete="off"
-                          value={apiKey()}
-                          onInput={(event) => setApiKey(event.currentTarget.value)}
-                        />
-                        <span class="field__hint">{t("setup.apiKey.hint")}</span>
-                      </label>
-
-                      <button
-                        class="link-btn"
-                        type="button"
-                        aria-expanded={advanced() ? "true" : "false"}
-                        onClick={() => setAdvanced((open) => !open)}
-                      >
-                        <Icon name={advanced() ? "chevron-up" : "chevron-down"} size="sm" />
-                        {t("setup.advanced")}
-                      </button>
-                      <Show when={advanced()}>
-                        <div class="field-row">
-                          <label class="field">
-                            <span class="field__label">{t("settings.providers.baseUrl")}</span>
-                            <input
-                              class="input mono"
-                              name="connect_base_url"
-                              inputmode="url"
-                              placeholder={
-                                props.vendors.find((known) => known.id === vendor())?.api ?? ""
-                              }
-                              value={baseUrl()}
-                              onInput={(event) => setBaseUrl(event.currentTarget.value)}
-                            />
-                          </label>
-                          <label class="field">
-                            <span class="field__label">{t("settings.providers.protocol")}</span>
-                            <select
-                              class="input"
-                              name="connect_protocol"
-                              value={protocol()}
-                              onChange={(event) => setProtocol(event.currentTarget.value)}
-                            >
-                              <option value="">{t("settings.providers.protocol.default")}</option>
-                              <For each={PROTOCOLS}>
-                                {(known) => <option value={known}>{protocolLabel(known)}</option>}
-                              </For>
-                            </select>
-                          </label>
-                        </div>
-                        <label class="field">
-                          <span class="field__label">{t("settings.providers.thinking")}</span>
-                          <select
-                            class="input"
-                            name="connect_thinking"
-                            value={thinking()}
-                            onChange={(event) => setThinking(event.currentTarget.value)}
-                          >
-                            <option value="">{t("bot.model.default")}</option>
-                            <For each={LEVELS}>
-                              {(level) => <option value={level}>{t(`level.${level}`)}</option>}
-                            </For>
-                          </select>
-                        </label>
-                      </Show>
-
-                      <div class="panel__foot panel__foot--end">
-                        <button class="btn btn--primary" type="submit" disabled={props.busy}>
-                          {props.busy ? t("setup.connecting") : t("setup.connect")}
-                          <Icon name="arrow-right" size="sm" />
-                        </button>
-                      </div>
-                      <Show when={connectError()}>
-                        <p class="field__hint field__hint--warn" role="alert">
-                          {connectError()}
-                        </p>
-                      </Show>
-                      <span class="field__hint">{t("setup.provider.note")}</span>
-                    </form>
-                  </Show>
-                </section>
-              </Show>
-
               <Show when={shown() === "models"}>
-                <section class="settings-section">
-                  <h2 class="settings-section__title">{t("settings.section.models")}</h2>
-                  <p class="panel__note">{t("settings.models.hint")}</p>
-                  <Show
-                    when={modelGroups().length > 0}
-                    fallback={
-                      <div class="side-empty">
-                        <p class="side-empty__title">{t("settings.models.empty.title")}</p>
-                        <p class="side-empty__text">{t("settings.models.empty.text")}</p>
-                      </div>
-                    }
-                  >
-                    <div class="rows">
-                      <For each={modelGroups()}>
-                        {(group) => (
-                          <>
-                            <For each={group.models}>
-                              {(model) => (
-                                <ModelRow
-                                  model={model}
-                                  baseUrl={baseUrlOf(props.providers, model)}
-                                  admin={props.account.is_admin}
-                                  busy={props.busy}
-                                  manual={
-                                    props.providers.find((known) => known.id === model.provider)
-                                      ?.vendor == null
-                                  }
-                                  onDefault={(id) => void makeDefault(id)}
-                                  onThinking={(id, levels) => saveThinking(id, levels)}
-                                />
-                              )}
-                            </For>
-                            <Show when={group.models.length === 0}>
-                              <div class="row">
-                                <span class="row__text">
-                                  <span class="row__name mono">{group.label}</span>
-                                  <span class="row__meta">
-                                    {t("settings.models.empty.provider")}
-                                  </span>
-                                </span>
-                              </div>
-                            </Show>
-                          </>
-                        )}
-                      </For>
-                    </div>
-                  </Show>
-                </section>
+                <ModelSection
+                  providers={props.providers}
+                  models={props.models}
+                  vendors={props.vendors}
+                  admin={props.account.is_admin}
+                  busy={props.busy}
+                  onConnect={props.onConnect}
+                  onRefresh={props.onRefresh}
+                  onReplaceKey={props.onReplaceKey}
+                  onRemove={props.onRemove}
+                  onDefault={props.onDefault}
+                  onThinking={props.onThinking}
+                />
               </Show>
 
               <Show when={shown() === "catalog"}>
@@ -1612,19 +1263,50 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                     fallback={
                       <div class="side-empty">
                         <p class="side-empty__title">{t("settings.computers.empty.title")}</p>
-                        <p class="side-empty__text">{t("settings.computers.empty.text")}</p>
+                        <p class="side-empty__text">
+                          {t(
+                            props.computersCapability.desktops
+                              ? "settings.computers.empty.text"
+                              : "settings.computers.empty.pair",
+                          )}
+                        </p>
                       </div>
                     }
                   >
-                    <div class="rows">
+                    <div class="rows computer-rows">
                       <For each={managed()}>
                         {(computer) => (
                           <div class="row">
                             <span class="row__text">
-                              <span class="row__name">{computer.name}</span>
+                              <Show
+                                when={renaming() === computer.id}
+                                fallback={<span class="row__name">{computer.name}</span>}
+                              >
+                                <label class="field">
+                                  <span class="field__label">
+                                    {t("settings.computers.rename.name")}
+                                  </span>
+                                  <input
+                                    class="input"
+                                    name="computer_rename"
+                                    maxlength={64}
+                                    value={renameDraft()}
+                                    onInput={(event) => setRenameDraft(event.currentTarget.value)}
+                                    onKeyDown={(event) => {
+                                      if (event.key === "Enter") {
+                                        event.preventDefault();
+                                        void saveRename();
+                                      } else if (event.key === "Escape") {
+                                        event.preventDefault();
+                                        event.stopPropagation();
+                                        cancelRename();
+                                      }
+                                    }}
+                                  />
+                                </label>
+                              </Show>
                               <span class="row__meta">
-                                {kindOf(computer)} · {sharingOf(computer)} ·{" "}
-                                {computer.online ? t("chat.online") : t("chat.offline")}
+                                {kindOf(computer)} · {sharingOf(computer)} · {stateOf(computer)}
                               </span>
                               <span class="row__meta mono">{computer.workspace}</span>
                               <span class="chips">
@@ -1636,14 +1318,70 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                                 >
                                   <For each={botsOn(computer)}>
                                     {(bot) => (
-                                      <span class="chip">
-                                        {bot.name} · {accessOf(bot, computer)}
-                                      </span>
+                                      <Show
+                                        when={computer.screen}
+                                        fallback={
+                                          <span class="chip">
+                                            {bot.name} · {accessOf(bot, computer)}
+                                          </span>
+                                        }
+                                      >
+                                        <button
+                                          class="chip chip--button"
+                                          type="button"
+                                          disabled={props.busy}
+                                          aria-label={t("settings.computers.openDesktop", {
+                                            name: bot.name,
+                                          })}
+                                          title={t("settings.computers.openDesktop", {
+                                            name: bot.name,
+                                          })}
+                                          onClick={() => props.onOpenDesktop(bot.id)}
+                                        >
+                                          {bot.name} · {accessOf(bot, computer)}
+                                        </button>
+                                      </Show>
                                     )}
                                   </For>
                                 </Show>
                               </span>
                             </span>
+                            {/* A Desktop's owner names it in the row itself. */}
+                            <Show
+                              when={
+                                computer.kind === "hosted" &&
+                                !computer.space &&
+                                renaming() !== computer.id
+                              }
+                            >
+                              <button
+                                class="btn btn--quiet"
+                                type="button"
+                                disabled={props.busy}
+                                onClick={() => beginRename(computer)}
+                              >
+                                <Icon name="edit" size="sm" />
+                                {t("settings.computers.rename")}
+                              </button>
+                            </Show>
+                            <Show when={renaming() === computer.id}>
+                              <button
+                                class="btn btn--quiet"
+                                type="button"
+                                disabled={props.busy}
+                                onClick={cancelRename}
+                              >
+                                {t("common.cancel")}
+                              </button>
+                              <button
+                                class="btn btn--primary"
+                                type="button"
+                                disabled={props.busy || renameDraft().trim() === ""}
+                                onClick={() => void saveRename()}
+                              >
+                                {t("common.save")}
+                              </button>
+                            </Show>
                             {/* An exclusive Computer takes one Bot, so its owner
                             makes it shared before another may use it. */}
                             <Show
@@ -1682,6 +1420,66 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                                 </span>
                               </Show>
                             </Show>
+                            {/* A Desktop wakes and sleeps explicitly; a Computer
+                            without a screen has no worker to wake. */}
+                            <Show when={computer.screen && computer.asleep}>
+                              <button
+                                class="btn btn--quiet"
+                                type="button"
+                                disabled={props.busy}
+                                onClick={() => void props.onWake(computer.id)}
+                              >
+                                {t("settings.computers.desktop.wake")}
+                              </button>
+                            </Show>
+                            <Show
+                              when={
+                                computer.screen &&
+                                (computer.online || computer.starting) &&
+                                !props.computersCapability.always_on
+                              }
+                            >
+                              <button
+                                class="btn btn--quiet"
+                                type="button"
+                                disabled={props.busy}
+                                onClick={() => void props.onStop(computer.id)}
+                              >
+                                {t("settings.computers.desktop.stop")}
+                              </button>
+                            </Show>
+                            {/* Deleting is allowed only for a Hosted Computer
+                            with no Bot; the server checks the same rule. */}
+                            <Show
+                              when={
+                                computer.kind === "hosted" &&
+                                !computer.space &&
+                                botsOn(computer).length === 0
+                              }
+                            >
+                              <button
+                                class={`btn ${
+                                  armedDesktopDelete() === computer.id
+                                    ? "btn--danger"
+                                    : "btn--quiet"
+                                }`}
+                                type="button"
+                                disabled={props.busy}
+                                onClick={() => void deleteDesktop(computer.id)}
+                              >
+                                <Icon name="trash" size="sm" />
+                                {armedDesktopDelete() === computer.id
+                                  ? t("settings.computers.desktop.delete.armed", {
+                                      name: computer.name,
+                                    })
+                                  : t("settings.computers.desktop.delete")}
+                              </button>
+                              <Show when={armedDesktopDelete() === computer.id}>
+                                <span class="field__hint">
+                                  {t("settings.computers.desktop.delete.hint")}
+                                </span>
+                              </Show>
+                            </Show>
                             {/* A reset clears a Hosted Workspace's files, and only a
                             Hosted Computer can be reset. */}
                             <Show when={computer.kind === "hosted"}>
@@ -1706,53 +1504,206 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                     <p class="panel__note">{t("bot.computer.reset.hint")}</p>
                   </Show>
 
-                  <form
-                    class="panel__form"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      void createComputer();
-                    }}
+                  <Show
+                    when={props.computersCapability.desktops}
+                    fallback={
+                      <p class="panel__note">{t("settings.computers.desktop.unavailable")}</p>
+                    }
                   >
-                    <div class="field-row">
-                      <label class="field">
-                        <span class="field__label">{t("settings.computers.create.name")}</span>
-                        <input
-                          class="input"
-                          name="computer_name"
-                          maxlength={64}
-                          value={computerName()}
-                          onInput={(event) => setComputerName(event.currentTarget.value)}
-                        />
-                      </label>
-                      <label class="field">
-                        <span class="field__label">{t("settings.computers.create.sharing")}</span>
-                        <select
-                          class="input"
-                          name="computer_sharing"
-                          value={computerSharing()}
-                          onChange={(event) =>
-                            setComputerSharing(event.currentTarget.value as Computer["sharing"])
+                    <form
+                      class="panel__form"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void createComputer();
+                      }}
+                    >
+                      <h3 class="panel__subtitle">{t("settings.computers.desktop.create")}</h3>
+                      <div class="field-row">
+                        <label class="field">
+                          <span class="field__label">{t("settings.computers.create.name")}</span>
+                          <input
+                            class="input"
+                            name="computer_name"
+                            maxlength={64}
+                            value={computerName()}
+                            onInput={(event) => setComputerName(event.currentTarget.value)}
+                          />
+                        </label>
+                        <label class="field">
+                          <span class="field__label">{t("settings.computers.create.sharing")}</span>
+                          <select
+                            class="input"
+                            name="computer_sharing"
+                            value={computerSharing()}
+                            onChange={(event) =>
+                              setComputerSharing(event.currentTarget.value as Computer["sharing"])
+                            }
+                          >
+                            <option value="shared">{t("computer.sharing.shared")}</option>
+                            <option value="exclusive">{t("computer.sharing.exclusive")}</option>
+                          </select>
+                        </label>
+                      </div>
+                      <div class="panel__foot panel__foot--end">
+                        <button
+                          class="btn btn--primary"
+                          type="submit"
+                          disabled={
+                            props.busy ||
+                            computerName().trim() === "" ||
+                            props.computersCapability.used >= props.computersCapability.limit
                           }
                         >
-                          <option value="shared">{t("computer.sharing.shared")}</option>
-                          <option value="exclusive">{t("computer.sharing.exclusive")}</option>
-                        </select>
-                      </label>
-                    </div>
-                    <div class="panel__foot panel__foot--end">
-                      <button
-                        class="btn btn--primary"
-                        type="submit"
-                        disabled={props.busy || computerName().trim() === ""}
+                          {props.busy
+                            ? t("settings.computers.create.creating")
+                            : t("settings.computers.create.action")}
+                          <Icon name="arrow-right" size="sm" />
+                        </button>
+                      </div>
+                      <span class="field__hint">
+                        {t("settings.computers.desktop.quota", {
+                          used: props.computersCapability.used,
+                          limit: props.computersCapability.limit,
+                        })}
+                      </span>
+                      <Show
+                        when={props.computersCapability.used >= props.computersCapability.limit}
                       >
-                        {props.busy
-                          ? t("settings.computers.create.creating")
-                          : t("settings.computers.create.action")}
-                        <Icon name="arrow-right" size="sm" />
-                      </button>
+                        <span class="field__hint">{t("settings.computers.desktop.full")}</span>
+                      </Show>
+                      <span class="field__hint">{t("settings.computers.create.hint")}</span>
+                    </form>
+                  </Show>
+
+                  <Show when={props.computersCapability.desktops && administers()}>
+                    <div class="panel__form">
+                      <h3 class="panel__subtitle">{t("settings.computers.quotas.title")}</h3>
+                      <Show
+                        when={editingQuotas()}
+                        fallback={
+                          <>
+                            <p class="panel__note">
+                              {t("settings.computers.quotas.summary", {
+                                per_user: props.computersCapability.limit,
+                                per_space: props.computersCapability.space_limit,
+                              })}
+                            </p>
+                            <div class="panel__foot panel__foot--end">
+                              <button class="btn" type="button" onClick={beginQuotas}>
+                                {t("settings.computers.quotas.change")}
+                              </button>
+                            </div>
+                          </>
+                        }
+                      >
+                        <div class="field-row">
+                          <label class="field">
+                            <span class="field__label">
+                              {t("settings.computers.quotas.perUser")}
+                            </span>
+                            <input
+                              class="input"
+                              type="number"
+                              min={1}
+                              step={1}
+                              name="desktop_quotas_per_user"
+                              value={quotaUserDraft()}
+                              onInput={(event) => setQuotaUserDraft(event.currentTarget.value)}
+                              onKeyDown={onQuotaKey}
+                            />
+                          </label>
+                          <label class="field">
+                            <span class="field__label">
+                              {t("settings.computers.quotas.perSpace")}
+                            </span>
+                            <input
+                              class="input"
+                              type="number"
+                              min={1}
+                              step={1}
+                              name="desktop_quotas_per_space"
+                              value={quotaSpaceDraft()}
+                              onInput={(event) => setQuotaSpaceDraft(event.currentTarget.value)}
+                              onKeyDown={onQuotaKey}
+                            />
+                          </label>
+                        </div>
+                        <div class="panel__foot panel__foot--end">
+                          <button class="btn" type="button" onClick={cancelQuotas}>
+                            {t("common.cancel")}
+                          </button>
+                          <button
+                            class="btn btn--primary"
+                            type="button"
+                            disabled={props.busy || !quotasValid()}
+                            onClick={() => void saveQuotas()}
+                          >
+                            {t("common.save")}
+                          </button>
+                        </div>
+                      </Show>
                     </div>
-                    <span class="field__hint">{t("settings.computers.create.hint")}</span>
-                  </form>
+                  </Show>
+
+                  <Show when={administers() && props.computersCapability.desktops}>
+                    <div class="panel__form admin-computers">
+                      <h3 class="panel__subtitle">{t("settings.computers.admin.title")}</h3>
+                      <p class="panel__note">{t("settings.computers.admin.hint")}</p>
+                      <Show
+                        when={props.adminComputers.length > 0}
+                        fallback={<p class="panel__note">{t("settings.computers.admin.empty")}</p>}
+                      >
+                        <div class="rows">
+                          <For each={props.adminComputers}>
+                            {(computer) => (
+                              <div class="row">
+                                <span class="row__text">
+                                  <span class="row__name">{computer.name}</span>
+                                  <span class="chips">
+                                    <span class="chip">
+                                      {computer.space
+                                        ? t("settings.computers.admin.space")
+                                        : t("settings.computers.admin.hosted")}
+                                    </span>
+                                  </span>
+                                  <span class="row__meta">
+                                    {computer.owner_name} · {adminComputerState(computer)}
+                                  </span>
+                                  <span class="row__meta">
+                                    {computer.bots.length === 0
+                                      ? t("settings.computers.admin.noBots")
+                                      : computer.bots.map((bot) => bot.name).join(", ")}
+                                  </span>
+                                </span>
+                                <div class="row__actions">
+                                  <Show
+                                    when={
+                                      !props.computersCapability.always_on &&
+                                      (computer.online || computer.starting)
+                                    }
+                                  >
+                                    <button
+                                      class="btn"
+                                      type="button"
+                                      disabled={props.busy}
+                                      onClick={() => void stopAdminComputer(computer)}
+                                    >
+                                      {armedAdminStop() === computer.id
+                                        ? t("settings.computers.admin.stopArmed")
+                                        : t("settings.computers.admin.stop")}
+                                    </button>
+                                  </Show>
+                                </div>
+                              </div>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                      <Show when={props.computersCapability.always_on}>
+                        <p class="panel__note">{t("settings.computers.admin.alwaysOn")}</p>
+                      </Show>
+                    </div>
+                  </Show>
 
                   <form
                     class="panel__form"
@@ -1880,6 +1831,21 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               <Show when={shown() === "members"}>
                 <section class="settings-section">
                   <h2 class="settings-section__title">{t("settings.section.members")}</h2>
+                  <Show when={administers()}>
+                    <div class="field">
+                      <label class="check">
+                        <input
+                          type="checkbox"
+                          name="welcome_bot"
+                          checked={welcomeOn()}
+                          disabled={props.busy}
+                          onChange={(event) => void chooseWelcomeBot(event.currentTarget.checked)}
+                        />
+                        <span>{t("settings.people.firstBot")}</span>
+                      </label>
+                      <p class="panel__note">{t("settings.people.firstBot.hint")}</p>
+                    </div>
+                  </Show>
                   <p class="panel__note">{t("settings.people.hint")}</p>
                   <Show
                     when={props.users.length > 0}

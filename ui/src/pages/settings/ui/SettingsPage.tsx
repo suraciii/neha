@@ -25,6 +25,7 @@ export interface SettingsPageProps {
   refreshVault: () => Promise<void>;
   peopleEvents: Accessor<number>;
   providerEvents: Accessor<number>;
+  computerEvents: Accessor<number>;
   // The route the shell owns: the dialog is open, the section it shows, and
   // the narrow viewport's one-pane mode.
   open: Accessor<boolean>;
@@ -32,6 +33,8 @@ export interface SettingsPageProps {
   mobile: Accessor<boolean>;
   onSection: (section: SettingsSection | null) => void;
   onClose: () => void;
+  // Opens one Bot's Chat and Screen from its Desktop row.
+  onOpenDesktop: (bot: string) => void;
   signOut: () => void;
   signOutEverywhere: () => Promise<boolean>;
 }
@@ -49,6 +52,7 @@ export default function SettingsPage(props: SettingsPageProps) {
     refreshVault: props.refreshVault,
     peopleEvents: props.peopleEvents,
     providerEvents: props.providerEvents,
+    computerEvents: props.computerEvents,
     open,
     section,
   });
@@ -65,6 +69,9 @@ export default function SettingsPage(props: SettingsPageProps) {
         catalog={props.state.catalog}
         users={props.state.users}
         invitation={props.state.invitation}
+        welcomeBot={props.state.welcomeBot}
+        computersCapability={props.state.computersCapability}
+        adminComputers={props.state.adminComputers}
         sessions={props.state.sessions}
         vault={props.state.vault}
         section={section()}
@@ -74,12 +81,21 @@ export default function SettingsPage(props: SettingsPageProps) {
         onSection={props.onSection}
         onClose={props.onClose}
         onCreate={settings.createComputer}
+        onRename={settings.renameComputer}
+        onSetDesktopQuotas={settings.setDesktopQuotas}
+        onStopAdminComputer={settings.stopAdminComputer}
+        onOpenDesktop={props.onOpenDesktop}
+        onWake={settings.wakeComputer}
+        onStop={settings.stopComputer}
+        onDelete={settings.deleteComputer}
         onShare={settings.shareComputer}
         onReset={settings.resetComputer}
         onAdd={settings.addComputer}
         onRevoke={settings.revokeComputer}
         onApproveDevice={settings.approveDevice}
         onConnect={settings.connectVendor}
+        onReplaceKey={settings.replaceProviderKey}
+        onRemove={settings.removeProvider}
         onRefresh={settings.refreshProviderModels}
         onDefault={settings.makeDefaultModel}
         onThinking={settings.setModelThinking}
@@ -88,6 +104,7 @@ export default function SettingsPage(props: SettingsPageProps) {
         onRevokeInvitation={settings.revokeInvitation}
         onSetRole={settings.setUserRole}
         onTransfer={settings.transferSpace}
+        onWelcomeBot={settings.setWelcomeBot}
         onRevokeSession={settings.revokeSession}
         onSignOut={props.signOut}
         onSignOutEverywhere={props.signOutEverywhere}

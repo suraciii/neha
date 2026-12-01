@@ -1411,30 +1411,30 @@ async fn screen_action(
         Ok(display) => display,
         Err(error) => return (ActionResult::failed(error.to_string()), None),
     };
+    if matches!(command, ScreenCommand::Screenshot) {
+        return match neha_computer::screen_driver::picture_when_ready(
+            &format!(":{display}"),
+            Duration::from_secs(20),
+        )
+        .await
+        {
+            Ok(picture) => screenshot_result(picture),
+            Err(error) => (
+                ActionResult::failed(format!("the screen did not show a browser window: {error}")),
+                None,
+            ),
+        };
+    }
     let Ok(driver) = ScreenDriver::open(&format!(":{display}")) else {
         return (ActionResult::failed("the screen did not open"), None);
     };
     match command {
-        ScreenCommand::Screenshot => match driver.picture() {
-            Ok(picture) => {
-                let wire = WirePicture {
-                    media_type: picture.media_type.to_owned(),
-                    bytes: URL_SAFE_NO_PAD.encode(&picture.bytes),
-                    width: picture.width,
-                    height: picture.height,
-                    display_width: picture.display_width,
-                    display_height: picture.display_height,
-                };
-                let output = ToolOutput::full(format!(
-                    "screenshot {}x{} ({} bytes)",
-                    picture.width,
-                    picture.height,
-                    picture.bytes.len()
-                ));
-                (ActionResult::succeeded(output), Some(wire))
-            }
-            Err(error) => (ActionResult::failed(error.to_string()), None),
-        },
+        // Screenshot is handled above, before this driver opens; keep a
+        // defensive result instead of a panic if that ever changes.
+        ScreenCommand::Screenshot => (
+            ActionResult::failed("the screen did not show a browser window"),
+            None,
+        ),
         ScreenCommand::Type { text } => match driver.type_text(text) {
             Ok(typed) => (
                 ActionResult::succeeded(ToolOutput::full(format!("typed {typed}"))),
@@ -1462,6 +1462,25 @@ async fn screen_action(
             (ActionResult::succeeded(ToolOutput::full("done")), None)
         }
     }
+}
+
+/// Builds the result and wire picture for one ready screenshot.
+fn screenshot_result(picture: neha_computer::Picture) -> (ActionResult, Option<WirePicture>) {
+    let wire = WirePicture {
+        media_type: picture.media_type.to_owned(),
+        bytes: URL_SAFE_NO_PAD.encode(&picture.bytes),
+        width: picture.width,
+        height: picture.height,
+        display_width: picture.display_width,
+        display_height: picture.display_height,
+    };
+    let output = ToolOutput::full(format!(
+        "screenshot {}x{} ({} bytes)",
+        picture.width,
+        picture.height,
+        picture.bytes.len()
+    ));
+    (ActionResult::succeeded(output), Some(wire))
 }
 
 /// Starts serving one screen session to the viewer the Space named.

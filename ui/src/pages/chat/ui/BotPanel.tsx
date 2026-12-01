@@ -4,6 +4,7 @@ import type {
   Bot,
   BotAccess,
   ChatStatus,
+  Commands,
   Computer,
   McpServer,
   MemoryEntry,
@@ -22,11 +23,14 @@ import { t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import { computerKind, computerSharing } from "../model/computer";
+import BotLibrary from "./BotLibrary";
+import PageViewer from "./PageViewer";
 
-// The four sections of the Bot's details, in the order the tabs show them.
+// The five sections of the Bot's details, in the order the tabs show them.
 // Activity says what it is doing, Computer where it works and what it may do
-// there, Info who and what it is, and Library the rules and memory it holds.
-const TABS = ["activity", "computer", "info", "library"] as const;
+// there, Info who and what it is, and Rules & memory the rules and memory it
+// holds. Library is what the Bot made: its Pages and the Files it delivered.
+const TABS = ["activity", "computer", "info", "rules", "library"] as const;
 type Tab = (typeof TABS)[number];
 
 // How much thought a Model can give, cheapest first.
@@ -182,6 +186,10 @@ function Row(props: { label: string; note?: string; children: unknown }) {
 
 interface BotPanelProps {
   account: Account;
+  // The command transport and the record counters the Library reads through.
+  commands: Commands;
+  pageEvents: number;
+  fileEvents: number;
   bot: Bot | null;
   computer: Computer | null;
   // The Computers this Space knows, which is where a Bot may move.
@@ -228,6 +236,12 @@ export default function BotPanel(props: BotPanelProps) {
   // marks it a one-time snapshot: the effect below is what follows the Bot.
   const [draft, setDraft] = createSignal(untrack(() => draftOf(props.bot)));
   const [tab, setTab] = createSignal<Tab>("activity");
+  // The Page the Library opened, shown full screen over the panel. Closing the
+  // viewer returns to the Library it came from; the tab and its pins stay.
+  const [openPage, setOpenPage] = createSignal<string | null>(null);
+  // The Library row that opened the Page, so closing the viewer gives the
+  // keyboard back to it.
+  let pageTrigger: HTMLElement | null = null;
   // Another Bot was opened, so the panel starts from what the Space says. Only
   // the Bot's own id moves the draft and the tab: a Bot the Space read again
   // keeps what the User has typed since.
@@ -238,6 +252,7 @@ export default function BotPanel(props: BotPanelProps) {
     shown = id;
     setDraft(draftOf(props.bot));
     setTab("activity");
+    setOpenPage(null);
   });
 
   // The panel takes focus when it opens, so a keyboard reader lands in the
@@ -582,6 +597,18 @@ export default function BotPanel(props: BotPanelProps) {
     event.preventDefault();
     setTab(chosen);
     root?.querySelector<HTMLButtonElement>(`[data-bot-tab="${chosen}"]`)?.focus();
+  }
+
+  function openLibraryPage(page: string, trigger: HTMLElement) {
+    // Safari does not focus a button on click, so the row passes its own node
+    // rather than the browser's active element.
+    pageTrigger = trigger;
+    setOpenPage(page);
+  }
+
+  function closeLibraryPage() {
+    setOpenPage(null);
+    queueMicrotask(() => pageTrigger?.focus());
   }
 
   return (
@@ -1286,9 +1313,9 @@ export default function BotPanel(props: BotPanelProps) {
               <div
                 class="bot-tabpanel"
                 role="tabpanel"
-                id="bot-tabpanel-library"
-                aria-labelledby="bot-tab-library"
-                hidden={tab() !== "library"}
+                id="bot-tabpanel-rules"
+                aria-labelledby="bot-tab-rules"
+                hidden={tab() !== "rules"}
               >
                 {/* The rules are the owner's: a User the Bot is shared with
                     sees no rules and adds none. Their memory entries stay
@@ -1484,8 +1511,44 @@ export default function BotPanel(props: BotPanelProps) {
                   </div>
                 </section>
               </div>
+
+              <div
+                class="bot-tabpanel"
+                role="tabpanel"
+                id="bot-tabpanel-library"
+                aria-labelledby="bot-tab-library"
+                hidden={tab() !== "library"}
+              >
+                {/* The Library is read when the tab opens, so a panel the
+                    reader is not looking at asks the Space for nothing. */}
+                <Show when={tab() === "library"}>
+                  <BotLibrary
+                    bot={bot()}
+                    account={props.account}
+                    commands={props.commands}
+                    pageEvents={props.pageEvents}
+                    fileEvents={props.fileEvents}
+                    onOpenPage={openLibraryPage}
+                  />
+                </Show>
+              </div>
             </div>
           </>
+        )}
+      </Show>
+
+      {/* A Page opened from the Library keeps the viewer the Chat uses: full
+          screen over the panel, closed back to the Library. */}
+      <Show when={openPage()}>
+        {(page) => (
+          <PageViewer
+            page={page()}
+            commands={props.commands}
+            account={props.account}
+            users={props.users}
+            pageEvents={props.pageEvents}
+            onClose={closeLibraryPage}
+          />
         )}
       </Show>
     </section>

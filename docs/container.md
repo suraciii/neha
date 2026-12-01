@@ -25,8 +25,6 @@ The Space trusts the `caddy` service as its TLS proxy (`NEHA_TRUSTED_PROXIES=cad
 - Ports 80 and 443 reachable from the internet for Caddy's certificate and traffic.
 - Enough disk for the data directory. SQLite and the Workspaces stay on the host filesystem; do not put them on NFS, SMB, or another network filesystem.
 
-The Compose stack belongs on a host dedicated to Neha. The Supervisor controls Docker and therefore has host-root authority.
-
 ## Build the images
 
 From the repository root:
@@ -58,6 +56,8 @@ Edit `.env`:
 | `NEHA_WORKER_IMAGE` | The worker image tag you built, `neha-worker:dev` for a local build |
 | `NEHA_WORKER_ALWAYS_ON` | `0` to wake a worker when it has work; `1` to keep every worker running |
 | `NEHA_WORKER_IDLE_SECONDS` | How long a worker with no work stays running; the default is 600 seconds |
+| `NEHA_DESKTOPS_PER_USER` | How many Desktops one User may hold; the default is 3 |
+| `NEHA_DESKTOPS_PER_SPACE` | How many Desktops the Space may hold; the default is 10 |
 | `NEHA_WORKER_EGRESS` | `auto`, `restricted`, or `open`; [Worker egress](#worker-egress) explains the tradeoff |
 | `NEHA_LOG` | The JSON diagnostics level; `info` by default, `debug` for more detail |
 | `NEHA_LOG_FORMAT` | `json` by default; `text` for a person reading the container output |
@@ -119,6 +119,10 @@ A worker that has stopped starts again on the next Message. A run already in fli
 The worker's shell starts in the Bot's own directory under `/workspace`, and the whole Computer Workspace is readable and writable, so Bots on one Computer share files. A worker's `/tmp` is temporary and disappears when the container stops.
 
 A worker-backed Hosted Computer has a screen and a browser of its own; [screen](screen.md) covers what a Bot does on it and how its User watches and takes control. A worker has no Vault credential yet.
+
+On this deployment a Hosted Computer is a Desktop. The browser client's Computers list creates one up to the quota, wakes or stops it, and deletes one that holds no Bot. [Computer](computer.md#while-the-machine-is-offline) covers the controls.
+
+The env values above are defaults. An Admin can override the per-User and per-Space quotas in Settings → Computers; the effective values govern every creation path. An Admin also reads every Hosted Computer there and can force-stop a worker that must go down; force stop changes no record.
 
 ## Worker egress
 
@@ -240,14 +244,13 @@ The lifecycle manager can then create a fresh worker for each recorded Computer.
 ## Security limits
 
 - The Supervisor controls the host's Docker daemon. Anyone who can reach its token can create containers with host authority. Keep the token in `.env`, keep the Supervisor on the internal network, and do not publish port 8787.
-- Workers share the host kernel. Use a dedicated host; a stronger per-Computer boundary such as a VM or gVisor is not part of this release.
+- Workers share the host kernel. The worker container is the isolation boundary this release provides; a stronger per-Computer boundary such as a VM or gVisor is not part of this release.
 - The public origin is Caddy's; do not publish the Space's port 7337.
 - Bots on one Computer share its Workspace and are not isolated from each other.
 
 ## What this release does not do
 
-- Deleting a Hosted Computer, or removing the last Bot from one, does not remove its worker or Workspace root yet.
-- There is no client control to start, stop, or wake a Hosted Computer; the lifecycle manager does that from work.
+- Removing the last Bot from a Hosted Computer does not remove its worker or Workspace root while another Bot uses them; deleting the Computer does remove both, after its Bots move off.
 - A worker has no Vault credential yet; its User can watch and take control of its screen ([screen](screen.md)).
 - Worker egress has no per-destination firewall.
 - Kubernetes, multi-host scheduling, and remote Local Computers are out of scope.

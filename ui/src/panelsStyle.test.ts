@@ -126,7 +126,7 @@ describe("the Bot details panel", () => {
     expect(declaration(name, "font-weight")).toBe("600");
   });
 
-  it("draws the four tabs as the reference's quiet filled pills", () => {
+  it("draws the five tabs as the reference's quiet filled pills", () => {
     // No underline: the chosen tab is the selected pill V3's roster uses.
     expect(rule(styles, ".bot-panel__tabs")).not.toMatch(/border-bottom/);
     const tab = rule(styles, ".bot-panel__tab");
@@ -179,6 +179,13 @@ describe("the Settings dialog", () => {
     // Every section keeps an icon beside its quiet label.
     expect(settings).toContain('<Icon name={entry.icon} size="sm" />');
     expect(declaration(rule(styles, ".settings-section__title"), "font-weight")).toBe("600");
+  });
+
+  it("puts a footer's one action at the end", () => {
+    // The modifier and the base rule share a specificity, so the modifier only
+    // wins the cascade when it follows the base rule.
+    expect(styles.indexOf(".panel__foot {")).toBeLessThan(styles.indexOf(".panel__foot--end {"));
+    expect(declaration(rule(styles, ".panel__foot--end"), "justify-content")).toBe("flex-end");
   });
 
   it("keeps the sheet's rows on the body step with hairlines", () => {

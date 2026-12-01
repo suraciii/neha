@@ -23,14 +23,13 @@ import type {
   VaultUpdateResult,
 } from "@/shared/api";
 import { type Commands, ProtocolError } from "@/shared/api";
-import type { SettingsState } from "./store";
+import type { AdminComputer, DesktopCapability, SettingsState } from "./store";
 
 // What the Settings dialog lists: the Providers, the Models, the Computers, the
 // Vault, the People, the Devices, the catalog, the reader's own account, or the
 // theme this browser draws. The dialog shows one list of sections, and the
 // chosen section beside it.
 export type SettingsSection =
-  | "providers"
   | "models"
   | "computers"
   | "vault"
@@ -56,6 +55,7 @@ export interface SettingsDeps {
   refreshVault: () => Promise<void>;
   peopleEvents: Accessor<number>;
   providerEvents: Accessor<number>;
+  computerEvents: Accessor<number>;
   open: Accessor<boolean>;
   section: Accessor<SettingsSection | null>;
 }
@@ -80,16 +80,24 @@ export function createSettings(deps: SettingsDeps) {
   async function loadSettings() {
     patch({ managing: true, manageError: null });
     try {
-      const [vendors, catalog, computers, users] = await Promise.all([
+      const [vendors, catalog, computers, users, space, capabilities] = await Promise.all([
         commands.command<CatalogVendor[]>("catalog_list"),
         commands.command<CatalogStatus>("catalog_status"),
         commands.command<Computer[]>("computer_list"),
         commands.command<User[]>("user_list"),
+        commands.command<{ welcome_bot: boolean }>("space_settings"),
+        commands.command<DesktopCapability>("computer_capabilities"),
       ]);
       // The directory decides whether this account still administers the
       // Space; an invitation read belongs to the Space Owner and the Admins.
       adoptUsers(users);
-      patch({ vendors, catalog, managing: false });
+      patch({
+        vendors,
+        catalog,
+        welcomeBot: space.welcome_bot,
+        computersCapability: capabilities,
+        managing: false,
+      });
       setComputers(computers);
       // The Vault read is the section's own: the rest of the surface never
       // waits for it, and the Vault fills in when the answer lands.
@@ -125,8 +133,13 @@ export function createSettings(deps: SettingsDeps) {
 
   async function refreshPeople(): Promise<void> {
     try {
-      const users = await commands.command<User[]>("user_list");
+      const [users, space, capabilities] = await Promise.all([
+        commands.command<User[]>("user_list"),
+        commands.command<{ welcome_bot: boolean }>("space_settings"),
+        commands.command<DesktopCapability>("computer_capabilities"),
+      ]);
       adoptUsers(users);
+      patch({ welcomeBot: space.welcome_bot, computersCapability: capabilities });
       // The account's own role may have just changed, so the invitation read
       // follows the role the Users list gave.
       if (account()?.is_admin) {
@@ -177,6 +190,32 @@ export function createSettings(deps: SettingsDeps) {
       if (input.protocol) args.protocol = input.protocol;
       if (input.thinking) args.thinking = input.thinking;
       await commands.command<unknown>("provider_connect", args);
+      await refreshProviders();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function replaceProviderKey(provider: string, apiKey: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("provider_update", { provider, api_key: apiKey });
+      await refreshProviders();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function removeProvider(provider: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("provider_remove", { provider });
       await refreshProviders();
       patch({ managing: false });
       return true;
@@ -310,6 +349,20 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
+  async function setWelcomeBot(value: boolean): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      const answer = await commands.command<{ welcome_bot: boolean }>("space_update", {
+        welcome_bot: value,
+      });
+      patch({ welcomeBot: answer.welcome_bot, managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
   async function revokeSession(session: string): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
@@ -321,6 +374,40 @@ export function createSettings(deps: SettingsDeps) {
       patch({ manageError: reason, managing: false });
       return false;
     }
+  }
+
+  // A create or delete changes the quota; a failed read keeps the last answer,
+  // because the command itself already succeeded.
+  async function refreshDesktopCapability(): Promise<void> {
+    try {
+      const capabilities = await commands.command<DesktopCapability>("computer_capabilities");
+      patch({ computersCapability: capabilities });
+    } catch {
+      // The list still shows; the next settings read tries again.
+    }
+  }
+
+  // The Admin's read-only inventory. A Member never asks for it, and a failed
+  // read keeps the rows the page already shows.
+  async function refreshAdminComputers(): Promise<void> {
+    if (!account()?.is_admin) {
+      patch({ adminComputers: [] });
+      return;
+    }
+    try {
+      const answer = await commands.command<{ computers: AdminComputer[] }>(
+        "computer_admin_inventory",
+      );
+      patch({ adminComputers: answer.computers });
+    } catch {
+      // The next opening reads it again.
+    }
+  }
+
+  // The two lists a Computer change affects: the caller's own list and the
+  // Admin's inventory. A Member's inventory read keeps nothing.
+  async function refreshComputerLists(): Promise<void> {
+    await Promise.all([refreshComputers(), refreshAdminComputers()]);
   }
 
   async function changePassword(current: string, next: string): Promise<boolean> {
@@ -340,7 +427,7 @@ export function createSettings(deps: SettingsDeps) {
     patch({ managing: true, manageError: null });
     try {
       await commands.command("computer_reset", { computer });
-      await refreshComputers();
+      await refreshComputerLists();
       patch({ managing: false });
       return true;
     } catch (reason) {
@@ -356,7 +443,90 @@ export function createSettings(deps: SettingsDeps) {
     patch({ managing: true, manageError: null });
     try {
       await commands.command<Computer>("computer_create", input);
-      await refreshComputers();
+      await refreshComputerLists();
+      await refreshDesktopCapability();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function wakeComputer(computer: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command<{ computer: Computer }>("computer_wake", { computer });
+      await refreshComputerLists();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function renameComputer(computer: string, name: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command<Computer>("computer_rename", { computer, name });
+      await refreshComputerLists();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function setDesktopQuotas(perUser: number, perSpace: number): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("space_quotas_update", {
+        desktops_per_user: perUser,
+        desktops_per_space: perSpace,
+      });
+      await refreshDesktopCapability();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function stopComputer(computer: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command<{ computer: Computer }>("computer_stop", { computer });
+      await refreshComputerLists();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function stopAdminComputer(computer: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("computer_admin_stop", { computer });
+      await Promise.all([refreshAdminComputers(), refreshDesktopCapability()]);
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function deleteComputer(computer: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("computer_delete", { computer });
+      await refreshComputerLists();
+      await refreshDesktopCapability();
       patch({ managing: false });
       return true;
     } catch (reason) {
@@ -372,7 +542,7 @@ export function createSettings(deps: SettingsDeps) {
         computer,
         sharing: "shared",
       });
-      await refreshComputers();
+      await refreshComputerLists();
       patch({ managing: false });
       return true;
     } catch (reason) {
@@ -385,7 +555,7 @@ export function createSettings(deps: SettingsDeps) {
     patch({ managing: true, manageError: null });
     try {
       await commands.command<Computer>("computer_add", { code });
-      await refreshComputers();
+      await refreshComputerLists();
       patch({ managing: false });
       return true;
     } catch (reason) {
@@ -462,7 +632,7 @@ export function createSettings(deps: SettingsDeps) {
   // the list is about sessions, not about the Space's configuration, and it
   // changes whenever another client signs in or out.
   createEffect(
-    () => (deps.open() ? (deps.section() ?? "providers") : null),
+    () => (deps.open() ? (deps.section() ?? "models") : null),
     (shown) => {
       if (shown === "account") void refreshSessions();
     },
@@ -476,6 +646,25 @@ export function createSettings(deps: SettingsDeps) {
       if (!open || previous === true) return;
       patch({ manageError: null });
       void loadSettings();
+    },
+  );
+
+  // The Computers section reads the Admin inventory when it opens, including
+  // when the dialog opened on its list and the User then chose Computers.
+  createEffect(
+    () => deps.open() && deps.section() === "computers" && account()?.is_admin === true,
+    (shown) => {
+      if (shown) void refreshAdminComputers();
+    },
+  );
+
+  // Another client's Computer change reaches an open Admin inventory, even
+  // though the caller's own row list already refreshes in the runtime.
+  createEffect(
+    () => deps.computerEvents(),
+    (count, previous) => {
+      if (previous === undefined || count === previous) return;
+      if (deps.open() && deps.section() === "computers") void refreshAdminComputers();
     },
   );
 
@@ -496,12 +685,21 @@ export function createSettings(deps: SettingsDeps) {
   return {
     loadSettings,
     createComputer,
+    renameComputer,
+    setDesktopQuotas,
+    refreshAdminComputers,
+    stopAdminComputer,
+    wakeComputer,
+    stopComputer,
+    deleteComputer,
     shareComputer,
     resetComputer,
     addComputer,
     revokeComputer,
     approveDevice,
     connectVendor,
+    replaceProviderKey,
+    removeProvider,
     refreshProviderModels,
     makeDefaultModel,
     setModelThinking,
@@ -510,6 +708,7 @@ export function createSettings(deps: SettingsDeps) {
     revokeInvitation,
     setUserRole,
     transferSpace,
+    setWelcomeBot,
     revokeSession,
     removeVaultEntry,
     updateVaultEntry,

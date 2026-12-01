@@ -67,6 +67,7 @@ import { attentionId } from "./attention";
 import { readCard } from "./cards";
 import { isRequestAnswered, vaultRequested } from "./credentials";
 import { preserveMessages, previewOf } from "./messages";
+import { isPageEvent } from "./pages";
 import { emptyMemories } from "./panels";
 import type { ChatPane, FrozenChat } from "./panes";
 import { CHAT_HANDOFF_MS } from "./panes";
@@ -154,6 +155,7 @@ export interface ChatRuntimeDeps {
   setLibraryEvents: Setter<number>;
   setPeopleEvents: Setter<number>;
   setProviderEvents: Setter<number>;
+  setComputerEvents: Setter<number>;
   setView: (view: ChatView) => void;
   settingsOpen: Accessor<boolean>;
   updateChat: (patch: Partial<ChatState>) => void;
@@ -182,6 +184,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setLibraryEvents,
     setPeopleEvents,
     setProviderEvents,
+    setComputerEvents,
     setView,
     settingsOpen,
     updateChat,
@@ -191,6 +194,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   } = deps;
 
   const [pageBotId, setPageBotId] = createSignal<string | null>(null);
+  // How many Page changes the record reported. A Page Card and an open Page
+  // viewer re-read the Page they show when this moves, so another client's
+  // save, rename, sharing change, or deletion reaches them without polling.
+  const [pageEvents, setPageEvents] = createSignal(0);
+  // How many Files the record reported. A Bot's Library re-reads when this
+  // moves, so a File the Bot delivers while the Library is open appears
+  // without polling; the open Chat keeps refreshing as it always did.
+  const [fileEvents, setFileEvents] = createSignal(0);
   // Which opening of a Bot page the User is on. A write that lands after they
   // opened another Bot belongs to the page they left, so every answer checks
   // this before it writes: the User may have moved on while it was on its way.
@@ -1114,20 +1125,28 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       event.kind === "neha.bot.created" ||
       event.kind === "neha.chat.created" ||
       event.kind === "neha.computer.created" ||
-      event.kind === "neha.provider.added"
+      event.kind === "neha.provider.added" ||
+      event.kind === "neha.provider.removed"
     ) {
       void loadWorkspace();
       // A Computer another client paired or created is one the Settings
       // surface lists.
-      if (event.kind === "neha.computer.created") void refreshComputers();
+      if (event.kind === "neha.computer.created") {
+        setComputerEvents((count) => count + 1);
+        void refreshComputers();
+      }
       return;
     }
-    // A User joined or a role moved: the People section reads the Users again,
-    // and the signed-in account takes its own role from the same answer.
+    // A User joined, a role moved, or an Admin changed the Space's settings or
+    // Desktop quotas: the People section reads the Users and the First Bot
+    // setting again, the Computers section reads the quotas, and the signed-in
+    // account takes its own role from the same answer.
     if (
       event.kind === "neha.user.joined" ||
       event.kind === "neha.user.updated" ||
-      event.kind === "neha.user.transferred"
+      event.kind === "neha.user.transferred" ||
+      event.kind === "neha.space.updated" ||
+      event.kind === "neha.space.quotas_updated"
     ) {
       setPeopleEvents((count) => count + 1);
       return;
@@ -1138,9 +1157,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       setPeopleEvents((count) => count + 1);
       return;
     }
-    // Another client changed who may use a Computer: the Settings list and an
-    // open Bot's page both show its sharing.
-    if (event.kind === "neha.computer.updated") {
+    // Another client changed a Computer's sharing or name, or deleted it: the
+    // Settings list and an open Bot's page both show it.
+    if (
+      event.kind === "neha.computer.updated" ||
+      event.kind === "neha.computer.renamed" ||
+      event.kind === "neha.computer.deleted"
+    ) {
+      setComputerEvents((count) => count + 1);
       void refreshComputers();
       const opened = pageBotId();
       if (opened) void reloadPageBot(opened);
@@ -1187,6 +1211,17 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       setProviderEvents((count) => count + 1);
       return;
     }
+    // A Page change: every Page Card, and the viewer when one is open, reads
+    // its Page again. The Card and the viewer keep a generation guard, so an
+    // answer about an older Page never overwrites a newer one, and a Page the
+    // reader may no longer read closes instead of showing the last answer.
+    if (isPageEvent(event.kind)) {
+      setPageEvents((count) => count + 1);
+      return;
+    }
+    // A File arrived. The event still refreshes the open Chat below; the count
+    // is what tells a Bot's Library that its Files changed.
+    if (event.kind === "neha.file.added") setFileEvents((count) => count + 1);
     // An event that changed what a library holds or who may use it: the views
     // read the lists it touched again. Every other event leaves them alone.
     if (isLibraryEvent(event.kind)) setLibraryEvents((count) => count + 1);
@@ -1896,10 +1931,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // does, so a Chat this page has not read yet still opens by the identifier
   // the Bot carries: the reads answer with the record's own projection. A Chat
   // the Space refuses shows its refusal in the Chat's place.
-  async function openBotChat(bot: Bot) {
+  async function openBotChat(bot: Bot, options: { leaveSettingsTo?: (chat: Chat) => void } = {}) {
     const known = chatState.chats.find((chat) => chat.bot === bot.id);
     setView("chats");
     if (known !== undefined) {
+      options.leaveSettingsTo?.(known);
       // Choosing a Chat is a step of its own: the phone's history gets an entry,
       // so its system Back closes the Chat the way the page's own Back does.
       remember({
@@ -1921,6 +1957,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           chats: [...chatState.chats, chat].sort((left, right) => left.id.localeCompare(right.id)),
         });
       }
+      options.leaveSettingsTo?.(chat);
       remember({
         chat: chat.id,
         view: "chats",
@@ -3027,6 +3064,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     openBotChat,
     openBotPanel,
     pageBotId,
+    pageEvents,
+    fileEvents,
     panes,
     refreshComputers,
     refreshVault,

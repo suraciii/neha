@@ -18,6 +18,10 @@ use crate::picture::Picture;
 #[cfg(target_os = "linux")]
 use x11rb::connection::Connection as _;
 
+use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::time::Instant;
+
 /// One pointer action a Bot asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -865,6 +869,177 @@ impl ScreenDriver {
             .flush()
             .map_err(|error| DriverError::Refused(error.to_string()))
     }
+}
+
+/// Waits until a mapped client window is on the display.
+///
+/// A desktop starts its X server, window manager, and browser concurrently.
+/// The browser process may still be alive while its first window has not been
+/// mapped yet; reading the root then produces an all-black picture. Readiness
+/// is a viewable window with a class, not merely a running browser process.
+#[cfg(target_os = "linux")]
+pub async fn wait_for_window(display: &str, limit: Duration) -> Result<(), DriverError> {
+    let (connection, screen) = x11rb::connect(Some(display))
+        .map_err(|error| DriverError::Unavailable(format!("{display}: {error}")))?;
+    let root = connection
+        .setup()
+        .roots
+        .get(screen)
+        .map(|root| root.root)
+        .ok_or_else(|| DriverError::Unavailable(format!("{display} has no screen")))?;
+    let deadline = Instant::now() + limit;
+    loop {
+        if has_mapped_window(&connection, root)? {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(DriverError::Unavailable(
+                "the browser window did not appear".to_owned(),
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// A machine without an X server has no browser window to wait for.
+#[cfg(not(target_os = "linux"))]
+pub async fn wait_for_window(_display: &str, _limit: Duration) -> Result<(), DriverError> {
+    Err(DriverError::Unavailable(
+        "this platform has no X server".to_owned(),
+    ))
+}
+
+/// Waits until a window manager owns the display.
+///
+/// A browser that maps before the window manager has initialized can be left
+/// unmapped forever. Waiting for the manager's root property avoids that race.
+#[cfg(target_os = "linux")]
+pub async fn wait_for_window_manager(display: &str, limit: Duration) -> Result<(), DriverError> {
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+
+    let (connection, screen) = x11rb::connect(Some(display))
+        .map_err(|error| DriverError::Unavailable(format!("{display}: {error}")))?;
+    let root = connection
+        .setup()
+        .roots
+        .get(screen)
+        .map(|root| root.root)
+        .ok_or_else(|| DriverError::Unavailable(format!("{display} has no screen")))?;
+    let atom = connection
+        .intern_atom(false, b"_NET_SUPPORTING_WM_CHECK")
+        .map_err(|error| DriverError::Unavailable(format!("{display}: {error}")))?
+        .reply()
+        .map_err(|error| DriverError::Unavailable(format!("{display}: {error}")))?
+        .atom;
+    let deadline = Instant::now() + limit;
+    loop {
+        let owned = connection
+            .get_property(false, root, atom, AtomEnum::WINDOW, 0, 1)
+            .ok()
+            .and_then(|reply| reply.reply().ok())
+            .is_some_and(|reply| !reply.value.is_empty());
+        if owned {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(DriverError::Unavailable(
+                "the window manager did not appear".to_owned(),
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A machine without an X server has no window manager to wait for.
+#[cfg(not(target_os = "linux"))]
+pub async fn wait_for_window_manager(_display: &str, _limit: Duration) -> Result<(), DriverError> {
+    Err(DriverError::Unavailable(
+        "this platform has no X server".to_owned(),
+    ))
+}
+
+/// Captures the first frame that has both a mapped window and painted
+/// pixels.
+///
+/// The window manager can map a browser before the browser has painted its
+/// first frame. Reading the root at that instant yields a blank rectangle, so
+/// the capture is retried within the same readiness budget.
+#[cfg(target_os = "linux")]
+pub async fn picture_when_ready(display: &str, limit: Duration) -> Result<Picture, DriverError> {
+    let deadline = Instant::now() + limit;
+    wait_for_window(display, limit).await?;
+    loop {
+        let driver = ScreenDriver::open(display)?;
+        let picture = driver.picture()?;
+        if !picture.is_blank() {
+            return Ok(picture);
+        }
+        if Instant::now() >= deadline {
+            return Err(DriverError::Unavailable(
+                "the screen stayed blank".to_owned(),
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// A machine without an X server has no frame to capture.
+#[cfg(not(target_os = "linux"))]
+pub async fn picture_when_ready(_display: &str, _limit: Duration) -> Result<Picture, DriverError> {
+    Err(DriverError::Unavailable(
+        "this platform has no X server".to_owned(),
+    ))
+}
+
+/// Whether the tree under `window` holds a viewable client window.
+#[cfg(target_os = "linux")]
+fn has_mapped_window(
+    connection: &x11rb::rust_connection::RustConnection,
+    window: x11rb::protocol::xproto::Window,
+) -> Result<bool, DriverError> {
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, MapState};
+
+    let Some(attributes) = connection
+        .get_window_attributes(window)
+        .ok()
+        .and_then(|reply| reply.reply().ok())
+    else {
+        return Ok(false);
+    };
+    let Some(geometry) = connection
+        .get_geometry(window)
+        .ok()
+        .and_then(|reply| reply.reply().ok())
+    else {
+        return Ok(false);
+    };
+    let Some(class) = connection
+        .get_property(false, window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 1024)
+        .ok()
+        .and_then(|reply| reply.reply().ok())
+    else {
+        return Ok(false);
+    };
+    if attributes.map_state == MapState::VIEWABLE
+        && geometry.width >= 64
+        && geometry.height >= 64
+        && !class.value.is_empty()
+    {
+        return Ok(true);
+    }
+    let Some(tree) = connection
+        .query_tree(window)
+        .ok()
+        .and_then(|reply| reply.reply().ok())
+    else {
+        return Ok(false);
+    };
+    for child in tree.children {
+        if has_mapped_window(connection, child)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Converts one X image to tightly packed RGB.

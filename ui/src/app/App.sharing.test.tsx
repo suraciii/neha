@@ -200,9 +200,9 @@ describe("who may use a Bot", () => {
     expect(panelText(view, "Computer")).not.toContain("/w");
     expect(panelText(view, "Computer")).not.toContain("Write folders");
 
-    // The Library keeps the reader's own memory and drops the rules and the
+    // Rules & memory keeps the reader's own memory and drops the rules and the
     // owner's library reads.
-    await openBotTab(view, "library");
+    await openBotTab(view, "rules");
     expect(() => anyPanelText(view, "Ask and Allow rules")).toThrow();
     await waitFor(() => expect(panelText(view, "Memory")).toBeTruthy());
 
@@ -244,7 +244,7 @@ describe("the Settings split", () => {
     ];
     record("neha.user.updated", { user: "u1", role: "member" });
     await waitFor(() => expect(() => settingsSection(view, "Invitations")).toThrow());
-    await waitFor(() => expect(panelText(view, "Providers")).toBeTruthy());
+    await waitFor(() => expect(panelText(view, "Models")).toBeTruthy());
     // A Member changes no role and transfers nothing.
     flush(() => fireEvent.click(settingsSection(view, "Members")));
     await waitFor(() => expect(panelText(view, "Members")).toContain("Grace"));

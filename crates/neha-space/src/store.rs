@@ -980,6 +980,16 @@ mod tests {
                 Author::User(user),
                 serde_json::json!({}),
             ),
+            EventKind::SpaceUpdated => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"welcome_bot": false}),
+            ),
+            EventKind::SpaceQuotasUpdated => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"desktops_per_user": 1, "desktops_per_space": 2}),
+            ),
             EventKind::ProviderAdded => {
                 let provider = Id::new();
                 let model = Id::new();
@@ -1009,6 +1019,16 @@ mod tests {
                     "models": [],
                     "default_model": null,
                 }),
+            ),
+            EventKind::ProviderKeyReplaced => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"provider": Id::new()}),
+            ),
+            EventKind::ProviderRemoved => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"provider": Id::new()}),
             ),
             EventKind::RunContext => EventDraft::new(
                 kind,
@@ -1069,6 +1089,16 @@ mod tests {
                     "sharing": "shared",
                 }),
             ),
+            EventKind::ComputerRenamed => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"computer": Id::new(), "name": "Desktop"}),
+            ),
+            EventKind::ComputerDeleted => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"computer": Id::new()}),
+            ),
             EventKind::ChatCreated => EventDraft::new(
                 kind,
                 Author::User(user),
@@ -1095,6 +1125,49 @@ mod tests {
                     "size": 7,
                     "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
                 }),
+            ),
+            EventKind::PageCreated => EventDraft::new(
+                kind,
+                Author::Bot(Id::new()),
+                serde_json::json!({
+                    "page": Id::new(),
+                    "owner": user,
+                    "bot": Id::new(),
+                    "source_chat": Id::new(),
+                    "title": "Report",
+                }),
+            )
+            .acting(user),
+            EventKind::PageSaved => EventDraft::new(
+                kind,
+                Author::Bot(Id::new()),
+                serde_json::json!({
+                    "page": Id::new(),
+                    "version": 1,
+                    "media_type": "text/html",
+                    "size": 5,
+                    "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                }),
+            )
+            .acting(user),
+            EventKind::PageRenamed => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"page": Id::new(), "title": "Report"}),
+            ),
+            EventKind::PageAccessChanged => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({
+                    "page": Id::new(),
+                    "previous": {"kind": "owner_only"},
+                    "access": {"kind": "space"},
+                }),
+            ),
+            EventKind::PageDeleted => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"page": Id::new(), "access": {"kind": "owner_only"}}),
             ),
             EventKind::RunQueued => EventDraft::new(
                 kind,

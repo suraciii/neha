@@ -74,11 +74,14 @@ const UNIT_COMMAND_NAMES = [
   "provider_list",
   "model_list",
   "computer_list",
+  "computer_capabilities",
+  "computer_admin_inventory",
   "bot_list",
   "chat_list",
   "mcp_list",
   "plugin_list",
   "user_list",
+  "space_settings",
   "invitation_create",
   "invitation_list",
   "session_list",
@@ -88,11 +91,18 @@ const UNIT_COMMAND_NAMES = [
 const ARGUMENT_COMMAND_NAMES = [
   "provider_add",
   "provider_connect",
+  "provider_update",
+  "provider_remove",
   "provider_refresh",
   "computer_add",
   "computer_reset",
   "computer_revoke",
   "computer_create",
+  "computer_rename",
+  "computer_wake",
+  "computer_stop",
+  "computer_admin_stop",
+  "computer_delete",
   "device_approve",
   "computer_update",
   "bot_create",
@@ -102,6 +112,11 @@ const ARGUMENT_COMMAND_NAMES = [
   "bot_show",
   "chat_open",
   "file_list",
+  "page_show",
+  "page_library",
+  "page_rename",
+  "page_sharing",
+  "page_delete",
   "chat_read",
   "search",
   "message_send",
@@ -149,6 +164,8 @@ const ARGUMENT_COMMAND_NAMES = [
   "invitation_revoke",
   "user_set_role",
   "user_transfer",
+  "space_update",
+  "space_quotas_update",
   "session_revoke",
   "password_change",
 ] as const;
@@ -345,9 +362,9 @@ export class Commands {
         if (this.following) this.following.frameSent = false;
         // The client states the Presentation kinds it reads, and that it reads
         // the recorded thinking shape rather than the pre-mapping one. A Space
-        // sends the memory, compaction, plan, Vault, and Vault update events
-        // only to a client that names their capabilities, so an older client
-        // that stays silent never receives them.
+        // sends the memory, compaction, plan, Vault, Vault update, and Page
+        // events only to a client that names their capabilities, so an older
+        // client that stays silent never receives them.
         socket.send(
           JSON.stringify({
             type: "hello",
@@ -360,6 +377,7 @@ export class Commands {
               "bot_picture",
               "vault",
               "vault_update",
+              "page",
             ],
           }),
         );

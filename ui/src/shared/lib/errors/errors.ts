@@ -24,6 +24,7 @@ export function messageFor(reason: unknown): string {
     if (reason.code === "forbidden") return t("error.permission");
     if (reason.code === "not_found") return t("error.record");
     if (reason.code === "invalid_argument") return t("error.invalid");
+    if (reason.code === "quota") return t("error.quota");
     if (
       reason.code === "closed" ||
       reason.code === "network" ||
@@ -39,6 +40,7 @@ export function messageFor(reason: unknown): string {
     if (reason.code === "forbidden") return t("error.permission");
     if (reason.code === "not_found") return t("error.record");
     if (reason.code === "rate_limited") return t("error.rate");
+    if (reason.code === "quota") return t("error.quota");
     if (reason.code === "invalid_argument" && /password/i.test(reason.message)) {
       return t("error.password");
     }

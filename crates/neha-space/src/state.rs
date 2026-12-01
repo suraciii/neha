@@ -17,8 +17,8 @@ use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
     ActionStatus, ApprovalReason, ApprovalScope, Author, BotAccess, CardData, Caution,
     ComputerSharing, Event, EventData, FULL_ACCESS_CONSENT_VERSION, McpScope, McpTransport,
-    PlanEntry, PlanState, RuleEffect, RunReply, RunResumeReason, RunWaitReason,
-    ScreenControlAction, SkillLibrary, TakeoverAnswer,
+    PAGE_CARD_KIND, PageAccess, PageCardReference, PlanEntry, PlanState, RuleEffect, RunReply,
+    RunResumeReason, RunWaitReason, ScreenControlAction, SkillLibrary, TakeoverAnswer,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -29,6 +29,8 @@ use serde::{Deserialize, Serialize};
 pub use neha::record::RunStatus;
 /// A File, as the projection holds it and a client reads it.
 pub use neha::surface::FileSummary as FileView;
+/// A Page, as the projection holds it and a client reads it.
+pub use neha::surface::{PageSummary as PageSummaryView, PageView};
 
 use crate::model::Usage;
 use crate::store::Projection;
@@ -484,6 +486,12 @@ pub struct ComputerView {
     /// access a machine declares.
     #[serde(default)]
     pub screen: bool,
+    /// Whether a worker-backed Desktop is asleep.
+    #[serde(default)]
+    pub asleep: bool,
+    /// Whether a worker-backed Desktop is starting.
+    #[serde(default)]
+    pub starting: bool,
     /// Whether its owner may grant it folders and name a run's directory.
     ///
     /// A real Computer declares this in its channel greeting; the projection
@@ -1153,6 +1161,32 @@ impl State {
     }
 }
 
+/// One immutable copy of a Page's content.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageVersionView {
+    /// The version number.
+    pub version: u32,
+    /// Its media type.
+    pub media_type: String,
+    /// Its size in bytes.
+    pub size: u64,
+    /// Its lowercase hex SHA-256.
+    pub sha256: String,
+    /// When the record saved it.
+    pub at: Timestamp,
+    /// The cursor of its save.
+    pub seq: Seq,
+}
+
+/// A Page and its immutable versions.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageRecord {
+    /// The Page as clients read it.
+    pub view: PageView,
+    /// Its versions, by number.
+    pub versions: HashMap<u32, PageVersionView>,
+}
+
 /// The Space's record, projected into memory.
 #[derive(Debug, Default)]
 pub struct State {
@@ -1166,6 +1200,12 @@ pub struct State {
     pub models: HashMap<Id, ModelView>,
     /// The Space's default thinking level.
     pub default_thinking: Option<neha::surface::ThinkingLevel>,
+    /// Whether a User who joins without a Bot receives one. `None` is the
+    /// record before the setting existed, which reads as on.
+    pub(crate) welcome_bot_setting: Option<bool>,
+    /// The Space's Desktop quotas, when an Admin set them. `None` reads the
+    /// deployment defaults.
+    pub(crate) desktop_quotas: Option<(u32, u32)>,
     /// The Bots, by identifier.
     pub bots: HashMap<Id, BotView>,
     /// The Computers, by identifier.
@@ -1181,6 +1221,8 @@ pub struct State {
     pub messages: Vec<MessageView>,
     /// The Files, in cursor order.
     pub files: Vec<FileView>,
+    /// The Pages, by identifier.
+    pub pages: HashMap<Id, PageRecord>,
     /// The runs, by identifier.
     pub runs: HashMap<Id, RunView>,
     /// The approvals in the order the record asked them.
@@ -1349,6 +1391,52 @@ impl State {
         self.chats
             .get(&chat)
             .filter(|chat| chat.owner == account && self.can_use_bot(chat.bot, account).is_some())
+    }
+
+    /// Returns a Page by identifier.
+    #[must_use]
+    pub fn page(&self, page: Id) -> Option<&PageView> {
+        self.pages.get(&page).map(|record| &record.view)
+    }
+
+    /// Returns a Page the account may read.
+    ///
+    /// Page access is independent of the Chat it came from and of the Bot
+    /// that authored it: the owner, the People the owner named, or every
+    /// member of a Space-shared Page may read it.
+    #[must_use]
+    pub fn reads_page(&self, page: Id, account: Id) -> Option<&PageView> {
+        self.page(page)
+            .filter(|page| page.access.allows(page.owner, account))
+    }
+
+    /// Returns the Pages one Bot hosts that the account may read.
+    #[must_use]
+    pub fn pages_for(&self, bot: Id, account: Id) -> Vec<PageSummaryView> {
+        let mut pages: Vec<PageSummaryView> = self
+            .pages
+            .values()
+            .map(|record| &record.view)
+            .filter(|page| page.bot == bot && page.access.allows(page.owner, account))
+            .map(|page| PageSummaryView {
+                id: page.id,
+                chat: page.chat,
+                title: page.title.clone(),
+                current_version: page.current_version,
+                owner: page.owner,
+                bot: page.bot,
+                access: page.access.clone(),
+                shared: page.owner != account,
+                updated: page.updated,
+            })
+            .collect();
+        pages.sort_by(|left, right| {
+            right
+                .updated
+                .cmp(&left.updated)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        pages
     }
 
     /// Returns a Bot the User owns.
@@ -2103,6 +2191,18 @@ impl State {
         self.models.values().find(|model| model.is_default)
     }
 
+    /// Returns whether a User who joins without a Bot receives one.
+    #[must_use]
+    pub fn welcome_bot(&self) -> bool {
+        self.welcome_bot_setting.unwrap_or(true)
+    }
+
+    /// Returns the Space's Desktop quotas, or the deployment defaults.
+    #[must_use]
+    pub fn desktop_limits(&self, defaults: (u32, u32)) -> (u32, u32) {
+        self.desktop_quotas.unwrap_or(defaults)
+    }
+
     /// Returns a Chat's Messages after a cursor.
     ///
     /// Every Message stays in the array; the one a compaction ends at carries
@@ -2370,6 +2470,36 @@ impl Projection for State {
             // event only says the pending invitation moved. An Admin's clients
             // refresh it, and the projection holds nothing to change.
             EventData::InvitationChanged(_) => {}
+            EventData::SpaceUpdated(data) => {
+                let Author::User(actor) = event.author else {
+                    return Err("a Space setting must be authored by a User".to_owned());
+                };
+                if !self
+                    .users
+                    .get(&actor)
+                    .is_some_and(|user| user.role.administers())
+                {
+                    return Err(
+                        "only the Space Owner or an Admin changes the Space's settings".to_owned(),
+                    );
+                }
+                self.welcome_bot_setting = Some(data.welcome_bot);
+            }
+            EventData::SpaceQuotasUpdated(data) => {
+                let Author::User(actor) = event.author else {
+                    return Err("Desktop quotas must be authored by a User".to_owned());
+                };
+                if !self
+                    .users
+                    .get(&actor)
+                    .is_some_and(|user| user.role.administers())
+                {
+                    return Err(
+                        "only the Space Owner or an Admin changes the Space's settings".to_owned(),
+                    );
+                }
+                self.desktop_quotas = Some((data.desktops_per_user, data.desktops_per_space));
+            }
             EventData::UserTransferred(data) => {
                 let Author::User(owner) = event.author else {
                     return Err("a transfer must be authored by a User".to_owned());
@@ -2437,6 +2567,11 @@ impl Projection for State {
                             is_default: data.default_model == Some(model.id),
                         },
                     );
+                }
+            }
+            EventData::ProviderKeyReplaced(data) => {
+                if !self.providers.contains_key(&data.provider) {
+                    return Err("no such Provider".to_owned());
                 }
             }
             EventData::BotCreated(data) => {
@@ -2613,6 +2748,23 @@ impl Projection for State {
                     }
                 }
             }
+            EventData::ProviderRemoved(data) => {
+                if self.providers.remove(&data.provider).is_none() {
+                    return Err("no such Provider".to_owned());
+                }
+                let removed_default = self
+                    .models
+                    .values()
+                    .any(|model| model.provider == data.provider && model.is_default);
+                self.models
+                    .retain(|_, model| model.provider != data.provider);
+                // The command refuses to remove a Provider that carries the
+                // Space's default. A record that holds one anyway replays to a
+                // Space without a default, not one that names a missing Model.
+                if removed_default {
+                    self.default_thinking = None;
+                }
+            }
             EventData::ComputerCreated(data) => {
                 let kind = data.kind.as_str().to_owned();
                 let local = kind == "local";
@@ -2651,6 +2803,10 @@ impl Projection for State {
                         // The record does not know how this Space runs Hosted
                         // Computers; the view overlays the capability.
                         screen: false,
+                        // The record does not know the worker's runtime phase
+                        // either; the view overlays it.
+                        asleep: false,
+                        starting: false,
                         // A Local Computer declares what it serves at its
                         // handshake; a Hosted Computer serves neither grants
                         // nor full access.
@@ -2690,6 +2846,41 @@ impl Projection for State {
                     .get_mut(&data.computer)
                     .ok_or("an updated Computer must exist")?;
                 computer.sharing = data.sharing;
+            }
+            EventData::ComputerRenamed(data) => {
+                let computer = self
+                    .computers
+                    .get(&data.computer)
+                    .ok_or("a renamed Desktop must exist")?;
+                if !matches!(event.author, Author::User(author) if author == computer.owner) {
+                    return Err("a Desktop rename comes from its owner".to_owned());
+                }
+                if computer.kind != "hosted" {
+                    return Err("only a Hosted Computer is renamed".to_owned());
+                }
+                if computer.space {
+                    return Err("the Space Computer cannot be renamed".to_owned());
+                }
+                let computer = self
+                    .computers
+                    .get_mut(&data.computer)
+                    .ok_or("a renamed Desktop must exist")?;
+                computer.name = data.name;
+            }
+            EventData::ComputerDeleted(data) => {
+                let computer = self
+                    .computers
+                    .get(&data.computer)
+                    .ok_or("a deleted Computer must exist")?;
+                if !matches!(event.author, Author::User(author) if author == computer.owner) {
+                    return Err("a Computer deletion comes from its owner".to_owned());
+                }
+                if self.bots.values().any(|bot| bot.computer == data.computer) {
+                    return Err("a Computer with Bots cannot be deleted".to_owned());
+                }
+                self.computers.remove(&data.computer);
+                self.computer_order
+                    .retain(|computer| *computer != data.computer);
             }
             EventData::ChatCreated(data) => {
                 // A Chat belongs to its User: the Bot must exist, the Chat's
@@ -2743,6 +2934,148 @@ impl Projection for State {
                     seq: event.seq,
                 });
             }
+            EventData::PageCreated(data) => {
+                let Author::Bot(author) = event.author else {
+                    return Err("a Page must be authored by a Bot".to_owned());
+                };
+                let acting = event
+                    .acting
+                    .ok_or("a Page names the User it was made for")?;
+                if author != data.bot || acting != data.owner {
+                    return Err("a Page's author and acting User must match its record".to_owned());
+                }
+                if !self.users.contains_key(&data.owner) {
+                    return Err("a Page's owner must be an existing User".to_owned());
+                }
+                if !self.bots.contains_key(&data.bot) {
+                    return Err("a Page's Bot must exist".to_owned());
+                }
+                let Some(chat) = self.chats.get(&data.source_chat) else {
+                    return Err("a Page must come from an existing Chat".to_owned());
+                };
+                if chat.bot != data.bot || chat.owner != data.owner {
+                    return Err("a Page must come from its Bot's Chat with its owner".to_owned());
+                }
+                if self.pages.contains_key(&data.page) {
+                    return Err("a Page cannot be created twice".to_owned());
+                }
+                self.pages.insert(
+                    data.page,
+                    PageRecord {
+                        view: PageView {
+                            id: data.page,
+                            chat: data.source_chat,
+                            owner: data.owner,
+                            bot: data.bot,
+                            title: data.title,
+                            access: PageAccess::OwnerOnly,
+                            current_version: 0,
+                            media_type: String::new(),
+                            size: 0,
+                            sha256: String::new(),
+                            created: event.at,
+                            updated: event.at,
+                            seq: event.seq,
+                        },
+                        versions: HashMap::new(),
+                    },
+                );
+            }
+            EventData::PageSaved(data) => {
+                let Author::Bot(author) = event.author else {
+                    return Err("a Page version must be authored by a Bot".to_owned());
+                };
+                let acting = event
+                    .acting
+                    .ok_or("a Page version names the User it was made for")?;
+                let page = self
+                    .pages
+                    .get_mut(&data.page)
+                    .ok_or("a Page version must belong to an existing Page")?;
+                if page.view.bot != author || page.view.owner != acting {
+                    return Err("a Page version must come from its Page's Bot and owner".to_owned());
+                }
+                let next = page.view.current_version.checked_add(1);
+                if next != Some(data.version) {
+                    return Err("a Page version must follow the current one".to_owned());
+                }
+                page.view.current_version = data.version;
+                page.view.media_type = data.media_type.clone();
+                page.view.size = data.size;
+                page.view.sha256 = data.sha256.clone();
+                page.view.updated = event.at;
+                page.view.seq = event.seq;
+                page.versions.insert(
+                    data.version,
+                    PageVersionView {
+                        version: data.version,
+                        media_type: data.media_type,
+                        size: data.size,
+                        sha256: data.sha256,
+                        at: event.at,
+                        seq: event.seq,
+                    },
+                );
+            }
+            EventData::PageRenamed(data) => {
+                let Author::User(author) = event.author else {
+                    return Err("a Page rename must be authored by a User".to_owned());
+                };
+                let page = self
+                    .pages
+                    .get_mut(&data.page)
+                    .ok_or("a renamed Page must exist")?;
+                if page.view.owner != author {
+                    return Err("only a Page's owner renames it".to_owned());
+                }
+                page.view.title = data.title;
+                page.view.updated = event.at;
+                page.view.seq = event.seq;
+            }
+            EventData::PageAccessChanged(data) => {
+                let Author::User(author) = event.author else {
+                    return Err("a Page sharing change must be authored by a User".to_owned());
+                };
+                let page = self
+                    .pages
+                    .get_mut(&data.page)
+                    .ok_or("a shared Page must exist")?;
+                if page.view.owner != author {
+                    return Err("only a Page's owner changes its sharing".to_owned());
+                }
+                if page.view.access != data.previous {
+                    return Err(
+                        "a Page sharing change must start from its current access".to_owned()
+                    );
+                }
+                data.access.validate().map_err(|error| error.to_string())?;
+                if let PageAccess::People { users } = &data.access {
+                    for user in users {
+                        if *user == page.view.owner || !self.users.contains_key(user) {
+                            return Err("a Page's People must be other existing Users".to_owned());
+                        }
+                    }
+                }
+                page.view.access = data.access;
+                page.view.updated = event.at;
+                page.view.seq = event.seq;
+            }
+            EventData::PageDeleted(data) => {
+                let Author::User(author) = event.author else {
+                    return Err("a Page delete must be authored by a User".to_owned());
+                };
+                let page = self
+                    .pages
+                    .get(&data.page)
+                    .ok_or("a deleted Page must exist")?;
+                if page.view.owner != author {
+                    return Err("only a Page's owner deletes it".to_owned());
+                }
+                if page.view.access != data.access {
+                    return Err("a Page deletion must carry its current access".to_owned());
+                }
+                self.pages.remove(&data.page);
+            }
             EventData::MessageAdded(data) => {
                 if data
                     .file
@@ -2757,6 +3090,22 @@ impl Projection for State {
                     .is_some_and(|file| self.file_of(data.chat, file).is_none())
                 {
                     return Err("a Card's File must belong to its Message's Chat".to_owned());
+                }
+                if let Some(card) = &data.card
+                    && card.kind == PAGE_CARD_KIND
+                {
+                    let Some(input) = &card.input else {
+                        return Err("a Page Card must name its Page".to_owned());
+                    };
+                    let reference: PageCardReference = serde_json::from_value(input.clone())
+                        .map_err(|_| "a Page Card must name its Page and version".to_owned())?;
+                    let page = self
+                        .pages
+                        .get(&reference.page)
+                        .ok_or("a Page Card must name an existing Page")?;
+                    if reference.version == 0 || reference.version > page.view.current_version {
+                        return Err("a Page Card must name a saved Page version".to_owned());
+                    }
                 }
                 self.messages.push(MessageView {
                     id: data.message,
@@ -4275,7 +4624,7 @@ mod tests {
     use neha::memory::MemoryKind;
     use neha::record::{
         ActionStatus, Author, BotAccess, ComputerSharing, Event, EventKind, KIND_VERSION, McpScope,
-        McpTransport, RunWaitReason, TakeoverAnswer,
+        McpTransport, PageAccess, RunWaitReason, TakeoverAnswer,
     };
     use neha::seq::Seq;
     use neha::time::Timestamp;
@@ -5700,6 +6049,119 @@ mod tests {
             .unwrap();
     }
 
+    #[test]
+    fn a_page_projects_versions_and_its_own_access() {
+        let owner = Id::new();
+        let member = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let computer = Id::new();
+        let page = Id::new();
+        let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let mut state = State::default();
+        for (id, name, is_admin, seq) in [(owner, "Ada", true, 0), (member, "Eve", false, 1)] {
+            state
+                .apply(&event(
+                    EventKind::UserJoined,
+                    Author::User(id),
+                    serde_json::json!({"display_name": name, "is_admin": is_admin}),
+                    seq,
+                ))
+                .unwrap();
+        }
+        bot_chat(&mut state, owner, bot, chat, computer);
+        state
+            .apply(&acted_event(
+                EventKind::PageCreated,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "page": page,
+                    "owner": owner,
+                    "bot": bot,
+                    "source_chat": chat,
+                    "title": "Q3 report",
+                }),
+                10,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::PageSaved,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "page": page,
+                    "version": 1,
+                    "media_type": "text/html",
+                    "size": 5,
+                    "sha256": digest,
+                }),
+                11,
+            ))
+            .unwrap();
+
+        let view = state.reads_page(page, owner).expect("the owner reads");
+        assert_eq!(view.title, "Q3 report");
+        assert_eq!(view.current_version, 1);
+        assert_eq!(view.access, PageAccess::OwnerOnly);
+        assert!(state.reads_page(page, member).is_none());
+
+        state
+            .apply(&event(
+                EventKind::PageAccessChanged,
+                Author::User(owner),
+                serde_json::json!({
+                    "page": page,
+                    "previous": {"kind": "owner_only"},
+                    "access": {"kind": "people", "users": [member]},
+                }),
+                12,
+            ))
+            .unwrap();
+        assert!(state.reads_page(page, member).is_some());
+
+        state
+            .apply(&acted_event(
+                EventKind::PageSaved,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "page": page,
+                    "version": 2,
+                    "media_type": "text/html",
+                    "size": 6,
+                    "sha256": digest,
+                }),
+                13,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::PageRenamed,
+                Author::User(owner),
+                serde_json::json!({"page": page, "title": "Q3 results"}),
+                14,
+            ))
+            .unwrap();
+        let view = state.reads_page(page, member).expect("the member reads");
+        assert_eq!(view.current_version, 2);
+        assert_eq!(view.title, "Q3 results");
+
+        state
+            .apply(&event(
+                EventKind::PageDeleted,
+                Author::User(owner),
+                serde_json::json!({
+                    "page": page,
+                    "access": {"kind": "people", "users": [member]},
+                }),
+                15,
+            ))
+            .unwrap();
+        assert!(state.page(page).is_none());
+    }
+
     /// The live state the projection shows for one Chat.
     fn chat_projection(state: &State, chat: Id) -> (ChatStatus, Option<Id>) {
         let view = state.chats.get(&chat).expect("a known Chat");
@@ -5795,6 +6257,92 @@ mod tests {
     fn apply_recorded(state: &mut State, record: &mut Vec<Event>, event: Event) {
         state.apply(&event).unwrap();
         record.push(event);
+    }
+
+    #[test]
+    fn a_space_setting_takes_an_admins_word() {
+        let owner = Id::new();
+        let member = Id::new();
+        let mut state = State::default();
+        for (id, name, is_admin, seq) in [(owner, "Ada", true, 0), (member, "Eve", false, 1)] {
+            state
+                .apply(&event(
+                    EventKind::UserJoined,
+                    Author::User(id),
+                    serde_json::json!({"display_name": name, "is_admin": is_admin}),
+                    seq,
+                ))
+                .unwrap();
+        }
+
+        // A record that never wrote the setting reads as on.
+        assert!(state.welcome_bot());
+        state
+            .apply(&event(
+                EventKind::SpaceUpdated,
+                Author::User(owner),
+                serde_json::json!({"welcome_bot": false}),
+                2,
+            ))
+            .unwrap();
+        assert!(!state.welcome_bot());
+
+        // A Member's event cannot change it, and the projection keeps the
+        // value the Admin's event wrote.
+        assert!(
+            state
+                .apply(&event(
+                    EventKind::SpaceUpdated,
+                    Author::User(member),
+                    serde_json::json!({"welcome_bot": true}),
+                    3,
+                ))
+                .is_err()
+        );
+        assert!(!state.welcome_bot());
+    }
+
+    #[test]
+    fn desktop_quotas_are_a_space_setting() {
+        let owner = Id::new();
+        let member = Id::new();
+        let mut state = State::default();
+        for (id, name, is_admin, seq) in [(owner, "Ada", true, 0), (member, "Eve", false, 1)] {
+            state
+                .apply(&event(
+                    EventKind::UserJoined,
+                    Author::User(id),
+                    serde_json::json!({"display_name": name, "is_admin": is_admin}),
+                    seq,
+                ))
+                .unwrap();
+        }
+
+        // A record that never wrote the quotas reads the deployment defaults.
+        assert_eq!(state.desktop_limits((3, 10)), (3, 10));
+        state
+            .apply(&event(
+                EventKind::SpaceQuotasUpdated,
+                Author::User(owner),
+                serde_json::json!({"desktops_per_user": 1, "desktops_per_space": 2}),
+                2,
+            ))
+            .unwrap();
+        assert_eq!(state.desktop_limits((3, 10)), (1, 2));
+
+        // A Member's event cannot change them, and the projection keeps the
+        // values the Admin's event wrote.
+        assert!(
+            state
+                .apply(&event(
+                    EventKind::SpaceQuotasUpdated,
+                    Author::User(member),
+                    serde_json::json!({"desktops_per_user": 2, "desktops_per_space": 4}),
+                    3,
+                ))
+                .is_err()
+        );
+        assert_eq!(state.desktop_limits((3, 10)), (1, 2));
     }
 
     #[test]

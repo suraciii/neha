@@ -1061,8 +1061,8 @@ use neha::record::{Author, ComputerSharing, EventDraft, EventKind};
 use neha::seq::Seq;
 use neha::surface::{
     BotComputer, BotCreate, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate, MessageSend,
-    ModelSpec, ProviderAdd, ProviderConnect, ProviderProtocol, Thinking, ThinkingApi,
-    ThinkingLevel, ThinkingLevelInput, ThinkingOption, VaultSet, VaultUpdate,
+    ModelSpec, ProviderAdd, ProviderConnect, ProviderProtocol, ProviderUpdate, Thinking,
+    ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, VaultSet, VaultUpdate,
 };
 use neha::vault::{VaultBots, VaultKind};
 use serde_json::Value;
@@ -2594,6 +2594,165 @@ async fn a_failed_welcome_leaves_the_join_and_no_workspace() {
     );
 
     socket.close(None).await.unwrap();
+    owner.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_space_can_turn_off_the_first_bot() {
+    let (_dir, running, invite) = running().await;
+    let mut owner = admin_socket(&running, &invite).await;
+    command(
+        &mut owner,
+        Id::new(),
+        provider_add("http://127.0.0.1:9/v1".to_owned()),
+    )
+    .await;
+
+    // The setting starts on for a Space that never wrote it.
+    let settings = command(&mut owner, Id::new(), CommandCall::SpaceSettings).await;
+    assert_eq!(settings["welcome_bot"], true);
+    let changed = command(
+        &mut owner,
+        Id::new(),
+        CommandCall::SpaceUpdate { welcome_bot: false },
+    )
+    .await;
+    assert_eq!(changed["welcome_bot"], false);
+    let settings = command(&mut owner, Id::new(), CommandCall::SpaceSettings).await;
+    assert_eq!(settings["welcome_bot"], false);
+
+    // The invitation still admits the Member, but this Space creates no Bot
+    // for the join.
+    let created = command(&mut owner, Id::new(), CommandCall::InvitationCreate).await;
+    let secret = created["secret"].as_str().unwrap();
+    let session = join(
+        &running,
+        &format!("http://x#{secret}"),
+        "Eve",
+        "correct horse battery",
+    )
+    .await;
+    let token = session["token"].as_str().unwrap();
+    let mut member = open_socket(&running, token).await;
+    assert!(
+        command(&mut member, Id::new(), CommandCall::BotList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        command(&mut member, Id::new(), CommandCall::ChatList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Every User reads the setting; only the Owner or an Admin changes it.
+    let settings = command(&mut member, Id::new(), CommandCall::SpaceSettings).await;
+    assert_eq!(settings["welcome_bot"], false);
+    let refused = try_command(
+        &mut member,
+        Id::new(),
+        CommandCall::SpaceUpdate { welcome_bot: true },
+    )
+    .await;
+    assert_eq!(refused.unwrap_err().0, ErrorCode::Forbidden);
+
+    // The Owner turns it back on.
+    command(
+        &mut owner,
+        Id::new(),
+        CommandCall::SpaceUpdate { welcome_bot: true },
+    )
+    .await;
+    let settings = command(&mut owner, Id::new(), CommandCall::SpaceSettings).await;
+    assert_eq!(settings["welcome_bot"], true);
+    // The setting changes what a join creates; a User who already joined keeps
+    // no Bot from the switch going back on.
+    assert!(
+        command(&mut member, Id::new(), CommandCall::BotList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    member.close(None).await.unwrap();
+    owner.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_space_settings_update_replays_its_recorded_result() {
+    let (_dir, running, invite) = running().await;
+    let mut owner = admin_socket(&running, &invite).await;
+    let command_id = Id::new();
+    let update = CommandCall::SpaceUpdate { welcome_bot: false };
+
+    let first = try_command(&mut owner, command_id, update.clone())
+        .await
+        .unwrap();
+    let second = try_command(&mut owner, command_id, update).await.unwrap();
+    // The retry answers the recorded result instead of failing its owner check
+    // or writing a second event.
+    assert_eq!(first.0, second.0);
+    assert_eq!(first.1, second.1);
+    let owner_id = running
+        .test_fields()
+        .identity
+        .owner_account()
+        .await
+        .unwrap()
+        .expect("the Space has an Owner");
+    assert_eq!(first.1["user"], json!(owner_id.id));
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 1_000)
+        .await
+        .unwrap()
+        .events;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::SpaceUpdated)
+            .count(),
+        1
+    );
+
+    owner.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_sees_a_space_settings_change() {
+    let (_dir, running, invite) = running().await;
+    let mut owner = admin_socket(&running, &invite).await;
+    let (_member, member_token) = add_joined_member(&running, "Grace").await;
+    let mut member = open_socket(&running, &member_token).await;
+    // Both sockets start from a snapshot and read the stream live from here on.
+    snapshot_events(&mut owner).await;
+    snapshot_events(&mut member).await;
+
+    command(
+        &mut owner,
+        Id::new(),
+        CommandCall::SpaceUpdate { welcome_bot: false },
+    )
+    .await;
+
+    // A setting is every member's, so a member who did not write it sees the
+    // change and refreshes the Members list.
+    let event = wait_for_event(&mut member, |event| event.kind == EventKind::SpaceUpdated).await;
+    assert_eq!(event.data, json!({"welcome_bot": false}));
+    // The Admin whose command wrote it reads the same event.
+    let event = wait_for_event(&mut owner, |event| event.kind == EventKind::SpaceUpdated).await;
+    assert_eq!(event.data, json!({"welcome_bot": false}));
+
+    member.close(None).await.unwrap();
     owner.close(None).await.unwrap();
     running.shutdown().await;
 }
@@ -6827,6 +6986,485 @@ async fn a_provider_discovers_and_refreshes_its_models() {
     running.shutdown().await;
 }
 
+/// Returns the Provider a command's result names.
+fn provider_id(result: &Value) -> Id {
+    serde_json::from_value(result["provider"].clone()).unwrap()
+}
+
+/// Returns the Models a command's result names.
+fn model_ids(result: &Value) -> Vec<Id> {
+    result["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|model| serde_json::from_value(model["id"].clone()).unwrap())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admin_replaces_a_provider_key_once() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        provider_add("http://127.0.0.1:1/v1".to_owned()),
+    )
+    .await;
+    let provider = provider_id(&added);
+    assert_eq!(
+        running
+            .test_fields()
+            .secrets
+            .provider_key(provider)
+            .unwrap(),
+        "sk-test"
+    );
+
+    let command_id = Id::new();
+    let update = CommandCall::ProviderUpdate(ProviderUpdate {
+        provider,
+        api_key: "sk-replaced".to_owned(),
+    });
+    let first = command(&mut socket, command_id, update.clone()).await;
+    assert_eq!(first, json!({"provider": provider}));
+    assert_eq!(
+        running
+            .test_fields()
+            .secrets
+            .provider_key(provider)
+            .unwrap(),
+        "sk-replaced",
+        "the new key replaced the old one"
+    );
+
+    // Replacing a key changes no Provider or Model.
+    let providers = command(&mut socket, Id::new(), CommandCall::ProviderList).await;
+    assert_eq!(
+        providers,
+        json!([{
+            "id": provider,
+            "protocol": "chat_completions",
+            "base_url": "http://127.0.0.1:1/v1",
+            "vendor": null,
+        }])
+    );
+    let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    assert_eq!(models.as_array().unwrap().len(), 1, "{models}");
+
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 1000)
+        .await
+        .unwrap()
+        .events;
+    let replaced: Vec<_> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::ProviderKeyReplaced)
+        .collect();
+    assert_eq!(replaced.len(), 1, "the replacement wrote one audit event");
+    assert_eq!(replaced[0].data, json!({"provider": provider}));
+    assert!(
+        matches!(replaced[0].author, Author::User(_)),
+        "the Admin authored the audit event"
+    );
+
+    // A retry of the same command id answers the recorded result and does not
+    // write a second event.
+    let again = command(&mut socket, command_id, update).await;
+    assert_eq!(again, first);
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 1000)
+        .await
+        .unwrap()
+        .events;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::ProviderKeyReplaced)
+            .count(),
+        1,
+        "a replay writes no second event"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn provider_key_and_removal_commands_are_admin_only() {
+    let (_dir, running, invite) = running().await;
+    let mut admin = admin_socket(&running, &invite).await;
+    let added = command(
+        &mut admin,
+        Id::new(),
+        provider_add("http://127.0.0.1:1/v1".to_owned()),
+    )
+    .await;
+    let provider = provider_id(&added);
+    let token = add_joined_account(&running, "Grace").await;
+    let mut member = open_socket(&running, &token).await;
+    let before = running.test_fields().store.last_seq().await.unwrap();
+
+    let refused = try_command(
+        &mut member,
+        Id::new(),
+        CommandCall::ProviderUpdate(ProviderUpdate {
+            provider,
+            api_key: "sk-stolen".to_owned(),
+        }),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::Forbidden, ref message)) if message.contains("key")),
+        "{refused:?}"
+    );
+    let refused = try_command(
+        &mut member,
+        Id::new(),
+        CommandCall::ProviderRemove { provider },
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::Forbidden, _))),
+        "{refused:?}"
+    );
+
+    // A refusal writes neither a record event nor a key.
+    assert_eq!(
+        running.test_fields().store.last_seq().await.unwrap(),
+        before,
+        "a refused command records nothing"
+    );
+    assert_eq!(
+        running
+            .test_fields()
+            .secrets
+            .provider_key(provider)
+            .unwrap(),
+        "sk-test",
+        "a refused command leaves the key alone"
+    );
+    let providers = command(&mut admin, Id::new(), CommandCall::ProviderList).await;
+    assert_eq!(providers.as_array().unwrap().len(), 1, "{providers}");
+
+    member.close(None).await.unwrap();
+    admin.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn provider_key_and_removal_commands_need_a_known_provider() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let unknown = Id::new();
+    let before = running.test_fields().store.last_seq().await.unwrap();
+
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderUpdate(ProviderUpdate {
+            provider: unknown,
+            api_key: "sk-new".to_owned(),
+        }),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::NotFound, ref message)) if message == "no such Provider"),
+        "{refused:?}"
+    );
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderRemove { provider: unknown },
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::NotFound, ref message)) if message == "no such Provider"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        running.test_fields().store.last_seq().await.unwrap(),
+        before,
+        "an unknown Provider records nothing"
+    );
+    assert!(
+        running.test_fields().secrets.provider_key(unknown).is_err(),
+        "an unknown Provider has no key"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admin_removes_a_provider_its_models_and_its_key_once() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    // The first Provider carries the default until the second add moves it
+    // away: then only a Bot's own selection could name one of its Models.
+    let removed = command(
+        &mut socket,
+        Id::new(),
+        provider_add_two("http://127.0.0.1:1/v1".to_owned()),
+    )
+    .await;
+    let removed_provider = provider_id(&removed);
+    let removed_models = model_ids(&removed);
+    let kept = command(
+        &mut socket,
+        Id::new(),
+        provider_add("http://127.0.0.1:2/v1".to_owned()),
+    )
+    .await;
+    let kept_provider = provider_id(&kept);
+    assert_ne!(removed_provider, kept_provider);
+
+    let command_id = Id::new();
+    let remove = CommandCall::ProviderRemove {
+        provider: removed_provider,
+    };
+    let first = command(&mut socket, command_id, remove.clone()).await;
+    assert_eq!(first, json!({"provider": removed_provider}));
+
+    let providers = command(&mut socket, Id::new(), CommandCall::ProviderList).await;
+    assert_eq!(
+        providers,
+        json!([{
+            "id": kept_provider,
+            "protocol": "chat_completions",
+            "base_url": "http://127.0.0.1:2/v1",
+            "vendor": null,
+        }]),
+        "the removed Provider left the list"
+    );
+    let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    let models = models.as_array().unwrap();
+    assert!(
+        models
+            .iter()
+            .all(|model| model["provider"] != json!(removed_provider)),
+        "the removed Provider's Models left the list"
+    );
+    for model in &removed_models {
+        assert!(
+            models.iter().all(|listed| listed["id"] != json!(model)),
+            "Model {model} is gone"
+        );
+    }
+
+    // The key leaves with the Provider, and the kept Provider's key stays.
+    assert!(
+        running
+            .test_fields()
+            .secrets
+            .provider_key(removed_provider)
+            .is_err(),
+        "the removed Provider's key cannot be read"
+    );
+    let key_file = running
+        .server_home()
+        .join("secrets")
+        .join(format!("provider-{removed_provider}.key"));
+    assert!(
+        !key_file.exists(),
+        "the removed Provider's key file is gone"
+    );
+    assert_eq!(
+        running
+            .test_fields()
+            .secrets
+            .provider_key(kept_provider)
+            .unwrap(),
+        "sk-test",
+        "the kept Provider keeps its key"
+    );
+
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 1000)
+        .await
+        .unwrap()
+        .events;
+    let removed_events: Vec<_> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::ProviderRemoved)
+        .collect();
+    assert_eq!(removed_events.len(), 1, "the removal wrote one event");
+    assert_eq!(
+        removed_events[0].data,
+        json!({"provider": removed_provider})
+    );
+
+    // A retry answers the recorded result and writes no second event.
+    let again = command(&mut socket, command_id, remove).await;
+    assert_eq!(again, first);
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 1000)
+        .await
+        .unwrap()
+        .events;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::ProviderRemoved)
+            .count(),
+        1,
+        "a replay writes no second event"
+    );
+
+    // Reopening the Space replays the removal: the Provider and its Models
+    // stay gone.
+    let root = running.server_home();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    let restarted = crate::start(test_home(&root), 0).await.unwrap();
+    let mut socket = open_socket(&restarted, &token).await;
+    let providers = command(&mut socket, Id::new(), CommandCall::ProviderList).await;
+    assert_eq!(
+        providers,
+        json!([{
+            "id": kept_provider,
+            "protocol": "chat_completions",
+            "base_url": "http://127.0.0.1:2/v1",
+            "vendor": null,
+        }])
+    );
+    let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    assert!(
+        models
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|model| model["provider"] == json!(kept_provider)),
+        "the replay holds no Model of the removed Provider: {models}"
+    );
+    socket.close(None).await.unwrap();
+    restarted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_the_provider_of_the_default_model_is_refused() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        provider_add("http://127.0.0.1:1/v1".to_owned()),
+    )
+    .await;
+    let provider = provider_id(&added);
+    let before = running.test_fields().store.last_seq().await.unwrap();
+
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderRemove { provider },
+    )
+    .await;
+    assert!(
+        matches!(
+            refused,
+            Err((ErrorCode::InvalidArgument, ref message))
+                if message == "the Space's default Model belongs to this Provider"
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        running.test_fields().store.last_seq().await.unwrap(),
+        before,
+        "the refusal records nothing"
+    );
+    assert_eq!(
+        running
+            .test_fields()
+            .secrets
+            .provider_key(provider)
+            .unwrap(),
+        "sk-test",
+        "the refusal keeps the key"
+    );
+    let providers = command(&mut socket, Id::new(), CommandCall::ProviderList).await;
+    assert_eq!(providers.as_array().unwrap().len(), 1, "{providers}");
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_provider_a_bot_uses_is_refused() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        provider_add_two("http://127.0.0.1:1/v1".to_owned()),
+    )
+    .await;
+    let provider = provider_id(&added);
+    let beta = model_ids(&added)[1];
+    // A second Provider takes the Space's default, so the first one no longer
+    // carries it; the Bot pins a Model of the first.
+    command(
+        &mut socket,
+        Id::new(),
+        provider_add("http://127.0.0.1:2/v1".to_owned()),
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: None,
+            model: Some(beta),
+        }),
+    )
+    .await;
+    let before = running.test_fields().store.last_seq().await.unwrap();
+
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderRemove { provider },
+    )
+    .await;
+    assert!(
+        matches!(
+            refused,
+            Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("still use") && message.contains("Bot")
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        running.test_fields().store.last_seq().await.unwrap(),
+        before,
+        "the refusal records nothing"
+    );
+    assert_eq!(
+        running
+            .test_fields()
+            .secrets
+            .provider_key(provider)
+            .unwrap(),
+        "sk-test",
+        "the refusal keeps the key"
+    );
+    let providers = command(&mut socket, Id::new(), CommandCall::ProviderList).await;
+    assert_eq!(providers.as_array().unwrap().len(), 2, "{providers}");
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
 /// A declared Model that names its thinking mapping instead of legacy levels.
 fn mapped_model(name: &str, levels: Vec<(ThinkingLevel, Option<ThinkingApi>)>) -> ModelSpec {
     ModelSpec {
@@ -9717,20 +10355,17 @@ async fn a_tool_cannot_leave_the_workspace() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_run_that_keeps_calling_tools_stops_at_the_step_limit() {
+async fn a_run_keeps_going_past_eight_tool_steps_until_it_answers() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
-    let mut script = vec![tool("list_files", json!({"path": "."})); 8];
-    script.push(text("I am still here."));
+    let mut script = vec![tool("list_files", json!({"path": "."})); 9];
+    script.push(text("I answered after nine steps."));
     let (base, provider_task) = scripted_provider(script).await;
     let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
 
-    let failed = send(&mut socket, chat, "keep listing files").await;
-    assert_eq!(failed["status"], "failed");
-    assert!(failed["text"].as_str().unwrap().contains("8 steps"));
-    let after = send(&mut socket, chat, "are you still there?").await;
-    assert_eq!(after["status"], "succeeded");
-    assert_eq!(after["text"], "I am still here.");
+    let answered = send(&mut socket, chat, "keep listing files").await;
+    assert_eq!(answered["status"], "succeeded");
+    assert_eq!(answered["text"], "I answered after nine steps.");
     socket.close(None).await.unwrap();
     provider_task.abort();
     running.shutdown().await;
@@ -11845,6 +12480,103 @@ async fn a_bot_run_token_only_reaches_its_own_chat() {
             .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
     }
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_page_save_posts_a_card_and_serves_current_html() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, session) = admin(&running, &invite).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+    let acting = {
+        let state = running.test_fields().state.lock().unwrap();
+        state.bots[&bot].owner
+    };
+    let bot_token = {
+        let mut state = running.test_fields().state.lock().unwrap();
+        state.issue_bot_token(neha_space::state::BotToken {
+            bot,
+            chat,
+            run: Id::new(),
+            acting,
+            expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        })
+    };
+    let client = reqwest::Client::new();
+    let command_id = Id::new();
+    let saved: Value = client
+        .post(format!("{}/api/bot/pages", running.url()))
+        .query(&[
+            ("command", command_id.to_string()),
+            ("title", "Q3 report".to_owned()),
+        ])
+        .bearer_auth(&bot_token)
+        .body("<h1>Q3</h1>")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let page: Id = serde_json::from_value(saved["page"].clone()).unwrap();
+    let card: Id = serde_json::from_value(saved["message"].clone()).unwrap();
+    assert_eq!(saved["version"], 1);
+
+    let shown = command(&mut socket, Id::new(), CommandCall::PageShow { page }).await;
+    assert_eq!(shown["title"], "Q3 report");
+    assert_eq!(shown["current_version"], 1);
+    let messages = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ChatRead { chat, from: None },
+    )
+    .await;
+    let message = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["id"] == json!(card))
+        .unwrap();
+    assert_eq!(message["card"]["kind"], "page");
+    assert_eq!(message["card"]["input"]["page"], json!(page));
+    assert_eq!(message["card"]["input"]["version"], 1);
+
+    let library = command(&mut socket, Id::new(), CommandCall::PageLibrary { bot }).await;
+    assert_eq!(library["pages"].as_array().unwrap().len(), 1);
+    assert!(library["files"].as_array().unwrap().is_empty());
+
+    let content = client
+        .get(format!("{}/api/pages/{page}/content", running.url()))
+        .bearer_auth(&session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(content.status(), reqwest::StatusCode::OK);
+    let policy = content
+        .headers()
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(policy.contains("default-src 'none'"));
+    assert_eq!(content.text().await.unwrap(), "<h1>Q3</h1>");
+    let unauthenticated = client
+        .get(format!("{}/api/pages/{page}/content", running.url()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauthenticated.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    command(&mut socket, Id::new(), CommandCall::PageDelete { page }).await;
+    let gone = client
+        .get(format!("{}/api/pages/{page}/content", running.url()))
+        .bearer_auth(&session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(gone.status(), reqwest::StatusCode::NOT_FOUND);
+
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }

@@ -68,6 +68,10 @@ _Avoid_: real Computer, user Computer, local machine
 A Computer the Space provides on its own machine, isolated from the record and from other Computers. A User owns the Hosted Computers they create or receive. It runs in the Space process in a Local Space and in a worker container in a containerized Hosted Space.
 _Avoid_: managed Computer, sandbox Computer, cloud Computer
 
+**Desktop**:
+A worker-backed Hosted Computer. It has a screen, a worker the Space starts and stops, and a per-User and per-Space quota; a Hosted Computer the Space runs in its own process is not a Desktop.
+_Avoid_: virtual machine, remote desktop, sandbox Computer
+
 **Space Computer**:
 The Hosted Computer a User receives by default. Every Hosted Bot the User owns starts on it, and several of those Bots may share it.
 _Avoid_: default Computer, personal Computer, team Computer
@@ -195,6 +199,22 @@ _Avoid_: nested thread, thread (as a Chat or Group)
 **File**:
 An image, document, or other artifact the Space holds for a Chat or Group. A File lives in the Space, whatever Computer produced it. A Message can carry a File, and a File belongs to the Chat or Group it was sent in.
 _Avoid_: attachment, artifact, upload, block
+
+**Page**:
+A durable item a Bot authors for one User in a Chat: a report, memo, dashboard, or tracker with an id and title. The User owns it and controls its sharing; only the Bot changes its content, and each change appends a Page version. A Page is not a File.
+_Avoid_: document, canvas, library item, client page (use view)
+
+**Page version**:
+One immutable copy of a Page's content, numbered from one and written only by the Page's Bot acting for its owner. A Page opens its current version; older versions are kept in the record but have no browser in the first release.
+_Avoid_: revision, snapshot, draft
+
+**Page Card**:
+A Card that names a Page and the version its Message showed. The Card opens the Page's current version; it carries no Page content, and it is not a File.
+_Avoid_: page link, document card, preview
+
+**Library**:
+The view of one Bot's Pages and the Files it delivered, grouped for a caller who can read them. A Library holds no record of its own; a pin belongs to the viewer's Library.
+_Avoid_: library item, file manager, knowledge base, Space library
 
 **Card**:
 Structured content in a Message that is more than text: an approval request, a question, a page, a dashboard, a credential request.

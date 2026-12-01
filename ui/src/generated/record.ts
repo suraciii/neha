@@ -599,6 +599,28 @@ sharing: ComputerSharing | null,
 space: boolean, };
 
 /**
+ * The data of `neha.computer.deleted`.
+ */
+export type ComputerDeleted = { 
+/**
+ * The Desktop.
+ */
+computer: string, };
+
+/**
+ * The data of `neha.computer.renamed`.
+ */
+export type ComputerRenamed = { 
+/**
+ * The Desktop.
+ */
+computer: string, 
+/**
+ * Its name for its owner.
+ */
+name: string, };
+
+/**
  * Whether more than one Bot may use a Computer.
  */
 export type ComputerSharing = "shared" | "exclusive";
@@ -656,7 +678,7 @@ data: Record<string, unknown>, };
 /**
  * The kinds of event the record carries.
  */
-export type EventKind = "neha.user.joined" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.provider.added" | "neha.provider.models_updated" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.computer.created" | "neha.computer.updated" | "neha.chat.created" | "neha.message.added" | "neha.file.added" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.approval.requested" | "neha.approval.decided" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed";
+export type EventKind = "neha.user.joined" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.space.updated" | "neha.space.quotas_updated" | "neha.provider.added" | "neha.provider.models_updated" | "neha.provider.key_replaced" | "neha.provider.removed" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.computer.created" | "neha.computer.updated" | "neha.computer.renamed" | "neha.computer.deleted" | "neha.chat.created" | "neha.message.added" | "neha.file.added" | "neha.page.created" | "neha.page.saved" | "neha.page.renamed" | "neha.page.access.changed" | "neha.page.deleted" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.approval.requested" | "neha.approval.decided" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed";
 
 /**
  * The data of `neha.file.added`.
@@ -878,6 +900,121 @@ thinking: Thinking | null,
 thinking_levels: Array<ThinkingLevel>, };
 
 /**
+ * Who may read a Page, besides its owner.
+ */
+export type PageAccess = { "kind": "owner_only" } | { "kind": "people", 
+/**
+ * The Users the owner named.
+ */
+users: Array<string>, } | { "kind": "space" };
+
+/**
+ * The data of `neha.page.access.changed`.
+ */
+export type PageAccessChanged = { 
+/**
+ * The Page.
+ */
+page: string, 
+/**
+ * The access the Page had before this change.
+ */
+previous: PageAccess, 
+/**
+ * The access it has now.
+ */
+access: PageAccess, };
+
+/**
+ * The Page and version a `page` Card names in its input.
+ */
+export type PageCardReference = { 
+/**
+ * The Page.
+ */
+page: string, 
+/**
+ * The version the Message showed.
+ */
+version: number, };
+
+/**
+ * The data of `neha.page.created`.
+ */
+export type PageCreated = { 
+/**
+ * The Page identifier.
+ */
+page: string, 
+/**
+ * The User who owns it and controls its sharing.
+ */
+owner: string, 
+/**
+ * The Bot that authored it.
+ */
+bot: string, 
+/**
+ * The Chat it came from.
+ */
+source_chat: string, 
+/**
+ * Its initial title.
+ */
+title: string, };
+
+/**
+ * The data of `neha.page.deleted`.
+ */
+export type PageDeleted = { 
+/**
+ * The Page.
+ */
+page: string, 
+/**
+ * The access the Page had when it was deleted.
+ */
+access: PageAccess, };
+
+/**
+ * The data of `neha.page.renamed`.
+ */
+export type PageRenamed = { 
+/**
+ * The Page.
+ */
+page: string, 
+/**
+ * Its new title.
+ */
+title: string, };
+
+/**
+ * The data of `neha.page.saved`.
+ */
+export type PageSaved = { 
+/**
+ * The Page identifier.
+ */
+page: string, 
+/**
+ * The content version this save appends.
+ */
+version: number, 
+/**
+ * The lowercase hex SHA-256 of the HTML.
+ */
+sha256: string, 
+/**
+ * The HTML size in bytes.
+ */
+size: number, 
+/**
+ * Its media type, which is `text/html`.
+ */
+media_type: string, };
+
+/**
  * One entry of a plan.
  */
 export type PlanEntry = { 
@@ -929,6 +1066,15 @@ default_model: string | null,
 thinking: ThinkingLevel | null, };
 
 /**
+ * The data of `neha.provider.key_replaced`.
+ */
+export type ProviderKeyReplaced = { 
+/**
+ * The Provider whose key was replaced.
+ */
+provider: string, };
+
+/**
  * The data of `neha.provider.models_updated`.
  *
  * A refresh replaces the Models the Provider offers. Choosing the Space's
@@ -948,6 +1094,15 @@ models: Array<ModelData>,
  * The Model the Space uses by default now.
  */
 default_model: string | null, };
+
+/**
+ * The data of `neha.provider.removed`.
+ */
+export type ProviderRemoved = { 
+/**
+ * The Provider that was removed.
+ */
+provider: string, };
 
 /**
  * One tool call the Model asked for in one step.
@@ -1392,6 +1547,28 @@ text: string,
  * named positions has none, and a replay falls back to the identifier.
  */
 index?: number | null, };
+
+/**
+ * The data of `neha.space.quotas_updated`.
+ */
+export type SpaceQuotasUpdated = { 
+/**
+ * How many Desktops one User may hold.
+ */
+desktops_per_user: number, 
+/**
+ * How many Desktops the whole Space may hold.
+ */
+desktops_per_space: number, };
+
+/**
+ * The data of `neha.space.updated`.
+ */
+export type SpaceUpdated = { 
+/**
+ * Whether a User who joins receives their first Bot.
+ */
+welcome_bot: boolean, };
 
 /**
  * What the acting User answered a takeover request.

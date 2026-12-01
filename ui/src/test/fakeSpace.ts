@@ -27,6 +27,11 @@ import type {
   PackageBrowseView,
   PackageIndexView,
   PackageView,
+  PageAccess,
+  PageCardReference,
+  PageLibraryView,
+  PageSummary,
+  PageView,
   PlanEntry,
   Provider,
   RecordEvent,
@@ -43,6 +48,28 @@ import type {
   VaultRequest,
   VaultUpdate,
 } from "@/shared/api";
+
+type DesktopCapability = {
+  desktops: boolean;
+  limit: number;
+  used: number;
+  space_limit: number;
+  space_used: number;
+  always_on: boolean;
+};
+
+type AdminComputer = {
+  id: string;
+  owner: string;
+  owner_name: string;
+  name: string;
+  space: boolean;
+  online: boolean;
+  screen: boolean;
+  asleep: boolean;
+  starting: boolean;
+  bots: { id: string; name: string }[];
+};
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
 
@@ -184,6 +211,8 @@ const computer = {
   // A Local Computer declares no screen; the fake Space's Hosted Computer
   // below does, because the panel's screen and takeover tests open it.
   screen: false,
+  asleep: false,
+  starting: false,
   supports_grants: true,
   supports_full_access: true,
   // The daemon fences this machine's commands, and it has said so. A test may
@@ -201,6 +230,8 @@ const otherComputer = {
   sharing: "shared" as Computer["sharing"],
   space: false,
   screen: false,
+  asleep: false,
+  starting: false,
   supports_grants: true,
   supports_full_access: true,
   sandboxed: true as boolean | null,
@@ -218,6 +249,8 @@ const hostedComputer = {
   space: true,
   // The screen panel's tests need a Computer the Chat offers a screen for.
   screen: true,
+  asleep: false,
+  starting: false,
   supports_grants: false,
   supports_full_access: false,
   sandboxed: true,
@@ -669,6 +702,58 @@ export const appCard: Card = {
   csp: null,
 };
 
+// One Page as `page_show` answers it: the metadata, and the version the
+// viewer's content route would serve. A test names the fields it reads and
+// leaves the rest as the fake Space's first Page.
+export function pageOf(overrides: Partial<PageView> = {}): PageView {
+  return {
+    id: "pg1",
+    chat: "h1",
+    owner: "u1",
+    bot: "b1",
+    title: "Q3 report",
+    access: { kind: "owner_only" },
+    current_version: 1,
+    media_type: "text/html",
+    size: 120,
+    sha256: "ef".repeat(32),
+    created: "2026-01-01T00:00:00.000Z",
+    updated: "2026-01-01T00:00:00.000Z",
+    seq: "5",
+    ...overrides,
+  };
+}
+
+// One File as the record holds it, with the fields a test does not name left
+// as the fake Space's first File a Bot delivered.
+export function fileOf(overrides: Partial<FileSummary> = {}): FileSummary {
+  return {
+    id: "lf1",
+    chat: "h1",
+    name: "report.html",
+    media_type: "text/html",
+    size: 1200,
+    sha256: "ab".repeat(32),
+    author: { kind: "bot", id: "b1" },
+    acting: "u1",
+    at: new Date().toISOString(),
+    seq: "6",
+    ...overrides,
+  };
+}
+
+// A copy of one Page, so a caller cannot change the fake Space's own state
+// through the answer it renders.
+function copyPage(view: PageView): PageView {
+  return {
+    ...view,
+    access:
+      view.access.kind === "people"
+        ? { kind: "people", users: [...view.access.users] }
+        : { ...view.access },
+  };
+}
+
 // Answers the client's HTTP calls from the fake Space: the File download path,
 // which is how an app Card's HTML arrives, and the sign-out route, whose body
 // says which sessions it ends.
@@ -688,6 +773,23 @@ export function serveFiles() {
       return new Response(JSON.stringify({ signed_out: true }), {
         status: 200,
         headers: { "content-type": "application/json" },
+      });
+    }
+    // The Page viewer's frame reads the current HTML from this same-origin
+    // route, which checks the reader's access on every request.
+    if (path.startsWith("/api/pages/") && path.endsWith("/content")) {
+      const page = decodeURIComponent(
+        path.slice("/api/pages/".length, path.length - "/content".length),
+      );
+      if (space.pagePrivate[page] === true) return new Response("not found", { status: 404 });
+      const html = space.pageContents[page];
+      if (html === undefined) return new Response("not found", { status: 404 });
+      return new Response(html, {
+        status: 200,
+        headers: {
+          "content-type": "text/html",
+          "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'",
+        },
       });
     }
     if (!path.startsWith("/api/files/")) return new Response("not found", { status: 404 });
@@ -777,6 +879,22 @@ export const space = {
   files: [] as FileSummary[],
   // The HTML each File holds, so the File download path can answer it.
   fileContents: {} as Record<string, string>,
+  // The Pages the Space holds, like `page_show` answers them. A page keeps its
+  // current metadata here; the Cards and viewers under test read it again
+  // whenever the record says a Page changed.
+  pages: [] as PageView[],
+  // Pages that exist but that the caller may not read: `page_show` refuses them
+  // the way the Space refuses a private Page, without saying it exists.
+  pagePrivate: {} as Record<string, boolean>,
+  // The HTML each Page's content route answers, by Page. A test may leave one
+  // out to model a missing blob.
+  pageContents: {} as Record<string, string>,
+  // The `page_show` reads the client sent, in order.
+  pageShows: [] as string[],
+  // The owner writes the client sent, in order.
+  pageRenames: [] as { page: string; title: string }[],
+  pageSharings: [] as { page: string; access: PageAccess }[],
+  pageDeletes: [] as string[],
   messages: [] as Message[],
   otherMessages: [] as Message[],
   // What a `search` command answers, by the words the surface sent. The
@@ -808,6 +926,9 @@ export const space = {
     waiting?: RunWait | null;
   },
   chatDelay: null as null | ((chatId: string) => Promise<void>),
+  // A `page_library` read can be held open, so a test can read the loading
+  // state and a failed read's retry.
+  pageLibraryDelay: null as null | (() => Promise<void>),
   handlers: null as SubscriptionHandlers | null,
   // What the record says about each Run. A Run this map omits has succeeded.
   // A Run can also carry the steps and actions the record holds for it, which
@@ -898,6 +1019,16 @@ export const space = {
   users: defaultUsers() as User[],
   invitations: [] as Invitation[],
   invitationSeq: 0,
+  // Whether a joining User receives My Bot, like `space_settings` answers.
+  welcomeBot: true,
+  // Whether this Space runs managed Desktops. The fake starts without them so
+  // the many Settings tests keep their Computers section.
+  computersCapability: {
+    desktops: false,
+    limit: 3,
+    used: 0,
+    always_on: false,
+  } as DesktopCapability,
   // The clients signed in as the account, and the one the caller reads through.
   // The session commands answer from the list, and only that id reads current.
   sessions: defaultSessions() as Session[],
@@ -929,6 +1060,16 @@ export const space = {
   // The Hosted Computers the Space was asked to create, and the sharing
   // changes it was asked to make.
   computerCreates: [] as { name: string; sharing: Computer["sharing"] }[],
+  computerRenames: [] as { computer: string; name: string }[],
+  spaceQuotasUpdates: [] as {
+    desktops_per_user: number;
+    desktops_per_space: number;
+  }[],
+  computerWakes: [] as string[],
+  computerStops: [] as string[],
+  adminComputers: [] as AdminComputer[],
+  adminStops: [] as string[],
+  computerDeletes: [] as string[],
   computerUpdates: [] as { computer: string; sharing: Computer["sharing"] }[],
   // The rules the Space was asked to add and to remove.
   ruleAdds: [] as unknown[],
@@ -940,9 +1081,12 @@ export const space = {
   // with `releaseMemoryRead`, so two reads can land out of the order they were
   // asked for.
   memoryHolds: [] as { release: () => void }[],
-  // The Providers the Space connected and refreshed, and the Models made default.
+  // The Providers the Space connected and refreshed, the keys it replaced, the
+  // Providers it removed, and the Models made default.
   connects: [] as unknown[],
   refreshes: [] as string[],
+  replaces: [] as { provider: string; api_key: string }[],
+  removals: [] as string[],
   defaults: [] as string[],
   // The catalog reads the Space was asked for.
   catalogRefreshes: 0,
@@ -972,6 +1116,8 @@ export const space = {
     space.computer.workspace = "/w";
     space.computer.id = "p1";
     space.computer.screen = false;
+    space.computer.asleep = false;
+    space.computer.starting = false;
     space.otherComputer.kind = "local";
     space.otherComputer.online = false;
     space.otherComputer.name = "Laptop";
@@ -980,6 +1126,8 @@ export const space = {
     space.otherComputer.workspace = "/other";
     space.otherComputer.id = "p9";
     space.otherComputer.screen = false;
+    space.otherComputer.asleep = false;
+    space.otherComputer.starting = false;
     space.computer.supports_grants = true;
     space.computer.supports_full_access = true;
     space.otherComputer.supports_grants = true;
@@ -992,6 +1140,9 @@ export const space = {
     space.hostedComputer.sharing = "shared";
     space.hostedComputer.space = true;
     space.hostedComputer.screen = true;
+    space.hostedComputer.online = true;
+    space.hostedComputer.asleep = false;
+    space.hostedComputer.starting = false;
     // A test that created a Computer leaves the first three in place.
     space.computers = computers;
     space.bot.name = "Scout";
@@ -1011,6 +1162,13 @@ export const space = {
     space.timeouts = {};
     space.files = [];
     space.fileContents = {};
+    space.pages = [];
+    space.pagePrivate = {};
+    space.pageContents = {};
+    space.pageShows = [];
+    space.pageRenames = [];
+    space.pageSharings = [];
+    space.pageDeletes = [];
     space.messages = [];
     space.otherMessages = [];
     space.searchAnswers = {};
@@ -1041,6 +1199,7 @@ export const space = {
     space.takeovers = [];
     space.takeoverReply = null;
     space.chatDelay = null;
+    space.pageLibraryDelay = null;
     space.handlers = null;
     space.runs = {};
     space.runShows = [];
@@ -1081,6 +1240,13 @@ export const space = {
     space.revoked = [];
     space.deviceApprovals = [];
     space.computerCreates = [];
+    space.computerRenames = [];
+    space.spaceQuotasUpdates = [];
+    space.computerWakes = [];
+    space.computerStops = [];
+    space.adminComputers = [];
+    space.adminStops = [];
+    space.computerDeletes = [];
     space.computerUpdates = [];
     space.ruleAdds = [];
     space.ruleRemoves = [];
@@ -1094,6 +1260,15 @@ export const space = {
     space.users = defaultUsers();
     space.invitations = [];
     space.invitationSeq = 0;
+    space.welcomeBot = true;
+    space.computersCapability = {
+      desktops: false,
+      limit: 3,
+      used: 0,
+      space_limit: 10,
+      space_used: 0,
+      always_on: false,
+    };
     space.sessions = defaultSessions();
     space.sessionId = "s2";
     space.loggedOut = null;
@@ -1336,6 +1511,30 @@ export const space = {
     space.messages = [...space.messages, message];
     return message;
   },
+  // A Bot Message that carries a Page Card, as the Space records a Bot's first
+  // Page save. The Page joins the Space's own state, so `page_show` answers the
+  // metadata the Card asks for; the Message joins the Chat's record, so
+  // `chat_read` answers with the Card.
+  showPageCard(reference: PageCardReference, page: PageView | null = null): Message {
+    const shown = page ?? pageOf({ id: reference.page, current_version: reference.version });
+    if (!space.pages.some((known) => known.id === shown.id)) {
+      space.pages = [...space.pages, copyPage(shown)];
+    }
+    const message: Message = {
+      id: `page${space.messages.length + 1}`,
+      chat: space.chat.id,
+      author: { kind: "bot", id: bot.id },
+      acting: "u1",
+      text: "",
+      at: "2026-01-01T00:00:01.000Z",
+      seq: String(space.messages.length + 2),
+      run: null,
+      file: null,
+      card: { kind: "page", input: { page: reference.page, version: reference.version } },
+    };
+    space.messages = [...space.messages, message];
+    return message;
+  },
   // The record compacts a Chat: the Message whose cursor is `upToSeq` carries
   // the boundary mark a read answers with, and the summary stays the Model's,
   // never the stream's. The record keeps every Message.
@@ -1487,6 +1686,94 @@ export class FakeCommands {
       }
       case "file_list":
         return [...space.files] as T;
+      case "page_show": {
+        const asked = args as { page: string };
+        space.pageShows.push(asked.page);
+        const known = space.pages.find((page) => page.id === asked.page);
+        // A Page the caller may not read and a Page that does not exist get the
+        // same refusal, as the Space answers both.
+        if (!known || space.pagePrivate[asked.page] === true) {
+          throw refuseCommand("not_found", "no such Page");
+        }
+        return copyPage(known) as T;
+      }
+      case "page_library": {
+        const asked = args as { bot: string };
+        if (space.pageLibraryDelay) await space.pageLibraryDelay();
+        const pages: PageSummary[] = space.pages
+          .filter((page) => page.bot === asked.bot && space.pagePrivate[page.id] !== true)
+          .map((page) => ({
+            id: page.id,
+            chat: page.chat,
+            title: page.title,
+            current_version: page.current_version,
+            owner: page.owner,
+            bot: page.bot,
+            access: page.access,
+            shared: page.owner !== space.account.id,
+            updated: page.updated,
+          }));
+        // The Space answers only the Files this Bot delivered in Chats the
+        // caller may read; the fake Space's Chats are all the caller's own.
+        const files = space.files.filter(
+          (file) => file.author.kind === "bot" && file.author.id === asked.bot,
+        );
+        const answer: PageLibraryView = { bot: asked.bot, pages, files };
+        return answer as T;
+      }
+      case "page_rename": {
+        const asked = args as { page: string; title: string };
+        space.pageRenames.push(asked);
+        const known = space.pages.find((page) => page.id === asked.page);
+        if (!known || known.owner !== space.account.id) {
+          throw refuseCommand("not_found", "no such Page");
+        }
+        const title = asked.title.trim();
+        if (title === "") throw refuseCommand("invalid_argument", "a Page needs a title");
+        space.pages = space.pages.map((page) =>
+          page.id === known.id ? { ...page, title, updated: "2026-01-01T00:00:02.000Z" } : page,
+        );
+        emit("neha.page.renamed", { page: known.id, title });
+        const next = space.pages.find((page) => page.id === known.id);
+        if (!next) throw refuseCommand("not_found", "no such Page");
+        return copyPage(next) as T;
+      }
+      case "page_sharing": {
+        const asked = args as { page: string; access: PageAccess };
+        space.pageSharings.push(asked);
+        const known = space.pages.find((page) => page.id === asked.page);
+        if (!known || known.owner !== space.account.id) {
+          throw refuseCommand("not_found", "no such Page");
+        }
+        if (asked.access.kind === "people" && asked.access.users.length === 0) {
+          throw refuseCommand("invalid_argument", "a Page shared with People names someone");
+        }
+        const previous = known.access;
+        space.pages = space.pages.map((page) =>
+          page.id === known.id
+            ? { ...page, access: asked.access, updated: "2026-01-01T00:00:02.000Z" }
+            : page,
+        );
+        emit("neha.page.access.changed", {
+          page: known.id,
+          previous,
+          access: asked.access,
+        });
+        const next = space.pages.find((page) => page.id === known.id);
+        if (!next) throw refuseCommand("not_found", "no such Page");
+        return copyPage(next) as T;
+      }
+      case "page_delete": {
+        const asked = args as { page: string };
+        space.pageDeletes.push(asked.page);
+        const known = space.pages.find((page) => page.id === asked.page);
+        if (!known || known.owner !== space.account.id) {
+          throw refuseCommand("not_found", "no such Page");
+        }
+        space.pages = space.pages.filter((page) => page.id !== known.id);
+        emit("neha.page.deleted", { page: known.id, access: known.access });
+        return { page: known.id } as T;
+      }
       case "approval_list": {
         // Like the Space's JSON, each answer carries its own copies, and names
         // only the approvals the User may still answer: the asked Chat's, or
@@ -1499,6 +1786,101 @@ export class FakeCommands {
       }
       case "computer_list":
         return space.computers.map((known) => ({ ...known })) as T;
+      case "computer_capabilities": {
+        const used = space.computers.filter(
+          (known) => known.owner === space.account.id && known.kind === "hosted" && !known.space,
+        ).length;
+        const space_used = space.computers.filter(
+          (known) => known.kind === "hosted" && !known.space,
+        ).length;
+        return { ...space.computersCapability, used, space_used } as T;
+      }
+      case "computer_admin_inventory": {
+        if (!space.account.is_admin) {
+          throw refuseCommand(
+            "forbidden",
+            "only the Space Owner or an Admin lists managed Computers",
+          );
+        }
+        const computers = space.computersCapability.desktops
+          ? space.adminComputers.map((known) => ({
+              ...known,
+              bots: known.bots.map((bot) => ({ ...bot })),
+            }))
+          : [];
+        return { computers } as T;
+      }
+      case "computer_admin_stop": {
+        if (!space.account.is_admin) {
+          throw refuseCommand(
+            "forbidden",
+            "only the Space Owner or an Admin stops managed Computers",
+          );
+        }
+        if (!space.computersCapability.desktops) {
+          throw refuseCommand("invalid_argument", "this Space does not run managed Computers");
+        }
+        if (space.computersCapability.always_on) {
+          throw refuseCommand("invalid_argument", "this Space keeps Desktops awake");
+        }
+        const asked = args as { computer: string };
+        const known = space.adminComputers.find((entry) => entry.id === asked.computer);
+        if (known === undefined) throw refuseCommand("not_found", "no such Computer");
+        known.online = false;
+        known.starting = false;
+        known.asleep = true;
+        space.adminStops.push(asked.computer);
+        return {
+          computer: { ...known, bots: known.bots.map((bot) => ({ ...bot })) },
+        } as T;
+      }
+      case "computer_wake": {
+        const asked = args as { computer: string };
+        if (!space.computersCapability.desktops) {
+          throw refuseCommand("invalid_argument", "this Space does not run managed Desktops");
+        }
+        const known = space.computers.find((entry) => entry.id === asked.computer);
+        if (!known) throw refuseCommand("not_found", "no such Computer");
+        space.computerWakes.push(asked.computer);
+        known.asleep = false;
+        known.starting = true;
+        known.online = false;
+        const admin = space.adminComputers.find((entry) => entry.id === known.id);
+        if (admin) {
+          admin.asleep = false;
+          admin.starting = true;
+          admin.online = false;
+        }
+        return { computer: { ...known } } as T;
+      }
+      case "computer_stop": {
+        const asked = args as { computer: string };
+        if (!space.computersCapability.desktops) {
+          throw refuseCommand("invalid_argument", "this Space does not run managed Desktops");
+        }
+        const known = space.computers.find((entry) => entry.id === asked.computer);
+        if (!known) throw refuseCommand("not_found", "no such Computer");
+        space.computerStops.push(asked.computer);
+        known.asleep = true;
+        known.starting = false;
+        known.online = false;
+        const admin = space.adminComputers.find((entry) => entry.id === known.id);
+        if (admin) {
+          admin.asleep = true;
+          admin.starting = false;
+          admin.online = false;
+        }
+        return { computer: { ...known } } as T;
+      }
+      case "computer_delete": {
+        const asked = args as { computer: string };
+        const known = space.computers.find((entry) => entry.id === asked.computer);
+        if (!known) throw refuseCommand("not_found", "no such Computer");
+        space.computerDeletes.push(asked.computer);
+        space.computers = space.computers.filter((entry) => entry.id !== asked.computer);
+        space.adminComputers = space.adminComputers.filter((entry) => entry.id !== asked.computer);
+        return { computer: asked.computer } as T;
+      }
       case "computer_create": {
         // A Space names the Hosted Computer it now holds and writes it to the
         // record, so the page hears about its own write.
@@ -1510,17 +1892,34 @@ export class FakeCommands {
           id: `p${space.computers.length + 10}`,
           owner: "u1",
           kind: "hosted",
-          online: true,
+          online: !space.computersCapability.desktops,
           workspace: `/hosted/${asked.name}`,
           name: asked.name,
           sharing: asked.sharing,
           space: false,
           screen: true,
+          asleep: space.computersCapability.desktops,
+          starting: false,
           supports_grants: false,
           supports_full_access: false,
           sandboxed: true,
         };
         space.computers = [...space.computers, created];
+        space.adminComputers = [
+          ...space.adminComputers,
+          {
+            id: created.id,
+            owner: created.owner,
+            owner_name: space.account.display_name,
+            name: created.name,
+            space: created.space,
+            online: created.online,
+            screen: created.screen,
+            asleep: created.asleep,
+            starting: created.starting,
+            bots: [],
+          },
+        ];
         emit("neha.computer.created", {
           computer: created.id,
           owner: created.owner,
@@ -1539,6 +1938,17 @@ export class FakeCommands {
         space.computerUpdates.push(asked);
         known.sharing = asked.sharing;
         emit("neha.computer.updated", { computer: known.id, sharing: known.sharing });
+        return { ...known } as T;
+      }
+      case "computer_rename": {
+        const asked = args as { computer: string; name: string };
+        const known = space.computers.find((entry) => entry.id === asked.computer);
+        if (!known) throw refuseCommand("not_found", "no such Computer");
+        space.computerRenames.push(asked);
+        known.name = asked.name;
+        const admin = space.adminComputers.find((entry) => entry.id === known.id);
+        if (admin) admin.name = asked.name;
+        emit("neha.computer.renamed", { computer: known.id, name: known.name });
         return { ...known } as T;
       }
       case "bot_show": {
@@ -2056,6 +2466,20 @@ export class FakeCommands {
         space.providers = [...space.providers, provider];
         emit("neha.provider.added", { provider: provider.id });
         return { provider, models: [] } as T;
+      }
+      case "provider_update": {
+        const asked = args as { provider: string; api_key: string };
+        space.replaces.push({ provider: asked.provider, api_key: asked.api_key });
+        emit("neha.provider.key_replaced", { provider: asked.provider });
+        return { provider: asked.provider } as T;
+      }
+      case "provider_remove": {
+        const asked = args as { provider: string };
+        space.removals.push(asked.provider);
+        space.providers = space.providers.filter((known) => known.id !== asked.provider);
+        space.models = space.models.filter((known) => known.provider !== asked.provider);
+        emit("neha.provider.removed", { provider: asked.provider });
+        return { provider: asked.provider } as T;
       }
       case "provider_refresh": {
         const asked = args as { provider: string };
@@ -2645,6 +3069,44 @@ export class FakeCommands {
       case "user_list":
         // Like the Space's answer, each row is its own copy, in join order.
         return space.users.map((known) => ({ ...known })) as T;
+      case "space_settings":
+        return { welcome_bot: space.welcomeBot } as T;
+      case "space_update": {
+        if (!space.account.is_admin) {
+          throw refuseCommand(
+            "forbidden",
+            "only the Space Owner or an Admin changes the Space's settings",
+          );
+        }
+        const asked = args as { welcome_bot: boolean };
+        space.welcomeBot = asked.welcome_bot;
+        return { welcome_bot: space.welcomeBot } as T;
+      }
+      case "space_quotas_update": {
+        if (!space.account.is_admin) {
+          throw refuseCommand(
+            "forbidden",
+            "only the Space Owner or an Admin changes the Space's settings",
+          );
+        }
+        const asked = args as {
+          desktops_per_user: number;
+          desktops_per_space: number;
+        };
+        if (asked.desktops_per_user < 1 || asked.desktops_per_space < 1) {
+          throw refuseCommand("invalid_argument", "Desktop quotas must be at least 1");
+        }
+        if (asked.desktops_per_user > asked.desktops_per_space) {
+          throw refuseCommand(
+            "invalid_argument",
+            "the per-User Desktop quota cannot exceed the per-Space quota",
+          );
+        }
+        space.spaceQuotasUpdates.push(asked);
+        space.computersCapability.limit = asked.desktops_per_user;
+        space.computersCapability.space_limit = asked.desktops_per_space;
+        return { ...asked, user: account.id } as T;
+      }
       case "invitation_create": {
         if (!space.account.is_admin) {
           throw refuseCommand("forbidden", "only the Space Owner or an Admin invites a User");

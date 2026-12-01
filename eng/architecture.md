@@ -2,11 +2,11 @@
 
 This page states the shape of Neha: what runs where, how the parts talk, and where each rule is enforced. [specs/](../specs/) states behavior and boundaries; [Ownership](#ownership) states which one wins.
 
-## Deliverables and processes
+## Forms and processes
 
-Neha is one Rust codebase assembled by deliverable. The Space is the server: it holds the record and is its only writer. Everything else is a client of the Space or an executor for a Bot.
+Neha is one Rust codebase assembled by form. The Space is the server: it holds the record and is its only writer. Everything else is a client of the Space or an executor for a Bot.
 
-| Deliverable | Processes | How it reaches the Space |
+| Form | Processes | How it reaches the Space |
 | --- | --- | --- |
 | Server, `neha serve` | The Space | Listens on loopback; a TLS proxy presents its origin |
 | Desktop app | An Electron shell, a `neha serve` child for a Local Space, and a `neha computer` child for a Local Computer | The window loads the Local Space or a Hosted Space; closing the window hides the app, and a Local Space keeps running unless the User set the app to exit |

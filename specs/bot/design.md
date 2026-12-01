@@ -25,6 +25,8 @@ A tool of an MCP server is an action the Space runs: it calls the server and rec
 
 A Bot moves Files with its CLI, not with a tool: its shell can run `neha file get` and `neha chat send --file` with the run token in its environment. The system prompt carries this built-in skill and tells the Bot never to print the token.
 
+A Bot authors Pages with its CLI too: `neha page save` reads the run token, records the Page and its Card, and needs no loop tool.
+
 An outside harness is a loop that runs on the Bot's Computer. Its work lands in the record as any Bot's work does.
 
 The Bot's Computer can change, and a move changes only where its actions run.
@@ -38,6 +40,8 @@ A picture an action makes is a Blob in the record, named by the action that made
 ## Steps and actions
 
 A step holds one Model call and the actions that call requests. A completed step never runs again; the record gives its result back to the context. A step interrupted before it completes runs again from its start.
+
+A run has no fixed step limit. It continues until it answers, the User stops it, or it fails.
 
 The resumed step replays the results of the actions it already recorded, then continues from the first action it did not record. A replayed result carries the picture its action recorded.
 

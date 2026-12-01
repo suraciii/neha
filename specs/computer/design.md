@@ -135,11 +135,17 @@ A process-local Hosted Computer is online while the Space process runs. A worker
 
 A worker-backed Hosted Computer is created stopped. Its deployment starts it when the Computer has queued, running, or waiting work, or when its operator configured it always on. It stops after an idle period with no such work.
 
-A waiting run starts when the worker's channel connects. Starting and stopping a worker is a deployment action; there is no client command for it yet.
+A waiting run starts when the worker's channel connects. A User MAY wake or stop a Desktop; a Wake holds it awake for ten minutes without work, and the idle period applies after the hold.
 
 A run already in flight when its worker stops follows the channel-loss rule: its in-flight actions are unknown and the Space records the failure. Background processes do not keep a worker awake beyond the run that started them.
 
-Removing a Bot removes its directory when that removal is implemented; the Computer's worker and Workspace root stay while another Bot uses them. Removing the last Bot, and deleting a Computer, are not yet specified. Saving and restoring a Workspace are not yet specified.
+Deleting a Computer is specified: its owner MAY delete a Hosted Computer that is not the Space Computer and has no Bot.
+
+The Space asks the Supervisor to delete the worker (a missing worker counts as deleted), appends `neha.computer.deleted` authored by the owner, then the projection removes the Computer. The Space removes the Workspace best-effort.
+
+If the append fails after the worker is deleted, the record still names the Computer and the manager recreates the worker when work needs it.
+
+Removing a Bot removes its directory when that removal is implemented; the Computer's worker and Workspace root stay while another Bot uses them. Saving and restoring a Workspace are not yet specified.
 
 ## Files
 

@@ -10,7 +10,7 @@
 //! a Workspace path relative to the deployment's data directory.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use neha::id::Id;
@@ -41,7 +41,15 @@ pub struct WorkerConfig {
     supervisor_token: String,
     always_on: bool,
     idle: Duration,
+    desktops_per_user: u32,
+    desktops_per_space: u32,
 }
+
+/// How long a manual Wake holds a Desktop awake without work.
+///
+/// Ten minutes covers a User who is reading the screen or about to connect;
+/// the idle timer then takes over again.
+const WAKE_HOLD: Duration = Duration::from_secs(10 * 60);
 
 impl WorkerConfig {
     /// Reads the deployment's worker settings, when it has any.
@@ -59,12 +67,22 @@ impl WorkerConfig {
             .and_then(|value| value.parse::<u64>().ok())
             .map(Duration::from_secs)
             .unwrap_or(Duration::from_secs(600));
+        let desktops_per_user = std::env::var("NEHA_DESKTOPS_PER_USER")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or(3);
+        let desktops_per_space = std::env::var("NEHA_DESKTOPS_PER_SPACE")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or(10);
 
         Some(Self {
             supervisor_url,
             supervisor_token,
             always_on,
             idle,
+            desktops_per_user,
+            desktops_per_space,
         })
     }
 
@@ -82,7 +100,29 @@ impl WorkerConfig {
             supervisor_token: supervisor_token.into(),
             always_on,
             idle,
+            desktops_per_user: 3,
+            desktops_per_space: 10,
         }
+    }
+
+    /// Sets how many Desktops each User and the whole Space may hold.
+    #[must_use]
+    pub fn with_desktop_limits(mut self, per_user: u32, per_space: u32) -> Self {
+        self.desktops_per_user = per_user;
+        self.desktops_per_space = per_space;
+        self
+    }
+
+    /// Returns how many Desktops each User and the whole Space may hold.
+    #[must_use]
+    pub fn desktop_limits(&self) -> (u32, u32) {
+        (self.desktops_per_user, self.desktops_per_space)
+    }
+
+    /// Whether this deployment keeps Desktops awake.
+    #[must_use]
+    pub fn always_on(&self) -> bool {
+        self.always_on
     }
 }
 
@@ -132,6 +172,25 @@ impl SupervisorClient {
         self.post(computer, "stop").await
     }
 
+    async fn delete(&self, computer: Id) -> Result<(), String> {
+        let response = self
+            .client
+            .delete(format!("{}/v1/workers/{computer}", self.base))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(|error| supervisor_failure("delete", &error))?;
+        // The Supervisor answers 404 when the worker is already gone, which is
+        // the state the caller asked for.
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        response
+            .error_for_status()
+            .map_err(|error| supervisor_failure("delete", &error))?;
+        Ok(())
+    }
+
     async fn post(&self, computer: Id, action: &str) -> Result<(), String> {
         self.client
             .post(format!("{}/v1/workers/{computer}/{action}", self.base))
@@ -142,6 +201,133 @@ impl SupervisorClient {
             .error_for_status()
             .map_err(|error| supervisor_failure(action, &error))?;
         Ok(())
+    }
+}
+
+/// The lifecycle of a worker-backed Desktop as this Space knows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkerPhase {
+    /// No worker is running.
+    Asleep,
+    /// A start was asked for and the channel is not up yet.
+    Starting,
+    /// The worker runs and its channel is up.
+    Awake,
+}
+
+/// The one worker runtime a Space uses: the Supervisor client, each Desktop's
+/// phase, and the manual holds that keep a Desktop awake without work.
+pub struct WorkerRuntime {
+    config: WorkerConfig,
+    client: SupervisorClient,
+    phases: Mutex<HashMap<Id, WorkerPhase>>,
+    held_until: Mutex<HashMap<Id, Instant>>,
+}
+
+impl WorkerRuntime {
+    /// Builds the runtime for a worker-backed Space.
+    pub fn new(config: WorkerConfig) -> Result<Arc<Self>, String> {
+        let client = SupervisorClient::new(&config)?;
+        Ok(Arc::new(Self {
+            config,
+            client,
+            phases: Mutex::new(HashMap::new()),
+            held_until: Mutex::new(HashMap::new()),
+        }))
+    }
+
+    /// Returns how many Desktops each User and the whole Space may hold.
+    #[must_use]
+    pub fn limits(&self) -> (u32, u32) {
+        self.config.desktop_limits()
+    }
+
+    /// Whether this deployment keeps Desktops awake.
+    #[must_use]
+    pub fn always_on(&self) -> bool {
+        self.config.always_on()
+    }
+
+    /// Returns the phase this Space last saw, or Asleep before it saw one.
+    #[must_use]
+    pub fn phase(&self, computer: Id) -> WorkerPhase {
+        self.phases
+            .lock()
+            .ok()
+            .and_then(|phases| phases.get(&computer).copied())
+            .unwrap_or(WorkerPhase::Asleep)
+    }
+
+    /// Records the phase the manager observed.
+    pub fn set_phase(&self, computer: Id, phase: WorkerPhase) {
+        if let Ok(mut phases) = self.phases.lock() {
+            phases.insert(computer, phase);
+        }
+    }
+
+    /// Whether a manual Wake still holds this Desktop awake.
+    #[must_use]
+    pub fn held(&self, computer: Id) -> bool {
+        self.held_until
+            .lock()
+            .ok()
+            .and_then(|held| held.get(&computer).copied())
+            .is_some_and(|until| Instant::now() < until)
+    }
+
+    /// Holds this Desktop awake for ten minutes without work.
+    pub fn hold(&self, computer: Id) {
+        if let Ok(mut held) = self.held_until.lock() {
+            held.insert(computer, Instant::now() + WAKE_HOLD);
+        }
+    }
+
+    /// Ends a manual hold.
+    pub fn clear_hold(&self, computer: Id) {
+        if let Ok(mut held) = self.held_until.lock() {
+            held.remove(&computer);
+        }
+    }
+
+    /// Creates a worker container. The manager owns creation; a User's Wake
+    /// only starts an existing worker.
+    async fn create(&self, computer: Id, workspace: &str, token: &str) -> Result<(), String> {
+        self.client.create(computer, workspace, token).await
+    }
+
+    /// Starts a worker without a manual hold; the manager's tick uses it.
+    async fn start(&self, computer: Id) -> Result<(), String> {
+        self.client.start(computer).await
+    }
+
+    /// Holds a Desktop awake because a User asked, and marks it starting.
+    ///
+    /// The manager creates the worker on its next tick and starts it; waking
+    /// before the worker exists therefore waits for the manager instead of
+    /// asking the Supervisor to start a container it has not created.
+    pub async fn wake(&self, computer: Id) -> Result<(), String> {
+        self.hold(computer);
+        self.set_phase(computer, WorkerPhase::Starting);
+        Ok(())
+    }
+
+    /// Stops a Desktop and ends any manual hold.
+    pub async fn stop(&self, computer: Id) -> Result<(), String> {
+        self.clear_hold(computer);
+        self.client.stop(computer).await?;
+        self.set_phase(computer, WorkerPhase::Asleep);
+        Ok(())
+    }
+
+    /// Removes a Desktop's worker. A worker the Supervisor no longer has is
+    /// already in the state the caller asked for.
+    pub async fn delete(&self, computer: Id) -> Result<(), String> {
+        let result = self.client.delete(computer).await;
+        if let Ok(mut phases) = self.phases.lock() {
+            phases.remove(&computer);
+        }
+        self.clear_hold(computer);
+        result
     }
 }
 
@@ -164,27 +350,20 @@ fn supervisor_failure(operation: &str, error: &reqwest::Error) -> String {
 }
 
 /// Starts the background lifecycle manager for one worker-backed Space.
-pub fn spawn(server: Arc<SpaceServer>, config: WorkerConfig) -> tokio::task::JoinHandle<()> {
+pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let client = match SupervisorClient::new(&config) {
-            Ok(client) => client,
-            Err(_) => {
-                tracing::error!(
-                    target: "neha::worker",
-                    event = "worker.disabled",
-                    reason = "supervisor_client",
-                    error_kind = "client",
-                    "cannot build the worker Supervisor client"
-                );
-                return;
-            }
-        };
+        let config = runtime.config.clone();
         let mut provisioned: HashSet<Id> = HashSet::new();
         let mut running: HashSet<Id> = HashSet::new();
         let mut last_active: HashMap<Id, Instant> = HashMap::new();
         let mut stopped: HashSet<Id> = HashSet::new();
         let mut warned: HashSet<Id> = HashSet::new();
 
+        // This process has seen no worker yet: every Hosted Computer starts
+        // the projection's life asleep until the manager starts it.
+        for (computer, _) in snapshot(&server).0 {
+            runtime.set_phase(computer, WorkerPhase::Asleep);
+        }
         while !server.is_closed() {
             let (computers, active) = snapshot(&server);
             for (computer, workspace) in computers {
@@ -194,7 +373,7 @@ pub fn spawn(server: Arc<SpaceServer>, config: WorkerConfig) -> tokio::task::Joi
                             match supervised(
                                 computer,
                                 "create",
-                                client.create(computer, &workspace, &token),
+                                runtime.create(computer, &workspace, &token),
                             )
                             .await
                             {
@@ -211,14 +390,23 @@ pub fn spawn(server: Arc<SpaceServer>, config: WorkerConfig) -> tokio::task::Joi
                     continue;
                 }
                 let now = Instant::now();
-                if config.always_on || active.contains(&computer) {
+                if config.always_on || active.contains(&computer) || runtime.held(computer) {
                     last_active.insert(computer, now);
                     stopped.remove(&computer);
-                    match supervised(computer, "start", client.start(computer)).await {
+                    match supervised(computer, "start", runtime.start(computer)).await {
                         Ok(()) => {
                             running.insert(computer);
+                            runtime.set_phase(
+                                computer,
+                                if server.links.online(computer) {
+                                    WorkerPhase::Awake
+                                } else {
+                                    WorkerPhase::Starting
+                                },
+                            );
                         }
                         Err(error) => {
+                            runtime.set_phase(computer, WorkerPhase::Asleep);
                             // The container may have been removed outside this
                             // manager. Forget the provisioning so the next tick
                             // asks the Supervisor to create it again.
@@ -231,7 +419,7 @@ pub fn spawn(server: Arc<SpaceServer>, config: WorkerConfig) -> tokio::task::Joi
                 } else {
                     let since = *last_active.entry(computer).or_insert(now);
                     if !stopped.contains(&computer) && now.duration_since(since) >= config.idle {
-                        match supervised(computer, "stop", client.stop(computer)).await {
+                        match supervised(computer, "stop", runtime.stop(computer)).await {
                             Ok(()) => {
                                 stopped.insert(computer);
                                 running.remove(&computer);

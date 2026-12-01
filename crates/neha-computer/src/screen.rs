@@ -231,7 +231,13 @@ impl Desktops {
             .await
             .map_err(|error| ScreenError::Starting(format!("{}: {error}", folder.display())))?;
         let address = ScreenAddress::of(display);
-        let (children, x_pid) = self.spawn(bot, &folder, address).await?;
+        let (children, x_pid) = match self.spawn(bot, &folder, address).await {
+            Ok(started) => started,
+            Err(error) => {
+                clean_display(display);
+                return Err(error);
+            }
+        };
         // A shutdown may have run while the desktop was starting: its display
         // must not enter the table after the drain, or it would outlive the
         // channel that owns it.
@@ -358,7 +364,9 @@ impl Desktops {
             .expect("the desktop table is not poisoned")
             .remove(bot);
         if let Some(desktop) = desktop {
+            let display = desktop.address.display;
             end(desktop.children).await;
+            clean_display(display);
         }
     }
 
@@ -384,7 +392,9 @@ impl Desktops {
             .map(|(_, desktop)| desktop)
             .collect();
         for desktop in desktops {
+            let display = desktop.address.display;
             end(desktop.children).await;
+            clean_display(display);
         }
     }
 
@@ -444,10 +454,20 @@ impl Desktops {
         let mut children = vec![x_server];
 
         let mut manager = Command::new(&self.settings.window_manager);
+        // Openbox keeps its session/config under HOME. A worker's real home
+        // is read-only or absent, and a manager that cannot initialize does
+        // not map the browser window.
+        let manager_home =
+            std::env::temp_dir().join(format!("neha-window-manager-{}", address.display));
+        let _ = std::fs::create_dir_all(&manager_home);
         manager
             .env_clear()
+            // Replace a manager left by an abandoned start and rescan any
+            // window that was already created.
+            .arg("--replace")
             .env("PATH", DESKTOP_PATH)
             .env("DISPLAY", &display)
+            .env("HOME", manager_home)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -455,6 +475,13 @@ impl Desktops {
             Ok(child) => {
                 guard.watch(&child);
                 children.push(child);
+                // Do not let the browser map before the manager owns the
+                // display: such a window can stay unmapped forever.
+                let _ = crate::screen_driver::wait_for_window_manager(
+                    &display,
+                    Duration::from_millis(500),
+                )
+                .await;
             }
             Err(error) => {
                 end(std::mem::take(&mut children)).await;
@@ -554,14 +581,29 @@ impl Drop for StartGuard {
 /// inside it, and its shared memory is small by default.
 fn browser_command(settings: &DesktopSettings, display: &str, folder: &Path) -> Command {
     let profile = folder.join(".browser");
+    // A worker restart reuses the Bot's profile, but Chromium leaves a
+    // SingletonLock naming the old container. A stale lock makes the new
+    // browser answer with an "already in use" dialog instead of a page.
+    for name in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
+        let _ = std::fs::remove_file(profile.join(name));
+    }
     let mut browser = Command::new(&settings.browser);
     browser
         .env_clear()
         .env("PATH", DESKTOP_PATH)
         .env("DISPLAY", display)
         .env("HOME", folder)
-        .args(["--user-data-dir", &profile.to_string_lossy()])
-        .args(["--no-sandbox", "--disable-dev-shm-usage"])
+        // Debian's chromium wrapper reorders unknown flags and their separate
+        // values, so the profile must be one argument.
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .args([
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            // Xvnc has no reliable GPU path; software painting keeps its
+            // framebuffer populated instead of intermittently black.
+            "--disable-gpu",
+            "--enable-unsafe-swiftshader",
+        ])
         .args([
             "--test-type",
             "--no-first-run",
@@ -747,11 +789,42 @@ async fn end(mut children: Vec<Child>) {
                 libc::kill(-(pid as i32), libc::SIGTERM);
             }
         }
-        let _ = child.start_kill();
+    }
+    // Give the X server and its clients a moment to remove their sockets
+    // themselves before the process groups are killed.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        let mut running = false;
+        for child in &mut children {
+            if child.try_wait().ok().flatten().is_none() {
+                running = true;
+            }
+        }
+        if !running || tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    for child in &mut children {
+        if child.try_wait().ok().flatten().is_none() {
+            #[cfg(unix)]
+            if let Some(pid) = child.id() {
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGKILL);
+                }
+            }
+            let _ = child.start_kill();
+        }
     }
     for child in &mut children {
         let _ = child.wait().await;
     }
+}
+
+/// Removes the display files a stopped X server may leave behind.
+fn clean_display(display: u16) {
+    let _ = std::fs::remove_file(format!("/tmp/.X{display}-lock"));
+    let _ = std::fs::remove_file(format!("/tmp/.X11-unix/X{display}"));
 }
 
 /// Whether a name is one path component a directory can be made from.
@@ -796,11 +869,11 @@ mod tests {
             .collect();
         let at = args
             .iter()
-            .position(|arg| arg == "--user-data-dir")
+            .position(|arg| arg.starts_with("--user-data-dir="))
             .expect("the command names the profile");
         assert_eq!(
-            args[at + 1],
-            folder.join(".browser").to_string_lossy(),
+            args[at],
+            format!("--user-data-dir={}", folder.join(".browser").display()),
             "the profile sits beside the Bot's files"
         );
         assert!(args.iter().any(|arg| arg == "--no-sandbox"));
@@ -811,6 +884,25 @@ mod tests {
             if name == "DISPLAY" {
                 assert_eq!(value, Some(std::ffi::OsStr::new(":90")));
             }
+        }
+    }
+
+    #[test]
+    fn a_new_browser_drops_the_stale_profile_lock() {
+        let root = tempfile::tempdir().expect("a temporary folder");
+        let profile = root.path().join(".browser");
+        std::fs::create_dir_all(&profile).expect("the profile folder");
+        for name in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
+            std::fs::write(profile.join(name), b"stale").expect("a stale lock");
+        }
+
+        let _ = super::browser_command(&settings("x"), ":90", root.path());
+
+        for name in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
+            assert!(
+                !profile.join(name).exists(),
+                "the stale lock is gone before the browser starts"
+            );
         }
     }
 
