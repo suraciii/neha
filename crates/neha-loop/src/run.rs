@@ -11,7 +11,7 @@
 //! a served call asked the User to take control. That run records no start for
 //! the action it stood before, ends with [`RunOutcome::StandingAside`], and
 //! resumes the same step from the record.
-//! The loop stops with a final Message, a failure, or a step limit.
+//! The loop stops with a final Message, a failure, or a User's stop.
 
 use std::collections::HashSet;
 use std::future::Future;
@@ -59,8 +59,6 @@ pub struct RunRequest {
     pub thinking: Option<neha::surface::ThinkingLevel>,
     /// Provider-native state from the step before this request, when resuming.
     pub continuation: Option<Continuation>,
-    /// How many steps the run may take.
-    pub max_steps: usize,
     /// The step to finish first, when the run resumes after an approval, a
     /// credential request, or a recovery.
     pub resume: Option<Resume>,
@@ -77,7 +75,7 @@ pub struct RunRequest {
 }
 
 impl RunRequest {
-    /// Builds a request with the default step limit and the built-in tools.
+    /// Builds a request with the built-in tools.
     #[must_use]
     pub fn new(system: impl Into<String>, history: Vec<Message>, max_output: u32) -> Self {
         Self {
@@ -87,7 +85,6 @@ impl RunRequest {
             context_window: 0,
             thinking: None,
             continuation: None,
-            max_steps: 8,
             resume: None,
             start_step: 1,
             tools: tools::specs(),
@@ -106,13 +103,6 @@ impl RunRequest {
     #[must_use]
     pub fn with_tools(mut self, tools: Vec<ToolSpec>) -> Self {
         self.tools = tools;
-        self
-    }
-
-    /// Changes the step limit.
-    #[must_use]
-    pub fn with_max_steps(mut self, max_steps: usize) -> Self {
-        self.max_steps = max_steps;
         self
     }
 
@@ -631,7 +621,6 @@ where
         context_window,
         thinking,
         continuation,
-        max_steps,
         resume,
         start_step,
         tools,
@@ -640,7 +629,6 @@ where
     let mut messages = Vec::with_capacity(history.len() + 8);
     messages.push(Message::system(system));
     messages.extend(history);
-    let max_steps = max_steps.min(u32::MAX as usize) as u32;
     // A resumed run finishes the step that waited before it calls the Model,
     // and its usage starts from that step's reply.
     let mut resume = resume;
@@ -663,7 +651,8 @@ where
     // changed with the User's own work.
     let mut observe_before_input = observe_before_input;
 
-    for step in first_step..=max_steps {
+    let mut step = first_step;
+    loop {
         // A stop that landed before this step starts runs none of it.
         if recorder.cancelled().await {
             return Ok(RunOutcome::Cancelled);
@@ -1154,13 +1143,10 @@ where
         recorder
             .step(step, reply_usage, tool_calls, skipped)
             .await?;
+        step = step
+            .checked_add(1)
+            .expect("a run cannot take u32::MAX steps");
     }
-
-    Ok(RunOutcome::Reply {
-        text: format!("I stopped after {max_steps} steps without a final answer."),
-        usage,
-        succeeded: false,
-    })
 }
 
 /// The tokens one request may spend on input before it must be trimmed.
@@ -3386,11 +3372,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_step_limit_ends_a_run_that_keeps_calling_tools() {
-        let model = FakeModel::with(vec![
-            call_reply("list_files", json!({"path": "."})),
-            call_reply("list_files", json!({"path": "."})),
-        ]);
+    async fn a_run_keeps_going_past_eight_tool_steps_until_it_answers() {
+        let mut replies: Vec<_> = (0..9)
+            .map(|_| call_reply("list_files", json!({"path": "."})))
+            .collect();
+        replies.push(reply("done"));
+        let model = FakeModel::with(replies);
         let runtime = FakeRuntime::default();
         let mut recorder = TestRecorder::default();
 
@@ -3399,15 +3386,16 @@ mod tests {
                 &runtime,
                 &model,
                 &mut recorder,
-                RunRequest::new("system", Vec::new(), 100).with_max_steps(2),
+                RunRequest::new("system", Vec::new(), 100),
             )
             .await,
         );
 
-        assert!(!succeeded);
-        assert!(text.contains("2 steps"));
-        assert_eq!(recorder.steps.len(), 2);
-        assert_eq!(recorder.started.len(), 2);
+        assert!(succeeded);
+        assert_eq!(text, "done");
+        // Nine tool steps, then the step that carries the answer.
+        assert_eq!(recorder.steps.len(), 10);
+        assert_eq!(recorder.started.len(), 9);
     }
 
     #[tokio::test]
@@ -4084,7 +4072,6 @@ mod tests {
         let mut recorder = TestRecorder::default();
         let request = RunRequest::new("system", history, 100)
             .with_context_window(4_000)
-            .with_max_steps(1)
             // The test measures the tool results, not the schema cost: a small
             // window would otherwise count the built-in schemas.
             .with_tools(Vec::new());

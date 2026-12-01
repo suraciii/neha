@@ -79,7 +79,7 @@ The runtime enforces these limits, and an action that breaks one returns an erro
 - On a process-local Hosted Computer, the shell runs in a `bubblewrap` sandbox: the machine's system directories are read-only, the Computer's Workspace root is the only place where files persist, and the process list, `/dev`, `/proc`, and `/tmp` are the sandbox's own. On a worker-backed Hosted Computer, the container is the fence instead: the shell runs in the container with a read-only root filesystem, its own `/tmp` tmpfs, and no nested sandbox. Either way Bots on the same Hosted Computer can reach each other's directories in the Workspace, and the shell cannot see the Space's record, secrets, File store, or another Computer's Workspace.
 - On a Local Computer in granted mode, the shell runs in a sandbox that allows persistent writes only in the Bot's own directory, the folders its owner granted, and the run's `--cwd` directory; with full access the shell runs directly as the machine's user, with no sandbox. The file tools check their own write paths. Reading follows the machine user's rights, except the Computer's configuration directory in granted mode, so run only prompts you trust.
 - A tool result keeps its first 8 KiB and last 24 KiB and names the omitted byte count, including output beyond the capture limit. A write is limited to 64 KiB. A file read reads at most 8 MiB, then shows its first 8 KiB and last 24 KiB with the omitted count.
-- A run stops after 8 steps. If the Model keeps asking for tools, the Bot answers with a failure Message and the Space stays available.
+- A run has no fixed step cap. It continues until the Model answers, the User stops it, or a failure ends it.
 
 ## What the milestone does not do
 

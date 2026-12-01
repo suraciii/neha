@@ -9777,20 +9777,17 @@ async fn a_tool_cannot_leave_the_workspace() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_run_that_keeps_calling_tools_stops_at_the_step_limit() {
+async fn a_run_keeps_going_past_eight_tool_steps_until_it_answers() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
-    let mut script = vec![tool("list_files", json!({"path": "."})); 8];
-    script.push(text("I am still here."));
+    let mut script = vec![tool("list_files", json!({"path": "."})); 9];
+    script.push(text("I answered after nine steps."));
     let (base, provider_task) = scripted_provider(script).await;
     let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
 
-    let failed = send(&mut socket, chat, "keep listing files").await;
-    assert_eq!(failed["status"], "failed");
-    assert!(failed["text"].as_str().unwrap().contains("8 steps"));
-    let after = send(&mut socket, chat, "are you still there?").await;
-    assert_eq!(after["status"], "succeeded");
-    assert_eq!(after["text"], "I am still here.");
+    let answered = send(&mut socket, chat, "keep listing files").await;
+    assert_eq!(answered["status"], "succeeded");
+    assert_eq!(answered["text"], "I answered after nine steps.");
     socket.close(None).await.unwrap();
     provider_task.abort();
     running.shutdown().await;
