@@ -1,6 +1,6 @@
 import { cleanup, render } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it } from "vitest";
-import { BOT_ART } from "./avatarArt";
+
 import BotAvatar, {
   BOT_COLOURS,
   BOT_SHAPES,
@@ -8,14 +8,13 @@ import BotAvatar, {
   botColour,
   botShape,
 } from "./BotAvatar";
-import { liveArt } from "./liveArt";
+import { CAT_LOOKS, catArt, catLook } from "./catArt";
 
 afterEach(cleanup);
 
 const STATES: BotState[] = ["idle", "working", "waiting", "blocked", "thinking", "done", "unread"];
 const SIZES = ["sm", "md", "lg", "xl"] as const;
 const CORPUS = Array.from({ length: 5000 }, (_, index) => `Bot ${index}`);
-
 const PRODUCT_SHAPES = [
   "arch",
   "bean",
@@ -43,7 +42,7 @@ const PRODUCT_SHAPES = [
   "tablet",
   "teardrop",
   "wedge",
-];
+] as const;
 const PRODUCT_COLOURS = [
   "black",
   "blue",
@@ -56,25 +55,24 @@ const PRODUCT_COLOURS = [
   "red",
   "violet",
   "yellow",
-];
+] as const;
 
 function draw(name: string, state?: BotState, size?: (typeof SIZES)[number]) {
   const view = render(() => <BotAvatar name={name} state={state} size={size} />);
   const root = view.container.querySelector(".bav");
-  const art = root?.querySelector(".bav__art");
-  if (!root || !art) throw new Error("the picture did not render");
+  const art = root?.querySelector(".bav__art--cat");
+  if (!root || !art) throw new Error("the cat did not render");
   const classes = Array.from(root.classList);
   return {
     root,
     art,
     shape: classes.find((value) => value.startsWith("bav-shape--"))?.slice("bav-shape--".length),
     colour: classes.find((value) => value.startsWith("bav-c--"))?.slice("bav-c--".length),
-    classes: root.getAttribute("class") ?? "",
   };
 }
 
 describe("BotAvatar", () => {
-  it("keeps the product's twenty-six shapes and eleven colours in order", () => {
+  it("keeps the product's twenty-six identity values and eleven colours in order", () => {
     expect(BOT_SHAPES).toEqual(PRODUCT_SHAPES);
     expect(BOT_COLOURS).toEqual(PRODUCT_COLOURS);
   });
@@ -113,127 +111,57 @@ describe("BotAvatar", () => {
     }
   });
 
-  it("renders the extracted desktop art, one distinct still per shape", () => {
-    const seen = new Set<string>();
-    for (const name of CORPUS) {
-      const shape = botShape(name);
-      if (seen.has(shape)) continue;
-      const view = draw(name);
-      const svg = view.art.querySelector("svg");
-      expect(svg, `${shape} has an SVG`).toBeTruthy();
-      expect(svg?.getAttribute("viewBox"), `${shape} has a viewBox`).toBeTruthy();
-      expect(svg?.querySelector("path"), `${shape} paints a body`).toBeTruthy();
-      expect(view.art.innerHTML, `${shape} is not an <img>`).not.toContain("<img");
-      seen.add(shape);
-      cleanup();
+  it("draws a cat head with two eyes for every shape", () => {
+    const looks = new Set<string>();
+    for (const shape of BOT_SHAPES) {
+      const art = catArt(shape);
+      const host = document.createElement("div");
+      host.innerHTML = art.markup;
+      const svg = host.querySelector("svg");
+      expect(svg?.getAttribute("data-cat-shape"), shape).toBe(shape);
+      expect(svg?.querySelector("[data-cat-head]"), shape).toBeTruthy();
+      expect(svg?.querySelectorAll("[data-cat-eye]"), shape).toHaveLength(2);
+      expect(svg?.querySelector("img"), shape).toBeNull();
+      looks.add(catLook(shape).key);
     }
-    expect(seen.size).toBe(26);
-    // Compare the source art, not the rendered markup: every instance gets a
-    // unique id, so two instances of one shape differ in innerHTML.
-    expect(new Set(Object.values(BOT_ART)).size).toBe(26);
+    expect(CAT_LOOKS).toHaveLength(13);
+    expect(looks.size).toBe(13);
   });
 
-  it("gives every picture its own mask ids, so a roster does not share the first mask", () => {
+  it("renders each cat picture independently", () => {
     const view = render(() => (
       <>
         <BotAvatar name="Ada" />
         <BotAvatar name="Ada" />
       </>
     ));
-    const ids = Array.from(view.container.querySelectorAll("[id]")).map((node) => node.id);
-    expect(ids.length).toBeGreaterThan(0);
-    expect(new Set(ids).size).toBe(ids.length);
-    expect(view.container.querySelectorAll(".bav__art > svg")).toHaveLength(2);
+    expect(view.container.querySelectorAll(".bav__art--cat > svg")).toHaveLength(2);
   });
 
-  it("resolves every body and mask reference inside its own picture", () => {
-    const view = render(() => (
-      <>
-        <BotAvatar name="Ada" />
-        <BotAvatar name="Ada" />
-      </>
-    ));
-    for (const art of view.container.querySelectorAll(".bav__art")) {
-      const ids = new Set(Array.from(art.querySelectorAll("[id]")).map((node) => node.id));
-      const refs = [
-        ...Array.from(art.querySelectorAll("[href]")).map(
-          (node) => node.getAttribute("href") ?? "",
-        ),
-        ...Array.from(art.querySelectorAll("[mask]")).map(
-          (node) => node.getAttribute("mask") ?? "",
-        ),
-      ].flatMap((value) => [...value.matchAll(/#([^)"' ]+)/g)].map((match) => match[1]!));
-      expect(refs.length).toBeGreaterThan(0);
-      for (const ref of refs) expect(ids.has(ref), `${ref} resolves in its own picture`).toBe(true);
-    }
-  });
-
-  it("uses a chosen picture over the name's derivation", () => {
+  it("uses a chosen cat face and colour over the name's derivation", () => {
     const view = render(() => <BotAvatar name="Ada" shape="star" colour="green" />);
     const root = view.container.querySelector(".bav");
     expect(root?.classList.contains("bav-shape--star")).toBe(true);
     expect(root?.classList.contains("bav-c--green")).toBe(true);
     expect(root?.classList.contains("bav-shape--hex")).toBe(false);
     expect(root?.classList.contains("bav-c--violet")).toBe(false);
+    expect(
+      view.container.querySelector("svg[data-cat-shape]")?.getAttribute("data-cat-shape"),
+    ).toBe("star");
   });
 
-  it("has a live body for every catalogue shape", () => {
-    for (const shape of BOT_SHAPES) {
-      const art = liveArt(shape);
-      expect(art.body.length, shape).toBeGreaterThan(0);
-      expect(art.bodyWidth, shape).toBeGreaterThan(0);
-      expect(art.bodyHeight, shape).toBeGreaterThan(0);
-    }
-    expect(liveArt("pumpkin").stems).toHaveLength(2);
-  });
+  it("runs the cat's live layer for the create preview and keeps stills static", () => {
+    const still = draw("Ada");
+    expect(still.art.querySelector("[data-cat-body]")?.getAttribute("transform")).toBe("");
 
-  it("bounds the blob from its arcs, not its radii", () => {
-    const blob = liveArt("blob");
-    expect(blob.center.x).toBeCloseTo(49.07, 1);
-    expect(blob.center.y).toBeCloseTo(49.07, 1);
-    expect(blob.bodyWidth).toBeCloseTo(58.88, 1);
-  });
-
-  it("covers every live body with its mask region", () => {
-    for (const shape of BOT_SHAPES) {
-      const art = liveArt(shape);
-      const view = render(() => (
-        <BotAvatar name="Ada" shape={shape} colour="violet" pose="front" />
-      ));
-      const mask = view.container.querySelector<SVGMaskElement>("svg[data-bav-live] mask");
-      const x = Number(mask?.getAttribute("x") ?? 0);
-      const y = Number(mask?.getAttribute("y") ?? 0);
-      const width = Number(mask?.getAttribute("width") ?? 0);
-      const height = Number(mask?.getAttribute("height") ?? 0);
-      expect(x, shape).toBeLessThanOrEqual(art.bounds.x);
-      expect(y, shape).toBeLessThanOrEqual(art.bounds.y);
-      expect(x + width, shape).toBeGreaterThanOrEqual(art.bounds.x + art.bounds.width);
-      expect(y + height, shape).toBeGreaterThanOrEqual(art.bounds.y + art.bounds.height);
-      cleanup();
-    }
-  });
-
-  it("runs the live engine for the create preview's front pose", () => {
-    const view = render(() => (
+    const live = render(() => (
       <BotAvatar name="Ada" shape="sparkle" colour="violet" pose="front" />
     ));
-    const art = view.container.querySelector(".bav__art");
-    const svg = art?.querySelector<SVGSVGElement>("svg[data-bav-live]");
-    expect(svg?.getAttribute("data-bav-live")).toBe("sparkle");
-    expect(svg?.querySelectorAll("[data-live-eye]")).toHaveLength(2);
-    expect(svg?.querySelector("[data-live-body] path[fill='var(--bav-fill)']")).toBeTruthy();
-    expect(svg?.querySelector("[data-live-body]")?.getAttribute("transform")).toContain(
-      "translate(",
-    );
-    expect(art?.querySelector("g[fill='var(--bav-ground)']")).toBeNull();
-
-    cleanup();
-    const blob = render(() => <BotAvatar name="Ada" shape="blob" colour="violet" pose="front" />);
-    const blobBody =
-      blob.container
-        .querySelector("[data-live-body] path[fill='var(--bav-fill)']")
-        ?.getAttribute("d") ?? "";
-    expect(blobBody.match(/M/g)?.length ?? 0).toBe(1);
+    const body = live.container.querySelector("[data-cat-body]");
+    const svg = live.container.querySelector("svg");
+    expect(svg?.getAttribute("data-cat-shape")).toBe("sparkle");
+    expect(svg?.querySelectorAll("[data-cat-eye]")).toHaveLength(2);
+    expect(body?.getAttribute("transform")).toContain("translate(");
   });
 
   it("carries size and state as classes; only the states that need the User get a dot", () => {

@@ -313,7 +313,7 @@ The roster offers **New Bot**: the User names the Bot, picks its shape and colou
 
 An untouched picture follows the name. The choice lists the Local Computers the User owns, and one that is offline cannot be picked. Without a choice the Bot starts on the User's Space Computer.
 
-The form opens as a compact raised sheet in the roster's list area, below the search field, with the large front picture preview, the name field, the thirteen shapes, eleven colours, the Computer choice, Cancel, and the ink primary action.
+The form opens as a compact raised sheet in the roster's list area, below the search field. It holds the large front cat preview, the name field, the thirteen cat faces, eleven coat colours, and the Computer choice; Cancel and the ink primary action close the row.
 
 The client opens the new Bot's Chat. [Bot](../bot/product.md#creating-a-bot) owns what a new Bot starts with, and [Computer](../computer/product.md#adding-a-local-computer) owns when a paired Computer is online.
 

@@ -1,15 +1,13 @@
-import { createUniqueId, Show } from "solid-js";
+import { Show } from "solid-js";
 
-import { BOT_ART, botArt } from "./avatarArt";
-import LiveAvatar from "./LiveAvatar";
+import CatAvatar from "./CatAvatar";
 
 import "./BotAvatar.css";
 
-// The Bot's picture is the exact still the Grok Bot desktop app renders, not a
-// redrawn approximation: one of its twenty-six bodies and the same pair of eye
-// holes. A chosen body and colour win; otherwise both come from the name, so a
+// Every Bot is a cat in Neha's own face system. The persisted shape and colour
+// still choose the cat's face and coat; otherwise both come from the name, so a
 // Bot looks the same every time it appears. The create page's front pose uses
-// the live engine; the identity stills stay exact for every other surface. A
+// the live engine; the identity stills stay still for every other surface. A
 // wait, an unread answer, or a block adds the corner dot.
 
 export type BotState = "idle" | "working" | "waiting" | "blocked" | "thinking" | "done" | "unread";
@@ -28,9 +26,10 @@ export interface BotAvatarProps {
   class?: string;
 }
 
-// The product's twenty-six shapes, in the order the product lists them. The
-// index is part of the derivation, so this order is the contract: a name keeps
-// its shape while the catalogue is unchanged.
+// The persisted catalogue's twenty-six values, in the order the product lists
+// them. The index is part of the derivation, so this order is the contract: a
+// name keeps its cat face while the catalogue is unchanged. The create page
+// offers thirteen of them.
 export const BOT_SHAPES = [
   "arch",
   "bean",
@@ -107,22 +106,17 @@ export function botColour(name: string): BotColour {
   return BOT_COLOURS[band % BOT_COLOURS.length] ?? "gray";
 }
 
-// The exact Grok Bot still is injected as markup because it carries its own
-// defs, mask, and nested SVG. The only change is a per-instance suffix on the
-// document-global ids; the colour comes from the wrapper's --bav-fill.
 export default function BotAvatar(props: BotAvatarProps) {
   const state = () => props.state ?? "idle";
   const size = () => props.size ?? "md";
   const shape = () => {
     const chosen = props.shape;
-    return chosen !== undefined && Object.hasOwn(BOT_ART, chosen) ? chosen : botShape(props.name);
+    return chosen !== undefined && BOT_SHAPES.includes(chosen) ? chosen : botShape(props.name);
   };
   const colour = () => {
     const chosen = props.colour;
     return chosen !== undefined && BOT_COLOURS.includes(chosen) ? chosen : botColour(props.name);
   };
-  const uid = createUniqueId();
-
   const classes = () =>
     [
       "bav",
@@ -137,12 +131,7 @@ export default function BotAvatar(props: BotAvatarProps) {
 
   return (
     <div class={classes()} aria-hidden="true">
-      <Show
-        when={props.pose === "front"}
-        fallback={<div class="bav__art" aria-hidden="true" innerHTML={botArt(shape(), uid)} />}
-      >
-        <LiveAvatar shape={shape()} state={state()} name={props.name} />
-      </Show>
+      <CatAvatar shape={shape()} state={state()} name={props.name} live={props.pose === "front"} />
       <Show when={state() === "waiting" || state() === "unread" || state() === "blocked"}>
         <span class="bav__dot" />
       </Show>

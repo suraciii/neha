@@ -22,6 +22,7 @@ import BotAvatar, {
   type BotState,
   botColour,
   botShape,
+  catLook,
 } from "@/shared/ui/BotAvatar";
 import Brand from "@/shared/ui/Brand";
 import Icon from "@/shared/ui/Icon";
@@ -93,8 +94,8 @@ interface RosterProps {
   onSignOut: () => void;
 }
 
-// The shapes the create page offers: the desktop app's curated thirteen, in
-// its order. The full twenty-six stay available to the name derivation.
+// The cat faces the create page offers, in the order their Chinese labels read.
+// The full twenty-six catalogue values stay available to the name derivation.
 const CREATE_SHAPES: BotShape[] = [
   "blob",
   "cloud",
@@ -196,10 +197,17 @@ function NewBotForm(props: {
   const [refused, setRefused] = createSignal<string | null>(null);
 
   // An empty form opens on the reference's starting picture. Once a name is
-  // typed, an untouched choice follows that name exactly as the roster does.
-  const previewShape = () => chosenShape() ?? (name().trim() === "" ? "sparkle" : botShape(name()));
+  // typed, an untouched choice follows the trimmed name exactly as the roster
+  // and the create payload do.
+  const trimmedName = () => name().trim();
+  const previewShape = () =>
+    chosenShape() ?? (trimmedName() === "" ? "sparkle" : botShape(trimmedName()));
   const previewColour = () =>
-    chosenColour() ?? (name().trim() === "" ? "violet" : botColour(name()));
+    chosenColour() ?? (trimmedName() === "" ? "violet" : botColour(trimmedName()));
+  // Old catalogue values can share a face; the picker highlights the face, not
+  // the stored value, so "egg" lights the Round face it actually draws.
+  const previewFace = () => catLook(previewShape()).key;
+  const faceSelected = (shape: BotShape) => catLook(shape).key === previewFace();
   const picturePinned = () => chosenShape() !== null || chosenColour() !== null;
   const locals = () => props.computers.filter((known) => known.kind === "local");
   const blank = () => name().trim() === "";
@@ -270,10 +278,10 @@ function NewBotForm(props: {
         <For each={CREATE_SHAPES}>
           {(shape) => (
             <button
-              class={`create-bot__shape${shape === previewShape() ? " is-selected" : ""}`}
+              class={`create-bot__shape${faceSelected(shape) ? " is-selected" : ""}`}
               type="button"
               aria-label={shapeLabel(shape)}
-              aria-pressed={shape === previewShape() ? "true" : "false"}
+              aria-pressed={faceSelected(shape) ? "true" : "false"}
               disabled={sending()}
               onClick={() => pickShape(shape)}
             >

@@ -462,7 +462,7 @@ describe("App bots", () => {
     type(view, "bot_name", "Nova");
     await readyToCreate(view);
     flush(() =>
-      fireEvent.click(element<HTMLButtonElement>(view, '.create-bot__shape[aria-label="Star"]')),
+      fireEvent.click(element<HTMLButtonElement>(view, '.create-bot__shape[aria-label="Starry"]')),
     );
     flush(() =>
       fireEvent.click(element<HTMLButtonElement>(view, '.create-bot__colour[aria-label="Green"]')),
@@ -480,6 +480,30 @@ describe("App bots", () => {
       name: "Nova",
       picture: { shape: "star", colour: "green" },
     });
+  });
+
+  it("highlights the face an aliased or padded name actually draws", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.chats = [];
+    const view = await openBotsList();
+    flush(() => fireEvent.click(pressed(view, "New Bot")));
+    await waitFor(() => expect(view.container.querySelector(".roster__form--create")).toBeTruthy());
+
+    const preview = () => view.container.querySelector(".create-bot__preview .bav");
+    const selectedFace = () =>
+      view.container
+        .querySelector<HTMLButtonElement>('.create-bot__shape[aria-pressed="true"]')
+        ?.getAttribute("aria-label");
+
+    type(view, "bot_name", "Kite");
+    await readyToCreate(view);
+    expect(preview()?.classList.contains("bav-shape--egg")).toBe(true);
+    expect(selectedFace()).toBe("Round");
+
+    type(view, "bot_name", "Nova ");
+    expect(preview()?.classList.contains("bav-shape--star")).toBe(true);
+    expect(selectedFace()).toBe("Starry");
   });
 
   it("pins both chosen fields when only the colour is picked", async () => {

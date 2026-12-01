@@ -24,7 +24,7 @@ A Bot works once the Space has a Provider.
 
 ## The Bot's picture
 
-A Bot's picture is chosen when the User creates it: one of the product's twenty-six shapes and one of its eleven named colors. The create page offers the desktop app's curated thirteen shapes and eleven colours.
+A Bot's picture is chosen when the User creates it: one of the product's thirteen cat faces and one of its eleven named coat colors. The remaining thirteen catalogue values keep old pictures stable and are not offered on the create page.
 
 The full twenty-six stay available to the name-derived default. A User who keeps the default leaves the picture to the name, so the same name always draws the same picture.
 
