@@ -167,6 +167,8 @@ pub struct PendingRun {
     pub command: Id,
     /// Whether this Run settles the command that queued it.
     pub settles_command: bool,
+    /// Whether an empty final reply is a silent success.
+    pub allow_silent: bool,
     /// The directory this run works in, when it named one.
     pub cwd: Option<String>,
     /// The access the run's actions carry, fixed when it starts.
@@ -580,13 +582,19 @@ pub async fn execute(
         CommandCall::GroupMemberRemove { group, member } => {
             group_member_remove(context, account, command_id, fingerprint, group, member).await
         }
+        CommandCall::GroupLeave { group } => {
+            group_leave(context, account, command_id, fingerprint, group).await
+        }
+        CommandCall::GroupDelete { group } => {
+            group_delete(context, account, command_id, fingerprint, group).await
+        }
         CommandCall::ChatOpen { bot } => {
             chat_open(context, account, command_id, fingerprint, bot).await
         }
         CommandCall::FileList { chat } => read(context.state, |state| {
-            state
-                .reads_chat(chat, account.id)
-                .ok_or_else(|| ApiError::not_found("no such Chat"))?;
+            if !state.reads_conversation(chat, account.id) {
+                return Err(ApiError::not_found("no such Conversation"));
+            }
             serde_json::to_value(state.files_of(chat, None)).map_err(json_error)
         }),
         CommandCall::PageShow { page } => read(context.state, |state| {
@@ -10927,8 +10935,14 @@ async fn bot_update(
         || update.thinking.is_some()
         || update.reset_model
         || update.reset_thinking;
+    let response_change = update.response_mode.is_some();
     let name_change = name.is_some();
-    if update.full_access.is_none() && grant_changes == 0 && !selection_change && !name_change {
+    if update.full_access.is_none()
+        && grant_changes == 0
+        && !selection_change
+        && !response_change
+        && !name_change
+    {
         return Err(ApiError::invalid_argument("a Bot update needs a change"));
     }
     if grant_changes > 1 {
@@ -10999,7 +11013,8 @@ async fn bot_update(
         || replacement.is_some()
         || add.is_some()
         || remove.is_some()
-        || selection_change;
+        || selection_change
+        || response_change;
     let (renamed, data, result) = {
         let state = context
             .state
@@ -11116,6 +11131,10 @@ async fn bot_update(
             // Selecting another Model keeps the Bot's own level only when the
             // new Model accepts it.
             check_thinking_capability(view, level)?;
+        }
+        if let Some(response_mode) = update.response_mode {
+            bot.response_mode = response_mode;
+            data["response_mode"] = json!(response_mode);
         }
         let mut renamed = None;
         if let Some(name) = name {
@@ -11800,6 +11819,47 @@ async fn group_member_remove(
     group: Id,
     member: GroupMemberRef,
 ) -> Result<Outcome, ApiError> {
+    remove_group_member(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        group,
+        member,
+        false,
+    )
+    .await
+}
+
+/// Leaves a Group and ends only the caller's work there.
+async fn group_leave(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    group: Id,
+) -> Result<Outcome, ApiError> {
+    remove_group_member(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        group,
+        GroupMemberRef::User { id: account.id },
+        true,
+    )
+    .await
+}
+
+async fn remove_group_member(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    group: Id,
+    member: GroupMemberRef,
+    self_leave: bool,
+) -> Result<Outcome, ApiError> {
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -11827,7 +11887,13 @@ async fn group_member_remove(
             .ok_or_else(|| ApiError::not_found("no such Group member"))?;
         match member {
             GroupMemberRef::User { id } => {
-                if view.owner != account.id || id == view.owner {
+                if self_leave {
+                    if id != account.id || view.owner == account.id {
+                        return Err(ApiError::forbidden(
+                            "only a non-owner member leaves a Group",
+                        ));
+                    }
+                } else if view.owner != account.id || id == view.owner {
                     return Err(ApiError::forbidden("only the Group Owner removes a User"));
                 }
             }
@@ -11900,6 +11966,109 @@ async fn group_member_remove(
         json!({"group": group, "member": member, "removed_by": account.id}),
     ));
     let result = json!({"group": group, "user": account.id});
+    let appended = append_confirming(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        drafts,
+        Some(result.clone()),
+        confirmations,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Deletes a Group and ends every Run and waiting request in it.
+async fn group_delete(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    group: Id,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let _decisions = context.approvals.lock().await;
+    let _group = context.groups.lock_many(&[group]).await;
+    let (bots, members) = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .reads_group(group, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Group"))?;
+        if view.owner != account.id {
+            return Err(ApiError::forbidden("only the Group Owner deletes a Group"));
+        }
+        let mut bots = view
+            .members
+            .iter()
+            .filter_map(|member| match member.member {
+                GroupMemberRef::Bot { id } => Some(id),
+                GroupMemberRef::User { .. } => None,
+            })
+            .collect::<Vec<_>>();
+        bots.sort_unstable();
+        bots.dedup();
+        let mut members = view
+            .members
+            .iter()
+            .filter_map(|member| match member.member {
+                GroupMemberRef::User { id } => Some(id),
+                GroupMemberRef::Bot { .. } => None,
+            })
+            .collect::<Vec<_>>();
+        members.sort_unstable();
+        (bots, members)
+    };
+    let mut admits = Vec::new();
+    for bot in &bots {
+        admits.push(context.runs.admit(*bot).await);
+    }
+    let mut gates = Vec::new();
+    for bot in &bots {
+        gates.push(context.runs.gate(*bot).await);
+    }
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let runs = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .chat_active_runs(group)
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let mut drafts = Vec::new();
+    let mut confirmations = Vec::new();
+    for run in runs {
+        let (mut ended, confirmation) = stop_end_events(context, &run)?;
+        if run.settles_command {
+            confirmations.push((run.command, confirmation));
+        }
+        drafts.append(&mut ended);
+    }
+    drafts.push(EventDraft::new(
+        EventKind::GroupDeleted,
+        Author::User(account.id),
+        json!({"group": group, "deleted_by": account.id, "members": members}),
+    ));
+    let result = json!({"group": group, "deleted": true, "user": account.id});
     let appended = append_confirming(
         context.store,
         context.state,
@@ -12231,7 +12400,7 @@ async fn bot_create(
     drafts.push(EventDraft::new(
         EventKind::BotCreated,
         Author::User(account.id),
-        json!({"bot": bot, "owner": account.id, "name": name, "computer": computer, "chat": chat, "thinking": arguments.thinking, "model": arguments.model, "picture": picture}),
+        json!({"bot": bot, "owner": account.id, "name": name, "computer": computer, "chat": chat, "thinking": arguments.thinking, "model": arguments.model, "picture": picture, "response_mode": "mentions"}),
     ));
     drafts.push(EventDraft::new(
         EventKind::ChatCreated,
@@ -12252,6 +12421,7 @@ async fn bot_create(
             "thinking": arguments.thinking,
             "model": arguments.model,
             "picture": picture,
+            "response_mode": "mentions",
         },
         "computer": computer_view,
         "chat": {"id": chat, "owner": account.id, "bot": bot},
@@ -12715,6 +12885,18 @@ fn resolve_group_route(
             bots.push(id);
         }
     }
+    if mentions.is_empty() && !all_bots {
+        for member in &view.members {
+            if let GroupMemberRef::Bot { id } = member.member
+                && state
+                    .bots
+                    .get(&id)
+                    .is_some_and(|bot| bot.response_mode == neha::surface::BotResponseMode::All)
+            {
+                bots.push(id);
+            }
+        }
+    }
     bots.sort_unstable();
     bots.dedup();
     mentions.sort_unstable();
@@ -12768,10 +12950,34 @@ async fn message_send(
         .map_err(|_| ApiError::internal("state lock"))?
         .groups
         .contains_key(&arguments.chat);
-    if is_group && (arguments.cwd.is_some() || arguments.file.is_some()) {
+    if is_group && arguments.cwd.is_some() {
         return Err(ApiError::invalid_argument(
-            "a Group send cannot name a working directory or File yet",
+            "a Group send cannot name a working directory yet",
         ));
+    }
+    {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if !state.reads_conversation(arguments.chat, account.id) {
+            return Err(ApiError::not_found("no such Conversation"));
+        }
+    }
+    if is_group && let Some(file) = arguments.file {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if !state
+            .files
+            .iter()
+            .any(|view| view.id == file && view.chat == arguments.chat)
+        {
+            return Err(ApiError::invalid_argument(
+                "a Group File must belong to the same Group",
+            ));
+        }
     }
     if !is_group && (!arguments.mentions.is_empty() || arguments.all_bots) {
         return Err(ApiError::invalid_argument(
@@ -12978,6 +13184,14 @@ async fn message_send(
             position: positions[bot],
             cwd: cwd.clone(),
         });
+        let allow_silent = is_group
+            && context
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("state lock"))?
+                .bots
+                .get(bot)
+                .is_some_and(|bot| bot.response_mode == neha::surface::BotResponseMode::All);
         drafts.push(
             EventDraft::new(
                 EventKind::RunQueued,
@@ -12989,6 +13203,7 @@ async fn message_send(
                     "message": message,
                     "command": command_id,
                     "settles_command": !is_group,
+                    "allow_silent": allow_silent,
                 }),
             )
             .acting(account.id),
@@ -14958,6 +15173,7 @@ pub async fn resume_pending(
         message: run.message,
         command: run.command,
         settles_command: run.settles_command,
+        allow_silent: run.allow_silent,
         cwd: run.cwd.clone(),
         access,
         once_grant: run.once_grant.clone(),
@@ -15055,6 +15271,23 @@ pub async fn file_upload(
     .await
 }
 
+fn ensure_bot_token_live(state: &State, token: &crate::state::BotToken) -> Result<(), ApiError> {
+    let live = state.bot_tokens.values().any(|live| {
+        live.run == token.run
+            && live.bot == token.bot
+            && live.chat == token.chat
+            && live.acting == token.acting
+            && live.expires > std::time::Instant::now()
+    });
+    if live {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden(
+            "the Bot's run token is no longer valid",
+        ))
+    }
+}
+
 /// Records a File a Bot's shell uploaded into its own Chat.
 pub async fn bot_file_upload(
     store: &Store,
@@ -15068,6 +15301,10 @@ pub async fn bot_file_upload(
         return Err(ApiError::forbidden(
             "a Bot's run token is bound to its own Chat",
         ));
+    }
+    {
+        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        ensure_bot_token_live(&state, token)?;
     }
 
     record_file(
@@ -15295,9 +15532,9 @@ async fn record_file(
     } = upload;
     {
         let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-        state
-            .reads_chat(chat, owner)
-            .ok_or_else(|| ApiError::not_found("no such Chat"))?;
+        if !state.reads_conversation(chat, owner) {
+            return Err(ApiError::not_found("no such Conversation"));
+        }
     }
     // The name and type are refused before the bytes take any room.
     FileAdded::check_name(&name)
@@ -15396,6 +15633,10 @@ pub async fn bot_message(
         return Err(ApiError::forbidden(
             "a Bot's run token is bound to its own Chat",
         ));
+    }
+    {
+        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        ensure_bot_token_live(&state, token)?;
     }
     let Some(file) = file else {
         return Err(ApiError::invalid_argument(
@@ -15628,6 +15869,10 @@ async fn compact_history(
     )
 }
 
+fn allows_silent(run: &crate::state::RunView) -> bool {
+    run.allow_silent
+}
+
 /// Finishes a recovered run whose final answer is already in the record.
 ///
 /// It needs no Computer and no Provider: the Message and the run's end are
@@ -15658,14 +15903,20 @@ async fn finish_recovered_final(
         )
         .await?;
     }
+    let silent = succeeded && text.trim().is_empty() && allows_silent(run);
     let message = Id::new();
-    let drafts = vec![
-        EventDraft::new(
-            EventKind::MessageAdded,
-            Author::Bot(run.bot),
-            json!({"message": message, "chat": run.chat, "text": text, "run": run.id}),
-        )
-        .acting(run.acting),
+    let mut drafts = Vec::new();
+    if !silent {
+        drafts.push(
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::Bot(run.bot),
+                json!({"message": message, "chat": run.chat, "text": text, "run": run.id}),
+            )
+            .acting(run.acting),
+        );
+    }
+    drafts.push(
         EventDraft::new(
             EventKind::RunFinished,
             Author::Bot(run.bot),
@@ -15676,7 +15927,7 @@ async fn finish_recovered_final(
                 } else {
                     crate::state::RunStatus::Failed
                 },
-                "reply": message,
+                "reply": if silent { None } else { Some(message) },
                 "usage": usage,
                 "error": if succeeded { serde_json::Value::Null } else {
                     serde_json::json!("the Model returned an empty reply")
@@ -15684,12 +15935,12 @@ async fn finish_recovered_final(
             }),
         )
         .acting(run.acting),
-    ];
+    );
     let confirmation = serde_json::json!({
         "run": run.id,
         "message": run.message,
         "status": if succeeded { "succeeded" } else { "failed" },
-        "reply": message,
+        "reply": if silent { None } else { Some(message) },
         "text": text,
         "usage": usage,
     });
@@ -16681,6 +16932,7 @@ async fn finish_run_with(
     let observe_before_input = state
         .lock()
         .is_ok_and(|state| state.is_handoff_resume(pending.run));
+    let allow_silent = pending.allow_silent;
     // The prompt is rebuilt for every request: the entries that apply now are
     // the ones this request reads.
     let mut request = RunRequest::new(
@@ -16692,6 +16944,7 @@ async fn finish_run_with(
     .with_tools(tools)
     .with_thinking(pending.thinking)
     .with_observe_before_input(observe_before_input)
+    .with_allow_silent(allow_silent)
     .with_continuation(continuation);
     if let Some(resume) = resume {
         // A resumed step's calls come from the record; the loop continues at
@@ -17318,7 +17571,8 @@ pub(crate) fn prepare_recovery(
             .ok_or_else(|| format!("step {} has no recorded reply", last.index))?;
         if reply.calls.is_empty() && !run.actions.iter().any(|action| action.step == last.index) {
             let content = reply.content.clone().unwrap_or_default();
-            return Ok(if content.trim().is_empty() {
+            let silent = content.trim().is_empty() && allows_silent(run);
+            return Ok(if content.trim().is_empty() && !silent {
                 RecoveryPlan::Final {
                     text: "The Model returned an empty reply.".to_owned(),
                     succeeded: false,
@@ -17369,7 +17623,8 @@ pub(crate) fn prepare_recovery(
         }
         let usage = base_usage + reply.usage.unwrap_or_default();
         let content = reply.content.clone().unwrap_or_default();
-        return Ok(if content.trim().is_empty() {
+        let silent = content.trim().is_empty() && allows_silent(run);
+        return Ok(if content.trim().is_empty() && !silent {
             RecoveryPlan::Final {
                 text: "The Model returned an empty reply.".to_owned(),
                 succeeded: false,
@@ -18070,7 +18325,8 @@ async fn finish_completion(
     if !run_is_active(state, pending.run)? {
         return Ok(Finished::Cancelled);
     }
-    let (drafts, result) = completion_drafts(&pending, text, usage, succeeded);
+    let silent = succeeded && text.trim().is_empty() && pending.allow_silent;
+    let (drafts, result) = completion_drafts(&pending, text, usage, succeeded, silent);
     let completion = append(
         store,
         state,
@@ -20352,6 +20608,7 @@ fn completion_drafts(
     text: String,
     usage: neha::usage::Usage,
     succeeded: bool,
+    silent: bool,
 ) -> (Vec<EventDraft>, Value) {
     let reply_id = Id::new();
     let status = if succeeded {
@@ -20359,31 +20616,37 @@ fn completion_drafts(
     } else {
         RunStatus::Failed
     };
-    let drafts = vec![
-        EventDraft::new(
-            EventKind::MessageAdded,
-            Author::Bot(pending.bot.id),
-            json!({"message": reply_id, "chat": pending.chat.id(), "text": text, "run": pending.run}),
-        )
-        .acting(pending.acting),
+    let mut drafts = Vec::new();
+    if !silent {
+        drafts.push(
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::Bot(pending.bot.id),
+                json!({"message": reply_id, "chat": pending.chat.id(), "text": text, "run": pending.run}),
+            )
+            .acting(pending.acting),
+        );
+    }
+    drafts.push(
         EventDraft::new(
             EventKind::RunFinished,
             Author::Bot(pending.bot.id),
             json!({
                 "run": pending.run,
                 "status": status,
-                "reply": reply_id,
+                "reply": if silent { None } else { Some(reply_id) },
                 "usage": usage,
                 "error": if succeeded { None } else { Some(text.clone()) },
             }),
         )
         .acting(pending.acting),
-    ];
+    );
     let result = json!({
         "run": pending.run,
         "message": pending.message,
         "status": status,
-        "reply": reply_id,
+        "reply": if silent { None } else { Some(reply_id) },
+        "silent": silent,
         "text": text,
         "usage": usage,
     });
@@ -23230,6 +23493,7 @@ impl<'a> Compactor<'a> {
             max_output,
             thinking: None,
             continuation: None,
+            allow_empty: false,
         };
         neha_loop::Model::complete(&self.space_model(), request)
             .await
@@ -23429,7 +23693,7 @@ fn search(state: &State, viewer: Id, arguments: &Search) -> Result<SearchResults
     // User's Chat answers no content, and a Bot scope limits content to that
     // Bot's Chat.
     let readable = |chat: Id| {
-        if state.reads_chat(chat, viewer).is_none() {
+        if !state.reads_conversation(chat, viewer) {
             return false;
         }
         if let Some(named) = arguments.chat
@@ -23554,9 +23818,43 @@ fn search(state: &State, viewer: Id, arguments: &Search) -> Result<SearchResults
         }
     }
 
-    // A Group is matched by its name once the record holds Groups. This
-    // build's state holds none, so a search answers no Group group instead of
-    // an empty one.
+    if arguments.chat.is_none() && !arguments.file && scoped_bot.is_none() {
+        let mut matched = state
+            .groups
+            .values()
+            .filter(|group| state.reads_group(group.id, viewer).is_some())
+            .filter(|group| group.name.to_lowercase().contains(&needle))
+            .cloned()
+            .collect::<Vec<_>>();
+        matched.sort_by(|left, right| {
+            right
+                .created
+                .cmp(&left.created)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        let more = matched.len() > limit;
+        matched.truncate(limit);
+        if !matched.is_empty() {
+            let results = matched
+                .into_iter()
+                .map(|group| SearchResult {
+                    id: group.id,
+                    place: Some(group.id),
+                    message: None,
+                    title: Some(group.name),
+                    snippet: None,
+                    author: None,
+                    acting: None,
+                    at: Some(group.created),
+                })
+                .collect();
+            groups.push(SearchGroup {
+                kind: SearchKind::Group,
+                results,
+                more,
+            });
+        }
+    }
 
     Ok(SearchResults { groups })
 }
@@ -24531,6 +24829,7 @@ mod tests {
             skills: Vec::new(),
             mcps: Vec::new(),
             picture: None,
+            response_mode: neha::surface::BotResponseMode::Mentions,
         }
     }
 
@@ -24560,7 +24859,17 @@ mod tests {
             actions: Vec::new(),
             plan: Vec::new(),
             waiting: None,
+            allow_silent: false,
         }
+    }
+
+    #[test]
+    fn silent_recovery_uses_the_runs_recorded_permission() {
+        let mut run = run_view(None);
+        run.allow_silent = true;
+        assert!(super::allows_silent(&run));
+        run.allow_silent = false;
+        assert!(!super::allows_silent(&run));
     }
 
     #[test]
@@ -25209,6 +25518,7 @@ mod tests {
             assert_eq!(state.messages.len(), 1, "an update posts no new Card");
         }
 
+        space.state.lock().unwrap().issue_bot_token(token.clone());
         super::bot_file_upload(
             &space.store,
             &space.state,
@@ -34197,6 +34507,7 @@ mod tests {
             message: Id::new(),
             command: Id::new(),
             settles_command: true,
+            allow_silent: false,
             cwd: None,
             access: AccessView {
                 full_access: false,
@@ -40910,6 +41221,7 @@ mod memory_pause {
                 id: group,
                 owner: actor,
                 name: "Team".to_owned(),
+                created: Timestamp::UNIX_EPOCH,
                 members: Vec::new(),
                 status: ChatStatus::Idle,
                 active_runs: Vec::new(),
@@ -40963,6 +41275,7 @@ mod memory_pause {
     fn a_group_memory_tool_call_reads_and_changes_no_private_memory() {
         use crate::state::{ChatStatus, State};
         use neha::memory::{MemoryKind, MemoryScope};
+        use neha::time::Timestamp;
         use neha_loop::tools::MemoryCall;
 
         let group = Id::new();
@@ -40973,6 +41286,7 @@ mod memory_pause {
                 id: group,
                 owner: Id::new(),
                 name: "Team".to_owned(),
+                created: Timestamp::UNIX_EPOCH,
                 members: Vec::new(),
                 status: ChatStatus::Idle,
                 active_runs: Vec::new(),
@@ -41091,6 +41405,7 @@ mod search_tests {
             skills: Vec::new(),
             mcps: Vec::new(),
             picture: None,
+            response_mode: neha::surface::BotResponseMode::Mentions,
         }
     }
 

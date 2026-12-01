@@ -1,7 +1,16 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account, Approval, Bot, ChatStatus, Commands, Computer, Message } from "@/shared/api";
+import type {
+  Account,
+  Approval,
+  Bot,
+  ChatStatus,
+  Commands,
+  Computer,
+  Group,
+  Message,
+} from "@/shared/api";
 import { timeOfDay } from "@/shared/lib/format";
 import ChatView from "./ChatView";
 
@@ -94,6 +103,9 @@ const secondUse: Approval = {
 };
 
 interface Overrides {
+  account?: Account;
+  group?: Group;
+  onGroupAction?: ChatViewProps["onGroupAction"];
   computer?: Computer | null;
   messages?: Message[];
   approvals?: Approval[];
@@ -119,7 +131,8 @@ function view(overrides: Overrides = {}) {
   const [edits, setEdits] = createSignal(0);
   const onSend: ChatViewProps["onSend"] = overrides.onSend ?? (async () => "sent");
   const base = {
-    account,
+    account: overrides.account ?? account,
+    group: overrides.group ?? null,
     users: [],
     commands,
     pageEvents: 0,
@@ -171,6 +184,7 @@ function view(overrides: Overrides = {}) {
         setDraft(text);
       }}
       onSend={onSend}
+      onGroupAction={overrides.onGroupAction}
     />
   );
   return render(() => <Harness />);
@@ -192,6 +206,50 @@ afterEach(() => {
 });
 
 describe("ChatView", () => {
+  it("asks a non-owner before leaving a Group", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Launch",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" } }, { member: { kind: "user", id: "u2" } }],
+      status: "idle",
+      active_runs: [],
+    };
+    const onGroupAction = vi.fn().mockResolvedValue(null);
+    const screen = view({
+      account: { ...account, id: "u2", display_name: "Grace" },
+      group,
+      onGroupAction,
+    });
+    const action = element<HTMLButtonElement>(screen.container, ".chat__group-action");
+    expect(action.getAttribute("aria-label")).toBe("Leave Launch");
+    expect(action.className).not.toContain("chat__group-action--danger");
+    action.focus();
+    flush(() => fireEvent.click(action));
+    expect(element(screen.container, ".group-action").textContent).toContain("Leave Launch?");
+    const dialog = element(screen.container, ".group-action");
+    expect(dialog.getAttribute("role")).toBe("alertdialog");
+    expect(dialog.getAttribute("aria-describedby")).toBe(
+      element(screen.container, ".group-action__text").id,
+    );
+    expect(onGroupAction).not.toHaveBeenCalled();
+    const cancel = [
+      ...screen.container.querySelectorAll<HTMLButtonElement>(".group-action button"),
+    ].find((known) => known.textContent === "Cancel");
+    if (!cancel) throw new Error("no Cancel confirmation");
+    flush(() => fireEvent.click(cancel));
+    await waitFor(() => expect(screen.container.querySelector(".group-action")).toBeNull());
+    expect(document.activeElement).toBe(action);
+    flush(() => fireEvent.click(action));
+    const leave = [
+      ...screen.container.querySelectorAll<HTMLButtonElement>(".group-action button"),
+    ].find((known) => known.textContent === "Leave Group");
+    if (!leave) throw new Error("no Leave Group confirmation");
+    flush(() => fireEvent.click(leave));
+    await waitFor(() => expect(onGroupAction).toHaveBeenCalledWith("leave"));
+  });
+
   it("offers the Screen control only for a Computer that declares a screen", () => {
     // A Hosted Computer the Space runs in its own process has no display.
     const without = view({ computer: { ...computer, kind: "hosted", screen: false } });

@@ -1949,6 +1949,7 @@ async fn a_bot_owner_shares_it_with_a_member() {
                 thinking: None,
                 reset_model: false,
                 reset_thinking: false,
+                response_mode: None,
             }),
         )
         .await
@@ -2388,6 +2389,8 @@ struct GroupFixture {
     member: Socket,
     owner_id: Id,
     member_id: Id,
+    owner_token: String,
+    member_token: String,
     group: Id,
     computer: Id,
     bots: Vec<Id>,
@@ -2506,8 +2509,6 @@ async fn group_fixture(names: &[&str], script: Vec<GroupReply>) -> (GroupFixture
     )
     .await;
     let group: Id = serde_json::from_value(created["group"].clone()).unwrap();
-    let _ = (owner_token, member_token);
-
     (
         GroupFixture {
             running,
@@ -2516,6 +2517,8 @@ async fn group_fixture(names: &[&str], script: Vec<GroupReply>) -> (GroupFixture
             member,
             owner_id,
             member_id,
+            owner_token,
+            member_token,
             group,
             computer,
             bots,
@@ -3212,4 +3215,396 @@ async fn a_group_send_snapshot_survives_interruption_and_restart() {
     assert_eq!(recorded.result, Some(first));
     restarted.shutdown().await;
     fixture.provider.task.abort();
+}
+
+// ---- Group completion (M7-B2) ----
+
+async fn group_response_mode(fixture: &mut GroupFixture, mode: neha::surface::BotResponseMode) {
+    command(
+        &mut fixture.owner,
+        CommandCall::BotUpdate(neha::surface::BotUpdate {
+            bot: fixture.bots[0],
+            name: None,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            grant_remove: None,
+            model: None,
+            thinking: None,
+            reset_model: false,
+            reset_thinking: false,
+            response_mode: Some(mode),
+        }),
+    )
+    .await;
+}
+
+async fn group_search(socket: &mut Socket, query: &str, file: bool) -> Value {
+    command(
+        socket,
+        CommandCall::Search(neha::surface::Search {
+            query: query.to_owned(),
+            chat: None,
+            bot: None,
+            file,
+            since: None,
+            until: None,
+            older: false,
+        }),
+    )
+    .await
+}
+
+fn search_kind<'a>(answer: &'a Value, kind: &str) -> Option<&'a Value> {
+    answer["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|group| group["kind"] == kind)
+}
+
+async fn group_upload(
+    fixture: &GroupFixture,
+    token: &str,
+    name: &str,
+    bytes: &[u8],
+) -> reqwest::Response {
+    reqwest::Client::new()
+        .post(format!(
+            "{}/api/chats/{}/files",
+            fixture.running.url(),
+            fixture.group
+        ))
+        .query(&[("name", name), ("media_type", "text/plain")])
+        .bearer_auth(token)
+        .body(bytes.to_vec())
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_all_mode_bot_answers_unaddressed_messages_and_empty_replies_are_silent() {
+    let (mut fixture, mut _outsider) = group_fixture(
+        &["Scout"],
+        vec![
+            GroupReply::Text(String::new()),
+            GroupReply::Text("audible".to_owned()),
+        ],
+    )
+    .await;
+
+    // The default mentions mode leaves an unaddressed Message alone.
+    let ignored = group_send(&mut fixture.owner, group_message(fixture.group, "ignored")).await;
+    assert!(queued_bots(&ignored).is_empty());
+    group_response_mode(&mut fixture, neha::surface::BotResponseMode::All).await;
+
+    let quiet = group_send(&mut fixture.owner, group_message(fixture.group, "quiet")).await;
+    assert_eq!(queued_bots(&quiet), fixture.bots);
+    let run: Id = serde_json::from_value(quiet["runs"][0]["run"].clone()).unwrap();
+    let finished = group_run(&mut fixture.owner, run, "succeeded").await;
+    assert!(finished["reply"].is_null(), "{finished}");
+    assert_eq!(
+        group_history(&mut fixture).await.len(),
+        2,
+        "no empty Bot Message"
+    );
+    let events = fixture
+        .running
+        .test_fields()
+        .store
+        .events_from(neha::seq::Seq::ZERO, 100_000)
+        .await
+        .unwrap();
+    assert!(
+        events.events.iter().all(|event| {
+            event.kind != EventKind::MessageAdded || event.data["run"] != run.to_string()
+        }),
+        "a silent success records no Message"
+    );
+    assert!(events.events.iter().any(|event| {
+        event.kind == EventKind::RunFinished
+            && event.data["run"] == run.to_string()
+            && event.data["reply"].is_null()
+    }));
+
+    // An address still gets an ordinary audible reply in the same mode.
+    let mut addressed = group_message(fixture.group, "speak");
+    addressed.mentions.push(fixture.bots[0]);
+    let audible = group_send(&mut fixture.owner, addressed).await;
+    let run: Id = serde_json::from_value(audible["runs"][0]["run"].clone()).unwrap();
+    let finished = group_run(&mut fixture.owner, run, "succeeded").await;
+    assert!(finished["reply"].is_string(), "{finished}");
+    assert_eq!(group_history(&mut fixture).await.len(), 4);
+
+    _outsider.close(None).await.unwrap();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_file_uploads_sends_lists_and_searches_only_for_members() {
+    let (mut fixture, mut outsider) =
+        group_fixture(&["Scout"], vec![GroupReply::Text("unused".to_owned())]).await;
+    let uploaded = group_upload(
+        &fixture,
+        &fixture.owner_token,
+        "report.txt",
+        b"quarterly report",
+    )
+    .await;
+    assert_eq!(uploaded.status(), reqwest::StatusCode::OK, "{uploaded:?}");
+    let uploaded: Value = uploaded.json().await.unwrap();
+    let file: Id = serde_json::from_value(uploaded["id"].clone()).unwrap();
+
+    let listed = command(
+        &mut fixture.owner,
+        CommandCall::FileList {
+            chat: fixture.group,
+        },
+    )
+    .await;
+    assert_eq!(listed, json!([uploaded]));
+    assert_eq!(
+        command(
+            &mut fixture.member,
+            CommandCall::FileList {
+                chat: fixture.group
+            }
+        )
+        .await,
+        listed
+    );
+    let mut message = group_message(fixture.group, "report attached");
+    message.file = Some(file);
+    let sent = group_send(&mut fixture.owner, message).await;
+    assert_eq!(sent["status"], "sent");
+    let history = group_history(&mut fixture).await;
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0]["file"], file.to_string());
+
+    let found = group_search(&mut fixture.member, "report", true).await;
+    let files = search_kind(&found, "file").expect("a member finds the Group File");
+    assert_eq!(files["results"][0]["id"], file.to_string());
+    assert_eq!(files["results"][0]["title"], "report.txt");
+    assert_eq!(files["results"][0]["place"], fixture.group.to_string());
+    assert_eq!(files["results"][0]["message"], sent["message"]);
+    let found_groups = group_search(&mut fixture.member, "Launch", false).await;
+    let groups = search_kind(&found_groups, "group").expect("a member finds the Group by name");
+    assert_eq!(groups["results"][0]["id"], fixture.group.to_string());
+    assert!(search_kind(&group_search(&mut outsider, "Launch", false).await, "group").is_none());
+    assert!(search_kind(&group_search(&mut outsider, "report", true).await, "file").is_none());
+    let download = reqwest::Client::new()
+        .get(format!("{}/api/files/{file}", fixture.running.url()))
+        .bearer_auth(&fixture.member_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(download.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        download.bytes().await.unwrap().as_ref(),
+        b"quarterly report"
+    );
+    assert_eq!(
+        try_command(
+            &mut outsider,
+            CommandCall::FileList {
+                chat: fixture.group
+            }
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::NotFound
+    );
+    let (session, status) = password_sign_in(&fixture.running, "Mallory").await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    let refused = group_upload(
+        &fixture,
+        session["token"].as_str().unwrap(),
+        "secret.txt",
+        b"secret",
+    )
+    .await;
+    assert_eq!(refused.status(), reqwest::StatusCode::NOT_FOUND);
+
+    outsider.close(None).await.unwrap();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn leaving_stops_only_its_user_and_deletion_ends_everyone_and_notifies_members() {
+    let (mut fixture, mut outsider) = group_fixture(
+        &["Scout"],
+        vec![
+            GroupReply::Hold("first".to_owned()),
+            GroupReply::Hold("second".to_owned()),
+        ],
+    )
+    .await;
+    let mut addressed = group_message(fixture.group, "work");
+    addressed.mentions.push(fixture.bots[0]);
+
+    let owner_sent = group_send(&mut fixture.owner, addressed.clone()).await;
+    let owner_run: Id = serde_json::from_value(owner_sent["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, owner_run, "running").await;
+    let member_sent = group_send(&mut fixture.member, addressed.clone()).await;
+    let member_run: Id = serde_json::from_value(member_sent["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.member, member_run, "queued").await;
+    assert_eq!(
+        try_command(
+            &mut fixture.member,
+            CommandCall::GroupDelete {
+                group: fixture.group
+            },
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::Forbidden
+    );
+    command(
+        &mut fixture.member,
+        CommandCall::GroupLeave {
+            group: fixture.group,
+        },
+    )
+    .await;
+    assert_eq!(
+        group_run(&mut fixture.member, member_run, "cancelled").await["status"],
+        "cancelled"
+    );
+    assert_eq!(
+        group_run(&mut fixture.owner, owner_run, "running").await["status"],
+        "running"
+    );
+    assert_eq!(
+        try_command(
+            &mut fixture.member,
+            CommandCall::ConversationRead {
+                conversation: fixture.group,
+                from: None,
+            },
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        try_command(
+            &mut fixture.owner,
+            CommandCall::GroupLeave {
+                group: fixture.group
+            }
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::Forbidden
+    );
+    fixture.provider.release(0);
+    group_run(&mut fixture.owner, owner_run, "succeeded").await;
+
+    // Rejoin so both Users are current members when the Owner deletes the Group.
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupMemberAdd {
+            group: fixture.group,
+            member: GroupMemberRef::User {
+                id: fixture.member_id,
+            },
+        },
+    )
+    .await;
+    let owner_sent = group_send(&mut fixture.owner, addressed.clone()).await;
+    let owner_run: Id = serde_json::from_value(owner_sent["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, owner_run, "running").await;
+    let member_sent = group_send(&mut fixture.member, addressed).await;
+    let member_run: Id = serde_json::from_value(member_sent["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.member, member_run, "queued").await;
+    for socket in [&mut fixture.owner, &mut fixture.member] {
+        let found = group_search(socket, "Launch", false).await;
+        assert_eq!(
+            search_kind(&found, "group").expect("a current member finds the Group")["results"][0]["id"],
+            fixture.group.to_string()
+        );
+    }
+    assert!(search_kind(&group_search(&mut outsider, "Launch", false).await, "group").is_none());
+    subscribe(&mut fixture.member).await;
+    subscribe(&mut outsider).await;
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupDelete {
+            group: fixture.group,
+        },
+    )
+    .await;
+    assert_eq!(
+        group_run(&mut fixture.owner, owner_run, "cancelled").await["status"],
+        "cancelled"
+    );
+    let deleted = wait_event(&mut fixture.member, EventKind::GroupDeleted).await;
+    assert_eq!(deleted["group"], fixture.group.to_string());
+    assert_eq!(
+        group_run(&mut fixture.member, member_run, "cancelled").await["status"],
+        "cancelled"
+    );
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            wait_event(&mut outsider, EventKind::GroupDeleted),
+        )
+        .await
+        .is_err()
+    );
+    for socket in [&mut fixture.owner, &mut fixture.member, &mut outsider] {
+        assert_eq!(
+            try_command(
+                socket,
+                CommandCall::ConversationRead {
+                    conversation: fixture.group,
+                    from: None,
+                },
+            )
+            .await
+            .unwrap_err()
+            .0,
+            ErrorCode::NotFound
+        );
+        assert!(search_kind(&group_search(socket, "Launch", false).await, "group").is_none());
+    }
+    assert!(
+        command(&mut fixture.owner, CommandCall::GroupList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let before = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    assert_eq!(
+        group_upload(&fixture, &fixture.owner_token, "late.txt", b"late")
+            .await
+            .status(),
+        reqwest::StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        fixture
+            .running
+            .test_fields()
+            .store
+            .last_seq()
+            .await
+            .unwrap(),
+        before
+    );
+
+    outsider.close(None).await.unwrap();
+    fixture.close().await;
 }

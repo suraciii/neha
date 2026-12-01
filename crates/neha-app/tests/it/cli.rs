@@ -1806,10 +1806,9 @@ async fn group_commands_manage_members_and_a_send_follows_every_run() {
     let link = field(&invitation, "Invitation: ");
     run(&home, &member_credential, &["join", &link, "--name", "Eve"]);
 
-    let scout = first_word(&field(
-        &run(&home, &credential, &["bot", "create", "Scout"]),
-        "Created Bot ",
-    ));
+    let scout_created = run(&home, &credential, &["bot", "create", "Scout"]);
+    let scout = first_word(&field(&scout_created, "Created Bot "));
+    let scout_chat = field(&scout_created, "Chat:");
     let helper = first_word(&field(
         &run(&home, &credential, &["bot", "create", "Helper"]),
         "Created Bot ",
@@ -1964,7 +1963,10 @@ async fn group_commands_manage_members_and_a_send_follows_every_run() {
         "{:?}",
         refused.stderr
     );
-    let refused = cli(
+    let sheet = directory.path().join("groupledger.csv");
+    std::fs::write(&sheet, "a,b\n1,2\n").unwrap();
+    script.say("The Group file arrived.");
+    let sent_file = run(
         &home,
         &credential,
         &[
@@ -1972,16 +1974,102 @@ async fn group_commands_manage_members_and_a_send_follows_every_run() {
             "send",
             "--group",
             &group,
+            "--bot",
+            "Scout",
             "--file",
-            "does-not-exist.txt",
-            "hello",
+            sheet.to_str().unwrap(),
+            "read the Group ledger",
         ],
     );
-    assert!(!refused.status.success(), "a Group refuses --file");
+    assert!(sent_file.contains("The Group file arrived."), "{sent_file}");
+    assert!(sent_file.contains("groupledger.csv"), "{sent_file}");
+    let group_files = run(&home, &credential, &["chat", "files", "--group", &group]);
+    let group_file = first_word(&group_files);
+    assert!(group_files.contains("groupledger.csv"), "{group_files}");
+
+    // The same File name in a Chat is a search decoy: --group must narrow the
+    // answer to the Group's own File.
+    script.say("The Chat file arrived.");
+    run(
+        &home,
+        &credential,
+        &[
+            "chat",
+            "send",
+            "--chat",
+            &scout_chat,
+            "--file",
+            sheet.to_str().unwrap(),
+            "read the Chat ledger",
+        ],
+    );
+    let chat_file = first_word(&run(
+        &home,
+        &credential,
+        &["chat", "files", "--chat", &scout_chat],
+    ));
+    assert_ne!(group_file, chat_file);
+    let found = run(
+        &home,
+        &credential,
+        &["search", "groupledger", "--group", &group],
+    );
+    assert!(found.contains(&format!("(File {group_file})")), "{found}");
+    assert!(!found.contains(&format!("(File {chat_file})")), "{found}");
+
+    let listening = run(&home, &credential, &["bot", "response", &scout, "all"]);
+    assert!(listening.contains("response mode: all"), "{listening}");
+    script.say("Listening reply.");
+    let heard = run(
+        &home,
+        &credential,
+        &["chat", "send", "--group", &group, "hello listeners"],
+    );
+    assert!(heard.contains("Listening reply."), "{heard}");
+    assert_eq!(heard.matches("  run ").count(), 1, "{heard}");
+    script.say("");
+    let silent = run(
+        &home,
+        &credential,
+        &["chat", "send", "--group", &group, "silent listener"],
+    );
+    assert!(silent.contains("(succeeded)"), "{silent}");
+    assert!(!silent.contains("Bot:"), "{silent}");
+    let mentions = run(&home, &credential, &["bot", "response", &scout, "mentions"]);
+    assert!(mentions.contains("response mode: mentions"), "{mentions}");
+    let requests = script.requests();
+    let ignored = run(
+        &home,
+        &credential,
+        &["chat", "send", "--group", &group, "nobody addressed"],
+    );
+    assert!(ignored.contains("Sent "), "{ignored}");
+    assert!(!ignored.contains("  run "), "{ignored}");
+    assert_eq!(
+        script.requests(),
+        requests,
+        "an unaddressed Message starts no Run"
+    );
+
+    let refused = cli(&home, &credential, &["group", "leave", &group]);
+    assert!(!refused.status.success(), "the Group Owner does not leave");
+    let left = run(&home, &member_credential, &["group", "leave", &group]);
+    assert_eq!(left.trim(), format!("Left Group {group}."));
     assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("Group send cannot name"),
-        "{:?}",
-        refused.stderr
+        !run(&home, &member_credential, &["group", "list"]).contains(&group),
+        "the member no longer lists the Group"
+    );
+    assert!(
+        !cli(&home, &member_credential, &["group", "show", &group])
+            .status
+            .success(),
+        "the member no longer reads the Group"
+    );
+    let deleted = run(&home, &credential, &["group", "delete", &group]);
+    assert_eq!(deleted.trim(), format!("Deleted Group {group}."));
+    assert!(
+        !run(&home, &credential, &["group", "list"]).contains(&group),
+        "the deleted Group is gone"
     );
 
     drop(server);

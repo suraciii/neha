@@ -14,6 +14,7 @@ import {
   drain,
   element,
   maybeButton,
+  openBotPanel,
   openBotTab,
   openChat,
   openSettingsSection,
@@ -326,6 +327,18 @@ function memoryRow(view: View, text: string): HTMLElement {
 }
 
 describe("App management", () => {
+  it("lets the Bot owner set the Group response mode", async () => {
+    const view = await openChat();
+    await openBotPanel(view);
+    await openBotTab(view, "info");
+    const select = field<HTMLSelectElement>(view, "bot_response_mode");
+    expect(select.value).toBe("mentions");
+    flush(() => fireEvent.change(select, { target: { value: "all" } }));
+    flush(() => fireEvent.click(button(view, "Save response mode")));
+    await waitFor(() => expect(space.updates).toContainEqual({ bot: "b1", response_mode: "all" }));
+    await waitFor(() => expect(select.value).toBe("all"));
+  });
+
   useView();
 
   it("names a Bot again", async () => {

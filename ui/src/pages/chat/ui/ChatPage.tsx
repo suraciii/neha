@@ -84,6 +84,8 @@ export interface ChatPageProps {
     member: Group["members"][number]["member"],
     add: boolean,
   ) => Promise<string | null>;
+  leaveGroup: (group: Group) => Promise<string | null>;
+  deleteGroup: (group: Group) => Promise<string | null>;
   stopRun: () => Promise<void>;
   decideApproval: (approval: Approval, allow: boolean, lasting: boolean) => Promise<void>;
   saveCredential: (request: VaultRequest, value: string) => Promise<void>;
@@ -131,6 +133,8 @@ export default function ChatPage(props: ChatPageProps) {
     isWide,
     sendMessage,
     changeGroupMember,
+    leaveGroup,
+    deleteGroup,
     stopRun,
     decideApproval,
     saveCredential,
@@ -324,6 +328,11 @@ export default function ChatPage(props: ChatPageProps) {
                   const shownGroup = group();
                   if (retiring() || shownGroup === null) return Promise.resolve(null);
                   return changeGroupMember(shownGroup, member, add);
+                }}
+                onGroupAction={(action) => {
+                  const shownGroup = group();
+                  if (retiring() || shownGroup === null) return Promise.resolve(null);
+                  return action === "leave" ? leaveGroup(shownGroup) : deleteGroup(shownGroup);
                 }}
                 onDecide={(approval, allow, lasting) => {
                   if (!retiring()) decideApproval(approval, allow, lasting);

@@ -13,6 +13,7 @@ import type {
   MemoryScope,
   Model,
   Provider,
+  ResponseMode,
   Rule,
   RunActivity,
   Skill,
@@ -73,6 +74,8 @@ interface Draft {
   armedMove: boolean;
   // The access the owner is editing toward.
   access: BotAccess;
+  // How the Bot answers unaddressed Group Messages.
+  responseMode: ResponseMode;
   // The risk is on screen and waits for the User's answer.
   armedFull: boolean;
   // What the full access switch shows while its write is on its way, or null
@@ -162,6 +165,7 @@ function draftOf(bot: Bot | null): Draft {
     command: "",
     path: "",
     access: bot?.access ?? { kind: "owner_only" },
+    responseMode: bot?.response_mode ?? "mentions",
     armedReset: false,
     armedMove: false,
     armedFull: false,
@@ -219,6 +223,7 @@ interface BotPanelProps {
   onRename: (name: string) => void | Promise<void>;
   // Changes who else may use the Bot. Only the owner's page offers it.
   onAccess: (access: BotAccess) => void | Promise<unknown>;
+  onResponseMode: (mode: ResponseMode) => Promise<boolean>;
   onModel: (model: string | null, thinking: ThinkingLevel | null) => Promise<boolean>;
   onGrantAdd: (path: string) => void | Promise<void>;
   onGrantRemove: (path: string) => void | Promise<void>;
@@ -317,6 +322,21 @@ export default function BotPanel(props: BotPanelProps) {
       (id) => props.users.find((known) => known.id === id)?.display_name ?? id,
     );
     return t("bot.access.namedUsers", { names: names.join(", ") });
+  }
+
+  function responseLabel(mode: ResponseMode): string {
+    return mode === "all" ? t("bot.response.all") : t("bot.response.mentions");
+  }
+
+  function responseChanged(): boolean {
+    return draft().responseMode !== (props.bot?.response_mode ?? "mentions");
+  }
+
+  async function saveResponseMode() {
+    if (props.busy || !responseChanged()) return;
+    const wanted = draft().responseMode;
+    const saved = await props.onResponseMode(wanted);
+    if (!saved) patch({ responseMode: props.bot?.response_mode ?? "mentions" });
   }
 
   // The Users the owner may name: everyone in the Space but the owner, who may
@@ -1223,6 +1243,41 @@ export default function BotPanel(props: BotPanelProps) {
                         </Show>
                       </div>
                     </Show>
+                    <Row label={t("bot.response.group")} note={t("bot.response.note")}>
+                      <Show
+                        when={isOwner()}
+                        fallback={<span>{responseLabel(bot().response_mode ?? "mentions")}</span>}
+                      >
+                        <form
+                          class="detail-row__form"
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            void saveResponseMode();
+                          }}
+                        >
+                          <select
+                            class="input"
+                            name="bot_response_mode"
+                            aria-label={t("bot.response.group")}
+                            disabled={props.busy}
+                            value={draft().responseMode}
+                            onChange={(event) =>
+                              patch({ responseMode: event.currentTarget.value as ResponseMode })
+                            }
+                          >
+                            <option value="mentions">{t("bot.response.mentions")}</option>
+                            <option value="all">{t("bot.response.all")}</option>
+                          </select>
+                          <button
+                            class="btn btn--primary"
+                            type="submit"
+                            disabled={props.busy || !responseChanged()}
+                          >
+                            {props.busy ? t("bot.response.saving") : t("bot.response.save")}
+                          </button>
+                        </form>
+                      </Show>
+                    </Row>
                     {/* The skills and MCP servers are the owner's library reads,
                         so another User sees no rows that would say nothing. */}
                     <Show when={isOwner()}>

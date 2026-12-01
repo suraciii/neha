@@ -51,6 +51,12 @@ The roster row shows the Group's name, member pictures, latest Message, and your
 
 A removed member loses access to the record at once. Adding that member again restores the same complete history and sends no Notifications for old Messages.
 
+## Files and search
+
+The Group composer accepts a File. Every current member can download it, `neha chat files --group "$GROUP_ID"` lists the Group's Files, and Search finds them by name. A File from another Conversation cannot be sent into the Group.
+
+Search also matches Group names. Open the Group from a result to read the complete stream.
+
 The Group header shows the same state marks as a Chat. Waiting takes precedence over Working, Working over Unread, and Unread over idle. **Waiting for you** appears only for the User whose request waits; other members see whom the Group waits for.
 
 ## Address a Message
@@ -67,7 +73,7 @@ The mention picker sends resolved member ids. A handwritten `@Name` resolves onl
 
 An explicit address takes precedence over a Reply. The picker can still choose every Bot explicitly when a member is named `all`.
 
-This version has no `all` Bot response mode. Use `@Bot`, `@all`, or a Reply to a Bot Message to start work; an unaddressed Message starts no Bot.
+The Bot owner can set its Group response mode to `mentions` or `all`. In `all`, an unaddressed Message also starts that Bot; an explicit `@User` still starts no Bot. A Bot in `all` can finish silently without an empty Message.
 
 ## Several Bots work in parallel
 
@@ -95,6 +101,12 @@ The Group Owner removes a User with the members control or:
 target/debug/neha group member remove "$GROUP_ID" --user Linus
 ```
 
+## Leave or delete a Group
+
+A non-owner member can leave from the Group header or with `neha group leave "$GROUP_ID"`. Leaving stops only that User's Runs and waiting requests in the Group.
+
+The Group Owner can delete the Group from its header or with `neha group delete "$GROUP_ID"`. Deletion asks for confirmation, ends every Run in the Group, and removes the Group and its Files from every current member's surface. The append-only record and File bytes remain for audit.
+
 ## Send from the CLI
 
 `neha chat send --group` sends to a Group. Repeat `--bot` for explicit Bot addresses, use `--user` to notify a User, or use `--all-bots` to address every Bot. `--reply-to` supplies a Reply within that Group.
@@ -108,14 +120,19 @@ target/debug/neha chat send --group "$GROUP_ID" --reply-to "$MESSAGE_ID" "Please
 
 Set `MESSAGE_ID` to the Group Message you want to reply to.
 
+List Files, search one Group, or set a Bot's response mode with:
+
+```bash
+target/debug/neha chat files --group "$GROUP_ID"
+target/debug/neha search "launch" --group "$GROUP_ID"
+target/debug/neha bot response "$BOT_ID" all
+```
+
 A Group send follows every Run it starts. Without a terminal, a waiting Approval prints all Run ids and waiting Approval ids, then exits while the Runs continue. With a terminal, the Acting User handles each waiting Approval in turn.
 
 ## What this does not do yet
 
-- Bot response-mode settings, including the `all` response mode, are not available.
-- Group Files and Group working directories are not available. The Group composer has no attachment control, and `chat send --group` refuses `--file` and `--cwd`.
-- Group search is not available. Open the Group to read its complete stream.
-- Leaving a Group and deleting a Group are not available.
+- Group working directories are not available; `chat send --group` refuses `--cwd`.
 - Bot handoff is not available.
 - Sharing a Page with a Group is not available. [Pages](pages.md#share-a-page) covers the available sharing choices.
 - Group memory and Group compaction are not available. [Memory](memory.md) covers the memory that is available.

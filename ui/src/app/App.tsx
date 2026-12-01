@@ -143,6 +143,7 @@ export default function App() {
     connectProvider,
     createBot,
     createGroup,
+    deleteGroup,
     decideApproval,
     decideTakeover,
     declineCredential,
@@ -158,6 +159,7 @@ export default function App() {
     groupWaitingOn,
     handleRecordEvent,
     invalidateBotReads,
+    leaveGroup,
     vendors,
     leavingChat,
     loadWorkspace,
@@ -186,6 +188,7 @@ export default function App() {
     setFocusMessage,
     setFullAccess,
     setPageBotId,
+    setResponseMode,
     setScreenOpen,
     setTakeoverClaim,
     shownActivity,
@@ -492,6 +495,7 @@ export default function App() {
                     onClose={closeBotPanel}
                     onRename={(name) => renameBot(name)}
                     onAccess={(access) => updateBotAccess(access)}
+                    onResponseMode={(mode) => setResponseMode(mode)}
                     onModel={(model, thinking) => saveBotModel(model, thinking)}
                     onGrantAdd={(path) => grantFolder(path)}
                     onGrantRemove={(path) => dropGrant(path)}
@@ -563,6 +567,8 @@ export default function App() {
                   }
                   sendMessage={sendMessage}
                   changeGroupMember={changeGroupMember}
+                  leaveGroup={leaveGroup}
+                  deleteGroup={deleteGroup}
                   stopRun={stopRun}
                   decideApproval={decideApproval}
                   saveCredential={saveCredential}
@@ -578,6 +584,8 @@ export default function App() {
                 commands={commands}
                 account={account}
                 bots={() => chatState.bots}
+                groups={() => chatState.groups}
+                users={() => chatState.users}
                 open={searchOpen}
                 onOpen={(kind, result) => openSearchResult(kind, result)}
                 onClose={() => closeSearch()}

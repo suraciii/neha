@@ -167,6 +167,9 @@ enum Top {
         /// Only this Chat's Messages and Files.
         #[arg(long)]
         chat: Option<Id>,
+        /// Only this Group's Messages and Files.
+        #[arg(long, conflicts_with = "chat")]
+        group: Option<Id>,
         /// Only this Bot's Chat, and the Bot itself.
         #[arg(long)]
         bot: Option<Id>,
@@ -458,6 +461,14 @@ enum BotCommand {
         /// Its new name.
         name: String,
     },
+    /// Set how your Bot answers unaddressed Group Messages.
+    Response {
+        /// The Bot identifier.
+        bot: Id,
+        /// Answer only addressed Messages, or every Group Message.
+        #[arg(value_parser = parse_response_mode)]
+        response_mode: neha::surface::BotResponseMode,
+    },
     /// Show your Bot's file access.
     Access {
         /// The Bot identifier.
@@ -671,11 +682,14 @@ enum ChatCommand {
         #[arg(long)]
         follow: bool,
     },
-    /// List a Chat's Files.
+    /// List a Chat's or Group's Files.
     Files {
         /// The Chat identifier.
         #[arg(long)]
         chat: Option<Id>,
+        /// The Group to read instead of a Chat.
+        #[arg(long, conflicts_with = "chat")]
+        group: Option<Id>,
         /// The Bot whose Chat to use instead of --chat.
         #[arg(long)]
         bot: Option<Id>,
@@ -710,6 +724,16 @@ enum GroupCommand {
     List,
     /// Show a Group's owner and members.
     Show {
+        /// The Group identifier.
+        group: Id,
+    },
+    /// Leave a Group you do not own.
+    Leave {
+        /// The Group identifier.
+        group: Id,
+    },
+    /// Delete a Group you own.
+    Delete {
         /// The Group identifier.
         group: Id,
     },
@@ -1199,12 +1223,13 @@ pub async fn run() -> Result<()> {
         Top::Search {
             query,
             chat,
+            group,
             bot,
             file,
             since,
             until,
             older,
-        } => search(query, chat, bot, file, since, until, older).await,
+        } => search(query, chat.or(group), bot, file, since, until, older).await,
         Top::Run { command } => run_command(command).await,
         Top::Approval { command } => approval(command).await,
         Top::Rule { command } => rule(command).await,
@@ -2418,6 +2443,15 @@ fn parse_full_access(value: &str) -> Result<bool> {
     }
 }
 
+/// Parses a Bot's Group response mode.
+fn parse_response_mode(value: &str) -> Result<neha::surface::BotResponseMode> {
+    match value {
+        "mentions" => Ok(neha::surface::BotResponseMode::Mentions),
+        "all" => Ok(neha::surface::BotResponseMode::All),
+        other => bail!("a response mode is mentions or all, not {other:?}"),
+    }
+}
+
 /// Checks one grant path and returns its normalized spelling.
 ///
 /// A grant names one absolute folder: an empty, relative, or `..` path is
@@ -2502,6 +2536,7 @@ fn access_update(bot: Id) -> BotUpdate {
         grant_remove: None,
         model: None,
         thinking: None,
+        response_mode: None,
     }
 }
 
@@ -2971,6 +3006,21 @@ async fn bot(command: BotCommand) -> Result<()> {
                 text_of(&result, "name")?
             );
         }
+        BotCommand::Response { bot, response_mode } => {
+            let result = client::command(
+                &credential,
+                CommandCall::BotUpdate(BotUpdate {
+                    response_mode: Some(response_mode),
+                    ..access_update(bot)
+                }),
+            )
+            .await?;
+            let mode = match response_mode {
+                neha::surface::BotResponseMode::Mentions => "mentions",
+                neha::surface::BotResponseMode::All => "all",
+            };
+            println!("Bot {} response mode: {mode}.", id_of(&result, "id")?);
+        }
         BotCommand::Access { bot } => {
             let shown = client::command(&credential, CommandCall::BotShow { bot }).await?;
             print_access(&credential, &shown["bot"])?;
@@ -3358,8 +3408,8 @@ async fn chat(command: ChatCommand) -> Result<()> {
             cwd,
             follow,
         } => {
-            if group.is_some() && (cwd.is_some() || file.is_some()) {
-                bail!("a Group send cannot name --cwd or --file yet");
+            if group.is_some() && cwd.is_some() {
+                bail!("a Group send cannot name --cwd yet");
             }
             if !group.is_some() {
                 if !users.is_empty() || all_bots || reply_to.is_some() {
@@ -3405,6 +3455,9 @@ async fn chat(command: ChatCommand) -> Result<()> {
                     bail!("the Space did not confirm the Group Message");
                 }
                 follow_group_send(&credential, conversation, result, follow).await?;
+                if let Some(uploaded) = uploaded {
+                    println!("  file {} ({})", uploaded.id, uploaded.name);
+                }
                 return Ok(());
             }
             // A Chat keeps its original result: one Run and its acceptance
@@ -3422,7 +3475,7 @@ async fn chat(command: ChatCommand) -> Result<()> {
                 Follow::Waiting => return Ok(()),
             };
             let status = text_of(&view, "status")?;
-            if status == "succeeded" {
+            if status == "succeeded" && view["reply"].is_string() {
                 println!(
                     "{}",
                     reply_text(&credential, conversation, &view, false).await?
@@ -3438,9 +3491,13 @@ async fn chat(command: ChatCommand) -> Result<()> {
                 bail!("{}", text_of(&view, "error").unwrap_or("the run failed"));
             }
         }
-        ChatCommand::Files { chat, bot } => {
-            let chat = resolve_chat(&credential, chat, bot).await?;
-            let result = client::command(&credential, CommandCall::FileList { chat }).await?;
+        ChatCommand::Files { chat, group, bot } => {
+            let conversation = match group {
+                Some(group) => group,
+                None => resolve_chat(&credential, chat, bot).await?,
+            };
+            let result =
+                client::command(&credential, CommandCall::FileList { chat: conversation }).await?;
             for file in result.as_array().context("no Files in the answer")? {
                 println!(
                     "{}  {}  {} bytes  {}",
@@ -3683,6 +3740,14 @@ async fn group(command: GroupCommand) -> Result<()> {
                 println!("  {kind} {id}  {}", escape_text(&shown));
             }
         }
+        GroupCommand::Leave { group } => {
+            client::command(&credential, CommandCall::GroupLeave { group }).await?;
+            println!("Left Group {group}.");
+        }
+        GroupCommand::Delete { group } => {
+            client::command(&credential, CommandCall::GroupDelete { group }).await?;
+            println!("Deleted Group {group}.");
+        }
         GroupCommand::Member { command } => {
             let (group, user, bot, add) = match command {
                 GroupMemberCommand::Add { group, user, bot } => (group, user, bot, true),
@@ -3726,7 +3791,7 @@ async fn report_finished_run(
     view: &Value,
 ) -> Result<()> {
     let status = text_of(view, "status")?;
-    if status == "succeeded" {
+    if status == "succeeded" && view["reply"].is_string() {
         println!(
             "{}",
             reply_text(credential, conversation, view, true).await?
@@ -9436,6 +9501,61 @@ mod tests {
         assert!(all_bots);
         assert_eq!(shown_reply, Some(reply));
         assert_eq!(text.as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn group_files_search_response_and_end_commands_parse() {
+        let group = Id::new();
+        let bot = Id::new();
+        let group_text = group.to_string();
+        let bot_text = bot.to_string();
+        for (mode, expected) in [
+            ("mentions", neha::surface::BotResponseMode::Mentions),
+            ("all", neha::surface::BotResponseMode::All),
+        ] {
+            let command = parse(&["bot", "response", &bot_text, mode]);
+            let Top::Bot {
+                command:
+                    super::BotCommand::Response {
+                        bot: shown,
+                        response_mode,
+                    },
+            } = command
+            else {
+                panic!("expected bot response");
+            };
+            assert_eq!(shown, bot);
+            assert_eq!(response_mode, expected);
+        }
+        assert!(Cli::try_parse_from(["neha", "bot", "response", &bot_text, "sometimes"]).is_err());
+
+        let command = parse(&["chat", "files", "--group", &group_text]);
+        let Top::Chat {
+            command: super::ChatCommand::Files { group: shown, .. },
+        } = command
+        else {
+            panic!("expected chat files");
+        };
+        assert_eq!(shown, Some(group));
+
+        let command = parse(&["search", "budget", "--group", &group_text]);
+        let Top::Search { group: shown, .. } = command else {
+            panic!("expected search");
+        };
+        assert_eq!(shown, Some(group));
+
+        for action in ["leave", "delete"] {
+            let command = parse(&["group", action, &group_text]);
+            let Top::Group {
+                command:
+                    super::GroupCommand::Leave { group: shown }
+                    | super::GroupCommand::Delete { group: shown },
+            } = command
+            else {
+                panic!("expected group {action}");
+            };
+            assert_eq!(shown, group);
+        }
     }
 
     #[test]

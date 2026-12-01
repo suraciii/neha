@@ -1,7 +1,8 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { Approval, Group, Message } from "@/shared/api";
+import type { Approval, FileSummary, Group, Message } from "@/shared/api";
+import { api } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
 import {
   button,
@@ -29,6 +30,7 @@ function groupFixture(): Group {
     id: "g1",
     owner: "u1",
     name: "Launch",
+    created: "2026-01-01T00:00:00.000Z",
     members: [
       { member: { kind: "user", id: "u1" } },
       { member: { kind: "user", id: "u3" } },
@@ -130,7 +132,7 @@ describe("App Groups", () => {
   it("sends resolved all-Bots addresses and carries every queued Run", async () => {
     const view = await openGroup();
     const input = element<HTMLTextAreaElement>(view, ".composer__input");
-    expect(view.container.querySelector("input[type=file]")).toBeNull();
+    expect(view.container.querySelector("input[type=file]")).toBeTruthy();
 
     flush(() => fireEvent.input(input, { target: { value: "@" } }));
     expect(element(view, ".mention")).toBeTruthy();
@@ -147,8 +149,74 @@ describe("App Groups", () => {
     await waitFor(() => expect(element(view, ".chat__state").textContent).toContain("Working"));
     expect(Object.keys(space.runs)).toHaveLength(2);
     expect(view.container.querySelector(".composer__attach")?.getAttribute("aria-label")).toBe(
+      "Attach a file",
+    );
+    expect(view.container.querySelector(".composer__mention")?.getAttribute("aria-label")).toBe(
       "Mention a User or Bot",
     );
+  });
+
+  it("uploads a Group File and sends it with the Message", async () => {
+    const file: FileSummary = {
+      id: "f-group",
+      chat: "g1",
+      name: "brief.txt",
+      media_type: "text/plain",
+      size: 4,
+      sha256: "0".repeat(64),
+      author: { kind: "user", id: "u1" },
+      at: "2026-01-01T00:00:00.000Z",
+      seq: "1",
+    };
+    const upload = vi.spyOn(api, "uploadFile").mockResolvedValue(file);
+    const view = await openGroup();
+    const picked = new File(["brief"], "brief.txt", { type: "text/plain" });
+    flush(() =>
+      fireEvent.change(element<HTMLInputElement>(view, "input[type=file]"), {
+        target: { files: [picked] },
+      }),
+    );
+    await waitFor(() => expect(element(view, ".attachment__name").textContent).toBe("brief.txt"));
+    fireEvent.submit(element<HTMLFormElement>(view, ".composer"));
+    await waitFor(() => expect(space.sent).toHaveLength(1));
+    expect(upload).toHaveBeenCalledWith("g1", picked, "brief.txt", "text/plain");
+    expect(space.sent[0]).toEqual({ chat: "g1", text: "", file: "f-group" });
+  });
+
+  it("confirms before the Group Owner deletes the Group", async () => {
+    const view = await openGroup();
+    flush(() => fireEvent.click(element(view, ".chat__group-action--danger")));
+    const dialog = element<HTMLElement>(view, ".group-action");
+    expect(dialog.textContent).toContain("Delete Launch?");
+    expect(space.groupDeletes).toEqual([]);
+    flush(() => fireEvent.click(dialog.querySelector<HTMLButtonElement>(".btn--danger")!));
+    await waitFor(() => expect(space.groupDeletes).toEqual(["g1"]));
+    await waitFor(() => expect(view.container.querySelector(".chat__name--group")).toBeNull());
+    expect(view.container.querySelector(".select-chat")).toBeTruthy();
+  });
+
+  it("removes a deleted Group and returns an open reader to the list", async () => {
+    const view = await openGroup([groupMessage("gm1", "keep no empty row", "bot", "b1")]);
+    record("neha.group.deleted", { group: "g1", deleted_by: "u1", members: ["u1"] });
+    await waitFor(() => expect(view.container.querySelector(".chat__name--group")).toBeNull());
+    expect(view.container.querySelector(".select-chat")).toBeTruthy();
+    expect(view.container.querySelector(".roster__row--group")).toBeNull();
+  });
+
+  it("keeps a silent RunFinished reply null out of the stream and unread state", async () => {
+    const view = await openGroup();
+    record("neha.run.started", { chat: "g1", run: "r-silent", bot: "b1" });
+    record("neha.run.finished", {
+      run: "r-silent",
+      status: "succeeded",
+      reply: null,
+      usage: null,
+      error: null,
+    });
+    record("neha.group.state_changed", { group: "g1", status: "idle" });
+    await waitFor(() => expect(rowState(view)).toBe(""));
+    expect(view.container.querySelector(".chat__bubble")).toBeNull();
+    expect(view.container.querySelector(".chat__author")).toBeNull();
   });
 
   it("names each real author and routes a Reply to the Bot Message", async () => {

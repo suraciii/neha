@@ -162,6 +162,8 @@ pub struct ModelRequest {
     pub thinking: Option<ThinkingLevel>,
     /// Provider-native state from the previous step.
     pub continuation: Option<Continuation>,
+    /// Whether an empty reply is valid.
+    pub allow_empty: bool,
 }
 
 /// One reply from a Model.

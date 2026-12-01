@@ -62,6 +62,6 @@ Opening a Notification opens the Chat or Group at the Message that started it. A
 ## Gaps
 
 - A Question has no record event yet; the roster row and the Chat header name only the Approvals and Credential requests the record holds.
-- Groups, `@` mentions, Questions, and per-conversation levels are not implemented. Web Push in this build covers one-to-one Chats.
+- Questions and per-conversation levels are not implemented. Group unread and waiting state are implemented, while Web Push in this build still covers one-to-one Chats.
 - The client's Space mute lasts one hour.
 - The Electron desktop shell does not use Web Push in this build; use the installed browser app.

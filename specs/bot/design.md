@@ -35,6 +35,10 @@ The Bot's Computer can change, and a move changes only where its actions run.
 
 The record holds a run: its requests, its steps, the actions the Bot took, and what the Bot saw. A demonstration holds what the User did and saw while in control, and never holds a credential.
 
+The Bot record stores `response_mode` as `mentions` or `all`, defaulting to `mentions` for old records. Only the Owner changes it, and the update is idempotent like the Bot's other settings.
+
+Group routing reads the mode after membership and Access rechecks. A silent success is a succeeded Run with no reply; it writes no Message and therefore no unread or Notification projection.
+
 A picture an action makes is a Blob in the record, named by the action that made it. The loop sends that picture to the Model as an image beside the action's result.
 
 ## Steps and actions

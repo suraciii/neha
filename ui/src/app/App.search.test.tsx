@@ -10,7 +10,7 @@ import { resolve } from "node:path";
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { Message, SearchResults } from "@/shared/api";
+import type { Group, Message, SearchResults } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { space } from "@/test/fakeSpace";
 import {
@@ -158,6 +158,59 @@ function rows(view: View): HTMLElement[] {
 }
 
 describe("the search surface", () => {
+  it("narrows by Group and opens a Group result", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Launch",
+      created: "2026-11-01T09:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" } }],
+      status: "idle",
+      active_runs: [],
+    };
+    space.groups = [group];
+    space.searchAnswers.launch = {
+      groups: [
+        {
+          kind: "group",
+          more: false,
+          results: [
+            {
+              id: "g1",
+              place: "g1",
+              title: "Launch",
+              at: "2026-11-01T09:00:00.000Z",
+            },
+          ],
+        },
+      ],
+    };
+    const view = await openChat();
+    await openSearch(view);
+    type(view, "launch");
+    await waitFor(() => expect(headings(view)).toContain("Groups"));
+    const filter = [...view.container.querySelectorAll<HTMLLabelElement>(".search__filter")].find(
+      (known) => known.textContent?.includes("Group"),
+    );
+    const select = filter?.querySelector<HTMLSelectElement>("select");
+    if (!select) throw new Error("no Group narrowing");
+    const result = rows(view).find((row) => row.textContent?.includes("Launch"))!;
+    flush(() => fireEvent.click(result));
+    await waitFor(() =>
+      expect(element(view, ".chat__name--group").textContent).toContain("Launch"),
+    );
+    expect(view.container.querySelector(".search")).toBeNull();
+
+    await openSearch(view);
+    type(view, "launch");
+    const narrowed = [...view.container.querySelectorAll<HTMLLabelElement>(".search__filter")]
+      .find((known) => known.textContent?.includes("Group"))
+      ?.querySelector<HTMLSelectElement>("select");
+    if (!narrowed) throw new Error("no Group narrowing after reopen");
+    flush(() => fireEvent.change(narrowed, { target: { value: "g1" } }));
+    await waitFor(() => expect(lastSearch().chat).toBe("g1"));
+  });
+
   it("keeps the query field at 16px on a narrow viewport, so iOS does not zoom", () => {
     // iOS zooms a focused field under 16px and leaves the page scrolled. The
     // stylesheet is where the rule lives, so the test reads the rule.

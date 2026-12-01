@@ -17,7 +17,7 @@ use crate::time::Timestamp;
 use crate::vault::{VaultBots, VaultKind};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 5;
+pub const PROTOCOL_VERSION: u16 = 6;
 
 /// The largest frame a client or the Space accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -48,6 +48,7 @@ pub const THINKING_CAPABILITY: &str = "thinking";
 /// field existed: the event's `picture` key is removed for that reader alone.
 /// The recorded event keeps it either way.
 pub const BOT_PICTURE_CAPABILITY: &str = "bot_picture";
+pub const BOT_RESPONSE_CAPABILITY: &str = "bot_response";
 /// The capability a caller names to receive the Vault event kinds.
 pub const VAULT_CAPABILITY: &str = "vault";
 
@@ -286,6 +287,16 @@ pub enum CommandCall {
         group: Id,
         /// The member to remove.
         member: GroupMemberRef,
+    },
+    /// Leaves a Group the caller does not own.
+    GroupLeave {
+        /// The Group.
+        group: Id,
+    },
+    /// Deletes a Group the caller owns.
+    GroupDelete {
+        /// The Group.
+        group: Id,
     },
     /// Opens the caller's Chat with a Bot, creating it on first open.
     ChatOpen {
@@ -1370,6 +1381,21 @@ pub struct BotUpdate {
     /// The Space refuses a reset together with a level.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reset_thinking: bool,
+    /// The Group response mode; absent leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_mode: Option<BotResponseMode>,
+}
+
+/// How a Bot answers unaddressed Group Messages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum BotResponseMode {
+    /// Only an explicit Bot address or Bot request starts a Run.
+    #[default]
+    Mentions,
+    /// Every unaddressed Group Message also starts a Run.
+    All,
 }
 
 /// The parameters of `bot_sharing`.
@@ -1493,7 +1519,7 @@ pub enum MessageSendStatus {
     Sent,
 }
 
-/// The immutable result of a protocol v5 send.
+/// The immutable result of a protocol v5 or later Group send.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
 #[serde(deny_unknown_fields)]
@@ -1520,7 +1546,7 @@ pub struct MessageSendResult {
 pub struct Search {
     /// The words to look for.
     pub query: String,
-    /// Only this Chat's Messages and Files, when named.
+    /// Only this Chat's or Group's Messages and Files, when named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<Id>,
     /// Only this Bot's Chat, and the Bot itself, when named.
@@ -1552,9 +1578,6 @@ pub enum SearchKind {
     /// A Bot, matched by its name.
     Bot,
     /// A Group, matched by its name.
-    ///
-    /// A Group result arrives with Groups: this build's record holds none, so
-    /// a search returns no Group group.
     Group,
 }
 
@@ -1957,6 +1980,7 @@ mod tests {
             grant_remove: None,
             model: Some(model),
             thinking: Some(ThinkingLevel::Low),
+            response_mode: None,
         });
         let text = serde_json::to_string(&update).unwrap();
         assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), update);
@@ -1978,6 +2002,7 @@ mod tests {
                 grant_remove: None,
                 model: None,
                 thinking: None,
+                response_mode: None,
             })
         );
     }
@@ -1997,6 +2022,7 @@ mod tests {
             grant_remove: None,
             model: None,
             thinking: None,
+            response_mode: None,
         });
         let text = serde_json::to_string(&reset).unwrap();
         assert!(text.contains("\"reset_model\":true"), "{text}");
@@ -2032,6 +2058,7 @@ mod tests {
             grant_remove: None,
             model: None,
             thinking: None,
+            response_mode: None,
         });
         let text = serde_json::to_string(&named).unwrap();
         assert!(text.contains("\"name\":\"Scout\""), "{text}");
@@ -2057,6 +2084,7 @@ mod tests {
                 grant_remove: None,
                 model: None,
                 thinking: None,
+                response_mode: None,
             })
         );
     }

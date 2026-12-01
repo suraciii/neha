@@ -40,7 +40,7 @@ export interface Screen {
 export interface RouteChat {
   openBotChat(bot: Bot): Promise<void>;
   selectChat(chat: Chat, focus?: string | null, message?: string | null): Promise<void>;
-  selectGroup(group: Group): Promise<void>;
+  selectGroup(group: Group, focus?: string | null, message?: string | null): Promise<void>;
   selectPageBot(bot: Bot): Promise<void>;
   closeBotPage(): void;
   invalidateBotReads(): void;
@@ -373,7 +373,7 @@ export function createRoute(deps: RouteDeps) {
     }
     const found = chatState.chats.find((known) => known.id === result.place);
     const group = chatState.groups.find((known) => known.id === result.place);
-    if (kind === "group" && group) {
+    if (group && (kind === "group" || kind === "message" || kind === "file")) {
       if (isMobile()) {
         history.replaceState(
           {
@@ -387,7 +387,7 @@ export function createRoute(deps: RouteDeps) {
           "",
         );
       }
-      void chat().selectGroup(group);
+      void chat().selectGroup(group, null, result.message);
       return true;
     }
     if (found === undefined) return false;

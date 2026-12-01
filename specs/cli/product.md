@@ -218,6 +218,12 @@ Each entry prints its state in brackets before its title, and a line break or a 
 
 `neha chat read --group <group>` prints the Group's Messages oldest first.
 
+`neha chat files --group <group>` prints the Group's Files in record order. `neha search <query> --group <group>` narrows Search to that Group's Messages and Files.
+
+`neha group leave <group>` leaves a Group the caller does not own. `neha group delete <group>` deletes a Group the caller owns.
+
+`neha bot response <bot> mentions|all` sets the Bot owner's Group response mode.
+
 `neha chat send --bot <bot>` sends to that Bot, and it opens the caller's Chat with the Bot when the caller has none. `neha chat files --bot <bot>` reads the Files of that same Chat. [Chat](../messaging/chat/product.md#opening-a-chat) owns when a Chat is created.
 
 | Command | What it does |
@@ -227,10 +233,12 @@ Each entry prints its state in brackets before its title, and a line break or a 
 | `neha group show <group>` | Prints the Group's members |
 | `neha group member add <group> --user <id-or-name>` or `--bot <id-or-name>` | Adds one member |
 | `neha group member remove <group> --user <id-or-name>` or `--bot <id-or-name>` | Removes one member |
+| `neha group leave <group>` | Leaves a Group the caller does not own |
+| `neha group delete <group>` | Deletes a Group the caller owns |
 
 `neha chat send --group <group>` sends to a Group. `--bot <id-or-name>` repeats for explicit Bot addresses, `--user <id-or-name>` names a User, and `--all-bots` names every Bot. `--reply-to <message>` supplies a Reply within that Group.
 
-A Group send refuses `--cwd` and `--file` until Group working directories and Files are available.
+A Group send accepts `--file` and refuses `--cwd`; Group working directories are not available yet.
 
 `neha chat send` follows its Run and prints the Bot's reply. A Run that waits for the User's screen keeps the command following until the User acts, even when no terminal can answer it.
 

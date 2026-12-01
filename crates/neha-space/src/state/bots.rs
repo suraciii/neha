@@ -43,6 +43,7 @@ pub(super) fn apply_created(
             skills: Vec::new(),
             mcps: Vec::new(),
             picture: data.picture,
+            response_mode: data.response_mode,
         },
     );
     state.screen_moved_from.remove(&data.bot);
@@ -108,6 +109,9 @@ pub(super) fn apply_updated(state: &mut State, data: BotUpdated) -> Result<(), S
     }
     if let Some(thinking) = data.thinking {
         bot.thinking = Some(thinking);
+    }
+    if let Some(response_mode) = data.response_mode {
+        bot.response_mode = response_mode;
     }
     Ok(())
 }

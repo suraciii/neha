@@ -857,6 +857,8 @@ export const space = {
   groupCreates: [] as { name: string; users?: string[]; bots?: string[] }[],
   groupMemberAdds: [] as { group: string; member: Group["members"][number]["member"] }[],
   groupMemberRemoves: [] as { group: string; member: Group["members"][number]["member"] }[],
+  groupLeaves: [] as string[],
+  groupDeletes: [] as string[],
   runConversations: {} as Record<string, string>,
   runBots: {} as Record<string, string>,
   otherChat,
@@ -1206,6 +1208,8 @@ export const space = {
     space.groupCreates = [];
     space.groupMemberAdds = [];
     space.groupMemberRemoves = [];
+    space.groupLeaves = [];
+    space.groupDeletes = [];
     space.runConversations = {};
     space.runBots = {};
     space.extraBots = [];
@@ -1712,7 +1716,15 @@ export class FakeCommands {
         // the Space projects the Chat to be doing and the Run it follows.
         return space.chats.map((known) => project(known)) as T;
       case "group_list":
-        return JSON.parse(JSON.stringify(space.groups)) as T;
+        return JSON.parse(
+          JSON.stringify(
+            space.groups.filter((group) =>
+              group.members.some(
+                (member) => member.member.kind === "user" && member.member.id === account.id,
+              ),
+            ),
+          ),
+        ) as T;
       case "group_show": {
         const asked = args as { group: string };
         const known = space.groups.find((group) => group.id === asked.group);
@@ -1727,6 +1739,7 @@ export class FakeCommands {
           id,
           owner: account.id,
           name: asked.name,
+          created: "2026-01-01T00:00:00.000Z",
           members: [
             { member: { kind: "user", id: account.id } },
             ...(asked.users ?? []).map((user) => ({
@@ -1784,6 +1797,40 @@ export class FakeCommands {
           });
         }
         return { group: known.id } as T;
+      }
+      case "group_leave": {
+        const asked = args as { group: string };
+        const known = space.groups.find((group) => group.id === asked.group);
+        if (!known) throw refuseCommand("not_found", "no such Group");
+        space.groupLeaves.push(known.id);
+        known.members = known.members.filter(
+          (member) => member.member.kind !== "user" || member.member.id !== account.id,
+        );
+        emit("neha.group.member_removed", {
+          group: known.id,
+          member: { kind: "user", id: account.id },
+          removed_by: account.id,
+        });
+        return { group: known.id, user: account.id } as T;
+      }
+      case "group_delete": {
+        const asked = args as { group: string };
+        const known = space.groups.find((group) => group.id === asked.group);
+        if (!known) throw refuseCommand("not_found", "no such Group");
+        space.groupDeletes.push(known.id);
+        space.groups = space.groups.filter((group) => group.id !== known.id);
+        space.groupMessages = space.groupMessages.filter((message) => message.chat !== known.id);
+        space.groupApprovals = space.groupApprovals.filter((card) =>
+          "conversation" in card ? card.conversation !== known.id : card.chat !== known.id,
+        );
+        emit("neha.group.deleted", {
+          group: known.id,
+          deleted_by: account.id,
+          members: known.members.flatMap((member) =>
+            member.member.kind === "user" ? [member.member.id] : [],
+          ),
+        });
+        return { group: known.id, deleted: true, user: account.id } as T;
       }
       case "conversation_read": {
         const asked = args as { conversation: string };
@@ -2274,6 +2321,10 @@ export class FakeCommands {
           known.thinking = null;
           changed.thinking = null;
         }
+        if (asked.response_mode === "mentions" || asked.response_mode === "all") {
+          known.response_mode = asked.response_mode;
+          changed.response_mode = asked.response_mode;
+        }
         if (Object.keys(changed).length > 0) {
           emit("neha.bot.updated", { bot: known.id, ...changed });
         }
@@ -2727,7 +2778,7 @@ export class FakeCommands {
               mentions: sent.mentions ?? [],
               all_bots: sent.all_bots === true,
               reply_to: sent.reply_to ?? null,
-              file: null,
+              file: sent.file ?? null,
             };
             space.groupMessages.push(message);
             for (const queued of runs) {
@@ -2739,7 +2790,7 @@ export class FakeCommands {
               chat: group.id,
               message: message.id,
               text: message.text,
-              file: null,
+              file: message.file,
               run: null,
               runs: message.runs,
               mentions: message.mentions,

@@ -72,6 +72,8 @@ pub struct RunRequest {
     /// Computer action it takes must observe the screen before any input
     /// action.
     pub observe_before_input: bool,
+    /// Whether an empty final reply is a silent success.
+    pub allow_silent: bool,
 }
 
 impl RunRequest {
@@ -89,6 +91,7 @@ impl RunRequest {
             start_step: 1,
             tools: tools::specs(),
             observe_before_input: false,
+            allow_silent: false,
         }
     }
 
@@ -126,6 +129,12 @@ impl RunRequest {
     #[must_use]
     pub fn with_observe_before_input(mut self, observe: bool) -> Self {
         self.observe_before_input = observe;
+        self
+    }
+
+    /// Allows a final reply with no text to succeed silently.
+    pub fn with_allow_silent(mut self, allow: bool) -> Self {
+        self.allow_silent = allow;
         self
     }
 
@@ -625,6 +634,7 @@ where
         start_step,
         tools,
         observe_before_input,
+        allow_silent,
     } = request;
     let mut messages = Vec::with_capacity(history.len() + 8);
     messages.push(Message::system(system));
@@ -762,6 +772,7 @@ where
                             max_output,
                             thinking,
                             continuation: continuation.clone(),
+                            allow_empty: allow_silent,
                         })
                         .await
                     {
@@ -811,7 +822,7 @@ where
                         )
                         .await?;
                     recorder.step(step, reply.usage, 0, Vec::new()).await?;
-                    return Ok(final_reply(reply.content, usage));
+                    return Ok(final_reply(reply.content, usage, allow_silent));
                 }
                 let calls = step_calls(step, &reply.tool_calls, &tools)?;
                 // The assistant turn the Model sees must answer under the same
@@ -1621,9 +1632,9 @@ fn recorded_arguments(parsed: &Result<tools::Call, String>, raw: &str) -> Value 
 }
 
 /// The outcome of a final reply.
-fn final_reply(content: Option<String>, usage: Usage) -> RunOutcome {
+fn final_reply(content: Option<String>, usage: Usage, allow_silent: bool) -> RunOutcome {
     let text = content.unwrap_or_default();
-    if text.trim().is_empty() {
+    if text.trim().is_empty() && !allow_silent {
         RunOutcome::Reply {
             text: "The Model returned an empty reply.".to_owned(),
             usage,
@@ -5627,5 +5638,21 @@ mod tests {
         assert_eq!(skipped.len(), 1, "{skipped:?}");
         assert_eq!(skipped[0].call, "call-1");
         assert!(skipped[0].text.contains("did not run"), "{skipped:?}");
+    }
+
+    #[test]
+    fn an_empty_final_reply_is_valid_only_when_the_run_allows_silence() {
+        let refused = super::final_reply(None, Usage::default(), false);
+        assert!(matches!(
+            refused,
+            RunOutcome::Reply {
+                succeeded: false,
+                ..
+            }
+        ));
+        let silent = super::final_reply(None, Usage::default(), true);
+        assert!(
+            matches!(silent, RunOutcome::Reply { succeeded: true, text, .. } if text.is_empty())
+        );
     }
 }
