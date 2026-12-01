@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; font-src 'self'; connect-src 'self'"
+    />
+    <title>Neha</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script src="chooser.js" defer></script>
+  </head>
+  <body class="booting">
+    <main class="screen">
+      <img class="mark" src="neha-mark.svg" alt="" width="64" height="64" />
+      <h1 class="wordmark">Neha</h1>
+      <p class="lede">Connect to your Space.</p>
+      <form class="form" id="form" novalidate>
+        <label class="label" for="address">Space address</label>
+        <input
+          class="input"
+          id="address"
+          name="address"
+          type="url"
+          inputmode="url"
+          autocomplete="url"
+          autocapitalize="none"
+          spellcheck="false"
+          placeholder="https://space.example.com"
+          required
+        />
+        <p class="error" id="error" role="alert" hidden></p>
+        <button class="action" id="submit" type="submit">Continue</button>
+      </form>
+      <p class="hint">The invitation link or your browser's address bar holds it.</p>
+      <p class="note" id="note" hidden></p>
+    </main>
+  </body>
+</html>

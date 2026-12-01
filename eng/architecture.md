@@ -89,6 +89,7 @@ crates/
   neha-wire/      generates the client's TypeScript wire types
 apps/
   desktop/        the Electron shell, outside the core workspace
+  android/        the Capacitor shell, outside the core workspace
 ui/               the Solid client shared by Web, desktop, and Android, outside the core workspace
 docs/             user-facing guidance
 eng/              engineering practices

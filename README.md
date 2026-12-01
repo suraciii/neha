@@ -9,6 +9,7 @@ This repository holds the product contracts, the engineering design, and the Rus
 | Path | Contents |
 | --- | --- |
 | `crates/` | Workspace crates: `neha` (domain and wire types), `neha-space` (the Space), `neha-computer` (the Computer runtime seam and local runtime), `neha-loop` (the built-in Bot loop), `neha-app` (the `neha` CLI) |
+| `apps/` | The Electron desktop shell and the Capacitor Android shell; both are outside the core Rust workspace |
 | `ui/` | The Solid browser client the Space serves |
 | `specs/` | Product contracts: observable behavior, boundaries, invariants |
 | `docs/` | User-facing guidance |

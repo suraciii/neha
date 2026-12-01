@@ -7,6 +7,7 @@
 - `cargo-deny` for the dependency policy check, installed with `cargo install cargo-deny --locked`.
 - Python 3 for the documentation and hygiene checks in `scripts/`.
 - Node 24 and pnpm 11 for the browser client under `ui/`.
+- JDK 21 and Android SDK Platform 36 with Build-Tools 36.0.0, for the Android shell under `apps/android`.
 - Docker, for the local S3 test store.
 - `bubblewrap` on Linux, for the sandbox that runs a Computer's shell commands, Local or Hosted.
 
@@ -35,7 +36,13 @@ just checks       # the gate's fast half
 just ci           # the full gate, including the browser client
 just ui-deps      # install the browser client's locked dependencies
 just ui-check     # type-check, test, and build the browser client
+just android-deps # install the Android shell's locked dependencies
+just android-check # run the Android shell's unit tests
+just android-apk  # build the Android APK; see docs/android.md
 ```
+
+`just ci` does not build the Android APK; a release build is signed, and
+packaging belongs to the nightly workflow or a local release build.
 
 ## S3 test store
 

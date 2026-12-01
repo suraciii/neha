@@ -26,6 +26,11 @@ ui/dist/
 apps/desktop/node_modules/
 apps/desktop/dist/
 
+# The Android shell's dependencies and build output are local state.
+apps/android/node_modules/
+apps/android/android/.gradle/
+apps/android/android/app/build/
+
 # Generated desktop packaging resources.
 apps/desktop/resources/
 

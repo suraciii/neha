@@ -85,6 +85,33 @@ The shell archives data from an older desktop alpha whose Admin was created
 automatically with an unknown generated password; it never silently signs that
 account in.
 
+## The Android entry
+
+The Android app is a shell around the browser client. It loads the Space's own
+origin in the system WebView.
+
+The pages, the session, and the record are therefore the Space's; the shell
+keeps no copy of them.
+
+On first launch the app asks for a Space address. It takes an `https://`
+address or an invitation link, and it opens that page so the Space's own join
+or sign-in screen receives the invitation secret.
+
+A loopback `http://` address is accepted for development. A later launch opens
+the Space it opened last.
+
+The app shows one Space at a time. On the Space's first page, the system Back
+action opens the address screen; Back there leaves the app. An open Chat or
+surface still closes before the address screen opens.
+
+A link outside the Space opens in the system browser. A File a Message carries
+downloads through Android's Downloads. A Space that cannot be reached shows a
+retry screen and keeps no offline record.
+
+The system WebView has no Web Push, so the Android app does not receive
+notifications and offers no notification control. The installed browser client
+still does.
+
 ## The shell
 
 The client has one roster and one main area.
