@@ -2396,6 +2396,12 @@ describe("App management", () => {
     press(view, "Add Provider");
     await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
     expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
+    // An override belongs to the vendor it was typed for: switching vendors
+    // drops it, the same way it drops the key.
+    press(view, "Advanced");
+    type(view, "connect_base_url", "https://proxy.example/v1");
+    choose(view, "vendor", "openai");
+    expect(field<HTMLInputElement>(view, "connect_base_url").value).toBe("");
     choose(view, "vendor", "anthropic");
     expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
     type(view, "api_key", "sk-anthropic");

@@ -606,7 +606,7 @@ export function createSettings(deps: SettingsDeps) {
   // the list is about sessions, not about the Space's configuration, and it
   // changes whenever another client signs in or out.
   createEffect(
-    () => (deps.open() ? (deps.section() ?? "providers") : null),
+    () => (deps.open() ? (deps.section() ?? "models") : null),
     (shown) => {
       if (shown === "account") void refreshSessions();
     },

@@ -3,9 +3,10 @@
 // editor; the Space's default Model is the one value the section states at the
 // top. Adding a Provider is one action under the list, never a form that sits
 // open beside it.
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { CatalogVendor, Model, Provider, ThinkingLevel } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Icon from "@/shared/ui/Icon";
 
 // How much thought a Model can give, cheapest first.
@@ -82,6 +83,20 @@ export default function ModelSection(props: ModelSectionProps) {
   // What the last accepted action did, so a quiet write still answers.
   const [note, setNote] = createSignal<string | null>(null);
 
+  // The default Model's chooser covers the section while it is open, so Escape
+  // closes it before it reaches the dialog that holds it.
+  let removePicker: (() => void) | null = null;
+  function showPicker(open: boolean) {
+    setPicking(open);
+    if (open) {
+      removePicker = openShortcutLayer({ id: "model-picker", close: () => showPicker(false) });
+    } else {
+      removePicker?.();
+      removePicker = null;
+    }
+  }
+  onCleanup(() => removePicker?.());
+
   const defaultModel = createMemo(() => props.models.find((model) => model.is_default));
   const connectable = createMemo(() => props.vendors.filter((known) => known.selectable));
   const known = (id: string) => props.vendors.find((vendor) => vendor.id === id);
@@ -109,6 +124,7 @@ export default function ModelSection(props: ModelSectionProps) {
     setBaseUrl("");
     if (done) {
       setAdding(false);
+      setAdvanced(false);
       setNote(t("settings.providers.added"));
     }
   }
@@ -122,7 +138,7 @@ export default function ModelSection(props: ModelSectionProps) {
   async function makeDefault(model: string) {
     if (props.busy) return;
     setNote(null);
-    setPicking(false);
+    showPicker(false);
     if (await props.onDefault(model)) setNote(t("settings.models.setDefault.done"));
   }
 
@@ -138,7 +154,7 @@ export default function ModelSection(props: ModelSectionProps) {
               aria-haspopup="dialog"
               aria-expanded={picking() ? "true" : "false"}
               disabled={!props.admin}
-              onClick={() => setPicking((open) => !open)}
+              onClick={() => showPicker(!picking())}
             >
               <span class="model-default__label">{t("settings.models.default")}</span>
               <span>{model().name}</span>
@@ -146,44 +162,43 @@ export default function ModelSection(props: ModelSectionProps) {
             </button>
           )}
         </Show>
-      </div>
-
-      <Show when={picking()}>
-        <div class="model-picker" role="dialog" aria-label={t("settings.models.default.title")}>
-          <p class="model-picker__title">{t("settings.models.default.title")}</p>
-          <div
-            class="model-picker__list"
-            role="radiogroup"
-            aria-label={t("settings.models.default.title")}
-          >
-            <For each={props.providers}>
-              {(provider) => (
-                <Show when={modelsOf(provider.id).length > 0}>
-                  <p class="model-picker__group">{providerName(provider, props.vendors)}</p>
-                  <For each={modelsOf(provider.id)}>
-                    {(model) => (
-                      <label
-                        class={`model-picker__row${model.is_default ? " is-active" : ""}`}
-                        title={model.tools ? undefined : t("settings.models.setDefault.noTools")}
-                      >
-                        <input
-                          type="radio"
-                          name="default_model"
-                          value={model.id}
-                          checked={model.is_default}
-                          disabled={!model.tools || props.busy}
-                          onChange={() => void makeDefault(model.id)}
-                        />
-                        <span>{model.name}</span>
-                      </label>
-                    )}
-                  </For>
-                </Show>
-              )}
-            </For>
+        <Show when={picking()}>
+          <div class="model-picker" role="dialog" aria-label={t("settings.models.default.title")}>
+            <p class="model-picker__title">{t("settings.models.default.title")}</p>
+            <div
+              class="model-picker__list"
+              role="radiogroup"
+              aria-label={t("settings.models.default.title")}
+            >
+              <For each={props.providers}>
+                {(provider) => (
+                  <Show when={modelsOf(provider.id).length > 0}>
+                    <p class="model-picker__group">{providerName(provider, props.vendors)}</p>
+                    <For each={modelsOf(provider.id)}>
+                      {(model) => (
+                        <label
+                          class={`model-picker__row${model.is_default ? " is-active" : ""}`}
+                          title={model.tools ? undefined : t("settings.models.setDefault.noTools")}
+                        >
+                          <input
+                            type="radio"
+                            name="default_model"
+                            value={model.id}
+                            checked={model.is_default}
+                            disabled={!model.tools || props.busy}
+                            onChange={() => void makeDefault(model.id)}
+                          />
+                          <span>{model.name}</span>
+                        </label>
+                      )}
+                    </For>
+                  </Show>
+                )}
+              </For>
+            </div>
           </div>
-        </div>
-      </Show>
+        </Show>
+      </div>
 
       <Show when={note()}>
         <p class="dialog__note" role="status">
@@ -303,6 +318,8 @@ export default function ModelSection(props: ModelSectionProps) {
                 setNote(null);
                 setAddError(null);
                 setOpen(null);
+                // Every form starts closed on its overrides and empty.
+                setAdvanced(false);
                 setAdding(true);
               }}
             >
@@ -329,7 +346,12 @@ export default function ModelSection(props: ModelSectionProps) {
                 value={vendor()}
                 onChange={(event) => {
                   setVendor(event.currentTarget.value);
+                  // A key, a base URL, and an override belong to the vendor
+                  // they were given for.
                   setApiKey("");
+                  setBaseUrl("");
+                  setProtocol("");
+                  setThinking("");
                 }}
               >
                 <option value="">{t("settings.providers.connect")}</option>
@@ -428,8 +450,12 @@ export default function ModelSection(props: ModelSectionProps) {
                 type="button"
                 onClick={() => {
                   setAdding(false);
+                  setAdvanced(false);
                   setAddError(null);
                   setApiKey("");
+                  setBaseUrl("");
+                  setProtocol("");
+                  setThinking("");
                 }}
               >
                 {t("common.cancel")}
