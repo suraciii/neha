@@ -35,6 +35,7 @@ pub use neha::surface::{PageSummary as PageSummaryView, PageView};
 use crate::model::Usage;
 use crate::store::Projection;
 
+mod computers;
 mod pages;
 mod providers;
 pub(crate) use providers::{LEGACY_THINKING_LEVELS, legacy_thinking_levels};
@@ -2575,123 +2576,10 @@ impl Projection for State {
             }
             EventData::ProviderModelsUpdated(data) => providers::apply_models_updated(self, data)?,
             EventData::ProviderRemoved(data) => providers::apply_removed(self, data)?,
-            EventData::ComputerCreated(data) => {
-                let kind = data.kind.as_str().to_owned();
-                let local = kind == "local";
-                // A Hosted Computer always runs in the Space's own sandbox;
-                // only a real machine's handshake can tell what it serves.
-                let sandboxed = (kind == "hosted").then_some(true);
-                // A record written before sharing was recorded has no
-                // sharing. Its Hosted Computers held one Bot each, and its
-                // Local Computers could already hold several.
-                let sharing = data.sharing.unwrap_or(if kind == "hosted" {
-                    ComputerSharing::Exclusive
-                } else {
-                    ComputerSharing::Shared
-                });
-                let name = if data.name.is_empty() {
-                    if data.space {
-                        "Space Computer"
-                    } else {
-                        "Computer"
-                    }
-                    .to_owned()
-                } else {
-                    data.name
-                };
-                self.computers.insert(
-                    data.computer,
-                    ComputerView {
-                        id: data.computer,
-                        owner: data.owner,
-                        kind,
-                        online: true,
-                        workspace: data.workspace,
-                        name,
-                        sharing,
-                        space: data.space,
-                        // The record does not know how this Space runs Hosted
-                        // Computers; the view overlays the capability.
-                        screen: false,
-                        // The record does not know the worker's runtime phase
-                        // either; the view overlays it.
-                        asleep: false,
-                        starting: false,
-                        // A Local Computer declares what it serves at its
-                        // handshake; a Hosted Computer serves neither grants
-                        // nor full access.
-                        supports_grants: local,
-                        supports_full_access: local,
-                        sandboxed,
-                    },
-                );
-                self.computer_order.push(data.computer);
-            }
-            EventData::ComputerUpdated(data) => {
-                let computer = self
-                    .computers
-                    .get(&data.computer)
-                    .ok_or("an updated Computer must exist")?;
-                if !matches!(event.author, Author::User(author) if author == computer.owner) {
-                    return Err("a Computer update comes from its owner".to_owned());
-                }
-                if computer.kind != "hosted" {
-                    return Err("only a Hosted Computer changes sharing".to_owned());
-                }
-                if computer.space && data.sharing == ComputerSharing::Exclusive {
-                    return Err("the Space Computer stays shared".to_owned());
-                }
-                if data.sharing == ComputerSharing::Exclusive
-                    && self
-                        .bots
-                        .values()
-                        .filter(|bot| bot.computer == data.computer)
-                        .count()
-                        > 1
-                {
-                    return Err("an exclusive Computer cannot hold more than one Bot".to_owned());
-                }
-                let computer = self
-                    .computers
-                    .get_mut(&data.computer)
-                    .ok_or("an updated Computer must exist")?;
-                computer.sharing = data.sharing;
-            }
-            EventData::ComputerRenamed(data) => {
-                let computer = self
-                    .computers
-                    .get(&data.computer)
-                    .ok_or("a renamed Desktop must exist")?;
-                if !matches!(event.author, Author::User(author) if author == computer.owner) {
-                    return Err("a Desktop rename comes from its owner".to_owned());
-                }
-                if computer.kind != "hosted" {
-                    return Err("only a Hosted Computer is renamed".to_owned());
-                }
-                if computer.space {
-                    return Err("the Space Computer cannot be renamed".to_owned());
-                }
-                let computer = self
-                    .computers
-                    .get_mut(&data.computer)
-                    .ok_or("a renamed Desktop must exist")?;
-                computer.name = data.name;
-            }
-            EventData::ComputerDeleted(data) => {
-                let computer = self
-                    .computers
-                    .get(&data.computer)
-                    .ok_or("a deleted Computer must exist")?;
-                if !matches!(event.author, Author::User(author) if author == computer.owner) {
-                    return Err("a Computer deletion comes from its owner".to_owned());
-                }
-                if self.bots.values().any(|bot| bot.computer == data.computer) {
-                    return Err("a Computer with Bots cannot be deleted".to_owned());
-                }
-                self.computers.remove(&data.computer);
-                self.computer_order
-                    .retain(|computer| *computer != data.computer);
-            }
+            EventData::ComputerCreated(data) => computers::apply_created(self, data)?,
+            EventData::ComputerUpdated(data) => computers::apply_updated(self, event, data)?,
+            EventData::ComputerRenamed(data) => computers::apply_renamed(self, event, data)?,
+            EventData::ComputerDeleted(data) => computers::apply_deleted(self, event, data)?,
             EventData::ChatCreated(data) => {
                 // A Chat belongs to its User: the Bot must exist, the Chat's
                 // owner must be one it allows, and one User has at most one
