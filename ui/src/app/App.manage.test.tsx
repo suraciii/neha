@@ -922,6 +922,24 @@ describe("App management", () => {
     );
   });
 
+  it("keeps the Model the Space still holds when it refuses a choice", async () => {
+    space.models = [thinker, quiet];
+    space.refuse.bot_update = new ProtocolError("forbidden", "The Space does not allow that.");
+    const view = await openBots();
+
+    pickModel(view, "Atlas");
+    await waitFor(() => expect(space.asked).toContain("bot_update"));
+    // The row says what the Space holds, not what it refused.
+    await waitFor(() =>
+      expect(element(view, ".bot-model__trigger").textContent).toBe("Space default"),
+    );
+    await waitFor(() =>
+      expect(element(view, '[role="alert"]').textContent).toBe(
+        "This Space does not allow that change.",
+      ),
+    );
+  });
+
   it("connects a Provider from the catalog", async () => {
     space.providers = [];
     space.vendors = [

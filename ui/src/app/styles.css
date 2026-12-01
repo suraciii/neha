@@ -3449,6 +3449,7 @@ textarea.library__script__content {
   z-index: 20;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 158px;
+  grid-template-rows: minmax(0, 1fr);
   width: 470px;
   max-width: calc(100vw - 44px);
   max-height: 360px;

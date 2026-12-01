@@ -169,6 +169,27 @@ export default function BotModelPicker(props: BotModelPickerProps) {
           role="dialog"
           aria-label={t("bot.model.picker")}
           tabindex="-1"
+          onKeyDown={(event) => {
+            // The browser's own arrow handling checks the next radio, which
+            // here would save and close the chooser on every arrow: a keyboard
+            // reader could not look at the list. Move the focus instead, and
+            // let Space commit the choice.
+            const step =
+              event.key === "ArrowDown" || event.key === "ArrowRight"
+                ? 1
+                : event.key === "ArrowUp" || event.key === "ArrowLeft"
+                  ? -1
+                  : 0;
+            if (step === 0) return;
+            event.preventDefault();
+            const radios = Array.from(
+              picker?.querySelectorAll<HTMLInputElement>('input[type="radio"]:not(:disabled)') ??
+                [],
+            );
+            const at = radios.indexOf(document.activeElement as HTMLInputElement);
+            if (at === -1) return;
+            radios[(at + step + radios.length) % radios.length]?.focus();
+          }}
         >
           <div class="bot-model__pane">
             <p class="bot-model__head">{t("bot.section.model")}</p>

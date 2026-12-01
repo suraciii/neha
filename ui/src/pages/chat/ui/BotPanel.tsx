@@ -219,7 +219,7 @@ interface BotPanelProps {
   onRename: (name: string) => void | Promise<void>;
   // Changes who else may use the Bot. Only the owner's page offers it.
   onAccess: (access: BotAccess) => void | Promise<unknown>;
-  onModel: (model: string | null, thinking: ThinkingLevel | null) => void | Promise<void>;
+  onModel: (model: string | null, thinking: ThinkingLevel | null) => Promise<boolean>;
   onGrantAdd: (path: string) => void | Promise<void>;
   onGrantRemove: (path: string) => void | Promise<void>;
   onFullAccess: (on: boolean) => void | Promise<void>;
@@ -445,8 +445,14 @@ export default function BotPanel(props: BotPanelProps) {
     const thinking = held === "" ? "" : (nearestLevel(next, held) ?? "");
     patch({ model, thinking, armedMove: false });
     // An empty choice means the Space's default, which the Space holds as a
-    // field of its own rather than as an absent Model.
-    await props.onModel(model === "" ? null : model, thinking === "" ? null : thinking);
+    // field of its own rather than as an absent Model. A refused write puts the
+    // value the Bot still holds back: a row that kept the refused one would
+    // say the Space took it.
+    const saved = await props.onModel(
+      model === "" ? null : model,
+      thinking === "" ? null : thinking,
+    );
+    if (!saved) patch({ model: props.bot?.model ?? "", thinking: props.bot?.thinking ?? "" });
   }
 
   // A level is a choice of its own, saved without touching the Model the Bot
@@ -455,10 +461,11 @@ export default function BotPanel(props: BotPanelProps) {
     if (props.busy) return;
     patch({ thinking });
     const model = draft().model;
-    await props.onModel(
+    const saved = await props.onModel(
       model === "" ? null : model,
       thinking === "" ? null : (thinking as ThinkingLevel),
     );
+    if (!saved) patch({ model: props.bot?.model ?? "", thinking: props.bot?.thinking ?? "" });
   }
 
   async function saveName() {

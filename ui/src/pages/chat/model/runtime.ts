@@ -2573,8 +2573,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (thinking === null) patch.reset_thinking = true;
       else patch.thinking = thinking;
     }
-    if (Object.keys(patch).length === 0) return;
-    await updateBot(patch);
+    if (Object.keys(patch).length === 0) return true;
+    return updateBot(patch);
   }
 
   async function grantFolder(path: string) {
