@@ -8,6 +8,8 @@ Real operations own the unqualified vocabulary: Watch and Take control name what
 
 A term enters this file when a specification needs it. Each entry is one paragraph: the term in bold, a colon, the definition, then an `_Avoid_:` line naming the words it replaces.
 
+A word that names many things is qualified: a token, a credential, a session, a ticket, and a channel say what they belong to, as in session token or Computer channel. Owner is lowercase when it means the User who owns a thing; Space Owner is the role.
+
 **User**:
 A human actor who owns Bots and Computers and grants authority. An OS account is never a User.
 _Avoid_: person, principal
@@ -17,11 +19,11 @@ A User's identity on a Space: a display name, a picture, and one or more ways to
 _Avoid_: login, profile, credential
 
 **Space**:
-The Neha that Users belong to: it holds the Record, the Users, the Bots, and their memory. A Space runs as a Local Space or a Hosted Space.
+What Users belong to and what holds what they share there: the Record, the Users, the Bots, and their memory. A Space runs as a Local Space or a Hosted Space.
 _Avoid_: instance, workspace, server, community, tenant, organization
 
 **Local Space**:
-A Space the desktop app runs on the User's computer. The User who starts it is its first User, and another client reaches it only through an origin that computer exposes.
+A Space that runs on a User's own computer, started from the desktop app or with `neha serve`. The User who starts it is its first User, and another client reaches it only through an origin that computer exposes.
 _Avoid_: built-in Space, desktop Space, local server
 
 **Hosted Space**:
@@ -85,7 +87,7 @@ A Computer provided by a machine a User controls. It runs Neha's Computer proces
 _Avoid_: real Computer, user Computer, local machine
 
 **Hosted Computer**:
-A Computer the Space provides on its own machine, isolated from the Record and from other Computers. A User owns the Hosted Computers they create or receive. It runs in the Space process in a Local Space or a Hosted Space without containers, and in a Worker in a containerized Hosted Space.
+A Computer the Space provides on its own machine, kept apart from the Record and from other Computers by a fence. A User owns the Hosted Computers they create or receive. It runs in the Space process in a Local Space or a Hosted Space without containers, and in a Worker in a containerized Hosted Space.
 _Avoid_: managed Computer, sandbox Computer, cloud Computer
 
 **Desktop**:
@@ -97,12 +99,8 @@ The Hosted Computer a User receives by default. Every Hosted Bot the User owns s
 _Avoid_: default Computer, personal Computer, team Computer
 
 **Shared Computer**:
-A Computer that more than one Bot may use.
-_Avoid_: team Computer, common Computer
-
-**Exclusive Computer**:
-A Computer assigned to one Bot. Another Bot may use it only after its owner makes it shared.
-_Avoid_: private Computer, dedicated Computer, personal Computer
+A Computer that more than one Bot may use. Every Local Computer and the Space Computer is shared; a Hosted Computer is created shared or exclusive, exclusive by default, and its owner may make an exclusive one shared.
+_Avoid_: team Computer, common Computer, private Computer, dedicated Computer, personal Computer
 
 **Screen**:
 What a Computer shows: a Hosted Computer gives each Bot one, while a Local Computer has one Screen, the machine's. A Screen holds what a Bot operates with a keyboard and a mouse, and its browser profile on a Hosted Computer belongs to that Bot.

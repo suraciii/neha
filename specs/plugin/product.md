@@ -42,7 +42,7 @@ The Bot never sees the credential. A server the Space cannot reach stays listed 
 
 ## Installing a package
 
-An Admin installs a package from a source an Admin allows. A source is a repository, a directory, or an entry in a package index. The install pins the package's content and, for a repository, one commit.
+An Admin installs a package from a source an Admin allows. A source is a repository, a directory, or an entry in a Package index. The install pins the package's content and, for a repository, one commit.
 
 Before the install, the Space reads the package and shows what it would bring: its servers, its skills, and the parts it would skip. A package that changed after that report is refused, and the report is read again.
 
@@ -64,7 +64,7 @@ Only an Admin reads a package page.
 
 ## Browsing packages
 
-An operator configures the package indexes a Space reads. A package index is an HTTPS directory with an `index.json` at its base that lists packages. An Admin's Browse tab lists the packages those indexes offer.
+An Operator configures the Package indexes a Space reads. A Package index is an HTTPS directory with an `index.json` at its base that lists packages. An Admin's Browse tab lists the packages those indexes offer.
 
 Browse groups the packages by category and searches names, descriptions, and keywords. It states when a page leaves packages out, so a large index is not mistaken for a short one.
 
@@ -92,7 +92,7 @@ A package can carry skills; installing it adds them to the Space's skills.
 
 An Admin adds a skill for the Space; a Bot's owner adds one for that Bot and enables that skill for the Bot. A skill that a Bot wrote itself is not installed; [Bot](../bot/product.md) covers it.
 
-A script that a skill carries runs only as one of the Bot's actions, and its first run for the Bot and the acting User asks before it proceeds.
+A script that a skill carries runs only as one of the Bot's actions, and its first run for the Bot and the Acting User asks before it proceeds.
 
 An Admin can set a Space to treat skills as instructions only; then the scripts of a skill never reach a Computer.
 

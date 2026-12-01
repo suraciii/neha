@@ -115,7 +115,7 @@ A package that changed between the report and the install is refused, and an ins
 
 A Local Computer runs the CLI. `neha computer pair` joins a Local Computer to the Space.
 
-On the Space's own machine it uses the ticket the Space wrote. On another machine it takes `--space <https origin>`, starts a pairing, prints a pairing code, and waits until a signed-in User enters that code in an app or a browser. A local ticket and a saved session are never sent to that origin.
+On the Space's own machine it uses the ticket the Space wrote. On another machine it takes `--space <https origin>`, starts a pairing, prints the Space origin and a pairing code, and waits until a signed-in User enters that code in an app or a browser. A local ticket and a saved session are never sent to that origin.
 
 On the Space's own machine it finds the startup ticket under Neha's configuration directory; on another machine `--space` names the Space and the code the machine prints admits it. Either way it pairs the Space the ticket or code names.
 
@@ -125,7 +125,7 @@ On the Space's own machine it finds the startup ticket under Neha's configuratio
 
 Only the Computer's owner resets it, and only a Hosted Computer is reset. A Computer with a Bot whose run is queued, running, or waiting refuses a reset until that run ends, and a second reset of an empty Workspace succeeds.
 
-`neha computer revoke <computer>` withdraws a Local Computer's credential and disconnects its daemon. Only the Computer's owner revokes it, and a Hosted Computer is withdrawn by its worker instead. The record stays listed offline, and pairing the machine again creates a new Computer.
+`neha computer revoke <computer>` withdraws a Local Computer's credential and disconnects its Computer process. Only the Computer's owner revokes it, and a Hosted Computer is withdrawn by its worker instead. The record stays listed offline, and pairing the machine again creates a new Computer.
 
 `neha computer create` makes a Hosted Computer. `--name` names it, and `--shared` or `--exclusive` chooses who MAY use it; exclusive is the default. `neha computer update <computer> --shared` makes an exclusive Computer shared; `--exclusive` is refused while more than one Bot uses it.
 
@@ -255,9 +255,9 @@ A shared Page is readable through `page show` and in its viewer, not only throug
 The command searches the same record the browser client does. Another User's Chats, the Vault, and a Bot's memory are never searched.
 ## Memory
 
-The Bot's owner and a User allowed to use the Bot read its memory from the CLI. [Bot](../bot/product.md#memory) owns what a memory entry is, its kinds and scopes, and who reads and clears one.
+The Bot's owner and a User allowed to use the Bot read its memory from the CLI. [Bot](../bot/product.md#memory) owns what a Memory entry is, its kinds and scopes, and who reads and clears one.
 
-`neha bot memory <bot>` prints the memory entries the User reads. Each entry prints its id, kind, scope, author, source, size, and content. The owner also sees every entry the owner does not read, with its metadata only.
+`neha bot memory <bot>` prints the Memory entries the User reads. Each entry prints its id, kind, scope, author, source, size, and content. The owner also sees every entry the owner does not read, with its metadata only.
 
 The command prints each kind's total used size and its limit. With no entry, it says to ask the Bot in a Chat to remember something.
 
@@ -291,7 +291,7 @@ A row ends with `last used <timestamp> by <bot>` when a Bot used the entry, and 
 
 `neha rule list`, `neha rule add`, and `neha rule remove` manage lasting Ask and Allow rules. A rule names a built-in Computer tool the loop offers — `shell`, `read_file`, `write_file`, or `list_files` — a skill's script, or an MCP server's tool. A rule that names a record tool, such as a memory tool or `plan`, or an unknown tool is refused.
 
-A rule that names a tool the loop does not offer MUST be offered by an MCP server enabled for the Bot and reachable by the acting User (the named server, when the rule names one). A name no such server lists is refused as unknown, so a misspelling is never recorded.
+A rule that names a tool the loop does not offer MUST be offered by an MCP server enabled for the Bot and reachable by the Acting User (the named server, when the rule names one). A name no such server lists is refused as unknown, so a misspelling is never recorded.
 
 A rule that names no server matches that tool on every server that offers it. One that names a server matches only that server's tool.
 
