@@ -853,4 +853,9 @@ display_name: string,
 /**
  * The role the User holds in this Space.
  */
-role: Role, };
+role: Role, 
+/**
+ * Whether the User turned on an Authenticator, which a sign-in asks
+ * for after the password.
+ */
+authenticator: boolean, };

@@ -396,7 +396,8 @@ impl Secrets {
         Ok(key)
     }
 
-    fn seal(&self, plaintext: &[u8]) -> Result<Vec<u8>, SecretsError> {
+    /// Seals a value only this Space can read back.
+    pub(crate) fn seal(&self, plaintext: &[u8]) -> Result<Vec<u8>, SecretsError> {
         let cipher = Aes256Gcm::new_from_slice(&self.key).map_err(|_| SecretsError::Key)?;
         let mut nonce = [0_u8; NONCE_BYTES];
         rand::rng().fill_bytes(&mut nonce);
@@ -410,7 +411,8 @@ impl Secrets {
         Ok(bytes)
     }
 
-    fn open(&self, sealed: &[u8]) -> Result<Vec<u8>, SecretsError> {
+    /// Opens a value [`Self::seal`] sealed.
+    pub(crate) fn open(&self, sealed: &[u8]) -> Result<Vec<u8>, SecretsError> {
         if sealed.len() <= NONCE_BYTES {
             return Err(SecretsError::Corrupt);
         }

@@ -234,7 +234,7 @@ describe("App Vault settings", () => {
     // stands between a User and an entry a Bot asked them for.
     space.account.is_admin = false;
     space.account.role = "member";
-    space.users = [{ id: "u1", display_name: "Ada", role: "member" }];
+    space.users = [{ id: "u1", display_name: "Ada", role: "member", authenticator: false }];
     space.vaultEntries = [siteKey];
 
     const view = await openVault();

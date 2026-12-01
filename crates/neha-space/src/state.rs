@@ -45,6 +45,10 @@ pub struct UserView {
     pub display_name: String,
     /// The role the User holds in this Space.
     pub role: neha::role::Role,
+    /// Whether the User turned on an Authenticator, which a sign-in asks
+    /// for after the password.
+    #[serde(default)]
+    pub authenticator: bool,
 }
 
 impl UserView {
@@ -2445,6 +2449,7 @@ impl Projection for State {
                     id,
                     display_name: data.display_name,
                     role,
+                    authenticator: false,
                 };
                 self.users.insert(id, joined);
                 self.user_order.push(id);

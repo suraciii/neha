@@ -19,8 +19,22 @@ export default function AuthView(props: AuthViewProps) {
   const [password, setPassword] = createSignal("");
   const [pending, setPending] = createSignal(false);
   const [error, setError] = createSignal<unknown>(null);
+  // The password step leaves no session. Its one-time challenge opens the code
+  // step in this same view; Back or an expired challenge returns to step one.
+  const [challenge, setChallenge] = createSignal<string | null>(null);
+  const [totp, setTotp] = createSignal("");
+  const [codeError, setCodeError] = createSignal<string | null>(null);
+  const [stepNote, setStepNote] = createSignal<string | null>(null);
 
   const isJoin = () => props.mode === "join";
+  const needsCode = () => challenge() !== null;
+
+  function backToPassword() {
+    setChallenge(null);
+    setTotp("");
+    setCodeError(null);
+    setError(null);
+  }
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -28,9 +42,36 @@ export default function AuthView(props: AuthViewProps) {
     setError(null);
     setPending(true);
     try {
-      const account = isJoin()
-        ? await api.join(props.secret, displayName().trim(), password())
-        : await api.login(displayName().trim(), password());
+      let account: Account;
+      if (needsCode()) {
+        setCodeError(null);
+        setStepNote(null);
+        try {
+          account = await api.loginChallenge(displayName().trim(), challenge() ?? "", totp());
+        } catch (reason) {
+          // The Space names a spent or expired challenge with its own code,
+          // whichever words the answer carries.
+          if (reason instanceof ApiError && reason.code === "challenge_expired") {
+            backToPassword();
+            setPassword("");
+            setStepNote(t("auth.totp.timeout"));
+            return;
+          }
+          setCodeError(codeMessageFor(reason));
+          return;
+        }
+      } else {
+        const result = isJoin()
+          ? await api.join(props.secret, displayName().trim(), password())
+          : await api.login(displayName().trim(), password());
+        if ("mfa_required" in result) {
+          setChallenge(result.challenge);
+          setPassword("");
+          setTotp("");
+          return;
+        }
+        account = result;
+      }
       history.replaceState(null, "", "/");
       props.onAuthed(account);
     } catch (reason) {
@@ -89,37 +130,83 @@ export default function AuthView(props: AuthViewProps) {
           </Show>
 
           <Show when={props.mode !== "missing-invite"}>
-            <h2>{isJoin() ? t("auth.join.title") : t("auth.login.title")}</h2>
-            <p class="auth__hint">{isJoin() ? t("auth.join.hint") : t("auth.login.hint")}</p>
+            <h2>
+              {needsCode()
+                ? t("auth.totp.title")
+                : isJoin()
+                  ? t("auth.join.title")
+                  : t("auth.login.title")}
+            </h2>
+            <p class="auth__hint">
+              {needsCode()
+                ? t("auth.totp.hint")
+                : isJoin()
+                  ? t("auth.join.hint")
+                  : t("auth.login.hint")}
+            </p>
 
             <form class="form" onSubmit={submit}>
-              <label class="field">
-                <span class="field__label">{t("auth.name")}</span>
-                <input
-                  class="input"
-                  name="display_name"
-                  autocomplete="username"
-                  maxlength={64}
-                  required
-                  value={displayName()}
-                  onInput={(event) => setDisplayName(event.currentTarget.value)}
-                />
-              </label>
-              <label class="field">
-                <span class="field__label">{t("auth.password")}</span>
-                <input
-                  class="input"
-                  name="password"
-                  type="password"
-                  autocomplete={isJoin() ? "new-password" : "current-password"}
-                  required
-                  value={password()}
-                  onInput={(event) => setPassword(event.currentTarget.value)}
-                />
-                <span class="field__hint">{t("auth.password.hint")}</span>
-              </label>
+              <Show
+                when={needsCode()}
+                fallback={
+                  <>
+                    <label class="field">
+                      <span class="field__label">{t("auth.name")}</span>
+                      <input
+                        class="input"
+                        name="display_name"
+                        autocomplete="username"
+                        maxlength={64}
+                        required
+                        value={displayName()}
+                        onInput={(event) => setDisplayName(event.currentTarget.value)}
+                      />
+                    </label>
+                    <label class="field">
+                      <span class="field__label">{t("auth.password")}</span>
+                      <input
+                        class="input"
+                        name="password"
+                        type="password"
+                        autocomplete={isJoin() ? "new-password" : "current-password"}
+                        required
+                        value={password()}
+                        onInput={(event) => setPassword(event.currentTarget.value)}
+                      />
+                      <span class="field__hint">{t("auth.password.hint")}</span>
+                    </label>
+                  </>
+                }
+              >
+                <label class="field">
+                  <span class="field__label">{t("auth.totp.code")}</span>
+                  <input
+                    class="input mono"
+                    name="totp"
+                    inputmode="numeric"
+                    autocomplete="one-time-code"
+                    pattern="[0-9]{6}"
+                    maxlength={6}
+                    required
+                    autofocus
+                    value={totp()}
+                    onInput={(event) => {
+                      setTotp(event.currentTarget.value);
+                      setCodeError(null);
+                    }}
+                  />
+                  <Show when={codeError()}>
+                    {(message) => (
+                      <span class="form__error" role="alert">
+                        {message()}
+                      </span>
+                    )}
+                  </Show>
+                </label>
+              </Show>
 
-              <Show when={error()}>
+              <Show when={stepNote()}>{(note) => <p class="field__hint">{note()}</p>}</Show>
+              <Show when={!needsCode() && error()}>
                 {(reason) => (
                   <p class="form__error" role="alert">
                     {messageFor(reason())}
@@ -130,10 +217,22 @@ export default function AuthView(props: AuthViewProps) {
               <button class="btn btn--primary btn--wide" type="submit" disabled={pending()}>
                 {pending()
                   ? t("auth.working")
-                  : isJoin()
-                    ? t("auth.join.action")
-                    : t("auth.login.action")}
+                  : needsCode()
+                    ? t("auth.totp.action")
+                    : isJoin()
+                      ? t("auth.join.action")
+                      : t("auth.login.action")}
               </button>
+              <Show when={needsCode()}>
+                <button
+                  class="link-btn"
+                  type="button"
+                  disabled={pending()}
+                  onClick={backToPassword}
+                >
+                  {t("auth.totp.back")}
+                </button>
+              </Show>
             </form>
           </Show>
 
@@ -164,4 +263,15 @@ function messageFor(reason: unknown): string {
   }
   if (reason instanceof TypeError) return t("error.unreachable");
   return t("error.generic");
+}
+
+function codeMessageFor(reason: unknown): string {
+  if (
+    reason instanceof ApiError &&
+    reason.code === "unauthorized" &&
+    reason.message === "invalid credentials"
+  ) {
+    return t("auth.totp.invalid");
+  }
+  return messageFor(reason);
 }

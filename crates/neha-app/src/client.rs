@@ -202,9 +202,29 @@ pub async fn join(link: &str, display_name: &str, password: &str) -> Result<Cred
 }
 
 /// Signs in to a Space and returns its credential.
-pub async fn login(url: &str, display_name: &str, password: &str) -> Result<Credential> {
+/// What a password sign-in reached.
+pub enum SignIn {
+    /// The Space signed this client in.
+    SignedIn(Credential),
+    /// The account has an Authenticator: a code from it completes the
+    /// sign-in through [`login_with_code`].
+    CodeRequired(PendingSignIn),
+}
+
+/// A sign-in whose password checked out and whose code is still owed.
+pub struct PendingSignIn {
+    /// The Space.
+    pub url: String,
+    /// The account being signed in.
+    pub display_name: String,
+    /// The challenge the Space issued for the password; it lives five
+    /// minutes and accepts five wrong codes.
+    pub challenge: String,
+}
+
+pub async fn login(url: &str, display_name: &str, password: &str) -> Result<SignIn> {
     let url = url.trim_end_matches('/').to_owned();
-    let session = session(
+    let body = json_answer(
         reqwest::Client::new()
             .post(format!("{url}/api/login"))
             .json(&serde_json::json!({
@@ -215,11 +235,44 @@ pub async fn login(url: &str, display_name: &str, password: &str) -> Result<Cred
             })),
     )
     .await?;
+    if body["mfa_required"].as_bool() == Some(true) {
+        let challenge = body["challenge"]
+            .as_str()
+            .context("the Space asked for a code but named no challenge")?
+            .to_owned();
+        return Ok(SignIn::CodeRequired(PendingSignIn {
+            url,
+            display_name: display_name.to_owned(),
+            challenge,
+        }));
+    }
+    let (token, account) = session_from(body)?;
+
+    Ok(SignIn::SignedIn(Credential {
+        url,
+        token,
+        account,
+    }))
+}
+
+/// Completes a sign-in with the code an Authenticator shows.
+pub async fn login_with_code(pending: &PendingSignIn, code: &str) -> Result<Credential> {
+    let body = json_answer(
+        reqwest::Client::new()
+            .post(format!("{}/api/login", pending.url))
+            .json(&serde_json::json!({
+                "display_name": pending.display_name,
+                "challenge": pending.challenge,
+                "totp": code,
+            })),
+    )
+    .await?;
+    let (token, account) = session_from(body)?;
 
     Ok(Credential {
-        url,
-        token: session.0,
-        account: session.1,
+        url: pending.url.clone(),
+        token,
+        account,
     })
 }
 
@@ -263,6 +316,12 @@ pub fn forget_credential() -> Result<()> {
 }
 
 async fn session(request: reqwest::RequestBuilder) -> Result<(String, SignedIn)> {
+    let body = json_answer(request).await?;
+    session_from(body)
+}
+
+/// Sends a sign-in request and reads the JSON the Space answered.
+async fn json_answer(request: reqwest::RequestBuilder) -> Result<Value> {
     let response = request
         .send()
         .await
@@ -272,6 +331,12 @@ async fn session(request: reqwest::RequestBuilder) -> Result<(String, SignedIn)>
         .json()
         .await
         .context("the Space did not answer with JSON")?;
+
+    Ok(body)
+}
+
+/// Reads the token and account of an accepted sign-in.
+fn session_from(body: Value) -> Result<(String, SignedIn)> {
     let token = body["token"]
         .as_str()
         .context("the Space's answer has no token")?

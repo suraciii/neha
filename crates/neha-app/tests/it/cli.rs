@@ -1780,6 +1780,127 @@ async fn a_user_runs_a_space_and_chats_with_a_bot() {
     assert!(!url.is_empty());
 }
 
+/// The code an Authenticator shows for a base32 key at a time step (RFC
+/// 6238), worked out here from the specification rather than the Space's own
+/// code.
+fn authenticator_code_at(secret: &str, step: u64) -> String {
+    use hmac::{Hmac, KeyInit, Mac};
+    let seed = data_encoding::BASE32_NOPAD
+        .decode(secret.as_bytes())
+        .unwrap();
+    let mut mac = Hmac::<sha1::Sha1>::new_from_slice(&seed).unwrap();
+    mac.update(&step.to_be_bytes());
+    let digest = mac.finalize().into_bytes();
+    let offset = usize::from(digest[digest.len() - 1] & 0x0f);
+    let binary = u32::from_be_bytes([
+        digest[offset] & 0x7f,
+        digest[offset + 1],
+        digest[offset + 2],
+        digest[offset + 3],
+    ]);
+    format!("{:06}", binary % 1_000_000)
+}
+
+/// The current time step.
+fn now_step() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        / 30
+}
+
+/// A code the Space has not seen: the nearest step within its skew that is
+/// past every step `used` holds, which it then records. A code passes once,
+/// and the Space never takes a step older than the last one it took.
+fn fresh_code(secret: &str, used: &mut Vec<u64>) -> String {
+    let now = now_step();
+    let step = [now, now + 1]
+        .into_iter()
+        .find(|step| used.iter().all(|taken| taken < step))
+        .expect("a step ahead of the last used one");
+    used.push(step);
+    authenticator_code_at(secret, step)
+}
+
+/// A code the seed never shows at the current step: the fresh one with its
+/// first digit flipped.
+fn wrong_code(secret: &str) -> String {
+    let right = authenticator_code_at(secret, now_step());
+    format!(
+        "{}{}",
+        if right.starts_with('0') { '1' } else { '0' },
+        &right[1..]
+    )
+}
+
+/// The CLI turns an Authenticator on with a code and signs in with one after
+/// the password. Removal needs a code as well; the Space's own test covers it,
+/// as a third code would wait for the next step.
+#[test]
+fn the_cli_turns_on_an_authenticator_and_signs_in_with_a_code() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let (server, url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+
+    // The key appears once, and one code turns the Authenticator on.
+    let setup = run(&home, &credential, &["authenticator", "setup"]);
+    let secret = setup
+        .lines()
+        .find_map(|line| line.strip_prefix("Key: "))
+        .expect("the setup prints a key")
+        .to_owned();
+    assert!(setup.contains("otpauth://totp/Ada?secret="), "{setup}");
+    let mut used = Vec::new();
+    let confirmed = run(
+        &home,
+        &credential,
+        &["authenticator", "confirm", &fresh_code(&secret, &mut used)],
+    );
+    assert!(confirmed.contains("Authenticator is on"), "{confirmed}");
+
+    // A password alone no longer signs in; a wrong code is refused, and the
+    // code from the app signs the terminal in.
+    let login = ["login", "--name", "Ada", "--server", &url];
+    let without_code = cli_command(&home, &credential)
+        .args(login)
+        .env_remove("NEHA_AUTHENTICATOR_CODE")
+        .output()
+        .unwrap();
+    assert!(
+        !without_code.status.success(),
+        "a password alone earns no session: {}",
+        String::from_utf8_lossy(&without_code.stdout)
+    );
+    let refused = cli_command(&home, &credential)
+        .args(login)
+        .env("NEHA_AUTHENTICATOR_CODE", wrong_code(&secret))
+        .output()
+        .unwrap();
+    assert!(!refused.status.success(), "a wrong code is refused");
+    let signed_in = cli_command(&home, &credential)
+        .args(login)
+        .env("NEHA_AUTHENTICATOR_CODE", fresh_code(&secret, &mut used))
+        .output()
+        .unwrap();
+    assert!(
+        signed_in.status.success(),
+        "{}",
+        String::from_utf8_lossy(&signed_in.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&signed_in.stdout).contains("Signed in"),
+        "the code signs the terminal in"
+    );
+    let who = run(&home, &credential, &["whoami"]);
+    assert!(who.contains("Ada"), "{who}");
+
+    drop(server);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_travels_between_a_user_and_a_bot() {
     let directory = tempfile::tempdir().unwrap();

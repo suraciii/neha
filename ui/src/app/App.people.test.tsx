@@ -377,9 +377,9 @@ describe("Settings Members and Invitations", () => {
   it("lets an Admin invite without offering role changes", async () => {
     space.account.role = "admin";
     space.users = [
-      { id: "u1", display_name: "Ada", role: "admin" },
-      { id: "u2", display_name: "Grace", role: "owner" },
-      { id: "u3", display_name: "Linus", role: "member" },
+      { id: "u1", display_name: "Ada", role: "admin", authenticator: false },
+      { id: "u2", display_name: "Grace", role: "owner", authenticator: false },
+      { id: "u3", display_name: "Linus", role: "member", authenticator: false },
     ];
     space.invitations = [pendingInvitation()];
     const view = await openSettings("Members");
@@ -399,9 +399,9 @@ describe("Settings Members and Invitations", () => {
     space.account.role = "member";
     space.account.is_admin = false;
     space.users = [
-      { id: "u1", display_name: "Ada", role: "member" },
-      { id: "u2", display_name: "Grace", role: "owner" },
-      { id: "u3", display_name: "Linus", role: "member" },
+      { id: "u1", display_name: "Ada", role: "member", authenticator: false },
+      { id: "u2", display_name: "Grace", role: "owner", authenticator: false },
+      { id: "u3", display_name: "Linus", role: "member", authenticator: false },
     ];
     const view = await openSettings("Members");
 
@@ -439,8 +439,8 @@ describe("Settings Members and Invitations", () => {
     space.account.role = "member";
     space.account.is_admin = false;
     space.users = [
-      { id: "u1", display_name: "Ada", role: "member" },
-      { id: "u2", display_name: "Grace", role: "owner" },
+      { id: "u1", display_name: "Ada", role: "member", authenticator: false },
+      { id: "u2", display_name: "Grace", role: "owner", authenticator: false },
     ];
     const view = await openSettings("Members");
     expect(() => settingsSection(view, "Invitations")).toThrow();

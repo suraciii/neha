@@ -92,6 +92,12 @@ enum Top {
         #[command(subcommand)]
         command: InvitationCommand,
     },
+    /// Manage an Authenticator: the app that shows the code a sign-in asks
+    /// for after the password.
+    Authenticator {
+        #[command(subcommand)]
+        command: AuthenticatorCommand,
+    },
     /// List or end the clients signed in as you.
     Session {
         #[command(subcommand)]
@@ -255,6 +261,32 @@ enum InvitationCommand {
     Revoke {
         /// The invitation identifier.
         invitation: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum AuthenticatorCommand {
+    /// Start an Authenticator for this account; the key to type into the app
+    /// appears once.
+    Setup,
+    /// Turn the waiting Authenticator on with a code the app shows.
+    Confirm {
+        /// The six-digit code.
+        code: String,
+    },
+    /// Remove this account's Authenticator with a code the app shows.
+    Remove {
+        /// The six-digit code.
+        code: String,
+    },
+    /// Remove another User's Authenticator, so that User signs in with the
+    /// password alone. Only the Space Owner or an Admin may.
+    Reset {
+        /// The User's display name, or identifier with --id.
+        user: String,
+        /// Read `user` as an identifier.
+        #[arg(long)]
+        id: bool,
     },
 }
 
@@ -1073,6 +1105,7 @@ pub async fn run() -> Result<()> {
         Top::Device { command } => device_command(command).await,
         Top::User { command } => user(command).await,
         Top::Invitation { command } => invitation(command).await,
+        Top::Authenticator { command } => authenticator(command).await,
         Top::Session { command } => session(command).await,
         Top::Logout { all } => logout(all).await,
         Top::Password => password().await,
@@ -1349,7 +1382,19 @@ async fn login(name: Option<String>, server: Option<String>, device_code: bool) 
     }
     let name = name.context("pass --name (or --device-code) to sign in")?;
     let password = read_password()?;
-    let credential = client::login(&server, &name, &password).await?;
+    let credential = match client::login(&server, &name, &password).await? {
+        client::SignIn::SignedIn(credential) => credential,
+        client::SignIn::CodeRequired(pending) => {
+            // The password checked out; the account's Authenticator owes a
+            // code before the Space makes a session.
+            println!("{} has an Authenticator.", pending.display_name);
+            let code = read_secret(
+                "Enter the six-digit code from the Authenticator: ",
+                "NEHA_AUTHENTICATOR_CODE",
+            )?;
+            client::login_with_code(&pending, &code).await?
+        }
+    };
     credential.save()?;
     println!(
         "Signed in to {} as {}.",
@@ -1746,6 +1791,35 @@ async fn invitation(command: InvitationCommand) -> Result<()> {
                 .with_context(|| "an invitation identifier looks like an Id")?;
             client::command(&credential, CommandCall::InvitationRevoke { invitation }).await?;
             println!("Revoked the invitation {invitation}.");
+        }
+    }
+
+    Ok(())
+}
+
+async fn authenticator(command: AuthenticatorCommand) -> Result<()> {
+    let credential = Credential::load()?;
+    match command {
+        AuthenticatorCommand::Setup => {
+            let started = client::command(&credential, CommandCall::AuthenticatorStart).await?;
+            println!("Authenticator: {}", started["uri"].as_str().unwrap_or("-"));
+            println!("Key: {}", started["secret"].as_str().unwrap_or("-"));
+            println!("Scan the code or type the key into your Authenticator app, then run:");
+            println!("  neha authenticator confirm <code>");
+            println!("The key is shown only once.");
+        }
+        AuthenticatorCommand::Confirm { code } => {
+            client::command(&credential, CommandCall::AuthenticatorConfirm { code }).await?;
+            println!("Authenticator is on. A sign-in now asks for a code after the password.");
+        }
+        AuthenticatorCommand::Remove { code } => {
+            client::command(&credential, CommandCall::AuthenticatorRemove { code }).await?;
+            println!("Authenticator removed.");
+        }
+        AuthenticatorCommand::Reset { user, id } => {
+            let user = resolve_user(&credential, &user, id).await?;
+            client::command(&credential, CommandCall::AuthenticatorReset { user }).await?;
+            println!("Authenticator reset for {user}.");
         }
     }
 

@@ -93,8 +93,21 @@ To change your password, enter the current password and the new one twice. The S
 
 From a terminal, `neha session list` shows the same list, `neha session revoke <session>` ends one, `neha logout` signs this client out, `neha logout --all` signs out everywhere, and `neha password` changes the password without echoing it.
 
+## Sign in with an Authenticator
+
+An Authenticator is an app such as Google Authenticator that shows a six-digit code. Once you add one, signing in asks for a code after your password.
+
+To add one, open Settings → Account and choose Add an Authenticator. Scan the QR code with the app, or type the key it shows into the app, then enter the code the app shows to confirm. The key appears only once.
+
+Each code works once. The code that turned the Authenticator on is spent, so when you sign in right after, wait for the next code the app shows.
+
+To remove yours, choose Remove in Settings → Account and enter a code. If another User loses their app, the Space Owner or an Admin resets it in Settings → Members; that User then signs in with the password alone and adds a new Authenticator. Changing your password also ends any sign-in that was waiting for a code.
+
+From a terminal, `neha authenticator setup` prints the key, `neha authenticator confirm <code>` turns it on, and `neha authenticator remove <code>` removes it. The Space Owner or an Admin runs `neha authenticator reset <name>` for another User. `neha login --name` asks for the code when the account has one.
+
 ## What this does not do yet
 
 - Removing a User from a Space, or leaving one.
 - Resetting a forgotten password.
+- Recovering an account whose Authenticator is lost when no other Admin can reset it.
 - Deleting the Space.

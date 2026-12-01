@@ -52,6 +52,10 @@ _Avoid_: regular user, participant, non-admin
 A link the Space Owner or an Admin gives a new User to join a Space as a Member. The Space shows it once, keeps only a hash of its secret, admits one User, and expires.
 _Avoid_: invite, invite link, referral
 
+**Authenticator**:
+An app a User carries that shows a one-time code from a seed the Space gave the User's Account. A User who adds one enters the code after the password, and the Space Owner or an Admin can remove it for a User who lost the app.
+_Avoid_: TOTP, MFA, second factor, 2FA, one-time password
+
 **Bot**:
 Neha's own agent: a persistent identity with memory and a Computer that takes work and returns results. The vision calls it a teammate.
 _Avoid_: teammate (as a term), agent (when meaning Neha's own), assistant, primary bot

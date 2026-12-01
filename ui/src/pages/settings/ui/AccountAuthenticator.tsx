@@ -1,0 +1,255 @@
+import { createSignal, Show } from "solid-js";
+import type { AuthenticatorStart, User } from "@/shared/api";
+import { t } from "@/shared/i18n";
+import Icon from "@/shared/ui/Icon";
+import QrCode from "./QrCode";
+
+interface AccountAuthenticatorProps {
+  userId: string;
+  users: User[];
+  busy: boolean;
+  error: string | null;
+  onStart: () => Promise<AuthenticatorStart | null>;
+  onConfirm: (code: string) => Promise<boolean>;
+  onRemove: (code: string) => Promise<boolean>;
+}
+
+// The Account section's Authenticator row. The directory is authoritative for
+// On/Off; the one-time enrollment survives only until it is confirmed or
+// dismissed. A wrong code keeps the form open, and a success clears both the
+// code and the secret that must never be shown again.
+export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
+  const [enrollment, setEnrollment] = createSignal<AuthenticatorStart | null>(null);
+  const [removing, setRemoving] = createSignal(false);
+  const [code, setCode] = createSignal("");
+  const [error, setError] = createSignal<string | null>(null);
+  const [status, setStatus] = createSignal<string | null>(null);
+
+  const known = () => props.users.some((user) => user.id === props.userId);
+  const enabled = () =>
+    props.users.find((user) => user.id === props.userId)?.authenticator === true;
+  const validCode = () => /^\d{6}$/.test(code());
+
+  function clearDraft() {
+    setCode("");
+    setError(null);
+  }
+
+  async function start() {
+    if (props.busy || !known()) return;
+    setStatus(null);
+    const answer = await props.onStart();
+    if (answer === null) return;
+    clearDraft();
+    setEnrollment(answer);
+  }
+
+  function cancelEnrollment() {
+    setEnrollment(null);
+    clearDraft();
+  }
+
+  async function confirm() {
+    if (props.busy || !validCode()) return;
+    setError(null);
+    if (!(await props.onConfirm(code()))) {
+      setError(props.error ?? t("error.generic"));
+      return;
+    }
+    setEnrollment(null);
+    clearDraft();
+    setStatus(t("settings.account.authenticator.enabled"));
+  }
+
+  function beginRemove() {
+    clearDraft();
+    setStatus(null);
+    setRemoving(true);
+  }
+
+  function cancelRemove() {
+    setRemoving(false);
+    clearDraft();
+  }
+
+  async function remove() {
+    if (props.busy || !validCode()) return;
+    setError(null);
+    if (!(await props.onRemove(code()))) {
+      setError(props.error ?? t("error.generic"));
+      return;
+    }
+    cancelRemove();
+    setStatus(t("settings.account.authenticator.removed"));
+  }
+
+  return (
+    <Show
+      when={enrollment()}
+      fallback={
+        <>
+          <div class="detail-row">
+            <div class="detail-row__head">
+              <span class="detail-row__label">
+                {known()
+                  ? `${t("settings.account.authenticator.title")} — ${
+                      enabled()
+                        ? t("settings.account.authenticator.on")
+                        : t("settings.account.authenticator.off")
+                    }`
+                  : t("common.loading")}
+              </span>
+            </div>
+            <div class="detail-row__value">
+              <Show
+                when={enabled()}
+                fallback={
+                  <button
+                    class="btn btn--primary"
+                    type="button"
+                    disabled={props.busy || !known()}
+                    onClick={() => void start()}
+                  >
+                    <Icon name="key" size="sm" />
+                    {t("settings.account.authenticator.add")}
+                  </button>
+                }
+              >
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  disabled={props.busy}
+                  onClick={beginRemove}
+                >
+                  {t("settings.account.authenticator.remove")}
+                </button>
+              </Show>
+            </div>
+          </div>
+          <Show when={removing()}>
+            <form
+              class="panel__form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void remove();
+              }}
+            >
+              <label class="field">
+                <span class="field__label">{t("settings.account.authenticator.remove.code")}</span>
+                <input
+                  class="input mono"
+                  name="authenticator_remove_code"
+                  inputmode="numeric"
+                  autocomplete="one-time-code"
+                  pattern="[0-9]{6}"
+                  maxlength={6}
+                  required
+                  value={code()}
+                  onInput={(event) => {
+                    setCode(event.currentTarget.value);
+                    setError(null);
+                  }}
+                />
+              </label>
+              <Show when={error()}>
+                {(message) => (
+                  <p class="form__error" role="alert">
+                    {message()}
+                  </p>
+                )}
+              </Show>
+              <div class="invite__actions">
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  disabled={props.busy}
+                  onClick={cancelRemove}
+                >
+                  {t("common.cancel")}
+                </button>
+                <button
+                  class="btn btn--primary"
+                  type="submit"
+                  disabled={props.busy || !validCode()}
+                >
+                  {t("settings.account.authenticator.confirm")}
+                </button>
+              </div>
+            </form>
+          </Show>
+          <Show when={status()}>
+            {(message) => (
+              <p class="panel__note" role="status">
+                {message()}
+              </p>
+            )}
+          </Show>
+        </>
+      }
+    >
+      {(setup) => (
+        <section class="invite" aria-label={t("settings.account.authenticator.title")}>
+          <form
+            class="invite__details"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void confirm();
+            }}
+          >
+            <p class="panel__note">{t("settings.account.authenticator.setup")}</p>
+            <div class="field">
+              <span class="field__label">{t("settings.account.authenticator.secret")}</span>
+              <code class="invite__link mono">{setup().secret}</code>
+              <span class="field__hint">{t("settings.account.authenticator.once")}</span>
+            </div>
+            <label class="field">
+              <span class="field__label">{t("settings.account.authenticator.confirm.code")}</span>
+              <div class="detail-row__form">
+                <input
+                  class="input mono"
+                  name="authenticator_confirm_code"
+                  inputmode="numeric"
+                  autocomplete="one-time-code"
+                  pattern="[0-9]{6}"
+                  maxlength={6}
+                  required
+                  autofocus
+                  value={code()}
+                  onInput={(event) => {
+                    setCode(event.currentTarget.value);
+                    setError(null);
+                  }}
+                />
+                <button
+                  class="btn btn--primary"
+                  type="submit"
+                  disabled={props.busy || !validCode()}
+                >
+                  {t("settings.account.authenticator.confirm")}
+                </button>
+              </div>
+            </label>
+            <Show when={error()}>
+              {(message) => (
+                <p class="form__error" role="alert">
+                  {message()}
+                </p>
+              )}
+            </Show>
+            <div class="invite__actions">
+              <button
+                class="btn btn--quiet"
+                type="button"
+                disabled={props.busy}
+                onClick={cancelEnrollment}
+              >
+                {t("common.cancel")}
+              </button>
+            </div>
+          </form>
+          <QrCode value={setup().uri} label={t("settings.account.authenticator.qr")} />
+        </section>
+      )}
+    </Show>
+  );
+}

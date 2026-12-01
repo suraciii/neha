@@ -75,11 +75,16 @@ const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: 
 
 // The Users the Space lists, in the order they joined: the Owner, an Admin, and
 // a Member. A test may replace the list to decide what the People section shows.
-const adminUser: User = { id: "u2", display_name: "Grace", role: "admin" };
-const memberUser: User = { id: "u3", display_name: "Linus", role: "member" };
+const adminUser: User = { id: "u2", display_name: "Grace", role: "admin", authenticator: false };
+const memberUser: User = { id: "u3", display_name: "Linus", role: "member", authenticator: false };
 function defaultUsers(): User[] {
   return [
-    { id: account.id, display_name: account.display_name, role: account.role },
+    {
+      id: account.id,
+      display_name: account.display_name,
+      role: account.role,
+      authenticator: false,
+    },
     adminUser,
     memberUser,
   ];
@@ -99,6 +104,12 @@ function invitationFor(seq: number, label = ""): Invitation {
 // The password every account of the fake Space signs in with, and the one a
 // password change must name as the current password.
 export const PASSWORD = "correct horse battery";
+
+// The one code every Authenticator in the fake Space shows. A test changes the
+// directory or refuses a command to exercise any other outcome.
+export const TOTP_CODE = "123456";
+const TOTP_SECRET = "JBSWY3DPEHPK3PXP";
+let authenticatorAttempts = 0;
 
 // When the fake Space's sessions signed in and last used it, in microseconds
 // since the epoch. The rows stay fixed, so a page shows the same times on every
@@ -3164,6 +3175,59 @@ export class FakeCommands {
           invitation: asked.invitation,
           revoked: true,
         } as T;
+      }
+      case "authenticator_start": {
+        space.sent.push({});
+        if (space.users.find((user) => user.id === account.id)?.authenticator) {
+          throw refuseCommand("conflict", "an Authenticator is already on");
+        }
+        authenticatorAttempts = 0;
+        return {
+          uri: `otpauth://totp/Neha:${encodeURIComponent(account.display_name)}?secret=${TOTP_SECRET}&issuer=Neha&algorithm=SHA1&digits=6&period=30`,
+          secret: TOTP_SECRET,
+          algorithm: "SHA1",
+          digits: 6,
+          period: 30,
+        } as T;
+      }
+      case "authenticator_confirm": {
+        const asked = args as { code: string };
+        space.sent.push(asked);
+        if (asked.code !== TOTP_CODE) {
+          authenticatorAttempts += 1;
+          throw refuseCommand(
+            authenticatorAttempts >= 5 ? "rate_limited" : "unauthorized",
+            authenticatorAttempts >= 5 ? "too many wrong codes" : "invalid code",
+          );
+        }
+        authenticatorAttempts = 0;
+        space.users = space.users.map((user) =>
+          user.id === account.id ? { ...user, authenticator: true } : user,
+        );
+        return { enabled: true } as T;
+      }
+      case "authenticator_remove": {
+        const asked = args as { code: string };
+        space.sent.push(asked);
+        if (asked.code !== TOTP_CODE) {
+          throw refuseCommand("unauthorized", "invalid code");
+        }
+        space.users = space.users.map((user) =>
+          user.id === account.id ? { ...user, authenticator: false } : user,
+        );
+        return { enabled: false } as T;
+      }
+      case "authenticator_reset": {
+        const asked = args as { user: string };
+        space.sent.push(asked);
+        if (!account.is_admin) throw refuseCommand("forbidden", "an Admin must reset it");
+        if (!space.users.some((user) => user.id === asked.user)) {
+          throw refuseCommand("not_found", "no such User");
+        }
+        space.users = space.users.map((user) =>
+          user.id === asked.user ? { ...user, authenticator: false } : user,
+        );
+        return { user: asked.user, enabled: false } as T;
       }
       case "user_set_role": {
         if (space.account.role !== "owner") {

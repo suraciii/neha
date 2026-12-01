@@ -15,6 +15,11 @@ describe("commandFrame", () => {
       id,
       command: { name: "chat_list" },
     });
+    expect(commandFrame(id, "authenticator_start")).toStrictEqual({
+      type: "command",
+      id,
+      command: { name: "authenticator_start" },
+    });
   });
 
   it("states the args object of an argument command", () => {
@@ -27,6 +32,21 @@ describe("commandFrame", () => {
       type: "command",
       id,
       command: { name: "invitation_create_labeled", args: { label: "Alice" } },
+    });
+    expect(commandFrame(id, "authenticator_confirm", { code: "123456" })).toStrictEqual({
+      type: "command",
+      id,
+      command: { name: "authenticator_confirm", args: { code: "123456" } },
+    });
+    expect(commandFrame(id, "authenticator_remove", { code: "123456" })).toStrictEqual({
+      type: "command",
+      id,
+      command: { name: "authenticator_remove", args: { code: "123456" } },
+    });
+    expect(commandFrame(id, "authenticator_reset", { user: id })).toStrictEqual({
+      type: "command",
+      id,
+      command: { name: "authenticator_reset", args: { user: id } },
     });
   });
 

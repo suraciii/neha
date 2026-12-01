@@ -241,6 +241,58 @@ pub struct Authenticated {
     pub session: Session,
 }
 
+/// What an Authenticator start left behind.
+pub enum AuthenticatorStarted {
+    /// A fresh seed is stored; the caller shows it once.
+    Made,
+    /// A confirmed seed stays; the caller removes it with a code first.
+    Kept,
+    /// The answer this command recorded when it ran before, without the seed.
+    Recorded {
+        /// The answer the command recorded.
+        answer: Value,
+    },
+}
+
+/// What a confirm or a removal left behind.
+pub enum AuthenticatorChange {
+    /// The seed changed, and the command recorded this answer.
+    Changed {
+        /// The answer the command recorded.
+        answer: Value,
+    },
+    /// The answer this command recorded when it ran before.
+    Recorded {
+        /// The answer the command recorded.
+        answer: Value,
+    },
+    /// No seed in that state waited, or the code's step was already used.
+    Absent,
+}
+
+/// What a password sign-in reached.
+pub enum Login {
+    /// The client is signed in.
+    Session {
+        /// The account.
+        account: Account,
+        /// The session token.
+        token: String,
+    },
+    /// The account has a confirmed Authenticator: the password checked out,
+    /// and a code completes the sign-in.
+    CodeRequired {
+        /// The account.
+        account: Account,
+        /// The password hash the password was checked against, so a
+        /// challenge can refuse to outlive a password change.
+        password_hash: String,
+        /// The confirmed seed's sealed bytes, so a challenge can refuse to
+        /// outlive a reset or a new enrollment.
+        sealed: Vec<u8>,
+    },
+}
+
 impl Identity {
     /// Opens the identity tables in a home.
     pub async fn open(home: &Home) -> Result<Self, IdentityError> {
@@ -457,16 +509,21 @@ impl Identity {
         display_name: &str,
         password: &str,
     ) -> Result<(Account, String), IdentityError> {
-        self.login_with(display_name, password, SessionClient::default())
-            .await
+        match self
+            .login_with(display_name, password, SessionClient::default())
+            .await?
+        {
+            Login::Session { account, token } => Ok((account, token)),
+            Login::CodeRequired { .. } => Err(IdentityError::CodeRequired),
+        }
     }
 
-    /// Checks a password and signs a named client in.
-    pub async fn login_with(
+    /// Checks a password and returns the account with the hash it was
+    /// checked against.
+    async fn verify_password(
         &self,
         display_name: &str,
         password: &str,
-        client: SessionClient,
     ) -> Result<(Account, String), IdentityError> {
         let row = sqlx::query(
             "SELECT id, display_name, is_admin, role, password_hash FROM accounts \
@@ -484,7 +541,22 @@ impl Identity {
             .verify_password(password.as_bytes(), &parsed)
             .map_err(|_| IdentityError::InvalidCredentials)?;
 
-        let account = account_from_row(&row)?;
+        Ok((account_from_row(&row)?, stored))
+    }
+
+    /// Checks a password and signs a named client in, or holds the sign-in
+    /// for an Authenticator code.
+    ///
+    /// Whether the account has a confirmed Authenticator is read under the
+    /// same write lock as the session insert, so a seed confirmed while the
+    /// password was checked earns no password-only session.
+    pub async fn login_with(
+        &self,
+        display_name: &str,
+        password: &str,
+        client: SessionClient,
+    ) -> Result<Login, IdentityError> {
+        let (account, stored) = self.verify_password(display_name, password).await?;
 
         // The password hash was checked outside a transaction. A change that
         // committed while Argon2 was running must not let the old password
@@ -501,9 +573,23 @@ impl Identity {
             if current != stored {
                 return Err(IdentityError::InvalidCredentials);
             }
+            let authenticator: Option<(Vec<u8>, i64)> =
+                sqlx::query_as("SELECT sealed, confirmed FROM authenticators WHERE account_id = ?")
+                    .bind(account.id.to_string())
+                    .fetch_optional(&mut *connection)
+                    .await?;
+            if let Some((sealed, confirmed)) = authenticator
+                && confirmed != 0
+            {
+                return Ok(Login::CodeRequired {
+                    account,
+                    password_hash: current,
+                    sealed,
+                });
+            }
             let (token, _session) = issue_session_in(&mut connection, account.id, client).await?;
 
-            Ok((account, token))
+            Ok(Login::Session { account, token })
         }
         .await;
 
@@ -910,6 +996,10 @@ impl Identity {
             .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
             .await?;
         sqlx::query("DELETE FROM sessions WHERE account_id = ?")
+            .bind(account.to_string())
+            .execute(&mut *transaction)
+            .await?;
+        sqlx::query("DELETE FROM authenticators WHERE account_id = ?")
             .bind(account.to_string())
             .execute(&mut *transaction)
             .await?;
@@ -2298,7 +2388,262 @@ impl Identity {
         finish_immediate(&mut connection, result).await
     }
 
-    async fn issue_session(
+    /// Stores a new, unconfirmed Authenticator seed for an account, sealed,
+    /// for one command.
+    ///
+    /// A seed that waited for a confirmation is replaced, so a User who lost
+    /// the QR code starts again without a second row. The command's answer
+    /// records the start and never the seed, so a retry answers from the
+    /// record and rotates nothing.
+    pub async fn set_authenticator_for_command(
+        &self,
+        command: Id,
+        fingerprint: &str,
+        account: Id,
+        sealed: &[u8],
+    ) -> Result<AuthenticatorStarted, IdentityError> {
+        let mut connection = self.pool.acquire().await?;
+        begin_immediate(&mut connection).await?;
+        let result = async {
+            if let Some(answer) =
+                recorded_identity_command(&mut connection, command, fingerprint, account).await?
+            {
+                return Ok(AuthenticatorStarted::Recorded { answer });
+            }
+            let stored = sqlx::query(
+                "INSERT INTO authenticators (account_id, sealed, confirmed, last_step, created_at) \
+                 VALUES (?, ?, 0, -1, ?) \
+                 ON CONFLICT(account_id) DO UPDATE SET sealed = excluded.sealed, \
+                 confirmed = 0, last_step = -1, created_at = excluded.created_at \
+                 WHERE authenticators.confirmed = 0",
+            )
+            .bind(account.to_string())
+            .bind(sealed)
+            .bind(now())
+            .execute(&mut *connection)
+            .await?
+            .rows_affected();
+            // A confirmed seed gives way only to a removal with a code, so a
+            // session alone cannot replace a User's Authenticator.
+            if stored != 1 {
+                return Ok(AuthenticatorStarted::Kept);
+            }
+            let answer = serde_json::json!({ "user": account.to_string(), "started": true });
+            record_command_answer(&mut connection, command, fingerprint, &answer).await?;
+
+            Ok(AuthenticatorStarted::Made)
+        }
+        .await;
+
+        finish_immediate(&mut connection, result).await
+    }
+
+    /// Returns the account's sealed seed and whether the User confirmed it.
+    pub async fn authenticator(
+        &self,
+        account: Id,
+    ) -> Result<Option<(Vec<u8>, bool)>, IdentityError> {
+        let row = sqlx::query("SELECT sealed, confirmed FROM authenticators WHERE account_id = ?")
+            .bind(account.to_string())
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(|row| {
+            let confirmed: i64 = row.try_get("confirmed")?;
+            Ok((row.try_get("sealed")?, confirmed != 0))
+        })
+        .transpose()
+    }
+
+    /// Marks the account's waiting seed confirmed for one command, when that
+    /// very seed waits, and consumes the code's time step.
+    ///
+    /// The sealed bytes are compared, so a seed that replaced the one the
+    /// code was checked against is never confirmed by it. The step is
+    /// consumed in the same transaction, so the code confirms once.
+    pub async fn confirm_authenticator_for_command(
+        &self,
+        command: Id,
+        fingerprint: &str,
+        account: Id,
+        sealed: &[u8],
+        step: u64,
+    ) -> Result<AuthenticatorChange, IdentityError> {
+        let mut connection = self.pool.acquire().await?;
+        begin_immediate(&mut connection).await?;
+        let result = async {
+            if let Some(answer) =
+                recorded_identity_command(&mut connection, command, fingerprint, account).await?
+            {
+                return Ok(AuthenticatorChange::Recorded { answer });
+            }
+            let confirmed = sqlx::query(
+                "UPDATE authenticators SET confirmed = 1, last_step = ? \
+                 WHERE account_id = ? AND confirmed = 0 AND sealed = ? AND last_step < ?",
+            )
+            .bind(i64::try_from(step).unwrap_or(i64::MAX))
+            .bind(account.to_string())
+            .bind(sealed)
+            .bind(i64::try_from(step).unwrap_or(i64::MAX))
+            .execute(&mut *connection)
+            .await?
+            .rows_affected();
+            if confirmed != 1 {
+                return Ok(AuthenticatorChange::Absent);
+            }
+            let answer = serde_json::json!({
+                "user": account.to_string(),
+                "enabled": true,
+            });
+            record_command_answer(&mut connection, command, fingerprint, &answer).await?;
+
+            Ok(AuthenticatorChange::Changed { answer })
+        }
+        .await;
+
+        finish_immediate(&mut connection, result).await
+    }
+
+    /// Forgets an account's seed for one command.
+    ///
+    /// A removal names the sealed bytes its code was checked against and
+    /// consumes the code's step; a reset names neither. The answer records
+    /// the caller and the User it concerns, so a retry after a crash answers
+    /// from the record and never removes a seed added since.
+    pub async fn remove_authenticator_for_command(
+        &self,
+        command: Id,
+        fingerprint: &str,
+        caller: Id,
+        user: Id,
+        sealed: Option<&[u8]>,
+        step: Option<u64>,
+    ) -> Result<AuthenticatorChange, IdentityError> {
+        let mut connection = self.pool.acquire().await?;
+        begin_immediate(&mut connection).await?;
+        let result = async {
+            if let Some(answer) =
+                recorded_identity_command(&mut connection, command, fingerprint, caller).await?
+            {
+                return Ok(AuthenticatorChange::Recorded { answer });
+            }
+            let step = step.map(|step| i64::try_from(step).unwrap_or(i64::MAX));
+            let removed = sqlx::query(
+                "DELETE FROM authenticators \
+                 WHERE account_id = ? AND (? IS NULL OR (sealed = ? AND last_step < ?))",
+            )
+            .bind(user.to_string())
+            .bind(sealed)
+            .bind(sealed)
+            .bind(step)
+            .execute(&mut *connection)
+            .await?
+            .rows_affected();
+            // A reset of a User who has no seed is the same outcome as one who
+            // did, so it records the same answer and a retry replays it.
+            if removed != 1 && sealed.is_some() {
+                return Ok(AuthenticatorChange::Absent);
+            }
+            let answer = serde_json::json!({
+                "user": caller.to_string(),
+                "target": user.to_string(),
+                "enabled": false,
+            });
+            record_command_answer(&mut connection, command, fingerprint, &answer).await?;
+
+            Ok(AuthenticatorChange::Changed { answer })
+        }
+        .await;
+
+        finish_immediate(&mut connection, result).await
+    }
+
+    /// Returns the answer one of the account's commands recorded, for a
+    /// handler that must not repeat its own effects before its transaction
+    /// says so.
+    pub async fn recorded_answer(
+        &self,
+        command: Id,
+        fingerprint: &str,
+        account: Id,
+    ) -> Result<Option<Value>, IdentityError> {
+        let mut connection = self.pool.acquire().await?;
+        recorded_identity_command(&mut connection, command, fingerprint, account).await
+    }
+
+    /// Returns every account with a confirmed Authenticator.
+    pub async fn confirmed_authenticators(
+        &self,
+    ) -> Result<std::collections::HashSet<Id>, IdentityError> {
+        let rows = sqlx::query_scalar::<_, String>(
+            "SELECT account_id FROM authenticators WHERE confirmed = 1",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|id| id.parse().map_err(|_| IdentityError::Corrupt))
+            .collect()
+    }
+
+    /// Completes a sign-in whose code checked out against `sealed`: the
+    /// password must still hash to the challenge's hash, that seed must
+    /// still be the confirmed one, the step must be unconsumed, and the
+    /// session is inserted under the same write lock.
+    pub async fn finish_sign_in(
+        &self,
+        account: Id,
+        client: SessionClient,
+        password_hash: &str,
+        sealed: &[u8],
+        step: u64,
+    ) -> Result<String, IdentityError> {
+        let step = i64::try_from(step).unwrap_or(i64::MAX);
+        let mut connection = self.pool.acquire().await?;
+        begin_immediate(&mut connection).await?;
+        let result = async {
+            let current: String =
+                sqlx::query_scalar("SELECT password_hash FROM accounts WHERE id = ?")
+                    .bind(account.to_string())
+                    .fetch_one(&mut *connection)
+                    .await?;
+            if current != password_hash {
+                return Err(IdentityError::SignInChanged);
+            }
+            let seed: Option<(Vec<u8>, i64)> =
+                sqlx::query_as("SELECT sealed, confirmed FROM authenticators WHERE account_id = ?")
+                    .bind(account.to_string())
+                    .fetch_optional(&mut *connection)
+                    .await?;
+            let Some((stored, confirmed)) = seed else {
+                return Err(IdentityError::SignInChanged);
+            };
+            if confirmed == 0 || stored != sealed {
+                return Err(IdentityError::SignInChanged);
+            }
+            let consumed = sqlx::query(
+                "UPDATE authenticators SET last_step = ? \
+                 WHERE account_id = ? AND last_step < ?",
+            )
+            .bind(step)
+            .bind(account.to_string())
+            .bind(step)
+            .execute(&mut *connection)
+            .await?
+            .rows_affected();
+            if consumed != 1 {
+                return Err(IdentityError::CodeUsed);
+            }
+            let (token, _session) = issue_session_in(&mut connection, account, client).await?;
+
+            Ok(token)
+        }
+        .await;
+
+        finish_immediate(&mut connection, result).await
+    }
+
+    /// Signs a client in as an account whose right to a session another
+    /// step already checked, as the Authenticator code does.
+    pub async fn issue_session(
         &self,
         account: Id,
         client: SessionClient,
@@ -2537,6 +2882,17 @@ pub enum IdentityError {
     /// A device code is unknown, already approved, expired, or out of tries.
     #[error("the device code is not usable")]
     InvalidDeviceCode,
+    /// The account has a confirmed Authenticator, which a plain sign-in
+    /// cannot answer.
+    #[error("the account needs an Authenticator code")]
+    CodeRequired,
+    /// The password or the Authenticator changed after a challenge was
+    /// issued, so the challenge admits no one.
+    #[error("the sign-in changed since its challenge")]
+    SignInChanged,
+    /// The code's time step was already used, as a code is accepted once.
+    #[error("the code was already used")]
+    CodeUsed,
     /// The label an invitation was given is too long or holds a character a
     /// list cannot show.
     #[error("the invitation label is too long or holds an unprintable character")]

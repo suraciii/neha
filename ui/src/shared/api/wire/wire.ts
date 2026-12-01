@@ -146,6 +146,16 @@ export type {
 // answer as JSON, so the addition is stated here.
 export type CreatedInvitation = WireCreatedInvitation & { user: string };
 
+// The one-time answer of `authenticator_start`. Neither value can be read back
+// from the Space, so the Account section keeps them only while it confirms one.
+export interface AuthenticatorStart {
+  uri: string;
+  secret: string;
+  algorithm: "SHA1";
+  digits: 6;
+  period: 30;
+}
+
 // What `takeover_decide` answers. The pressed answer may have been stale, so
 // the client follows the state this carries instead of the button it pressed.
 export interface TakeoverDecision {

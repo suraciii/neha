@@ -1,0 +1,119 @@
+import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { describe, expect, it, vi } from "vitest";
+import { space, TOTP_CODE } from "@/test/fakeSpace";
+import {
+  button,
+  element,
+  maybeButton,
+  openSettingsSection,
+  panelText,
+  renderApp,
+  useView,
+} from "@/test/view";
+
+vi.mock("@/shared/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/api")>()),
+  Commands: (await import("@/test/fakeSpace")).FakeCommands,
+}));
+
+describe("Authenticator settings", () => {
+  useView();
+
+  it("adds an Authenticator with its one-time key and confirms the code", async () => {
+    const view = renderApp();
+    await openSettingsSection(view, "Account");
+    await waitFor(() => expect(button(view, "Add an Authenticator")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Add an Authenticator")));
+    await waitFor(() =>
+      expect(element(view, 'svg[aria-label="Authenticator QR code"]')).toBeTruthy(),
+    );
+    expect(panelText(view, "Account")).toContain("JBSWY3DPEHPK3PXP");
+    flush(() =>
+      fireEvent.input(element(view, 'input[name="authenticator_confirm_code"]'), {
+        target: { value: TOTP_CODE },
+      }),
+    );
+    flush(() => fireEvent.click(button(view, "Confirm")));
+    await waitFor(() => expect(panelText(view, "Account")).toContain("Authenticator is on"));
+    expect(panelText(view, "Account")).toContain("Authenticator — On");
+    expect(panelText(view, "Account")).not.toContain("JBSWY3DPEHPK3PXP");
+    expect(view.container.querySelector('input[name="authenticator_confirm_code"]')).toBeNull();
+    expect(space.frames.filter((frame) => frame.name === "authenticator_start")).toEqual([
+      { name: "authenticator_start", args: undefined },
+    ]);
+    expect(space.frames.filter((frame) => frame.name === "authenticator_confirm")).toEqual([
+      { name: "authenticator_confirm", args: { code: "123456" } },
+    ]);
+    expect(space.frames.filter((frame) => frame.name === "user_list").length).toBeGreaterThan(1);
+  });
+
+  it("removes an Authenticator only after a code", async () => {
+    space.users = space.users.map((user) =>
+      user.id === space.account.id ? { ...user, authenticator: true } : user,
+    );
+    const view = renderApp();
+    await openSettingsSection(view, "Account");
+    await waitFor(() => expect(button(view, "Remove")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Remove")));
+    flush(() =>
+      fireEvent.input(element(view, 'input[name="authenticator_remove_code"]'), {
+        target: { value: TOTP_CODE },
+      }),
+    );
+    flush(() => fireEvent.click(button(view, "Confirm")));
+    await waitFor(() => expect(panelText(view, "Account")).toContain("Authenticator is off"));
+    expect(panelText(view, "Account")).toContain("Authenticator — Off");
+    expect(view.container.querySelector('input[name="authenticator_remove_code"]')).toBeNull();
+    expect(space.frames.filter((frame) => frame.name === "authenticator_remove")).toEqual([
+      { name: "authenticator_remove", args: { code: "123456" } },
+    ]);
+    expect(space.frames.filter((frame) => frame.name === "user_list").length).toBeGreaterThan(1);
+  });
+
+  it("lets an Admin reset a User's Authenticator after confirmation", async () => {
+    space.users = space.users.map((user) =>
+      user.id === "u2" ? { ...user, authenticator: true } : user,
+    );
+    const view = renderApp();
+    await openSettingsSection(view, "Members");
+    await waitFor(() => expect(panelText(view, "Members")).toContain("Authenticator on"));
+    const row = Array.from(view.container.querySelectorAll<HTMLElement>(".row")).find((known) =>
+      known.querySelector(".row__name")?.textContent?.includes("Grace"),
+    );
+    if (!row) throw new Error("no Grace row");
+    const reset = Array.from(row.querySelectorAll("button")).find(
+      (known) => known.textContent?.trim() === "Reset Authenticator",
+    );
+    if (!reset) throw new Error("no Reset Authenticator button");
+    flush(() => fireEvent.click(reset));
+    expect(panelText(view, "Members")).toContain("Confirm reset");
+    expect(space.frames.filter((frame) => frame.name === "authenticator_reset")).toEqual([]);
+    flush(() => fireEvent.click(button(view, "Confirm reset")));
+    await waitFor(() =>
+      expect(element(view, ".dialog__note").textContent).toBe("Authenticator reset"),
+    );
+    expect(panelText(view, "Members")).not.toContain("Authenticator on");
+    expect(space.frames.filter((frame) => frame.name === "authenticator_reset")).toEqual([
+      { name: "authenticator_reset", args: { user: "u2" } },
+    ]);
+    expect(space.users.find((user) => user.id === "u2")?.authenticator).toBe(false);
+    expect(space.frames.filter((frame) => frame.name === "user_list").length).toBeGreaterThan(1);
+  });
+
+  it("shows a Member the indicator without an Admin's reset action", async () => {
+    space.account.is_admin = false;
+    space.account.role = "member";
+    space.users = space.users.map((user) =>
+      user.id === "u2"
+        ? { ...user, authenticator: true }
+        : user.id === space.account.id
+          ? { ...user, role: "member" }
+          : user,
+    );
+    const view = renderApp();
+    await openSettingsSection(view, "Members");
+    await waitFor(() => expect(panelText(view, "Members")).toContain("Authenticator on"));
+    expect(maybeButton(view, "Reset Authenticator")).toBeNull();
+  });
+});

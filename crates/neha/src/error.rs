@@ -39,11 +39,13 @@ pub enum ErrorCode {
     Unavailable,
     /// The request would exceed a limit the Space sets.
     Quota,
+    /// The sign-in challenge expired or was spent; the client signs in again.
+    ChallengeExpired,
 }
 
 impl ErrorCode {
     /// Every code the command surface can return.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::InvalidArgument,
         Self::Unauthorized,
         Self::Forbidden,
@@ -57,6 +59,7 @@ impl ErrorCode {
         Self::Internal,
         Self::Unavailable,
         Self::Quota,
+        Self::ChallengeExpired,
     ];
 
     /// Returns the wire slug.
@@ -76,6 +79,7 @@ impl ErrorCode {
             Self::Internal => "internal",
             Self::Unavailable => "unavailable",
             Self::Quota => "quota",
+            Self::ChallengeExpired => "challenge_expired",
         }
     }
 }
@@ -90,7 +94,7 @@ impl fmt::Display for ErrorCode {
 mod tests {
     use super::ErrorCode;
 
-    const GOLDEN: [&str; 13] = [
+    const GOLDEN: [&str; 14] = [
         "invalid_argument",
         "unauthorized",
         "forbidden",
@@ -104,6 +108,7 @@ mod tests {
         "internal",
         "unavailable",
         "quota",
+        "challenge_expired",
     ];
 
     #[test]
