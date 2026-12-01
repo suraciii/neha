@@ -12,6 +12,7 @@ import type {
   MemoryList,
   MemoryScope,
   Model,
+  Provider,
   Rule,
   RunActivity,
   Skill,
@@ -24,6 +25,7 @@ import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import { computerKind, computerSharing } from "../model/computer";
 import BotLibrary from "./BotLibrary";
+import BotModelPicker from "./BotModelPicker";
 import PageViewer from "./PageViewer";
 
 // The five sections of the Bot's details, in the order the tabs show them.
@@ -195,6 +197,8 @@ interface BotPanelProps {
   // The Computers this Space knows, which is where a Bot may move.
   computers: Computer[];
   models: Model[];
+  // The Providers those Models belong to, so the Model chooser groups by them.
+  providers: Provider[];
   rules: Rule[];
   // The entries the Bot keeps, and the room each kind has left.
   memories: MemoryList;
@@ -215,7 +219,7 @@ interface BotPanelProps {
   onRename: (name: string) => void | Promise<void>;
   // Changes who else may use the Bot. Only the owner's page offers it.
   onAccess: (access: BotAccess) => void | Promise<unknown>;
-  onModel: (model: string | null, thinking: ThinkingLevel | null) => void | Promise<void>;
+  onModel: (model: string | null, thinking: ThinkingLevel | null) => Promise<boolean>;
   onGrantAdd: (path: string) => void | Promise<void>;
   onGrantRemove: (path: string) => void | Promise<void>;
   onFullAccess: (on: boolean) => void | Promise<void>;
@@ -277,10 +281,6 @@ export default function BotPanel(props: BotPanelProps) {
     const name = draft().name.trim();
     return name !== "" && name !== (props.bot?.name ?? "");
   };
-  // A Bot that follows the Space's default holds nothing of its own, which the
-  // draft spells "": the two are the same choice, read the same way.
-  const moved = () => draft().model !== (props.bot?.model ?? "");
-  const reThought = () => draft().thinking !== (props.bot?.thinking ?? "");
   const ruleReady = () => draft().tool !== "";
   // The other Computers this User owns, which is where a Bot may move. A move
   // works between Hosted and Local Computers in either direction, so the list
@@ -434,33 +434,43 @@ export default function BotPanel(props: BotPanelProps) {
     return failed.length > 0 ? (failed[failed.length - 1]?.error ?? null) : null;
   };
 
-  // A Model the catalog names no level for keeps the one the Bot already has.
-  function pickModel(model: string) {
-    // The level stays one the new Model accepts: the nearest one it offers to
-    // what the panel holds, or its cheapest when the panel holds none. A Bot that
-    // follows the Space's default keeps following it, so choosing a Model never
-    // names a level the Bot did not choose.
+  // Choosing a Model saves at once. The level stays one the new Model accepts:
+  // the nearest one it offers to what the panel holds, or the Space's default
+  // when the Bot follows it. Choosing a Model never names a level the Bot did
+  // not choose.
+  async function pickModel(model: string) {
+    if (props.busy) return;
     const next = accepted(inUse(props.models, model));
     const held = draft().thinking;
-    patch({
-      model,
-      thinking: held === "" ? "" : (nearestLevel(next, held) ?? ""),
-      armedMove: false,
-    });
+    const thinking = held === "" ? "" : (nearestLevel(next, held) ?? "");
+    patch({ model, thinking, armedMove: false });
+    // An empty choice means the Space's default, which the Space holds as a
+    // field of its own rather than as an absent Model. A refused write puts the
+    // value the Bot still holds back: a row that kept the refused one would
+    // say the Space took it.
+    const saved = await props.onModel(
+      model === "" ? null : model,
+      thinking === "" ? null : thinking,
+    );
+    if (!saved) patch({ model: props.bot?.model ?? "", thinking: props.bot?.thinking ?? "" });
+  }
+
+  // A level is a choice of its own, saved without touching the Model the Bot
+  // already names.
+  async function pickThinking(thinking: string) {
+    if (props.busy) return;
+    patch({ thinking });
+    const model = draft().model;
+    const saved = await props.onModel(
+      model === "" ? null : model,
+      thinking === "" ? null : (thinking as ThinkingLevel),
+    );
+    if (!saved) patch({ model: props.bot?.model ?? "", thinking: props.bot?.thinking ?? "" });
   }
 
   async function saveName() {
     if (draft().name.trim() === "" || props.busy) return;
     await props.onRename(draft().name.trim());
-  }
-
-  async function saveModel() {
-    if (props.busy || (!moved() && !reThought())) return;
-    // An empty choice means the Space's default, which the Space holds as a
-    // field of its own rather than as an absent Model or level.
-    const model = draft().model === "" ? null : draft().model;
-    const thinking = draft().thinking === "" ? null : (draft().thinking as ThinkingLevel);
-    await props.onModel(model, thinking);
   }
 
   async function grant() {
@@ -1126,83 +1136,21 @@ export default function BotPanel(props: BotPanelProps) {
                     }
                   >
                     <div class="detail-list">
-                      <Row label={t("bot.section.model")} note={t("bot.model.hint")}>
-                        <select
-                          class="input"
-                          name="bot_model"
-                          aria-label={t("bot.section.model")}
-                          disabled={props.busy || props.models.length === 0}
-                          value={draft().model}
-                          onChange={(event) => pickModel(event.currentTarget.value)}
-                        >
-                          <option value="">{t("bot.model.default")}</option>
-                          <For each={props.models}>
-                            {(model) => (
-                              <option value={model.id} disabled={!model.tools}>
-                                {model.name}
-                                {model.tools ? "" : ` · ${t("bot.model.noTools")}`}
-                              </option>
-                            )}
-                          </For>
-                        </select>
+                      <Row label={t("bot.section.model")}>
+                        <BotModelPicker
+                          models={props.models}
+                          providers={props.providers}
+                          model={draft().model}
+                          thinking={draft().thinking}
+                          levels={levels()}
+                          busy={props.busy}
+                          onModel={(model) => void pickModel(model)}
+                          onThinking={(thinking) => void pickThinking(thinking)}
+                        />
                         <Show when={props.models.length === 0}>
                           <span class="field__hint field__hint--warn">{t("bot.model.empty")}</span>
                         </Show>
                       </Row>
-                      <Row label={t("bot.model.thinking")} note={t("bot.model.thinking.hint")}>
-                        <select
-                          class="input"
-                          name="bot_thinking"
-                          aria-label={t("bot.model.thinking")}
-                          disabled={props.busy || levels().length === 0}
-                          value={draft().thinking}
-                          onChange={(event) => patch({ thinking: event.currentTarget.value })}
-                        >
-                          {/* A Bot that names no level follows the Space's, which is
-                                a choice of its own: this is how it goes back to it. */}
-                          <option value="">{t("bot.model.default")}</option>
-                          <For each={levels()}>
-                            {(level) => <option value={level}>{t(`level.${level}`)}</option>}
-                          </For>
-                        </select>
-                        <Show when={levels().length === 0}>
-                          <span class="field__hint">{t("bot.model.thinking.none")}</span>
-                        </Show>
-                      </Row>
-                      <Show when={chosen()}>
-                        {(model) => (
-                          <>
-                            <Row label={t("bot.info.context")}>
-                              <span>{model().context_limit.toLocaleString()}</span>
-                            </Row>
-                            <Row label={t("bot.info.output")}>
-                              <span>{model().max_output.toLocaleString()}</span>
-                            </Row>
-                            <Row label={t("bot.info.images")}>
-                              <span>
-                                {model().reads_images
-                                  ? t("bot.model.readsImages")
-                                  : t("bot.model.noImages")}
-                              </span>
-                            </Row>
-                            <Row label={t("bot.info.tools")}>
-                              <span>
-                                {model().tools ? t("bot.model.callsTools") : t("bot.model.noTools")}
-                              </span>
-                            </Row>
-                          </>
-                        )}
-                      </Show>
-                    </div>
-                    <div class="bot-section__foot">
-                      <button
-                        class="btn btn--primary"
-                        type="button"
-                        disabled={props.busy || (!moved() && !reThought())}
-                        onClick={() => void saveModel()}
-                      >
-                        {props.busy ? t("bot.model.saving") : t("bot.model.save")}
-                      </button>
                     </div>
                   </Show>
                 </section>

@@ -417,6 +417,7 @@ export default function App() {
                     computer={chatState.pageComputer}
                     computers={chatState.computers}
                     models={shellState.models}
+                    providers={shellState.providers}
                     rules={chatState.rules}
                     memories={chatState.memories}
                     users={chatState.pageUsers}

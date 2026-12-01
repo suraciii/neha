@@ -14,6 +14,7 @@ import {
   drain,
   element,
   maybeButton,
+  openBotTab,
   openChat,
   openSettingsSection,
   openSettingsSurface,
@@ -132,6 +133,53 @@ function press(view: View, text: string) {
   );
   if (!found) throw new Error(`no ${text} button in the view`);
   fireEvent.click(found);
+}
+
+// The Bot page's one Model value and the chooser under it: the Model and its
+// thinking level are one choice, so the chooser holds both panes. These open
+// it and pick the row the test names.
+function modelTrigger(view: View): HTMLButtonElement {
+  const trigger = view.container.querySelector<HTMLButtonElement>(".bot-model__trigger");
+  if (!trigger) throw new Error("no Model value in the Bot page");
+  return trigger;
+}
+
+function openModelPicker(view: View): HTMLElement {
+  flush(() => fireEvent.click(modelTrigger(view)));
+  const picker = view.container.querySelector<HTMLElement>(".bot-model__picker");
+  if (!picker) throw new Error("the Model chooser did not open");
+  return picker;
+}
+
+function pickerRows(picker: HTMLElement, side: "models" | "thinking"): HTMLLabelElement[] {
+  return Array.from(
+    picker.querySelectorAll<HTMLLabelElement>(`.bot-model__list--${side} .bot-model__row`),
+  );
+}
+
+function pickerRow(picker: HTMLElement, name: string): HTMLLabelElement {
+  const row = pickerRows(picker, "models")
+    .concat(pickerRows(picker, "thinking"))
+    .find((known) => known.querySelector(".bot-model__name")?.textContent === name);
+  if (!row) throw new Error(`no ${name} row in the Model chooser`);
+  return row;
+}
+
+// The native radio the row's label wraps: a press on it is what chooses the
+// row, and its checked state is what the chooser shows.
+function pickerRadio(row: HTMLElement): HTMLInputElement {
+  const radio = row.querySelector<HTMLInputElement>('input[type="radio"]');
+  if (!radio) throw new Error("the Model chooser row holds no radio");
+  return radio;
+}
+
+// Opens the chooser and picks a Model or a thinking level by its visible name.
+function pickModel(view: View, name: string) {
+  flush(() => fireEvent.click(pickerRadio(pickerRow(openModelPicker(view), name))));
+}
+
+function pickThinking(view: View, name: string) {
+  flush(() => fireEvent.click(pickerRadio(pickerRow(openModelPicker(view), name))));
 }
 
 // How many times one phrase appears in a text, so a test can see that a note
@@ -289,35 +337,77 @@ describe("App management", () => {
   });
 
   it("saves the Model a Bot uses and how much it thinks", async () => {
+    space.providers = [
+      { id: "v1", protocol: "chat_completions", base_url: "http://manual", vendor: null },
+    ];
     space.models = [thinker, quiet];
     const view = await openBots();
 
-    // The Model lists what each one can do; one that cannot call tools cannot be
-    // chosen.
-    const models = field<HTMLSelectElement>(view, "bot_model");
-    expect(models.options).toHaveLength(3);
-    expect(models.options[1]?.value).toBe("m1");
-    expect(models.options[2]?.disabled).toBe(true);
-    expect(models.options[2]?.textContent).toContain("Cannot call tools");
+    // The chooser lists the Models by Provider, each with what it can do; one
+    // that cannot call tools cannot be chosen.
+    const picker = openModelPicker(view);
+    expect(picker.querySelector(".bot-model__group")?.textContent).toBe("manual");
+    const models = pickerRows(picker, "models");
+    expect(models).toHaveLength(3);
+    expect(models[0]?.textContent).toContain("Follow Space default");
+    expect(models[1]?.textContent).toContain("Atlas");
+    expect(models[1]?.textContent).toContain("Context 400K");
+    expect(models[1]?.textContent).toContain("images");
+    expect(models[1]?.textContent).toContain("tools");
+    expect(pickerRadio(models[2]!).disabled).toBe(true);
+    expect(models[2]?.getAttribute("title")).toBe("Cannot call tools");
 
-    // A Model that thinks names the levels it accepts, beside the Space's own
-    // default, which is where a Bot that names no level stays.
-    choose(view, "bot_model", "m1");
-    await waitFor(() =>
-      expect(field<HTMLSelectElement>(view, "bot_thinking").options).toHaveLength(4),
-    );
-    expect(field<HTMLSelectElement>(view, "bot_thinking").options[0]?.textContent).toBe(
-      "Space default",
-    );
-    choose(view, "bot_thinking", "medium");
-    await waitFor(() => expect(anyPanelText(view, "Model")).toContain("Reads images"));
-
-    press(view, "Save Model");
+    // A choice saves at once and closes the chooser. A Model that thinks names
+    // the levels it accepts, beside the Space's own default, which is where a
+    // Bot that names no level stays.
+    flush(() => fireEvent.click(pickerRadio(models[1]!)));
     await waitFor(() => expect(space.updates).toHaveLength(1));
-    expect(space.updates[0]).toMatchObject({ bot: "b1", model: "m1", thinking: "medium" });
+    expect(space.updates[0]).toMatchObject({ bot: "b1", model: "m1" });
+    expect(view.container.querySelector(".bot-model__picker")).toBeNull();
+    await waitFor(() => expect(modelTrigger(view).textContent).toContain("Atlas"));
+    await waitFor(() => expect(modelTrigger(view).disabled).toBe(false));
 
-    // A second save sends nothing: the Bot already holds this choice.
-    await waitFor(() => expect(button(view, "Save Model").disabled).toBe(true));
+    const thinking = openModelPicker(view);
+    const levels = pickerRows(thinking, "thinking");
+    expect(levels).toHaveLength(4);
+    expect(levels[0]?.textContent).toBe("Follow default");
+    flush(() => fireEvent.click(pickerRadio(pickerRow(thinking, "Medium"))));
+    await waitFor(() => expect(space.updates).toHaveLength(2));
+    expect(space.updates[1]).toMatchObject({ bot: "b1", thinking: "medium" });
+    await waitFor(() => expect(modelTrigger(view).textContent).toContain("Atlas · Medium"));
+
+    // Choosing what the Bot already holds sends nothing.
+    await waitFor(() => expect(modelTrigger(view).disabled).toBe(false));
+    pickThinking(view, "Medium");
+    await drain();
+    expect(space.updates).toHaveLength(2);
+  });
+
+  it("closes the Model chooser with Escape before the Bot page", async () => {
+    space.models = [thinker];
+    const view = await openBots();
+    await openBotTab(view, "info");
+
+    // The value says the chooser is open, and the chooser is the dialog it
+    // promised.
+    openModelPicker(view);
+    const trigger = modelTrigger(view);
+    expect(trigger.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(view.container.querySelector(".bot-model__picker")?.getAttribute("role")).toBe("dialog");
+
+    // Escape closes the chooser and gives the value the keyboard back. The Bot
+    // page is the next surface, so it stays open.
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(view.container.querySelector(".bot-model__picker")).toBeNull());
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(view.container.querySelector(".bot-panel")).toBeTruthy();
+
+    // The same key now closes the page, which was the only surface left.
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeNull());
+    await drain();
   });
 
   it("keeps only a level the newly chosen Model accepts", async () => {
@@ -332,23 +422,20 @@ describe("App management", () => {
       },
     ];
     const view = await openBots();
-    choose(view, "bot_model", "m1");
-    choose(view, "bot_thinking", "high");
-    press(view, "Save Model");
+    pickModel(view, "Atlas");
+    await waitFor(() => expect(space.updates).toHaveLength(1));
+    await waitFor(() => expect(modelTrigger(view).disabled).toBe(false));
+    pickThinking(view, "High");
     await waitFor(() => expect(space.bot.thinking).toBe("high"));
-    // The page reads the Bot again, so it stops offering to save what the Bot
-    // already holds.
-    await waitFor(() => expect(button(view, "Save Model").disabled).toBe(true));
+    await waitFor(() => expect(modelTrigger(view).textContent).toContain("Atlas · High"));
 
     // The second Model thinks less: it accepts no "high", so the Bot keeps the
-    // nearest level it does accept.
-    choose(view, "bot_model", "m2");
-    await waitFor(() =>
-      expect(field<HTMLSelectElement>(view, "bot_thinking").value).toBe("medium"),
-    );
-    press(view, "Save Model");
-    await waitFor(() => expect(space.updates).toHaveLength(2));
-    expect(space.updates[1]).toMatchObject({ model: "m2", thinking: "medium" });
+    // nearest level it does accept, and saves both together.
+    await waitFor(() => expect(modelTrigger(view).disabled).toBe(false));
+    pickModel(view, "Atlas mini");
+    await waitFor(() => expect(space.updates).toHaveLength(3));
+    expect(space.updates[2]).toMatchObject({ model: "m2", thinking: "medium" });
+    await waitFor(() => expect(modelTrigger(view).textContent).toContain("Atlas mini · Medium"));
   });
 
   it("grants a folder and takes the grant away", async () => {
@@ -835,6 +922,24 @@ describe("App management", () => {
     );
   });
 
+  it("keeps the Model the Space still holds when it refuses a choice", async () => {
+    space.models = [thinker, quiet];
+    space.refuse.bot_update = new ProtocolError("forbidden", "The Space does not allow that.");
+    const view = await openBots();
+
+    pickModel(view, "Atlas");
+    await waitFor(() => expect(space.asked).toContain("bot_update"));
+    // The row says what the Space holds, not what it refused.
+    await waitFor(() =>
+      expect(element(view, ".bot-model__trigger").textContent).toBe("Space default"),
+    );
+    await waitFor(() =>
+      expect(element(view, '[role="alert"]').textContent).toBe(
+        "This Space does not allow that change.",
+      ),
+    );
+  });
+
   it("connects a Provider from the catalog", async () => {
     space.providers = [];
     space.vendors = [
@@ -1082,35 +1187,36 @@ describe("App management", () => {
     const view = await openBots();
 
     // The Bot's own choice travels as the choice it made.
-    choose(view, "bot_model", "m1");
-    choose(view, "bot_thinking", "high");
-    press(view, "Save Model");
+    pickModel(view, "Atlas");
     await waitFor(() => expect(space.updates).toHaveLength(1));
-    expect(space.updates[0]).toMatchObject({ model: "m1", thinking: "high" });
-    await waitFor(() => expect(button(view, "Save Model").disabled).toBe(true));
+    await waitFor(() => expect(modelTrigger(view).disabled).toBe(false));
+    pickThinking(view, "High");
+    await waitFor(() => expect(space.updates).toHaveLength(2));
+    expect(space.updates[1]).toMatchObject({ thinking: "high" });
+    expect(space.updates[1]).not.toHaveProperty("model");
 
     // A Model that cannot think sends no level at all: an empty one would leave
     // the Bot on a level the Model does not have.
-    choose(view, "bot_model", "m3");
-    press(view, "Save Model");
-    await waitFor(() => expect(space.updates).toHaveLength(2));
-    expect(space.updates[1]).toMatchObject({ model: "m3", reset_thinking: true });
-    expect(space.updates[1]).not.toHaveProperty("thinking");
-    await waitFor(() => expect(button(view, "Save Model").disabled).toBe(true));
+    await waitFor(() => expect(modelTrigger(view).disabled).toBe(false));
+    pickModel(view, "Atlas plain");
+    await waitFor(() => expect(space.updates).toHaveLength(3));
+    expect(space.updates[2]).toMatchObject({ model: "m3", reset_thinking: true });
+    expect(space.updates[2]).not.toHaveProperty("thinking");
+    await waitFor(() => expect(modelTrigger(view).textContent).toContain("Atlas plain"));
 
     // Back to the default is a field of its own: the Space holds the default,
     // and an absent Model leaves the Bot's own choice alone. The Bot names no
     // level by then, so going back to the default Model names none either: it
     // follows the Space's level instead of the default Model's cheapest.
-    choose(view, "bot_model", "");
-    press(view, "Save Model");
-    await waitFor(() => expect(space.updates).toHaveLength(3));
-    expect(space.updates[2]).toMatchObject({ bot: "b1", reset_model: true });
-    expect(space.updates[2]).not.toHaveProperty("model");
-    expect(space.updates[2]).not.toHaveProperty("thinking");
-    expect(space.updates[2]).not.toHaveProperty("reset_thinking");
+    await waitFor(() => expect(modelTrigger(view).disabled).toBe(false));
+    pickModel(view, "Follow Space default");
+    await waitFor(() => expect(space.updates).toHaveLength(4));
+    expect(space.updates[3]).toMatchObject({ bot: "b1", reset_model: true });
+    expect(space.updates[3]).not.toHaveProperty("model");
+    expect(space.updates[3]).not.toHaveProperty("thinking");
+    expect(space.updates[3]).not.toHaveProperty("reset_thinking");
     // The page shows the Bot following the Space's default again.
-    await waitFor(() => expect(anyPanelText(view, "Model")).toContain("Space default"));
+    await waitFor(() => expect(modelTrigger(view).textContent).toContain("Space default"));
   });
 
   it("takes a level back to the Space's default", async () => {
@@ -1120,22 +1226,26 @@ describe("App management", () => {
     const view = await openBots();
 
     // The page shows the level the Bot names, not the Space's default.
-    expect(field<HTMLSelectElement>(view, "bot_thinking").value).toBe("high");
+    expect(modelTrigger(view).textContent).toContain("Atlas · High");
+    const picker = openModelPicker(view);
+    expect(pickerRadio(pickerRow(picker, "High")).checked).toBe(true);
+    expect(pickerRadio(pickerRow(picker, "Follow default")).checked).toBe(false);
 
     // Clearing only the level is a field of its own, and it leaves the Model
     // the Bot chose alone.
-    choose(view, "bot_thinking", "");
-    press(view, "Save Model");
+    flush(() => fireEvent.click(pickerRadio(pickerRow(picker, "Follow default"))));
     await waitFor(() => expect(space.updates).toHaveLength(1));
     expect(space.updates[0]).toMatchObject({ bot: "b1", reset_thinking: true });
     expect(space.updates[0]).not.toHaveProperty("thinking");
     expect(space.updates[0]).not.toHaveProperty("model");
     expect(space.updates[0]).not.toHaveProperty("reset_model");
 
-    // The Bot follows the Space's level again, so the page stops offering to
-    // save what the Bot already holds.
-    await waitFor(() => expect(button(view, "Save Model").disabled).toBe(true));
-    expect(field<HTMLSelectElement>(view, "bot_thinking").value).toBe("");
+    // The Bot follows the Space's level again, and the value says only the Model.
+    await waitFor(() => expect(modelTrigger(view).textContent).toContain("Atlas"));
+    expect(modelTrigger(view).textContent).not.toContain("High");
+    await waitFor(() => expect(modelTrigger(view).disabled).toBe(false));
+    const reopened = openModelPicker(view);
+    expect(pickerRadio(pickerRow(reopened, "Follow default")).checked).toBe(true);
     await drain();
   });
 
@@ -1146,18 +1256,22 @@ describe("App management", () => {
     space.bot.thinking = null;
     const view = await openBots();
 
-    expect(field<HTMLSelectElement>(view, "bot_thinking").value).toBe("");
-    expect(anyPanelText(view, "Model")).toContain("Space default");
+    // The value names the Model the Bot chose, and the chooser says the level
+    // follows the Space's default.
+    expect(modelTrigger(view).textContent).toContain("Atlas");
+    const picker = openModelPicker(view);
+    expect(pickerRadio(pickerRow(picker, "Follow Space default")).checked).toBe(false);
+    expect(pickerRadio(pickerRow(picker, "Follow default")).checked).toBe(true);
 
     // Going back to the default Model names no level: the Bot keeps following
     // the Space's, which is what it was doing before it named a Model.
-    choose(view, "bot_model", "");
-    press(view, "Save Model");
+    flush(() => fireEvent.click(pickerRadio(pickerRow(picker, "Follow Space default"))));
     await waitFor(() => expect(space.updates).toHaveLength(1));
     expect(space.updates[0]).toMatchObject({ bot: "b1", reset_model: true });
     expect(space.updates[0]).not.toHaveProperty("model");
     expect(space.updates[0]).not.toHaveProperty("thinking");
     expect(space.updates[0]).not.toHaveProperty("reset_thinking");
+    await waitFor(() => expect(modelTrigger(view).textContent).toContain("Space default"));
     await drain();
   });
 
@@ -2131,16 +2245,13 @@ describe("App management", () => {
     // The Bot page reads the same mapping, so the level the Model gained is
     // offered and the Bot may choose it.
     const bots = await openBots();
-    choose(bots, "bot_model", "m1");
+    pickModel(bots, "Atlas");
+    await waitFor(() => expect(modelTrigger(bots).disabled).toBe(false));
+    const picker = openModelPicker(bots);
     await waitFor(() =>
-      expect(
-        Array.from(field<HTMLSelectElement>(bots, "bot_thinking").options).map(
-          (option) => option.value,
-        ),
-      ).toContain("high"),
+      expect(pickerRows(picker, "thinking").map((row) => row.textContent)).toContain("High"),
     );
-    choose(bots, "bot_thinking", "high");
-    press(bots, "Save Model");
+    flush(() => fireEvent.click(pickerRadio(pickerRow(picker, "High"))));
     await waitFor(() =>
       expect(space.updates).toContainEqual(
         expect.objectContaining({ bot: "b1", thinking: "high" }),
@@ -2784,8 +2895,7 @@ describe("App management", () => {
 
     // The write goes out, and the read that would bring the Bot back is held.
     space.holdRules("b1");
-    choose(view, "bot_model", "m1");
-    press(view, "Save Model");
+    pickModel(view, "Atlas");
     await waitFor(() => expect(space.updates).toHaveLength(1));
     expect(space.updates[0]).toMatchObject({ bot: "b1", model: "m1" });
 
