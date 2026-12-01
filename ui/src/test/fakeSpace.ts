@@ -1081,9 +1081,12 @@ export const space = {
   // with `releaseMemoryRead`, so two reads can land out of the order they were
   // asked for.
   memoryHolds: [] as { release: () => void }[],
-  // The Providers the Space connected and refreshed, and the Models made default.
+  // The Providers the Space connected and refreshed, the keys it replaced, the
+  // Providers it removed, and the Models made default.
   connects: [] as unknown[],
   refreshes: [] as string[],
+  replaces: [] as { provider: string; api_key: string }[],
+  removals: [] as string[],
   defaults: [] as string[],
   // The catalog reads the Space was asked for.
   catalogRefreshes: 0,
@@ -2460,6 +2463,20 @@ export class FakeCommands {
         space.providers = [...space.providers, provider];
         emit("neha.provider.added", { provider: provider.id });
         return { provider, models: [] } as T;
+      }
+      case "provider_update": {
+        const asked = args as { provider: string; api_key: string };
+        space.replaces.push({ provider: asked.provider, api_key: asked.api_key });
+        emit("neha.provider.key_replaced", { provider: asked.provider });
+        return { provider: asked.provider } as T;
+      }
+      case "provider_remove": {
+        const asked = args as { provider: string };
+        space.removals.push(asked.provider);
+        space.providers = space.providers.filter((known) => known.id !== asked.provider);
+        space.models = space.models.filter((known) => known.provider !== asked.provider);
+        emit("neha.provider.removed", { provider: asked.provider });
+        return { provider: asked.provider } as T;
       }
       case "provider_refresh": {
         const asked = args as { provider: string };

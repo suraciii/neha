@@ -7335,7 +7335,9 @@ fn visible_to(account: Id, event: &neha::record::Event, view: &Visibility) -> bo
         | EventKind::SpaceUpdated
         | EventKind::SpaceQuotasUpdated
         | EventKind::ProviderAdded
-        | EventKind::ProviderModelsUpdated => true,
+        | EventKind::ProviderModelsUpdated
+        | EventKind::ProviderKeyReplaced
+        | EventKind::ProviderRemoved => true,
         // The pending invitation belongs to the Space Owner and the Admins, so
         // only they learn that another Admin changed it.
         EventKind::InvitationChanged => administers,

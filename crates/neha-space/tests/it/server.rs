@@ -1058,8 +1058,8 @@ use neha::record::{Author, ComputerSharing, EventDraft, EventKind};
 use neha::seq::Seq;
 use neha::surface::{
     BotComputer, BotCreate, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate, MessageSend,
-    ModelSpec, ProviderAdd, ProviderConnect, ProviderProtocol, Thinking, ThinkingApi,
-    ThinkingLevel, ThinkingLevelInput, ThinkingOption, VaultSet, VaultUpdate,
+    ModelSpec, ProviderAdd, ProviderConnect, ProviderProtocol, ProviderUpdate, Thinking,
+    ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, VaultSet, VaultUpdate,
 };
 use neha::vault::{VaultBots, VaultKind};
 use serde_json::Value;
@@ -6918,6 +6918,485 @@ async fn a_provider_discovers_and_refreshes_its_models() {
 
     socket.close(None).await.unwrap();
     models_task.abort();
+    running.shutdown().await;
+}
+
+/// Returns the Provider a command's result names.
+fn provider_id(result: &Value) -> Id {
+    serde_json::from_value(result["provider"].clone()).unwrap()
+}
+
+/// Returns the Models a command's result names.
+fn model_ids(result: &Value) -> Vec<Id> {
+    result["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|model| serde_json::from_value(model["id"].clone()).unwrap())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admin_replaces_a_provider_key_once() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        provider_add("http://127.0.0.1:1/v1".to_owned()),
+    )
+    .await;
+    let provider = provider_id(&added);
+    assert_eq!(
+        running
+            .test_fields()
+            .secrets
+            .provider_key(provider)
+            .unwrap(),
+        "sk-test"
+    );
+
+    let command_id = Id::new();
+    let update = CommandCall::ProviderUpdate(ProviderUpdate {
+        provider,
+        api_key: "sk-replaced".to_owned(),
+    });
+    let first = command(&mut socket, command_id, update.clone()).await;
+    assert_eq!(first, json!({"provider": provider}));
+    assert_eq!(
+        running
+            .test_fields()
+            .secrets
+            .provider_key(provider)
+            .unwrap(),
+        "sk-replaced",
+        "the new key replaced the old one"
+    );
+
+    // Replacing a key changes no Provider or Model.
+    let providers = command(&mut socket, Id::new(), CommandCall::ProviderList).await;
+    assert_eq!(
+        providers,
+        json!([{
+            "id": provider,
+            "protocol": "chat_completions",
+            "base_url": "http://127.0.0.1:1/v1",
+            "vendor": null,
+        }])
+    );
+    let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    assert_eq!(models.as_array().unwrap().len(), 1, "{models}");
+
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 1000)
+        .await
+        .unwrap()
+        .events;
+    let replaced: Vec<_> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::ProviderKeyReplaced)
+        .collect();
+    assert_eq!(replaced.len(), 1, "the replacement wrote one audit event");
+    assert_eq!(replaced[0].data, json!({"provider": provider}));
+    assert!(
+        matches!(replaced[0].author, Author::User(_)),
+        "the Admin authored the audit event"
+    );
+
+    // A retry of the same command id answers the recorded result and does not
+    // write a second event.
+    let again = command(&mut socket, command_id, update).await;
+    assert_eq!(again, first);
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 1000)
+        .await
+        .unwrap()
+        .events;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::ProviderKeyReplaced)
+            .count(),
+        1,
+        "a replay writes no second event"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn provider_key_and_removal_commands_are_admin_only() {
+    let (_dir, running, invite) = running().await;
+    let mut admin = admin_socket(&running, &invite).await;
+    let added = command(
+        &mut admin,
+        Id::new(),
+        provider_add("http://127.0.0.1:1/v1".to_owned()),
+    )
+    .await;
+    let provider = provider_id(&added);
+    let token = add_joined_account(&running, "Grace").await;
+    let mut member = open_socket(&running, &token).await;
+    let before = running.test_fields().store.last_seq().await.unwrap();
+
+    let refused = try_command(
+        &mut member,
+        Id::new(),
+        CommandCall::ProviderUpdate(ProviderUpdate {
+            provider,
+            api_key: "sk-stolen".to_owned(),
+        }),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::Forbidden, ref message)) if message.contains("key")),
+        "{refused:?}"
+    );
+    let refused = try_command(
+        &mut member,
+        Id::new(),
+        CommandCall::ProviderRemove { provider },
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::Forbidden, _))),
+        "{refused:?}"
+    );
+
+    // A refusal writes neither a record event nor a key.
+    assert_eq!(
+        running.test_fields().store.last_seq().await.unwrap(),
+        before,
+        "a refused command records nothing"
+    );
+    assert_eq!(
+        running
+            .test_fields()
+            .secrets
+            .provider_key(provider)
+            .unwrap(),
+        "sk-test",
+        "a refused command leaves the key alone"
+    );
+    let providers = command(&mut admin, Id::new(), CommandCall::ProviderList).await;
+    assert_eq!(providers.as_array().unwrap().len(), 1, "{providers}");
+
+    member.close(None).await.unwrap();
+    admin.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn provider_key_and_removal_commands_need_a_known_provider() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let unknown = Id::new();
+    let before = running.test_fields().store.last_seq().await.unwrap();
+
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderUpdate(ProviderUpdate {
+            provider: unknown,
+            api_key: "sk-new".to_owned(),
+        }),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::NotFound, ref message)) if message == "no such Provider"),
+        "{refused:?}"
+    );
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderRemove { provider: unknown },
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::NotFound, ref message)) if message == "no such Provider"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        running.test_fields().store.last_seq().await.unwrap(),
+        before,
+        "an unknown Provider records nothing"
+    );
+    assert!(
+        running.test_fields().secrets.provider_key(unknown).is_err(),
+        "an unknown Provider has no key"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admin_removes_a_provider_its_models_and_its_key_once() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    // The first Provider carries the default until the second add moves it
+    // away: then only a Bot's own selection could name one of its Models.
+    let removed = command(
+        &mut socket,
+        Id::new(),
+        provider_add_two("http://127.0.0.1:1/v1".to_owned()),
+    )
+    .await;
+    let removed_provider = provider_id(&removed);
+    let removed_models = model_ids(&removed);
+    let kept = command(
+        &mut socket,
+        Id::new(),
+        provider_add("http://127.0.0.1:2/v1".to_owned()),
+    )
+    .await;
+    let kept_provider = provider_id(&kept);
+    assert_ne!(removed_provider, kept_provider);
+
+    let command_id = Id::new();
+    let remove = CommandCall::ProviderRemove {
+        provider: removed_provider,
+    };
+    let first = command(&mut socket, command_id, remove.clone()).await;
+    assert_eq!(first, json!({"provider": removed_provider}));
+
+    let providers = command(&mut socket, Id::new(), CommandCall::ProviderList).await;
+    assert_eq!(
+        providers,
+        json!([{
+            "id": kept_provider,
+            "protocol": "chat_completions",
+            "base_url": "http://127.0.0.1:2/v1",
+            "vendor": null,
+        }]),
+        "the removed Provider left the list"
+    );
+    let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    let models = models.as_array().unwrap();
+    assert!(
+        models
+            .iter()
+            .all(|model| model["provider"] != json!(removed_provider)),
+        "the removed Provider's Models left the list"
+    );
+    for model in &removed_models {
+        assert!(
+            models.iter().all(|listed| listed["id"] != json!(model)),
+            "Model {model} is gone"
+        );
+    }
+
+    // The key leaves with the Provider, and the kept Provider's key stays.
+    assert!(
+        running
+            .test_fields()
+            .secrets
+            .provider_key(removed_provider)
+            .is_err(),
+        "the removed Provider's key cannot be read"
+    );
+    let key_file = running
+        .server_home()
+        .join("secrets")
+        .join(format!("provider-{removed_provider}.key"));
+    assert!(
+        !key_file.exists(),
+        "the removed Provider's key file is gone"
+    );
+    assert_eq!(
+        running
+            .test_fields()
+            .secrets
+            .provider_key(kept_provider)
+            .unwrap(),
+        "sk-test",
+        "the kept Provider keeps its key"
+    );
+
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 1000)
+        .await
+        .unwrap()
+        .events;
+    let removed_events: Vec<_> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::ProviderRemoved)
+        .collect();
+    assert_eq!(removed_events.len(), 1, "the removal wrote one event");
+    assert_eq!(
+        removed_events[0].data,
+        json!({"provider": removed_provider})
+    );
+
+    // A retry answers the recorded result and writes no second event.
+    let again = command(&mut socket, command_id, remove).await;
+    assert_eq!(again, first);
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 1000)
+        .await
+        .unwrap()
+        .events;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::ProviderRemoved)
+            .count(),
+        1,
+        "a replay writes no second event"
+    );
+
+    // Reopening the Space replays the removal: the Provider and its Models
+    // stay gone.
+    let root = running.server_home();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    let restarted = crate::start(test_home(&root), 0).await.unwrap();
+    let mut socket = open_socket(&restarted, &token).await;
+    let providers = command(&mut socket, Id::new(), CommandCall::ProviderList).await;
+    assert_eq!(
+        providers,
+        json!([{
+            "id": kept_provider,
+            "protocol": "chat_completions",
+            "base_url": "http://127.0.0.1:2/v1",
+            "vendor": null,
+        }])
+    );
+    let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    assert!(
+        models
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|model| model["provider"] == json!(kept_provider)),
+        "the replay holds no Model of the removed Provider: {models}"
+    );
+    socket.close(None).await.unwrap();
+    restarted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_the_provider_of_the_default_model_is_refused() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        provider_add("http://127.0.0.1:1/v1".to_owned()),
+    )
+    .await;
+    let provider = provider_id(&added);
+    let before = running.test_fields().store.last_seq().await.unwrap();
+
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderRemove { provider },
+    )
+    .await;
+    assert!(
+        matches!(
+            refused,
+            Err((ErrorCode::InvalidArgument, ref message))
+                if message == "the Space's default Model belongs to this Provider"
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        running.test_fields().store.last_seq().await.unwrap(),
+        before,
+        "the refusal records nothing"
+    );
+    assert_eq!(
+        running
+            .test_fields()
+            .secrets
+            .provider_key(provider)
+            .unwrap(),
+        "sk-test",
+        "the refusal keeps the key"
+    );
+    let providers = command(&mut socket, Id::new(), CommandCall::ProviderList).await;
+    assert_eq!(providers.as_array().unwrap().len(), 1, "{providers}");
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_provider_a_bot_uses_is_refused() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        provider_add_two("http://127.0.0.1:1/v1".to_owned()),
+    )
+    .await;
+    let provider = provider_id(&added);
+    let beta = model_ids(&added)[1];
+    // A second Provider takes the Space's default, so the first one no longer
+    // carries it; the Bot pins a Model of the first.
+    command(
+        &mut socket,
+        Id::new(),
+        provider_add("http://127.0.0.1:2/v1".to_owned()),
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: None,
+            model: Some(beta),
+        }),
+    )
+    .await;
+    let before = running.test_fields().store.last_seq().await.unwrap();
+
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderRemove { provider },
+    )
+    .await;
+    assert!(
+        matches!(
+            refused,
+            Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("still use") && message.contains("Bot")
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        running.test_fields().store.last_seq().await.unwrap(),
+        before,
+        "the refusal records nothing"
+    );
+    assert_eq!(
+        running
+            .test_fields()
+            .secrets
+            .provider_key(provider)
+            .unwrap(),
+        "sk-test",
+        "the refusal keeps the key"
+    );
+    let providers = command(&mut socket, Id::new(), CommandCall::ProviderList).await;
+    assert_eq!(providers.as_array().unwrap().len(), 2, "{providers}");
+
+    socket.close(None).await.unwrap();
     running.shutdown().await;
 }
 

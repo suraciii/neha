@@ -189,7 +189,9 @@ function openProvider(view: View, name: string) {
   const row = Array.from(view.container.querySelectorAll<HTMLElement>(".rows .row")).find((known) =>
     known.querySelector(".provider-line__name")?.textContent?.startsWith(name),
   );
-  const action = row?.querySelector<HTMLButtonElement>(".row-action");
+  const action = Array.from(row?.querySelectorAll<HTMLButtonElement>(".row-action") ?? []).find(
+    (known) => known.textContent === "Edit" || known.textContent === "View",
+  );
   if (!action) throw new Error(`no ${name} Provider row in the view`);
   flush(() => fireEvent.click(action));
 }
@@ -953,7 +955,7 @@ describe("App management", () => {
   it("refreshes the Models a Provider offers", async () => {
     space.models = [thinker];
     const view = await openSettings();
-    expect(element(view, ".provider-line__name").textContent).toBe("provider");
+    expect(element(view, ".provider-line__name").textContent).toContain("provider");
 
     // Refreshing is the Provider's own action, so its row opens first.
     openProvider(view, "provider");
@@ -962,6 +964,52 @@ describe("App management", () => {
     await waitFor(() => expect(space.refreshes).toEqual(["v1"]));
     await waitFor(() =>
       expect(element(view, ".dialog__note").textContent).toBe("Models refreshed"),
+    );
+  });
+
+  it("replaces a Provider's key and never shows it again", async () => {
+    space.models = [thinker];
+    const view = await openSettings();
+    openProvider(view, "provider");
+    press(view, "Replace");
+    await waitFor(() => expect(field<HTMLInputElement>(view, "replace_api_key")).toBeTruthy());
+    // The primary says what it still needs instead of reading as broken.
+    expect(button(view, "Save").disabled).toBe(true);
+
+    type(view, "replace_api_key", "sk-new");
+    press(view, "Save");
+    await waitFor(() => expect(space.replaces).toEqual([{ provider: "v1", api_key: "sk-new" }]));
+    // The field that held the key closes, and the section says what happened.
+    await waitFor(() =>
+      expect(view.container.querySelector('[name="replace_api_key"]')).toBeNull(),
+    );
+    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Key replaced."));
+  });
+
+  it("removes a Provider after a second press", async () => {
+    space.models = [{ ...thinker, is_default: false }];
+    const view = await openSettings();
+    expect(element(view, ".provider-line__name").textContent).toBe("provider");
+
+    // Removing drops every Model the Provider offers, so the first press only
+    // arms it.
+    press(view, "Remove");
+    await waitFor(() => expect(button(view, "Remove Provider")).toBeTruthy());
+    expect(space.removals).toEqual([]);
+    press(view, "Remove Provider");
+    await waitFor(() => expect(space.removals).toEqual(["v1"]));
+    await waitFor(() =>
+      expect(element(view, ".side-empty__title").textContent).toBe("No Provider yet"),
+    );
+  });
+
+  it("keeps the Provider that holds the Space's default", async () => {
+    space.models = [thinker];
+    const view = await openSettings();
+    const remove = button(view, "Remove");
+    expect(remove.disabled).toBe(true);
+    expect(remove.getAttribute("title")).toBe(
+      "The Space's default Model is this Provider's; choose another default first.",
     );
   });
 

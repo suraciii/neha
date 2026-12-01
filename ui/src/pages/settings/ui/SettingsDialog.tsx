@@ -157,6 +157,8 @@ interface SettingsDialogProps {
     thinking: ThinkingLevel | null;
   }) => Promise<boolean>;
   onRefresh: (provider: string) => Promise<boolean>;
+  onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
+  onRemove: (provider: string) => Promise<boolean>;
   onDefault: (model: string) => Promise<boolean>;
   // Replaces the values a manual Model sends for its thinking levels, or
   // resets them to the protocol's defaults when the levels are null.
@@ -1162,6 +1164,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   busy={props.busy}
                   onConnect={props.onConnect}
                   onRefresh={props.onRefresh}
+                  onReplaceKey={props.onReplaceKey}
+                  onRemove={props.onRemove}
                   onDefault={props.onDefault}
                   onThinking={props.onThinking}
                 />
