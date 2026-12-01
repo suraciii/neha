@@ -114,12 +114,9 @@ function rowNames(view: View): (string | undefined)[] {
 }
 
 describe("App roster", () => {
-  it("holds the New Bot action at the right without a brand mark", async () => {
-    // The reference's roster top line is its window controls and the `+`; the
-    // brand mark belongs to the sign-in page, not to the signed-in roster.
+  it("names the avatar and the New Bot icon in the roster header", async () => {
     const view = await openChat();
-    const head = element(view, ".roster__head");
-    expect(head.querySelector(".brand")).toBeNull();
+    expect(element(view, ".roster button").getAttribute("aria-label")).toBe("Account menu for Ada");
     const newBot = element<HTMLButtonElement>(view, ".roster__head .roster__new");
     expect(newBot.getAttribute("aria-label")).toBe("New Bot");
     expect(newBot.getAttribute("aria-keyshortcuts")).toBe("Meta+Alt+N Control+Alt+N");
@@ -159,7 +156,7 @@ describe("App roster", () => {
 
     // A row opens the Chat its Bot names.
     flush(() => fireEvent.click(rosterRow(view, "Quill")));
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Quill"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
     await waitFor(() => expect(rosterRow(view, "Quill").getAttribute("aria-current")).toBe("page"));
     await drain();
   });
@@ -201,7 +198,7 @@ describe("App roster", () => {
     expect(rowPreview(view, "Sage")).toBe("Start a Chat");
 
     flush(() => fireEvent.click(rosterRow(view, "Sage")));
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Sage"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Sage"));
     expect(space.asked).toContain("chat_read");
     // The read named the Chat, so the row now opens it as any other.
     await waitFor(() => expect(rowPreview(view, "Sage")).toBe("Start a Chat with Sage"));
@@ -215,12 +212,12 @@ describe("App roster", () => {
 
     // Starting the Chat the Bot names opens it.
     flush(() => fireEvent.click(rosterRow(view, "Sage")));
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Sage"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Sage"));
 
     // Another Chat takes the screen. The started one is in the roster's list now,
     // so its row offers to open it, not to start it again.
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Scout"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
     await waitFor(() => expect(rowPreview(view, "Sage")).toBe("Start a Chat with Sage"));
   });
 
@@ -376,7 +373,7 @@ describe("App roster", () => {
   it("opens the Bot page from the Chat header and comes back", async () => {
     const view = await openChat();
     // The header names the Bot, and its name is the page's entry.
-    expect(element(view, ".chat__name").textContent).toBe("Scout");
+    expect(element(view, ".chat__name-text").textContent).toBe("Scout");
     fireEvent.click(element(view, ".chat__name"));
     await waitFor(() =>
       expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Scout"),
@@ -384,7 +381,7 @@ describe("App roster", () => {
 
     // Back leaves the page for the Chat it was opened from.
     fireEvent.click(element(view, ".page__back"));
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Scout"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
   });
 
   it("closes the account menu with Escape and gives focus back to its button", async () => {
@@ -392,6 +389,8 @@ describe("App roster", () => {
     const trigger = element<HTMLButtonElement>(view, ".roster__account");
     flush(() => fireEvent.click(trigger));
     await waitFor(() => expect(element(view, ".roster__menu")).toBeTruthy());
+    expect(element(view, ".roster__menu-name").textContent).toBe("Ada");
+    expect(element(view, ".roster__menu-role").textContent).toBe("Owner");
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     expect(element(view, ".roster__menu").getAttribute("role")).toBe("menu");
 
@@ -425,14 +424,24 @@ describe("App roster", () => {
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("dismisses the menu when keyboard focus moves on to the Chat list controls", async () => {
+    const view = await openChat();
+    const trigger = element<HTMLButtonElement>(view, ".roster__account");
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("menuitem"));
+    const next = element<HTMLButtonElement>(view, ".roster__new");
+    next.focus();
+    await waitFor(() => expect(trigger.getAttribute("aria-expanded")).toBe("false"));
+    expect(document.activeElement).toBe(next);
+  });
+
   it("opens Settings from the account menu and signs out from it", async () => {
     serveFiles();
     const view = await openChat();
     await openSettingsSurface(view);
-    // The menu named the User and the role the account holds.
-    expect(element(view, ".roster__who-name").textContent).toBe("Ada");
-    expect(element(view, ".roster__who-role").textContent).toBe("Owner");
     await waitFor(() => expect(element(view, ".settings__nav")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".dialog__close")));
+    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
 
     // The account menu offers Settings and Sign out.
     flush(() => fireEvent.click(element(view, ".roster__account")));
@@ -446,16 +455,20 @@ describe("App roster", () => {
     const view = await openChat();
     expect(element(view, ".roster__plugins").textContent).toBe("Plugins");
     fireEvent.click(element(view, ".roster__plugins"));
-    await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Integrations"));
+    await waitFor(() =>
+      expect(element(view, ".library__head h1").textContent).toBe("Integrations"),
+    );
 
     // The Integrations library reaches Skills, and Skills reaches back.
     fireEvent.click(button(view, "Skills"));
-    await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Skills"));
+    await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Skills"));
     fireEvent.click(button(view, "Integrations"));
-    await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Integrations"));
+    await waitFor(() =>
+      expect(element(view, ".library__head h1").textContent).toBe("Integrations"),
+    );
 
     // The library's own Back returns to the roster.
-    fireEvent.click(element(view, ".library__back button"));
+    fireEvent.click(element(view, ".library__head button"));
     await waitFor(() => expect(element(view, ".roster")).toBeTruthy());
     await drain();
   });

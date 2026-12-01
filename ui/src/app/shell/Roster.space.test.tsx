@@ -1,8 +1,5 @@
-// The roster's top line when the desktop shell is there: the Space chip takes
-// the line's leading position, while the browser client's roster draws no
-// brand (the Neha mark belongs to the sign-in page). The chip names the Space
-// the shell says, counts the waits in the other Spaces, and asks the shell to
-// put its picker where the chip sits.
+// The desktop Space chip shares the roster header with the account avatar.
+// It names the current Space, counts waits in other Spaces, and anchors its picker.
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -82,8 +79,6 @@ afterEach(() => {
 describe("the roster's Space chip", () => {
   it("draws no Space chip or brand mark when no desktop shell is there", () => {
     const view = render(roster);
-    // The browser roster's one line is the New Bot action; the brand mark
-    // belongs to the sign-in page, not the roster.
     expect(view.container.querySelector(".spacechip")).toBeNull();
     expect(view.container.querySelector(".roster__head .brand__mark")).toBeNull();
   });

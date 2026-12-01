@@ -31,7 +31,12 @@
   gap: 10px;
   flex: none;
   min-height: 52px;
-  padding: 7px 20px;
+  /* The header's line starts and ends on the reading column's edges, so the
+     Bot's identity lines up with the first bubble and the controls with the
+     composer's end. The gutters grow with the viewport exactly as the
+     stream's do. */
+  padding-block: 7px;
+  padding-inline: max(var(--chat-gutter), calc((100% - var(--chat-read)) / 2));
   background: var(--bg);
 }
 
@@ -69,55 +74,68 @@
   letter-spacing: -0.005em;
 }
 
-/* The Bot's picture opens its details panel, as the name does. */
+/* The picture is the leading glyph of the identity control: it carries no
+   target or motion of its own. */
 .chat__avatar {
   display: grid;
   place-items: center;
   flex: none;
-  padding: 0;
-  border-radius: 50%;
-  transition: transform 140ms var(--ease-soft);
 }
 
-.chat__avatar:hover {
-  transform: translateY(-1px);
-}
-
-.chat__avatar:active {
-  transform: translateY(1px);
-}
-
-/* The Bot's name opens its details panel. It keeps the heading's type, and
-   answers a hover the way a link does. */
+/* The Bot's picture and name are one control: the picture, the name, and a
+   quiet chevron read as a single line, and a press opens the Bot's details
+   panel. The control keeps the heading's type so the header stays one quiet
+   line. */
 .chat__name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 0;
+  min-height: 36px;
+  padding: 2px 8px 2px 2px;
   border-radius: var(--r-sm);
   color: inherit;
   font: inherit;
   letter-spacing: inherit;
   text-align: start;
   transition:
+    background-color 140ms var(--ease-soft),
+    color 140ms var(--ease-soft);
+}
+
+.chat__name:hover {
+  background: var(--ink-hover-soft);
+}
+
+.chat__name:active {
+  background: var(--sunken);
+}
+
+/* The name truncates inside the header's column; the chevron keeps its width,
+   so a long name never pushes the header's controls. */
+.chat__name-text {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The quiet hint that the line opens a surface rather than being plain text:
+   it stays out of the way until the control is hovered. */
+.chat__name-chev {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--ink-4);
+  transition:
     color 140ms var(--ease-soft),
     transform 140ms var(--ease-soft);
 }
 
-/* The words sit in their own span so the phone can clamp them; above the
-   breakpoint the span generates no box, and the wide name draws the one text
-   run it always drew. */
-.chat__name-text {
-  display: contents;
-}
-
-.chat__name:hover {
-  color: var(--accent-2);
-}
-
-.chat__name:active {
-  transform: translateY(1px);
+.chat__name:hover .chat__name-chev {
+  color: var(--ink-3);
+  transform: translateX(1px);
 }
 
 .chat__dot {
@@ -326,17 +344,23 @@
   pointer-events: none;
 }
 
+/* A Chat with no Messages starts the conversation at the composer: the Bot's
+   picture, welcome line, and starting prompts stack on the reading column's
+   centre and sit just above the field that carries the first Message. The
+   block grows from its content and scrolls with the stream on a short
+   viewport, so its first line never sits out of reach above the fold. */
 .chat__empty {
   display: flex;
-  flex: 1;
+  flex: 1 0 auto;
   flex-direction: column;
-  justify-content: center;
-  align-items: flex-start;
-  padding: var(--sp-8) var(--sp-1) 72px;
+  justify-content: flex-end;
+  align-items: center;
+  padding: var(--sp-6) 0 14px;
+  text-align: center;
 }
 
 .chat__empty-avatar {
-  margin-bottom: 18px;
+  margin-bottom: var(--sp-3);
 }
 
 .chat__empty-avatar .bav {
@@ -344,23 +368,18 @@
 }
 
 .chat__empty h2 {
+  max-width: 100%;
   font-size: var(--text-display);
-  line-height: 1.15;
-  letter-spacing: -0.015em;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
   font-weight: 600;
-}
-
-.chat__empty-text {
-  max-width: 52ch;
-  margin-top: var(--sp-3);
-  color: var(--ink-3);
-  font-size: var(--text-md);
-  line-height: 1.55;
-  text-wrap: pretty;
+  overflow-wrap: anywhere;
 }
 
 .chat__empty .chips {
-  margin-top: var(--sp-5);
+  justify-content: center;
+  max-width: 100%;
+  margin-top: var(--sp-4);
 }
 
 /* -------------------------------------------------------------- turns --- */
@@ -747,29 +766,16 @@
      The pill hugs its content, and the first control that follows it takes the
      rest of the line, so the pill never stretches across a tablet. */
   .chat__identity {
-    position: relative;
     display: flex;
     align-items: center;
-    gap: 8px;
     flex: 0 1 auto;
     max-width: 100%;
     min-width: 0;
     height: 44px;
-    padding: 0 14px 0 6px;
+    padding: 0;
     border: 1px solid var(--line);
     border-radius: 999px;
     background: var(--raised);
-  }
-
-  /* The name's button covers the whole visible pill, picture included: one
-     44px-tall target instead of a separate picture and name. Its words still
-     truncate inside the pill, and Back and the state controls keep their own
-     width. */
-  .chat__name::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    border-radius: 999px;
   }
 
   .chat__identity + * {
@@ -781,25 +787,28 @@
   }
 
   .chat__titles {
+    display: flex;
+    align-self: stretch;
     flex: 1 1 auto;
     min-width: 0;
   }
 
-  /* The words carry their own ellipsis and the button itself no longer clips,
-     so its overlay can cover the whole pill. */
+  /* The one identity button covers the whole inner pill, picture included, so
+     a tap anywhere on the pill opens the Bot's details. Its words truncate
+     inside the pill, and Back and the state controls keep their own width. */
   .chat__name {
-    overflow: visible;
-    white-space: normal;
-  }
-
-  .chat__name-text {
-    display: block;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    padding: 0 14px 0 6px;
+    border-radius: 999px;
   }
 
   .chat__titles h1 {
+    display: flex;
+    flex: 1;
+    min-width: 0;
     font-size: var(--text-lg);
     font-weight: 500;
   }
@@ -927,7 +936,7 @@
   }
 
   .chat__empty {
-    padding: 24px var(--sp-1) 40px;
+    padding: var(--sp-5) 0 10px;
   }
 
   .chat__empty-avatar .bav {

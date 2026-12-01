@@ -72,7 +72,7 @@ describe("a shared Bot", () => {
     flush(() => fireEvent.click(rosterRow(view, "Aria")));
     // The Space creates the caller's Chat, and that Chat is what opens.
     await waitFor(() => expect(space.chatOpens).toEqual(["b4"]));
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Aria"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Aria"));
     expect(space.asked).toContain("chat_open");
     // The roster holds the Chat now, so the row no longer offers to start it.
     await waitFor(() =>
@@ -90,7 +90,7 @@ describe("a shared Bot", () => {
     await waitFor(() => expect(rosterRow(view, "Aria")).toBeTruthy());
     // The member is reading the shared Bot's Chat when the owner revokes it.
     flush(() => fireEvent.click(rosterRow(view, "Aria")));
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Aria"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Aria"));
 
     // The record says so, and the roster reads the Bots the caller may use.
     space.sharedBot.access = { kind: "owner_only" };
@@ -178,7 +178,7 @@ describe("who may use a Bot", () => {
     // Open the caller's Chat with the shared Bot, then the Bot's panel from its
     // header.
     flush(() => fireEvent.click(rosterRow(view, "Aria")));
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Aria"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Aria"));
     await openBotPanel(view);
     await openBotTab(view, "info");
 

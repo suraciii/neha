@@ -75,9 +75,13 @@ describe("the Bot details panel", () => {
 
   it("opens from the Chat header and gives the name its focus back", async () => {
     const view = await openChat();
-    // The Chat header's picture and name are two ways into the same panel.
-    expect(element(view, ".chat__avatar")).toBeTruthy();
-    flush(() => fireEvent.click(element(view, ".chat__name")));
+    // The Chat header's picture, name, and quiet chevron are one control into
+    // the same panel, so the header offers one focus target.
+    const control = element(view, ".chat__name");
+    expect(control.querySelector(".chat__avatar")).toBeTruthy();
+    expect(control.querySelector(".chat__name-chev")).toBeTruthy();
+    expect(element(view, ".chat__identity").querySelectorAll("button")).toHaveLength(1);
+    flush(() => fireEvent.click(control));
     await waitFor(() => expect(element(view, ".bot-panel")).toBeTruthy());
     // The panel takes the keyboard when it opens.
     expect(document.activeElement).toBe(element(view, ".bot-panel"));
@@ -87,7 +91,7 @@ describe("the Bot details panel", () => {
     flush(() => fireEvent.click(element(view, ".page__back")));
     await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeNull());
     expect(document.activeElement).toBe(element(view, ".chat__name"));
-    expect(element(view, ".chat__titles h1").textContent).toBe("Scout");
+    expect(element(view, ".chat__name-text").textContent).toBe("Scout");
     await drain();
   });
 
@@ -111,9 +115,13 @@ describe("the Bot details panel", () => {
     );
   });
 
-  it("opens from the Bot's picture, as its name does", async () => {
+  it("keeps the Bot's picture inside the same control as the name", async () => {
     const view = await openChat();
-    flush(() => fireEvent.click(element(view, ".chat__avatar")));
+    const picture = element(view, ".chat__avatar");
+    // The picture is part of the one identity button, so pressing it opens the
+    // same panel the name does.
+    expect(picture.closest("button")).toBe(element(view, ".chat__name"));
+    flush(() => fireEvent.click(picture));
     await waitFor(() =>
       expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Scout"),
     );
@@ -244,7 +252,7 @@ describe("the Bot details panel on a phone", () => {
     // takes the keyboard again.
     flush(() => fireEvent.click(element(view, ".page__back")));
     await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeNull());
-    expect(element(view, ".chat__titles h1").textContent).toBe("Scout");
+    expect(element(view, ".chat__name-text").textContent).toBe("Scout");
     await waitFor(() => expect(document.activeElement).toBe(element(view, ".chat__name")));
   });
 });

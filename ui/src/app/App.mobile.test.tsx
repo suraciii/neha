@@ -59,6 +59,17 @@ describe("the mobile client", () => {
     await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
   });
 
+  it("opens the New Bot keyboard shortcut on the roster from a narrow Chat", async () => {
+    history.replaceState({ chat: space.chat.id, view: "chats" }, "");
+    mobile();
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
+    fireEvent.keyDown(element(view, ".chat__name"), { key: "n", ctrlKey: true, altKey: true });
+    await waitFor(() => expect(document.activeElement).toBe(element(view, '[name="bot_name"]')));
+    expect(view.container.querySelector(".app--detail")).toBeNull();
+    expect(history.state?.chat).toBeNull();
+  });
+
   it("restores an open Chat from its history entry after a reload", async () => {
     history.replaceState({ chat: space.chat.id, view: "chats", section: null, bot: null }, "");
     const before = history.length;
@@ -68,7 +79,7 @@ describe("the mobile client", () => {
     await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
     expect(history.state?.chat).toBe(space.chat.id);
     expect(history.length).toBe(before);
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Scout"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
   });
 
   it("opens a Desktop's Chat and Screen without Back returning to Settings", async () => {
@@ -103,7 +114,7 @@ describe("the mobile client", () => {
     // The Settings entry became the Chat entry, so the system Back leaves the
     // Chat for the screen before Settings rather than reopening the dialog.
     await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
-    await waitFor(() => expect(element(view, ".chat__name").textContent).toBe("Scout"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
     await waitFor(() => expect(view.container.querySelector(".chat__screen--open")).toBeTruthy());
     expect(history.state?.settings).toBe(false);
 
@@ -176,7 +187,7 @@ describe("the mobile client", () => {
     // pane's own Back is what returns to the list.
     history.back();
     await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
-    expect(element(view, ".chat__titles h1").textContent).toBe("Scout");
+    expect(element(view, ".chat__name-text").textContent).toBe("Scout");
   });
 
   it("restores a Chat from an entry the client before this one wrote", async () => {
@@ -248,7 +259,7 @@ describe("the mobile client", () => {
     // The system Back closes the sheet over the Chat it was opened from.
     history.back();
     await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
-    expect(element(view, ".chat__titles h1").textContent).toBe("Scout");
+    expect(element(view, ".chat__name-text").textContent).toBe("Scout");
     expect(history.state?.chat).toBe(space.chat.id);
 
     // And the one after that closes the Chat, the way a Chat with no surface
@@ -297,13 +308,20 @@ describe("the mobile client", () => {
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
     await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Scout"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
 
-    // The identity pill carries the picture and the name; the controls float
-    // beside it.
+    // The identity pill carries the picture, the name, and the quiet details
+    // chevron as one target; the controls float beside it.
     const identity = element(view, ".chat__identity");
     expect(identity.querySelector(".chat__avatar")).toBeTruthy();
-    expect(identity.querySelector(".chat__name")?.textContent).toBe("Scout");
+    expect(identity.querySelector(".chat__name-text")?.textContent).toBe("Scout");
+    const identityButtons = identity.querySelectorAll("button");
+    expect(identityButtons).toHaveLength(1);
+    expect(identityButtons[0]).toBe(identity.querySelector(".chat__name"));
+    expect(identity.querySelector(".chat__name .chat__avatar")).toBeTruthy();
+    expect(identity.querySelector(".chat__name-chev use")?.getAttribute("href")).toBe(
+      "/sprite.svg#i-chevron-right",
+    );
     expect(element(view, ".chat__attention")).toBeTruthy();
     expect(element(view, ".chat__stop")).toBeTruthy();
 
@@ -349,20 +367,52 @@ describe("the mobile client", () => {
     // the one pill target between Back and the controls.
     const longName = "Board Preparation and Weekly Review Assistant";
     space.bot.name = longName;
+    // The header is at its busiest: the waiting pill and Stop join Back and the
+    // long name on the phone's one line.
+    space.messages.push({
+      id: "m1",
+      chat: space.chat.id,
+      author: { kind: "user", id: space.account.id },
+      acting: null,
+      text: "write it",
+      at: "2026-01-01T00:00:00.000Z",
+      seq: "1",
+      run: "r1",
+      file: null,
+    });
+    space.runs.r1 = { status: "waiting", approval: "a1" };
+    space.statuses[space.chat.id] = "waiting";
+    space.activeRuns[space.chat.id] = "r1";
+    space.approvals.push({
+      approval: "a1",
+      run: "r1",
+      bot: space.bot.id,
+      chat: space.chat.id,
+      action: "act1",
+      step: 1,
+      tool: "shell",
+      summary: "printf hi > a.txt",
+      reason: "first_use_local",
+      rule: null,
+    });
     history.replaceState(null, "");
     mobile();
     const view = renderApp();
 
     await waitFor(() => expect(rosterRow(view, longName)).toBeTruthy());
     flush(() => fireEvent.click(rosterRow(view, longName)));
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe(longName));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe(longName));
 
     const identity = element(view, ".chat__identity");
     expect(identity.querySelector(".chat__avatar")).toBeTruthy();
     expect(identity.querySelector(".chat__name-text")?.textContent).toBe(longName);
     // Back stays in the header next to the pill, and the pill is one target
-    // holding the picture and the truncated name.
+    // holding the picture and the truncated name, even while the controls wait
+    // beside it.
     expect(element(view, ".chat__back")).toBeTruthy();
+    expect(element(view, ".chat__attention")).toBeTruthy();
+    expect(element(view, ".chat__stop")).toBeTruthy();
+    expect(identity.querySelectorAll("button")).toHaveLength(1);
     expect(identity.parentElement?.classList.contains("chat__head")).toBe(true);
   });
 
@@ -377,7 +427,7 @@ describe("the mobile client", () => {
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
     await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
     await waitFor(() => expect(space.handlers).not.toBeNull());
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Scout"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
 
     const field = element(view, ".composer__field");
     const textarea = field.querySelector<HTMLTextAreaElement>("textarea.composer__input");
@@ -408,21 +458,25 @@ describe("the mobile client", () => {
 
     await waitFor(() => expect(view.container.querySelector(".roster__plugins")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".roster__plugins")));
-    await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Integrations"));
+    await waitFor(() =>
+      expect(element(view, ".library__head h1").textContent).toBe("Integrations"),
+    );
     expect(history.state?.view).toBe("integrations");
 
     flush(() => fireEvent.click(button(view, "Skills")));
-    await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Skills"));
+    await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Skills"));
     expect(history.state?.view).toBe("skills");
     await waitFor(() => expect(space.asked).toContain("skill_list"));
 
     history.back();
-    await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Integrations"));
+    await waitFor(() =>
+      expect(element(view, ".library__head h1").textContent).toBe("Integrations"),
+    );
     expect(history.state?.view).toBe("integrations");
 
     // The view's own Back selects the Chats, and the history records the screen
     // it lands on.
-    flush(() => fireEvent.click(element(view, ".library__back button")));
+    flush(() => fireEvent.click(element(view, ".library__head button")));
     await waitFor(() => expect(history.state?.view).toBe("chats"));
     expect(view.container.querySelector(".library")).toBeNull();
     expect(rosterRow(view, "Scout")).toBeTruthy();
@@ -436,7 +490,7 @@ describe("the mobile client", () => {
     mobile();
     const view = renderApp();
 
-    await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Skills"));
+    await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Skills"));
     await waitFor(() => expect(space.asked).toContain("skill_list"));
     // The restore wrote no entry of its own.
     expect(history.length).toBe(before);

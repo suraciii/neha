@@ -65,7 +65,7 @@ export async function openChat(): Promise<View> {
   await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
   await waitFor(() => expect(space.handlers).not.toBeNull());
   // The header names the Bot only once the Chat's reads have landed.
-  await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe(space.bot.name));
+  await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe(space.bot.name));
   flush();
   return view;
 }
@@ -147,14 +147,14 @@ export async function openBotTab(view: View, tab: string): Promise<void> {
 export async function openPlugins(view: View): Promise<void> {
   await waitFor(() => expect(element(view, ".roster__plugins")).toBeTruthy());
   flush(() => fireEvent.click(element(view, ".roster__plugins")));
-  await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Integrations"));
+  await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Integrations"));
 }
 
 // Opens the Skills library from the Integrations library it sits beside.
 export async function openSkills(view: View): Promise<void> {
   await openPlugins(view);
   flush(() => fireEvent.click(button(view, "Skills")));
-  await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Skills"));
+  await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Skills"));
 }
 
 // One event the page follows from the record. A test can name who wrote it,

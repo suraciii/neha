@@ -212,12 +212,21 @@ export default function SearchDialog(props: SearchDialogProps) {
         ref={panel}
         role="dialog"
         aria-modal="true"
-        aria-labelledby="search-title"
+        aria-label={t("search.title")}
       >
         <header class="dialog__head">
-          <h1 class="dialog__title" id="search-title">
-            {t("search.title")}
-          </h1>
+          <div class="search__field">
+            <Icon name="search" size="sm" />
+            <input
+              class="search__input"
+              ref={input}
+              type="search"
+              value={query()}
+              placeholder={t("search.placeholder")}
+              aria-label={t("search.title")}
+              onInput={(event) => typeQuery(event.currentTarget.value)}
+            />
+          </div>
           <button
             class="dialog__close"
             type="button"
@@ -227,18 +236,6 @@ export default function SearchDialog(props: SearchDialogProps) {
             <Icon name="x" size="sm" />
           </button>
         </header>
-        <div class="search__field">
-          <Icon name="search" size="sm" />
-          <input
-            class="search__input"
-            ref={input}
-            type="search"
-            value={query()}
-            placeholder={t("search.placeholder")}
-            aria-label={t("search.title")}
-            onInput={(event) => typeQuery(event.currentTarget.value)}
-          />
-        </div>
         {/* biome-ignore lint/a11y/useSemanticElements: the narrowings are buttons and selects, not a form fieldset. */}
         <div class="search__filters" role="group" aria-label={t("search.filters")}>
           <Show when={props.bots.length > 0}>
@@ -306,9 +303,6 @@ export default function SearchDialog(props: SearchDialogProps) {
             <p class="search__state search__state-text" role="status">
               {t("search.loading")}
             </p>
-          </Show>
-          <Show when={!error() && !loading() && answer() === null}>
-            <p class="search__state search__state-text">{t("search.placeholder")}</p>
           </Show>
           <Show when={!error() && !loading() && answer() !== null}>
             <Show

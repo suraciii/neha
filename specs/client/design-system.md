@@ -108,7 +108,7 @@ One roster and one main area frame every signed-in surface. The Bot details pane
 
 The Settings dialog covers the client, because it is the one surface a User MUST answer or close. It is a full-screen sheet on a narrow viewport.
 
-At 1280 CSS pixels and wider, the Chat adds the Computer panel as a third column beside the roster and the conversation. The column is the reference's right side: a compact head, the screen's frame with a centred caption under it, then quiet section labels over hairline rows.
+At 1280 CSS pixels and wider, the Chat adds the Computer panel beside the conversation. A Computer with a screen gets a preview frame and caption. A Computer without one gets a compact status row above its details.
 
 The panel keeps the shell's surface, border, and type, and it scrolls on its own; below the breakpoint it is absent and the conversation keeps the main area.
 
@@ -134,11 +134,19 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Bot details panel | Compact head with Back, Bot picture and name; five quiet tab pills; label-value rows with hairlines | Activity, Computer, Info, Rules & memory, Library; working, failed, loading | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
 | Details row | Label, optional explanation, value or control | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
 | Settings dialog | Small semibold title, quiet section list with icons, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
-| Appearance section | Heading, three theme choices with the chosen one marked | System, Light, Dark | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
+| Appearance section | Each theme occupies one row with an icon, its name, and a radio button at the far edge. Only System carries a one-line explanation | System, Light, Dark | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
 | Chat header | One quiet line: Bot picture and name, state marks, Stop, the screen toggle as an icon control | Working, waiting, failed, screen open | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Attention pill | Button, waiting label, compact icon | Waiting | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
+<<<<<<< HEAD
 | Chat empty | Bot picture, heading, body, prompt chips | No Messages | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Bot picture | Neha's own d20: a front-facing d20 icon with a central triangular face and a faceted surround, an engraved cream numeral, and one of eleven die colours. The create page rolls a result from 1 through 20 and offers Roll again; a persisted result wins, and a new create with no picture gets one from the Space. Only a historical picture without a result derives one from the name. Identity surfaces are still; the create preview moves. A corner dot marks a wait, an unread answer, or a block | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/shared/ui/BotAvatar/BotAvatar.tsx) |
+||||||| parent of 6e395c3 (feat(client): redesign the roster, chat, details, and settings)
+| Chat empty | Bot picture, heading, body, prompt chips | No Messages | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
+| Bot picture | Neha's own cat face: broad ears, dark almond eyes with highlights, a cream muzzle, and one of eleven coat colours. The create page chooses one of thirteen cat faces; an untouched picture follows the name. Identity surfaces are still; the create preview blinks and sways. A corner dot marks a wait, an unread answer, or a block | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/shared/ui/BotAvatar/BotAvatar.tsx) |
+=======
+| Chat empty | Bot picture, heading, prompt chips | No Messages | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
+| Bot picture | Neha's own cat face: broad ears, dark almond eyes with highlights, a cream muzzle, and one of eleven coat colours. The create page chooses one of thirteen cat faces; an untouched picture follows the name. Identity surfaces are still; the create preview blinks and sways. A corner dot marks a wait, an unread answer, or a block | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/shared/ui/BotAvatar/BotAvatar.tsx) |
+>>>>>>> 6e395c3 (feat(client): redesign the roster, chat, details, and settings)
 | Message | Grey Bot bubble at the start, ink User bubble at the end, File card, hidden author label | Text, File, failed | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Time group | Centred time above a span of Messages; a five-minute lull or the day's first span opens one, and the day's label carries that span's time | First span of a day, later span | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Activity | Card shell, Bot picture, 14px medium title, state, plan progress or step, tools | Working, failed, stopped, expanded | [ActivityCard.tsx](../../ui/src/pages/chat/ui/ActivityCard.tsx) |
@@ -161,9 +169,7 @@ The Approval Card's fields and answers are owned by [the message specification](
 
 #### The Space chip
 
-The Space chip takes the roster's leading position in the desktop app; the
-browser client's roster draws no brand, since the Neha mark belongs to the
-sign-in page. It names the Space on screen and opens **Spaces**.
+The Space chip sits beside the account in the desktop app. It names the Space on screen and opens **Spaces**. The Neha mark belongs to the sign-in page.
 
 | Part | What it shows |
 | --- | --- |
@@ -182,7 +188,7 @@ The reference's conversation values the client applies:
 | Part | Value |
 | --- | --- |
 | Bubble | 18px corner; 10px 14px padding; at most 79% of the reading column, 84% from 561 to 900px, and 86% at 560px and narrower; no tail and no per-Message border |
-| Reading column | 720px at most, centred with growing side gutters; the stream, its bubbles, and the composer share its edges at every width |
+| Reading column | 720px at most, centred with growing side gutters. On a wide viewport the header, stream, and composer share its edges |
 | Turn spacing | 4px between consecutive turns by one author, about 16px where the author changes; a day or time label opens its span above them |
 | Chat header | One quiet line: 26px Bot picture, name at the body step, then the state marks, Stop, and a 32px icon-only screen toggle at the right; no rule separates it from the stream |
 | Time group | Centred, 13px, in the quiet time role (`--ink-time`, `#767676` light / `#9a9a9a` dark); a five-minute lull or the day's first span opens one, and the day's label carries that span's time |
@@ -196,7 +202,7 @@ The reference's panel, dialog, and card values the client applies:
 | --- | --- |
 | Computer panel | 320px beside the Chat; white surface; 1px `--line` column border; 10px inner rhythm |
 | Panel head | One 32px line: 13px medium tertiary title and a 13px medium Bot name beside its picture |
-| Screen frame | 8px corner; 16:10 box; `--sunken` placeholder ground; 13px placeholder in tertiary grey |
+| Screen frame | A 16:10 box for a Computer with a screen. The compact status row uses the same sunken ground |
 | Screen caption | Centred under the frame, 13px `--ink-4` |
 | Panel section label | 13px medium `--ink-4` |
 | Panel row | 8px vertical padding; hairline rules; 13px label in `--ink-4` and 13px value in `--ink-2` |
@@ -205,7 +211,7 @@ The reference's panel, dialog, and card values the client applies:
 | Details section title | 16px semibold |
 | Details row | 12px vertical padding; hairline rules; 14px medium label and 14px value, with an optional 13px `--ink-4` note |
 | Dialog | White sheet, 14px corner, the soft shadow alone; a 56px head with a 16px semibold title |
-| Settings list | 224px wide on the sheet's white surface; 14px rows with 8px corners; the chosen row is `--accent-soft` |
+| Settings list | Space, Team, and Personal group the rows. The wide sheet places its list in a 224px column and marks the selected row with `--accent-soft` |
 | Settings section title | 16px semibold |
 | Search row | A hairline rule between rows; 10px 8px padding; 14px medium title, 13px secondary snippet, 13px `--ink-4` meta |
 | New Bot sheet | Raised white sheet, 10px corner, the soft shadow alone; the create page's large front d20 preview, Roll again, name field, eleven die colours, Computer, Cancel, and ink primary action |
@@ -220,8 +226,8 @@ The reference's roster values the client applies:
 | Roster picture | Neha's d20, with its cream numeral: 32px in a row, 26px in a Chat header, 42px in the Bot details panel |
 | Roster type | A 14px medium name over one 13px line: the state at medium, or the preview in tertiary grey; the time in quaternary grey |
 | Search entry | A field-shaped pill, 34px tall (44px at 900px and narrower), 8px corner, `--sunken` fill, magnifier and placeholder in quaternary grey |
-| Roster top | One line with the `+` New Bot action at the right (44px at 900px and narrower); New Bot keeps the name for a reader. The brand mark belongs to the sign-in page, not the roster |
-| Roster foot | The Plugins row and the account row as quiet label rows; the language and notification controls sit beside Plugins as quiet glyph buttons; no rule above them |
+| Roster top | One row with the account avatar at the left and the New Bot plus at the right. The desktop Space chip sits between them. Search follows directly below |
+| Roster foot | The language and notification controls sit beside Plugins as quiet buttons |
 
 The reference's phone composition values the client applies at 900px and narrower:
 
@@ -243,12 +249,12 @@ The reference's phone composition values the client applies at 900px and narrowe
 These patterns state composition; behavior is in [product.md](product.md).
 
 - First run: a quiet shell and raised setup panels.
-- Empty: the roster and no-selection empty states are text-only; a Chat with no Messages uses the Bot's picture and prompt chips.
+- Empty: a Chat with no Messages groups the Bot's picture and starting prompts above the composer. The roster and no-selection states use text alone.
 - Waiting: the roster row names the wait, the followed Run uses one header attention pill, and the stream shows one waiting Approval Card at a time; each takeover request has one raised Card in the stream. The pill names what waits: an Approval, a takeover request, or the User's screen.
 - Failure: one inline recovery line; no modal.
 - Narrow Chat: one surface at a time, floating Back and name circles over the ground, and the composer at the foot.
-- Search: one field over the grouped matches, with the narrowings under it; the field and the narrowings stay in place while the matches scroll.
-- Management: the Bot's details panel is surface of the main area with one tab at a time; the Settings dialog is modal and holds the keyboard until it closes.
+- In Search, the query field and Close share the top row. Filters wrap beneath them and stay in place while matches scroll.
+- Management: the Bot details header and tabs stay in place while the selected section scrolls. The Settings dialog holds the keyboard until it closes.
 - Page: the Card stays a compact row in the stream; the viewer covers the main area with Back in its head. Owner actions sit in the head, and a private Card is text-only.
 - Mobile: 40px primary controls, including the screen's Take control and I'm done and the takeover Card's actions, 44px circles for navigation and attachment, a 44px attachment row, and safe-area padding.
 - Mobile fields: form fields use at least 16px text so the browser does not zoom on focus.

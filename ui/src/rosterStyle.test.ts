@@ -50,17 +50,6 @@ const styles = read("src", "app", "styles.css");
 const avatar = read("src", "shared", "ui", "BotAvatar", "BotAvatar.css");
 
 describe("the roster", () => {
-  it("holds the New Bot action at the right without a brand mark", () => {
-    // The reference's roster top line is the `+` action at the right; the brand
-    // mark belongs to the sign-in page. The action keeps its name and keys.
-    const head = rule(styles, ".roster__head");
-    expect(declaration(head, "justify-content")).toBe("flex-end");
-    // The desktop app's Space chip takes the line's leading position while the
-    // browser keeps the `+` at the right.
-    expect(declaration(rule(styles, ".spacechip"), "margin-right")).toBe("auto");
-    expect(styles).not.toContain(".roster__head .brand__mark");
-  });
-
   it("draws a Bot row as two lines with the reference's compact height", () => {
     const row = rule(styles, ".roster__row");
     expect(declaration(row, "min-height")).toBe("48px");
@@ -129,17 +118,6 @@ describe("the roster", () => {
     expect(rule(styles, ".roster__foot")).not.toMatch(
       /(?:^|;)\s*border(?:-(?:top|bottom|left|right))?:/,
     );
-    // The Plugins row and the account row keep the reference's quiet labels.
     expect(declaration(rule(styles, ".roster__plugins"), "color")).toBe("var(--ink-2)");
-    expect(declaration(rule(styles, ".roster__account .avatar"), "border-radius")).toBe("50%");
-  });
-
-  it("keeps the new Bott action a glyph button with a name for a reader", () => {
-    const button = rule(styles, ".roster__new");
-    expect(declaration(button, "width")).toBe("32px");
-    expect(declaration(button, "height")).toBe("32px");
-    // The visible `+` carries no word; the hidden label gives it its name —
-    // App.bots asserts that name on the button, and the stylesheet hides it.
-    expect(declaration(rule(styles, ".roster__new-label"), "clip")).toBe("rect(0 0 0 0)");
   });
 });

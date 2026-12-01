@@ -220,7 +220,7 @@ function switchToOtherChat(view: View) {
 
 // The title of the Chat on screen: the pane that is not leaving.
 function shownChatTitle(view: View): string {
-  return element(view, ".chat-pane:not(.chat-pane--retiring) .chat__titles h1").textContent ?? "";
+  return element(view, ".chat-pane:not(.chat-pane--retiring) .chat__name-text").textContent ?? "";
 }
 
 describe("App with an app Card", () => {
@@ -1143,7 +1143,7 @@ describe("App with an app Card", () => {
     // surface in its stream. (The sidebar preview does name it, as it names any
     // new Message, but the Chat itself never received it.)
     fireEvent.click(element(view, ".roster__row:nth-of-type(2)"));
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Quill"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
     await drain();
     expect(element<HTMLElement>(view, ".chat__stream").textContent).not.toContain(
       "An other-chat card.",

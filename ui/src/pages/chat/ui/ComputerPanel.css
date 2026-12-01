@@ -80,6 +80,21 @@
   color: var(--ink-4);
 }
 
+/* Reserve a preview frame only for a Computer that offers a screen. */
+.computer__screen--compact {
+  flex-direction: row;
+  justify-content: flex-start;
+  aspect-ratio: auto;
+  gap: var(--sp-2);
+  text-align: start;
+}
+
+.computer__screen--compact .icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
 .computer__screen-text {
   max-width: 26ch;
   color: var(--ink-3);
@@ -97,6 +112,11 @@
   line-height: 1.5;
   text-align: center;
   text-wrap: pretty;
+}
+
+.computer__screen--compact + .computer__note {
+  margin-bottom: var(--sp-2);
+  text-align: start;
 }
 
 /* A quiet section label over the rows it names. */

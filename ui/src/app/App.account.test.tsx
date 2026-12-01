@@ -100,13 +100,9 @@ describe("Settings Account", () => {
     expect(() => rowButton(browser, "Sign out")).toThrow();
     const cli = sessionRow(view, "cli (laptop)");
     expect(rowButton(cli, "Sign out")).toBeTruthy();
-    // A session that can be ended says that it takes effect immediately.
-    expect(cli.textContent).toContain("Signing out takes effect immediately.");
     // When each client signed in and was last seen, in the reader's language.
     expect(panel).toContain(`Signed in ${stamp(SESSION_SIGNED_IN)}`);
     expect(panel).toContain(`Last seen ${stamp(SESSION_LAST_SEEN)}`);
-    // The Space keeps no IP address for a session, and the panel says so.
-    expect(panel).toContain("The Space records no IP address.");
     expect(space.asked).toContain("session_list");
   });
 

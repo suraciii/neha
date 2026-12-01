@@ -600,38 +600,48 @@ export default function ChatView(props: ChatViewProps) {
         <button class="chat__back" type="button" onClick={props.onBack} aria-label={t("chat.back")}>
           <Icon name="chevron-left" size="sm" />
         </button>
-        {/* The Bot's identity is one pill on a phone: its picture and name
-            ride together as the reference's floating name pill, while the
-            wide header keeps them as the compact line it always drew. The
-            wrapper generates no box above the narrow breakpoint. */}
+        {/* The Bot's identity is one control: the picture, the name, and a
+            quiet chevron open its details panel, so the header offers a single
+            focus target instead of a picture and a name that lead to the same
+            place. On a phone the same control is the reference's floating name
+            pill; the wrapper generates no box above the narrow breakpoint. */}
         <div class="chat__identity">
-          <Show when={props.bot} fallback={<BotAvatar name={title()} size="sm" />}>
+          <Show
+            when={props.bot}
+            fallback={
+              <>
+                <BotAvatar name={title()} size="sm" />
+                <div class="chat__titles">
+                  <h1>{title()}</h1>
+                </div>
+              </>
+            }
+          >
             {(bot) => (
-              <button
-                class="chat__avatar"
-                type="button"
-                aria-label={t("chat.openBot", { name: title() })}
-                onClick={props.onBot}
-              >
-                <BotAvatar
-                  name={title()}
-                  size="sm"
-                  shape={bot().picture?.shape}
-                  colour={bot().picture?.colour}
-                  value={bot().picture?.value ?? undefined}
-                />
-              </button>
+              <div class="chat__titles">
+                <h1>
+                  <button
+                    class="chat__name"
+                    type="button"
+                    aria-label={t("chat.openBot", { name: title() })}
+                    onClick={props.onBot}
+                  >
+                    <span class="chat__avatar">
+                      <BotAvatar
+                        name={title()}
+                        size="sm"
+                        shape={bot().picture?.shape}
+                        colour={bot().picture?.colour}
+                        value={bot().picture?.value ?? undefined}
+                      />
+                    </span>
+                    <span class="chat__name-text">{title()}</span>
+                    <Icon name="chevron-right" size="sm" class="chat__name-chev" />
+                  </button>
+                </h1>
+              </div>
             )}
           </Show>
-          <div class="chat__titles">
-            <h1>
-              <Show when={props.bot} fallback={title()}>
-                <button class="chat__name" type="button" onClick={props.onBot}>
-                  <span class="chat__name-text">{title()}</span>
-                </button>
-              </Show>
-            </h1>
-          </div>
         </div>
         <Show when={waitingForAnswer()}>
           <button
@@ -797,7 +807,6 @@ export default function ChatView(props: ChatViewProps) {
               <h2>
                 {props.bot ? t("chat.new.title", { name: props.bot.name }) : t("chat.opening")}
               </h2>
-              <p class="chat__empty-text">{t("chat.new.text")}</p>
               <div class="chips">
                 <For each={suggestions}>
                   {(suggestion) => {

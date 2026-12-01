@@ -388,8 +388,21 @@ export function createRoute(deps: RouteDeps) {
       return;
     }
     if (press.id === "new-bot") {
-      // A Space with no Provider creates no Bot, so it offers no such action.
-      if (canCreateBot()) setNewBotRequest((count) => count + 1);
+      if (!canCreateBot()) return;
+      if (isMobile()) {
+        // The form lives in the roster, which replaces the Chat on a phone.
+        const roster: Screen = {
+          view: "chats",
+          chat: null,
+          bot: null,
+          settings: false,
+          section: null,
+          search: false,
+        };
+        remember(roster);
+        void showScreen(roster);
+      }
+      setNewBotRequest((count) => count + 1);
       return;
     }
     if (press.id === "roster-row") {

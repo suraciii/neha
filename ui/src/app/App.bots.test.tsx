@@ -29,7 +29,7 @@ afterEach(() => {
 function button(view: View, text: string): HTMLButtonElement | null {
   return (
     Array.from(view.container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (known) => known.textContent?.trim() === text,
+      (known) => (known.getAttribute("aria-label") ?? known.textContent?.trim()) === text,
     ) ?? null
   );
 }
@@ -155,7 +155,7 @@ describe("App bots", () => {
     );
 
     // The Chat the answer names is the one on screen, under the new Bot's name.
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Nova"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Nova"));
     expect(space.asked).toContain("chat_read");
 
     // The form is gone, and the roster the create was asked from holds the new
@@ -190,7 +190,7 @@ describe("App bots", () => {
     });
     // The Bot's details panel says which Computer the Bot works on; the Chat
     // header no longer repeats it.
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Nova"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Nova"));
     expect(view.container.querySelector(".chat__sub")).toBeNull();
     await openBotPanel(view);
     expect(element(view, ".bot-panel .page__sub").textContent).toContain("Local Computer");
@@ -311,7 +311,7 @@ describe("App bots", () => {
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
 
     // The create was asked for once, and its own answer put the Bot on screen.
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Nova"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Nova"));
     expect(frames("bot_create")).toHaveLength(1);
     expect(space.creates[0]).toMatchObject({ name: "Nova" });
     // The form is gone: there is nothing to submit again.
@@ -348,7 +348,7 @@ describe("App bots", () => {
     expect(element(view, '[name="bot_name"]')).toBeTruthy();
 
     space.releaseCreates();
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Nova"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Nova"));
     expect(frames("bot_create")).toHaveLength(1);
   });
 
@@ -385,7 +385,7 @@ describe("App bots", () => {
     expect(pressed(view, "Create Bot")).toBeTruthy();
     // No Chat opens for a Bot that is not there: the Chat behind the roster is
     // the one the User already had.
-    expect(element(view, ".chat__titles h1").textContent).toBe("Scout");
+    expect(element(view, ".chat__name-text").textContent).toBe("Scout");
     expect(space.chats).toHaveLength(1);
   });
 
@@ -424,11 +424,12 @@ describe("App bots", () => {
     const view = await openBotsList();
 
     await openNewBot(view, "");
+    expect(document.activeElement).toBe(element(view, '[name="bot_name"]'));
     flush(() => fireEvent.click(pressed(view, "Cancel")));
 
     expect(frames("bot_create")).toHaveLength(0);
     expect(view.container.querySelector('[name="bot_name"]')).toBeNull();
-    expect(pressed(view, "New Bot")).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(pressed(view, "New Bot")));
   });
 
   it("leaves the new Bot's Chat in the history a reload returns to", async () => {
@@ -440,7 +441,7 @@ describe("App bots", () => {
     const view = await openBotsList();
     await openNewBot(view);
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Nova"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Nova"));
 
     // The screen the User is on is the one history holds.
     expect(history.state).toEqual({
@@ -455,7 +456,7 @@ describe("App bots", () => {
     // A reload lands in the new Bot's Chat.
     cleanup();
     const reloaded = renderApp();
-    await waitFor(() => expect(element(reloaded, ".chat__titles h1").textContent).toBe("Nova"));
+    await waitFor(() => expect(element(reloaded, ".chat__name-text").textContent).toBe("Nova"));
     expect(reloaded.container.querySelector(".app--detail")).toBeTruthy();
 
     // Back leaves that Chat for the roster the Bot was made from.

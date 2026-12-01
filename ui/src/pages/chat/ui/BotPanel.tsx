@@ -1047,7 +1047,7 @@ export default function BotPanel(props: BotPanelProps) {
                   <div class="detail-list">
                     {/* Only the owner changes the Bot's name; a User it is
                         shared with reads the same row as text. */}
-                    <Row label={t("bot.section.name")} note={t("setup.bot.nameHint")}>
+                    <Row label={t("bot.section.name")}>
                       <Show when={isOwner()} fallback={<span>{bot().name}</span>}>
                         <form
                           class="detail-row__form"
@@ -1095,64 +1095,53 @@ export default function BotPanel(props: BotPanelProps) {
                 </section>
 
                 <section class="bot-section" aria-label={t("bot.section.model")}>
-                  <h2 class="bot-section__title">{t("bot.section.model")}</h2>
-                  {/* Only the owner chooses the Bot's Model and thinking level. A
-                      User the Bot is shared with reads what it uses. */}
-                  <Show
-                    when={isOwner()}
-                    fallback={
-                      <div class="detail-list">
-                        <Row label={t("bot.section.model")} note={t("bot.model.hint")}>
-                          <span>{modelName(bot())}</span>
-                        </Row>
-                        <Row label={t("bot.model.thinking")} note={t("bot.model.thinking.hint")}>
-                          <span>{thinkingName(bot())}</span>
-                        </Row>
-                        <Show when={chosen()}>
-                          {(model) => (
-                            <>
-                              <Row label={t("bot.info.context")}>
-                                <span>{model().context_limit.toLocaleString()}</span>
-                              </Row>
-                              <Row label={t("bot.info.output")}>
-                                <span>{model().max_output.toLocaleString()}</span>
-                              </Row>
-                              <Row label={t("bot.info.images")}>
-                                <span>
-                                  {model().reads_images
-                                    ? t("bot.model.readsImages")
-                                    : t("bot.model.noImages")}
-                                </span>
-                              </Row>
-                              <Row label={t("bot.info.tools")}>
-                                <span>
-                                  {model().tools
-                                    ? t("bot.model.callsTools")
-                                    : t("bot.model.noTools")}
-                                </span>
-                              </Row>
-                            </>
-                          )}
-                        </Show>
-                      </div>
-                    }
-                  >
+                  <div class="bot-section__model-line">
+                    <h2 class="bot-section__title">{t("bot.section.model")}</h2>
+                    <Show when={isOwner()} fallback={<span>{modelName(bot())}</span>}>
+                      <BotModelPicker
+                        models={props.models}
+                        providers={props.providers}
+                        model={draft().model}
+                        thinking={draft().thinking}
+                        levels={levels()}
+                        busy={props.busy}
+                        onModel={(model) => void pickModel(model)}
+                        onThinking={(thinking) => void pickThinking(thinking)}
+                      />
+                    </Show>
+                  </div>
+                  <Show when={isOwner() && props.models.length === 0}>
+                    <p class="field__hint field__hint--warn">{t("bot.model.empty")}</p>
+                  </Show>
+                  <Show when={!isOwner()}>
                     <div class="detail-list">
-                      <Row label={t("bot.section.model")}>
-                        <BotModelPicker
-                          models={props.models}
-                          providers={props.providers}
-                          model={draft().model}
-                          thinking={draft().thinking}
-                          levels={levels()}
-                          busy={props.busy}
-                          onModel={(model) => void pickModel(model)}
-                          onThinking={(thinking) => void pickThinking(thinking)}
-                        />
-                        <Show when={props.models.length === 0}>
-                          <span class="field__hint field__hint--warn">{t("bot.model.empty")}</span>
-                        </Show>
+                      <Row label={t("bot.model.thinking")} note={t("bot.model.thinking.hint")}>
+                        <span>{thinkingName(bot())}</span>
                       </Row>
+                      <Show when={chosen()}>
+                        {(model) => (
+                          <>
+                            <Row label={t("bot.info.context")}>
+                              <span>{model().context_limit.toLocaleString()}</span>
+                            </Row>
+                            <Row label={t("bot.info.output")}>
+                              <span>{model().max_output.toLocaleString()}</span>
+                            </Row>
+                            <Row label={t("bot.info.images")}>
+                              <span>
+                                {model().reads_images
+                                  ? t("bot.model.readsImages")
+                                  : t("bot.model.noImages")}
+                              </span>
+                            </Row>
+                            <Row label={t("bot.info.tools")}>
+                              <span>
+                                {model().tools ? t("bot.model.callsTools") : t("bot.model.noTools")}
+                              </span>
+                            </Row>
+                          </>
+                        )}
+                      </Show>
                     </div>
                   </Show>
                 </section>
@@ -1160,86 +1149,84 @@ export default function BotPanel(props: BotPanelProps) {
                 <section class="bot-section" aria-label={t("bot.section.access")}>
                   <h2 class="bot-section__title">{t("bot.section.access")}</h2>
                   <div class="detail-list">
-                    <Row
-                      label={t("bot.info.access")}
-                      note={isOwner() ? t("bot.access.note") : undefined}
-                    >
-                      {/* The owner edits who may use the Bot; another User the
+                    {/* The owner edits who may use the Bot; another User the
                           Bot is shared with reads the same answer as text. */}
-                      <Show when={isOwner()} fallback={<span>{accessLabel(bot().access)}</span>}>
-                        <div class="bot-form">
-                          <label class="field">
-                            <span class="field__label">{t("bot.access.mode")}</span>
-                            <select
-                              class="input"
-                              name="bot_access"
-                              aria-label={t("bot.access.mode")}
-                              disabled={props.busy}
-                              value={draft().access.kind}
-                              onChange={(event) =>
-                                setAccess(event.currentTarget.value as BotAccess["kind"])
-                              }
+                    <Show when={isOwner()} fallback={<span>{accessLabel(bot().access)}</span>}>
+                      <div class="bot-form">
+                        <Show when={draft().access.kind !== "owner_only"}>
+                          <p class="detail-row__note">{t("bot.access.note")}</p>
+                        </Show>
+                        <label class="field">
+                          <span class="field__label">{t("bot.access.mode")}</span>
+                          <select
+                            class="input"
+                            name="bot_access"
+                            aria-label={t("bot.access.mode")}
+                            disabled={props.busy}
+                            value={draft().access.kind}
+                            onChange={(event) =>
+                              setAccess(event.currentTarget.value as BotAccess["kind"])
+                            }
+                          >
+                            <option value="owner_only">{t("bot.access.ownerOnly")}</option>
+                            <option value="everyone">{t("bot.access.everyone")}</option>
+                            <option value="named">{t("bot.access.named")}</option>
+                          </select>
+                        </label>
+                        <Show when={draft().access.kind === "named"}>
+                          <div class="detail-list">
+                            <span class="field__label">{t("bot.access.named.pick")}</span>
+                            <Show
+                              when={nameable().length > 0}
+                              fallback={<p class="rows__empty">{t("bot.access.named.empty")}</p>}
                             >
-                              <option value="owner_only">{t("bot.access.ownerOnly")}</option>
-                              <option value="everyone">{t("bot.access.everyone")}</option>
-                              <option value="named">{t("bot.access.named")}</option>
-                            </select>
-                          </label>
-                          <Show when={draft().access.kind === "named"}>
-                            <div class="detail-list">
-                              <span class="field__label">{t("bot.access.named.pick")}</span>
-                              <Show
-                                when={nameable().length > 0}
-                                fallback={<p class="rows__empty">{t("bot.access.named.empty")}</p>}
-                              >
-                                <div class="rows">
-                                  <For each={nameable()}>
-                                    {(user) => (
-                                      <label class="check">
-                                        <input
-                                          type="checkbox"
-                                          name={`access_user_${user.id}`}
-                                          checked={namedUsers().includes(user.id)}
-                                          disabled={props.busy}
-                                          onChange={() => toggleNamed(user.id)}
-                                        />
-                                        <span>{user.display_name}</span>
-                                      </label>
-                                    )}
-                                  </For>
-                                </div>
-                              </Show>
-                            </div>
-                          </Show>
-                          <div class="bot-section__foot">
-                            <button
-                              class="btn btn--primary"
-                              type="button"
-                              disabled={
-                                props.busy ||
-                                !accessChanged() ||
-                                (draft().access.kind === "named" && namedUsers().length === 0)
-                              }
-                              onClick={() => void saveAccess()}
-                            >
-                              {props.busy ? t("bot.access.saving") : t("bot.access.save")}
-                            </button>
+                              <div class="rows">
+                                <For each={nameable()}>
+                                  {(user) => (
+                                    <label class="check">
+                                      <input
+                                        type="checkbox"
+                                        name={`access_user_${user.id}`}
+                                        checked={namedUsers().includes(user.id)}
+                                        disabled={props.busy}
+                                        onChange={() => toggleNamed(user.id)}
+                                      />
+                                      <span>{user.display_name}</span>
+                                    </label>
+                                  )}
+                                </For>
+                              </div>
+                            </Show>
                           </div>
-                          {/* W96: opening a Bot on a Local Computer to other
+                        </Show>
+                        <div class="bot-section__foot">
+                          <button
+                            class="btn btn--primary"
+                            type="button"
+                            disabled={
+                              props.busy ||
+                              !accessChanged() ||
+                              (draft().access.kind === "named" && namedUsers().length === 0)
+                            }
+                            onClick={() => void saveAccess()}
+                          >
+                            {props.busy ? t("bot.access.saving") : t("bot.access.save")}
+                          </button>
+                        </div>
+                        {/* W96: opening a Bot on a Local Computer to other
                               Users carries the machine risk, and the record
                               cannot limit what they make it do there. */}
-                          <Show when={sharingRisk()}>
-                            <p class="bot-section__note">
-                              {t("bot.access.risk", { owner: props.account.display_name })}
-                            </p>
-                          </Show>
-                        </div>
-                      </Show>
-                    </Row>
+                        <Show when={sharingRisk()}>
+                          <p class="bot-section__note">
+                            {t("bot.access.risk", { owner: props.account.display_name })}
+                          </p>
+                        </Show>
+                      </div>
+                    </Show>
                     {/* The skills and MCP servers are the owner's library reads,
                         so another User sees no rows that would say nothing. */}
                     <Show when={isOwner()}>
-                      <Row label={t("bot.info.skills")} note={t("bot.info.skills.note")}>
+                      <Row label={t("bot.info.skills")}>
                         <Show
                           when={skillNames().length > 0}
                           fallback={<span>{t("bot.info.skills.none")}</span>}
@@ -1247,7 +1234,7 @@ export default function BotPanel(props: BotPanelProps) {
                           <span>{skillNames().join(", ")}</span>
                         </Show>
                       </Row>
-                      <Row label={t("bot.info.mcps")} note={t("bot.info.mcps.note")}>
+                      <Row label={t("bot.info.mcps")}>
                         <Show
                           when={mcpNames().length > 0}
                           fallback={<span>{t("bot.info.mcps.none")}</span>}

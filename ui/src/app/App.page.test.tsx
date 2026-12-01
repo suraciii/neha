@@ -159,7 +159,7 @@ describe("the Page viewer", () => {
     expect(element(view, ".page-viewer__meta").textContent).toContain("Only you");
     // The Chat stays mounted underneath, so closing the viewer returns to the
     // same conversation.
-    expect(element(view, ".chat__titles h1").textContent).toBe("Scout");
+    expect(element(view, ".chat__name-text").textContent).toBe("Scout");
     expect(element(view, "form.composer")).toBeTruthy();
 
     // Escape closes it through the client's one keyboard layer.
@@ -175,7 +175,7 @@ describe("the Page viewer", () => {
     expect(element(view, ".page-viewer")).toBeTruthy();
     flush(() => fireEvent.click(element(view, ".page-viewer__back")));
     await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
-    expect(element(view, ".chat__titles h1").textContent).toBe("Scout");
+    expect(element(view, ".chat__name-text").textContent).toBe("Scout");
   });
 
   it("shows an unavailable state, without content, when the Page cannot be read", async () => {

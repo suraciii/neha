@@ -57,7 +57,6 @@ export default function AuthView(props: AuthViewProps) {
         <Brand />
         <div class="auth__copy">
           <h1>{t("auth.headline")}</h1>
-          <p class="auth__lede">{t("auth.lede")}</p>
         </div>
         <ul class="auth__points">
           <li>

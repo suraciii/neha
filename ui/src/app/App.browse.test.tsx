@@ -42,7 +42,7 @@ async function boot(): Promise<View> {
 async function openIntegrations(view: View): Promise<void> {
   await waitFor(() => expect(element(view, ".roster__plugins")).toBeTruthy());
   flush(() => fireEvent.click(element(view, ".roster__plugins")));
-  await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Integrations"));
+  await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Integrations"));
 }
 
 // Opens the Browse tab and waits for the index read it asks for.

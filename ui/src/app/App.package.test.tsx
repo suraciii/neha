@@ -23,7 +23,7 @@ async function openInstalledList(view: View) {
 
 // Returns the library to the roster, the way a reader leaving it does.
 async function backToRoster(view: View) {
-  flush(() => fireEvent.click(element(view, ".library__back button")));
+  flush(() => fireEvent.click(element(view, ".library__head button")));
   await waitFor(() => expect(element(view, ".roster")).toBeTruthy());
 }
 

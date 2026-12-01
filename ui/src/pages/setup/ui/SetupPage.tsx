@@ -267,11 +267,7 @@ export default function SetupPage(props: SetupPageProps) {
                   </button>
                 </fieldset>
               </Show>
-              <p class="caption">
-                {mode() === "catalog"
-                  ? t("settings.providers.addHint")
-                  : t("setup.provider.customHint")}
-              </p>
+              <p class="caption">{mode() === "catalog" ? t("settings.providers.addHint") : ""}</p>
 
               <Show
                 when={mode() === "catalog"}

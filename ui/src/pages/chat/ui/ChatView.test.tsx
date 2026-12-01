@@ -104,6 +104,7 @@ interface Overrides {
   stopping?: boolean;
   onStop?: () => void;
   activity?: ChatViewProps["activity"];
+  onBot?: () => void;
   onSend?: ChatViewProps["onSend"];
   onDecide?: ChatViewProps["onDecide"];
   onAllowAll?: ChatViewProps["onAllowAll"];
@@ -149,7 +150,7 @@ function view(overrides: Overrides = {}) {
     onDecide: overrides.onDecide ?? (() => undefined),
     onAllowAll: overrides.onAllowAll ?? (() => undefined),
     onBack: () => undefined,
-    onBot: () => undefined,
+    onBot: overrides.onBot ?? (() => undefined),
     screenOpen: false,
     onScreenToggle: () => undefined,
     waiting: null,
@@ -362,6 +363,36 @@ describe("ChatView", () => {
     expect(header).not.toContain("Online");
     expect(screen.container.querySelector(".chat__sub")).toBeNull();
     expect(element(screen.container, ".chat__attention").textContent).toContain("Waiting");
+  });
+
+  it("opens the Bot's details from one identity control", () => {
+    let opened = 0;
+    const screen = view({
+      onBot: () => {
+        opened += 1;
+      },
+    });
+    const control = element<HTMLButtonElement>(screen.container, ".chat__name");
+    // The picture, the name, and the quiet chevron are one focus target; the
+    // header offers no second button that leads to the same panel.
+    expect(control.getAttribute("aria-label")).toBe("Open details for Scout");
+    expect(control.querySelector(".chat__avatar")).toBeTruthy();
+    expect(control.querySelector(".chat__name-text")?.textContent).toBe("Scout");
+    expect(control.querySelector(".chat__name-chev use")?.getAttribute("href")).toBe(
+      "/sprite.svg#i-chevron-right",
+    );
+    expect(element(screen.container, ".chat__titles h1").querySelectorAll("button")).toHaveLength(
+      1,
+    );
+
+    // A press on the picture opens the panel, because the picture is inside the
+    // one control; the control itself opens it too.
+    const picture = control.querySelector(".chat__avatar");
+    if (!picture) throw new Error("no picture inside the identity control");
+    flush(() => fireEvent.click(picture));
+    expect(opened).toBe(1);
+    flush(() => fireEvent.click(control));
+    expect(opened).toBe(2);
   });
 
   it("keeps a burst of turns under one centred time group", () => {
@@ -630,7 +661,16 @@ describe("ChatView", () => {
     const screen = view();
     expect(element(screen.container, ".chat__empty-avatar .bav")).toBeTruthy();
     expect(element(screen.container, ".chat__empty h2").textContent).toContain("Scout");
-    expect(screen.container.querySelectorAll(".chat__empty .chip").length).toBeGreaterThan(0);
+    const chips = screen.container.querySelectorAll<HTMLButtonElement>(".chat__empty .chip");
+    expect(chips.length).toBeGreaterThan(0);
+    // A prompt writes the first Message into the composer instead of sending
+    // it: the reader still chooses to send.
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+    const first = chips[0];
+    if (!first) throw new Error("no starting prompt in the empty Chat");
+    flush(() => fireEvent.click(first));
+    expect(input.value).toBe("Say hello");
+    expect(screen.container.querySelectorAll(".chat-row")).toHaveLength(0);
   });
 
   // A Chat the reader opens at a named Message holds at that Message: the
