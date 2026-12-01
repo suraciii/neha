@@ -14,6 +14,12 @@
 //! reload while the Computer is still starting its desktop, and a screen that
 //! fails says why to a viewer that is still waiting.
 
+mod control;
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use control::pause_resume_free_for_test;
+pub(crate) use control::{ControlResume, control_resume_drafts, resume_if_free, run_resumed_draft};
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};

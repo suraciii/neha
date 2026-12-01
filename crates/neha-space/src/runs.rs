@@ -427,7 +427,7 @@ async fn work(
                         // that was given back while the wait was recorded
                         // resumes the run instead of stranding it.
                         Ok(commands::Finished::Waiting) => {
-                            crate::server::resume_control_if_free(&server, run.id).await;
+                            resume_if_free(&server, run.id).await;
                             log_run_finish(&server, &run, started_at, &run_span);
                         }
                         // The stop command already recorded the end.
@@ -574,7 +574,7 @@ async fn work(
                             }
                         }
                         Ok(commands::Finished::Waiting) => {
-                            crate::server::resume_control_if_free(&server, run.id).await;
+                            resume_if_free(&server, run.id).await;
                             log_run_finish(&server, &run, started_at, &run_span);
                         }
                         // The stop command already recorded the end.
@@ -813,6 +813,28 @@ fn next_queued(
     }
 
     Some(run)
+}
+
+/// Resumes the runs whose wait for control ended because their screen was
+/// already free, and wakes the Bot when the record holds its resume.
+///
+/// The run may wait again on a later action. A screen that was given back
+/// while the wait was recorded resumes the run instead of stranding it. The
+/// screen control owns the settlement; the pump only wakes what it settled.
+async fn resume_if_free(server: &Arc<SpaceServer>, run: Id) {
+    let settled = crate::screens::resume_if_free(
+        crate::screens::ControlResume {
+            state: &server.state,
+            screens: &server.screens,
+            store: &server.store,
+            events: &server.events,
+        },
+        run,
+    )
+    .await;
+    if let Some(bot) = settled {
+        server.runs.enqueue(server, bot);
+    }
 }
 
 #[cfg(test)]
