@@ -10,6 +10,7 @@ import type {
   Invitation,
   Model,
   Provider,
+  ProviderProtocol,
   Role,
   Session,
   ThinkingLevel,
@@ -153,7 +154,7 @@ interface SettingsDialogProps {
     vendor: string;
     apiKey: string;
     baseUrl: string | null;
-    protocol: string | null;
+    protocol: ProviderProtocol | null;
     thinking: ThinkingLevel | null;
   }) => Promise<boolean>;
   onRefresh: (provider: string) => Promise<boolean>;

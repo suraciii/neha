@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { MemoryEntry, Model, Rule, ThinkingLevel } from "@/shared/api";
+import type { CatalogVendor, MemoryEntry, Model, Rule, ThinkingLevel } from "@/shared/api";
 import { formatBytes, ProtocolError } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { space } from "@/test/fakeSpace";
@@ -82,6 +82,18 @@ const quiet: Model = {
   is_default: false,
   thinking: null,
   thinking_levels: [],
+};
+
+const openaiVendor: CatalogVendor = {
+  id: "openai",
+  name: "OpenAI",
+  protocol: "openai_responses",
+  selectable: true,
+  api: "https://api.openai.com/v1",
+  npm: "@ai-sdk/openai",
+  env: ["OPENAI_API_KEY"],
+  doc: null,
+  model_count: 12,
 };
 
 // The field the test names, by its name. The Settings dialog overlays the
@@ -2351,13 +2363,22 @@ describe("App management", () => {
   it("onboards a manual Provider and sets its thinking values in the browser", async () => {
     space.providers = [];
     space.models = [];
+    space.vendors = [openaiVendor];
     const view = renderApp();
 
-    // The onboarding page connects a manual Provider; its Model arrives with
-    // no thinking mapping.
+    // The catalog is the default, and the Admin can choose the manual endpoint
+    // from the same card.
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    expect(button(view, "Built-in catalog").getAttribute("aria-pressed")).toBe("true");
+    press(view, "Custom endpoint");
+    await waitFor(() => expect(view.container.querySelector('[name="vendor"]')).toBeNull());
+
+    // The manual Provider keeps its address, key, and Model name; its Model
+    // arrives with no thinking mapping.
     await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
     type(view, "base_url", "http://127.0.0.1:8000/v1");
     type(view, "api_key", "sk-test");
+    choose(view, "protocol", "openai_responses");
     type(view, "model", "manual-model");
     await waitFor(() => expect(button(view, "Connect Provider").disabled).toBe(false));
     press(view, "Connect Provider");
@@ -2366,6 +2387,7 @@ describe("App management", () => {
     const added = space.frames.find((frame) => frame.name === "provider_add");
     if (!added) throw new Error("no provider_add frame");
     expect(added.args).toMatchObject({
+      protocol: "openai_responses",
       base_url: "http://127.0.0.1:8000/v1",
       models: [{ name: "manual-model" }],
     });
@@ -2399,6 +2421,87 @@ describe("App management", () => {
     await waitFor(() =>
       expect(space.models[0]?.thinking?.levels).toEqual([{ level: "high", api: "xhigh" }]),
     );
+  });
+
+  it("keeps the form the Admin is typing into when the catalog answers late", async () => {
+    space.providers = [];
+    space.models = [];
+    space.vendors = [openaiVendor];
+    // The catalog read is in flight while the Admin already types the manual
+    // Provider: its answer must not replace the form or drop the key.
+    const releaseCatalog = space.holdCommand("catalog_list");
+    const view = renderApp();
+
+    await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
+    type(view, "base_url", "http://127.0.0.1:8000/v1");
+    choose(view, "protocol", "openai_responses");
+    type(view, "api_key", "sk-typed");
+    releaseCatalog();
+
+    await waitFor(() => expect(space.asked).toContain("catalog_list"));
+    await waitFor(() => expect(button(view, "Built-in catalog")).toBeTruthy());
+    expect(button(view, "Custom endpoint").getAttribute("aria-pressed")).toBe("true");
+    expect(field<HTMLInputElement>(view, "base_url").value).toBe("http://127.0.0.1:8000/v1");
+    expect(field<HTMLSelectElement>(view, "protocol").value).toBe("openai_responses");
+    expect(field<HTMLInputElement>(view, "api_key").value).toBe("sk-typed");
+  });
+
+  it("onboards a Provider from the built-in catalog", async () => {
+    space.providers = [];
+    space.models = [];
+    space.chats = [];
+    space.vendors = [openaiVendor];
+    const view = renderApp();
+
+    // A connectable catalog wins by default, so no endpoint fields compete
+    // with the vendor chooser.
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    expect(button(view, "Built-in catalog").getAttribute("aria-pressed")).toBe("true");
+    expect(view.container.querySelector('[name="base_url"]')).toBeNull();
+
+    // A key typed for the catalog never crosses to the other way of connecting.
+    choose(view, "vendor", "openai");
+    type(view, "api_key", "sk-catalog");
+    press(view, "Custom endpoint");
+    await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
+    expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
+    press(view, "Built-in catalog");
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    expect(field<HTMLSelectElement>(view, "vendor").value).toBe("");
+    expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
+
+    choose(view, "vendor", "openai");
+    type(view, "api_key", "sk-catalog");
+    press(view, "Connect Provider");
+    await waitFor(() => expect(space.connects).toHaveLength(1));
+    expect(space.connects[0]).toEqual({ vendor: "openai", api_key: "sk-catalog" });
+
+    // The shell reads the connected Provider and its Models back, and first run
+    // moves on without keeping the spent key in the form.
+    await waitFor(() => expect(button(view, "Create Bot")).toBeTruthy());
+    const asked = space.frames.map((frame) => frame.name);
+    const connectedAt = asked.indexOf("provider_connect");
+    expect(connectedAt).toBeGreaterThanOrEqual(0);
+    expect(asked.slice(connectedAt + 1)).toEqual(
+      expect.arrayContaining(["provider_list", "model_list"]),
+    );
+    expect(view.container.querySelector('[name="api_key"]')).toBeNull();
+    expect(anyPanelText(view, "Provider connected")).toContain("https://api.openai.com/v1");
+  });
+
+  it("keeps custom setup available when the catalog cannot be read", async () => {
+    space.providers = [];
+    space.models = [];
+    space.chats = [];
+    space.refuse.catalog_list = new Error("catalog unavailable");
+    const view = renderApp();
+
+    await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
+    await waitFor(() =>
+      expect(space.frames.some((frame) => frame.name === "catalog_list")).toBe(true),
+    );
+    expect(view.container.textContent).not.toContain("Built-in catalog");
+    expect(field<HTMLSelectElement>(view, "protocol").value).toBe("chat_completions");
   });
 
   it("opens an empty editor for a Model with an explicit null mapping", async () => {

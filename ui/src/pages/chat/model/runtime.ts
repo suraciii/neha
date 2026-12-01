@@ -10,6 +10,7 @@ import type {
   BotPicture,
   BotResult,
   Card,
+  CatalogVendor,
   Chat,
   ChatOpenResult,
   ChatStatus,
@@ -25,6 +26,7 @@ import type {
   PlanRead,
   Preview,
   Provider,
+  ProviderProtocol,
   RecordEvent,
   Rule,
   RunActivity,
@@ -193,6 +195,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     view,
   } = deps;
 
+  // The catalog belongs to first run, not to the shell's record: a slow or
+  // failed directory read must not delay the workspace on a later reconnect.
+  const [vendors, setVendors] = createSignal<CatalogVendor[]>([]);
+  let vendorsRead = false;
   const [pageBotId, setPageBotId] = createSignal<string | null>(null);
   // How many Page changes the record reported. A Page Card and an open Page
   // viewer re-read the Page they show when this moves, so another client's
@@ -2257,17 +2263,62 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
+  async function refreshProvidersModels() {
+    const [providers, models] = await Promise.all([
+      commands.command<Provider[]>("provider_list"),
+      commands.command<Model[]>("model_list"),
+    ]);
+    updateShell({ providers, models });
+  }
+
+  // Reads the directory only when first run needs it. An unavailable catalog
+  // leaves the custom endpoint form available instead of failing the workspace.
+  async function loadVendors() {
+    if (vendorsRead) return;
+    vendorsRead = true;
+    try {
+      setVendors(await commands.command<CatalogVendor[]>("catalog_list"));
+    } catch {
+      setVendors([]);
+    }
+  }
+
+  async function connectVendor(input: {
+    vendor: string;
+    apiKey: string;
+    baseUrl: string | null;
+    protocol: ProviderProtocol | null;
+    thinking: ThinkingLevel | null;
+  }): Promise<boolean> {
+    updateShell({ busy: true, error: null });
+    try {
+      const args: Record<string, unknown> = { vendor: input.vendor, api_key: input.apiKey };
+      if (input.baseUrl) args.base_url = input.baseUrl;
+      if (input.protocol) args.protocol = input.protocol;
+      if (input.thinking) args.thinking = input.thinking;
+      await commands.command<unknown>("provider_connect", args);
+      await refreshProvidersModels();
+      return true;
+    } catch (reason) {
+      updateShell({ error: reason });
+      return false;
+    } finally {
+      updateShell({ busy: false });
+    }
+  }
+
   async function connectProvider(input: {
     baseUrl: string;
     apiKey: string;
+    protocol: ProviderProtocol;
     model: string;
     contextLimit: number;
     maxOutput: number;
-  }) {
+  }): Promise<boolean> {
     updateShell({ busy: true, error: null });
     try {
       await commands.command<unknown>("provider_add", {
-        protocol: "chat_completions",
+        protocol: input.protocol,
         base_url: input.baseUrl,
         api_key: input.apiKey,
         models: [
@@ -2280,13 +2331,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         ],
         default_model: input.model,
       });
-      const [providers, models] = await Promise.all([
-        commands.command<Provider[]>("provider_list"),
-        commands.command<Model[]>("model_list"),
-      ]);
-      updateShell({ providers, models });
+      await refreshProvidersModels();
+      return true;
     } catch (reason) {
       updateShell({ error: reason });
+      return false;
     } finally {
       updateShell({ busy: false });
     }
@@ -3002,6 +3051,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     expectedRun = null;
     followVersion = 0;
     calibrateEvents = null;
+    vendorsRead = false;
+    setVendors([]);
   }
 
   function invalidateBotReads(): void {
@@ -3044,6 +3095,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     chatStatus,
     closeBotPage,
     closeChat,
+    connectVendor,
     connectProvider,
     createBot,
     decideApproval,
@@ -3058,6 +3110,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     grantFolder,
     handleRecordEvent,
     invalidateBotReads,
+    loadVendors,
     leavingChat,
     loadWorkspace,
     moveBotTo,
@@ -3092,6 +3145,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     stoppedActivity,
     takeoverClaim,
     updateBotAccess,
+    vendors,
     waitingBots,
     waitingOf,
     waitingRunOf,

@@ -32,6 +32,7 @@ export interface SessionDeps {
     resetSession(): void;
     startFollowing(): void;
     loadWorkspace(): Promise<void>;
+    loadVendors(): Promise<void>;
   };
   isMobile: () => boolean;
   restoreScreen: () => Promise<void>;
@@ -71,6 +72,7 @@ export function createSession(deps: SessionDeps) {
     setReady(true);
     void deps.chatRuntime.startFollowing();
     await deps.chatRuntime.loadWorkspace();
+    if (shellState.providers.length === 0) void deps.chatRuntime.loadVendors();
     if (deps.isMobile()) await deps.restoreScreen();
   }
 

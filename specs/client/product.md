@@ -135,7 +135,9 @@ A User who joins a Space that already has a default Model receives My Bot, and t
 
 The shell remains during first run. On a viewport 900 CSS pixels or narrower, the steps fill the main area.
 
-1. An Admin connects an OpenAI-compatible Provider with a base URL, an API key, and one Model name. The API key is never displayed again.
+1. An Admin connects a Provider in the same card used by Settings. The built-in catalog is the default when it offers a connectable vendor; the custom endpoint remains available in either case.
+
+   A catalog connection takes a vendor and an API key, with address, protocol, and thinking overrides under Advanced. A custom connection takes an address, a protocol, an API key, and one Model name, with context and output limits under Advanced. Switching ways clears the API key, and an API key is never displayed again.
 2. The User creates a Bot with a name. A new Bot has one owned Chat and starts on its owner's Space Computer.
 
 A User who is not an Admin sees that an Admin MUST connect the Provider. The client creates no Bot before a Provider exists.
