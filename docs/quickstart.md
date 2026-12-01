@@ -296,6 +296,8 @@ target/debug/neha bot share "$BOT_ID" --everyone
 
 Each User you allow gets a Chat of their own with the Bot, and you cannot read it. [Share a Bot](users.md#share-a-bot) covers the choices and how to stop sharing.
 
+Several Users and Bots can also share one stream in a Group. [Chat in a Group](groups.md) covers creation, member management, mentions, replies, parallel Bots, and Group Approvals.
+
 ## Send a file
 
 A Message can carry one file of up to 32 MiB. Send one and ask the Bot to work on it. This Space now has two Chats, so name the Bot:
@@ -318,6 +320,8 @@ The browser downloads every File and opens none itself, so a downloaded File ope
 The browser client has one Search surface. The Search entry at the top of the roster opens it, and Cmd/Ctrl+K opens it from anywhere, including the composer.
 
 The surface searches the newest Messages, Files, and Bots you can read, grouped by kind. Each result states where it is, who wrote it, when the record holds it, and the words that matched. Choosing a Message opens its Chat at the Message, a File opens the Message that carries it, and a Bot opens its Chat.
+
+Group Messages are not searched in this version. Open the Group to read its complete stream; [Chat in a Group](groups.md#read-the-stream) covers its history.
 
 Narrow the search to one Bot, to Messages that carry a File, or to a time range: the past 24 hours, the past 7 days, or the past 30 days. Show older results widens the search to older matches. Escape closes the surface and gives the focus back to the control that opened it.
 
@@ -396,9 +400,9 @@ The terminal's session lasts until it signs out; closing the terminal does not e
 - Hosted Computers run only in the Space process in this milestone. Starting, stopping, or deleting one on demand, and worker containers or a Supervisor, are not available.
 - A Hosted Computer has no Vault credential yet; in this milestone it runs in the Space process and has no screen, while a worker-backed Hosted Computer, which this milestone does not run, has a screen its User can watch and take control of and asks before only its first use. [Approvals](approvals.md) covers the gate.
 - An unattended run's approval does not expire yet.
-- Group Chats and Boards arrive in later milestones.
+- Boards arrive in later milestones. Groups support shared history, member management, mentions, replies, parallel Bots, and Approvals; [Chat in a Group](groups.md) covers their limits.
 - Removing a User or leaving a Space, resetting a forgotten password, and managing devices and sessions come later.
-- The browser client covers joining, first-run setup, and one-to-one Chat with its live state, tool activity, and the Approvals that wait, plus search, the Bot details panel, the Settings dialog, and the Computers section. It does not show Groups or Tasks, and a search returns no Group result because the record holds no Groups. Notifications are available in an installed browser client on a public HTTPS origin; see [Notifications](notifications.md).
+- The browser client covers joining, first-run setup, one-to-one and Group Chat with its live state, tool activity, and the Approvals that wait, plus search, the Bot details panel, the Settings dialog, and the Computers section. It does not show Tasks. Notifications are available in an installed browser client on a public HTTPS origin; see [Notifications](notifications.md).
 - The browser client downloads a File and opens no preview of it. Choosing a file card downloads the File.
 - The Bot's details panel shows a Bot's picture and who can use it. The picture is chosen at creation, or drawn from the name; a User cannot replace it in this version.
 - A Bot on a worker-backed Hosted Computer asks before only the first use of its screen, and that answer writes the screen rules; its details panel adds no rule for those. It still lists and removes its rules for a skill's script or an MCP server's tool, which ask on either Computer.

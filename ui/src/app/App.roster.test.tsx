@@ -6,6 +6,7 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
+import type { Group } from "@/shared/api";
 import { timeOfDay } from "@/shared/lib/format";
 import { serveFiles, space } from "@/test/fakeSpace";
 import {
@@ -113,6 +114,17 @@ function rowNames(view: View): (string | undefined)[] {
   return rosterRows(view).map((row) => row.querySelector(".roster__name")?.textContent);
 }
 
+function groupFixture(): Group {
+  return {
+    id: "g1",
+    owner: "u1",
+    name: "Launch",
+    members: [{ member: { kind: "user", id: "u1" } }],
+    status: "idle",
+    active_runs: [],
+  };
+}
+
 describe("App roster", () => {
   it("names the avatar and the New Bot icon in the roster header", async () => {
     const view = await openChat();
@@ -159,6 +171,38 @@ describe("App roster", () => {
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
     await waitFor(() => expect(rosterRow(view, "Quill").getAttribute("aria-current")).toBe("page"));
     await drain();
+  });
+
+  it("lists Groups below Chats in one scrolling list without tab semantics", async () => {
+    space.groups = [groupFixture()];
+    const view = await openChat();
+
+    expect(rowNames(view)).toEqual(["Scout", "Launch"]);
+    expect(view.container.querySelector("[role='tablist']")).toBeNull();
+    expect(view.container.querySelector("[role='tab']")).toBeNull();
+    expect(element(view, ".roster__new-group").getAttribute("aria-label")).toBe("New Group");
+  });
+
+  it("scrolls the active Group row into view when a deep link opens it", async () => {
+    space.groups = [groupFixture()];
+    const scrolled: Element[] = [];
+    const hadScroll = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function scrollIntoView() {
+      scrolled.push(this);
+    };
+    history.replaceState({}, "", "/?chat=g1");
+    try {
+      const view = renderApp();
+      await waitFor(() =>
+        expect(element(view, ".chat__name--group").textContent).toContain("Launch"),
+      );
+      await waitFor(() => expect(scrolled).toContain(rosterRow(view, "Launch")));
+      expect(rosterRow(view, "Launch").getAttribute("aria-current")).toBe("page");
+      expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBeNull();
+    } finally {
+      Element.prototype.scrollIntoView = hadScroll;
+      history.replaceState({}, "", "/");
+    }
   });
 
   it("keeps one line under the name: a state replaces the preview", async () => {

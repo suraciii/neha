@@ -129,9 +129,8 @@ describe("the Chat conversation surface", () => {
     expect(declaration(group, "justify-content")).toBe("center");
     expect(declaration(group, "color")).toBe("var(--ink-time)");
     expect(declaration(group, "font-size")).toBe("var(--text-sm)");
-    // The visible stream has no author row: the author is for assistive tech.
-    expect(component).not.toMatch(/class="chat__author[^-]/);
-    expect(component).toContain('class="chat__author-sr"');
+    // The Chat's author label stays available to assistive technology without
+    // taking a visible row; Group author rows have their own layout.
     expect(declaration(rule(view, ".chat__author-sr"), "clip")).toBe("rect(0 0 0 0)");
   });
 

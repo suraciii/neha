@@ -1,4 +1,4 @@
-//! M7 multi-user: invitations, roles, and the Owner transfer.
+//! M7 multi-user: invitations, roles, Groups, and the Owner transfer.
 //!
 //! These tests exercise the real HTTP join, the real command surface, and the
 //! real start-up repair, with the helpers kept local so the milestone's tests
@@ -7,10 +7,12 @@
 use futures_util::{SinkExt as _, StreamExt as _};
 use neha::error::ErrorCode;
 use neha::id::Id;
+use neha::record::GroupMemberRef;
 use neha::record::{BotAccess, EventKind};
 use neha::role::Role;
 use neha::surface::{
-    BotCreate, BotSharing, ClientFrame, CommandCall, PROTOCOL_VERSION, ServerFrame,
+    BotCreate, BotSharing, ClientFrame, CommandCall, MessageSend, ModelSpec, PROTOCOL_VERSION,
+    ProviderAdd, ProviderProtocol, ServerFrame,
 };
 use neha_space::test_support::server::open_home_with_ticket_directory;
 use neha_space::{Home, Running};
@@ -2196,4 +2198,1018 @@ async fn a_revoked_member_reconnecting_reads_no_chat_events() {
                 && event.data["chat"] == member_chat.to_string()),
         "a revoked member reads no Chat event"
     );
+}
+
+// ---- Groups (M7-B1) ----
+
+/// One Provider reply. Holds keep a Run in flight until the test opens its gate.
+#[derive(Clone)]
+enum GroupReply {
+    Text(String),
+    Hold(String),
+    Tool(Value),
+}
+
+struct GroupProvider {
+    task: tokio::task::JoinHandle<()>,
+    gates: Vec<tokio::sync::watch::Sender<bool>>,
+}
+
+impl GroupProvider {
+    fn release(&self, index: usize) {
+        self.gates[index].send_replace(true);
+    }
+}
+
+/// The same scripted Provider shape used by the Chat integration tests, kept
+/// local because this file owns the Group fixture.
+async fn group_provider(script: Vec<GroupReply>) -> (String, GroupProvider) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::header::CONTENT_TYPE;
+    use axum::response::Response;
+    use axum::routing::post;
+
+    let requests = Arc::new(AtomicUsize::new(0));
+    let script = Arc::new(script);
+    let mut gates = Vec::new();
+    let mut waits = Vec::new();
+    for reply in script.iter() {
+        if matches!(reply, GroupReply::Hold(_)) {
+            let (sender, receiver) = tokio::sync::watch::channel(false);
+            gates.push(sender);
+            waits.push(Some(receiver));
+        } else {
+            waits.push(None);
+        }
+    }
+    let waits = Arc::new(waits);
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |axum::Json(_): axum::Json<Value>| {
+            let requests = Arc::clone(&requests);
+            let script = Arc::clone(&script);
+            let waits = Arc::clone(&waits);
+            async move {
+                let index = requests.fetch_add(1, Ordering::SeqCst);
+                let chosen = index.min(script.len().saturating_sub(1));
+                if let Some(waiter) = waits[chosen].as_ref() {
+                    let mut waiter = waiter.clone();
+                    while !*waiter.borrow_and_update() {
+                        if waiter.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                let delta = match &script[chosen] {
+                    GroupReply::Text(text) => json!({"content": text}),
+                    GroupReply::Hold(text) => json!({"content": text}),
+                    GroupReply::Tool(arguments) => json!({"tool_calls": [{
+                        "index": 0,
+                        "id": format!("call-{index}"),
+                        "type": "function",
+                        "function": {"name": "shell", "arguments": arguments.to_string()},
+                    }]}),
+                };
+                let chunk = json!({"choices": [{"delta": delta}]});
+                let body = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+                Response::builder()
+                    .header(CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from(body))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    (
+        format!("http://{address}/v1"),
+        GroupProvider { task, gates },
+    )
+}
+
+fn group_provider_add(base_url: String) -> CommandCall {
+    CommandCall::ProviderAdd(ProviderAdd {
+        protocol: ProviderProtocol::ChatCompletions,
+        base_url,
+        api_key: "sk-test".to_owned(),
+        models: vec![ModelSpec {
+            name: "test-model".to_owned(),
+            context_limit: 128_000,
+            max_output: 8_192,
+            reads_images: false,
+            thinks: false,
+            tools: true,
+            thinking: None,
+            thinking_levels: Vec::new(),
+        }],
+        default_model: Some("test-model".to_owned()),
+        thinking: None,
+        vendor: None,
+        discover: false,
+    })
+}
+
+fn group_message(conversation: Id, text: &str) -> MessageSend {
+    MessageSend {
+        chat: conversation,
+        text: text.to_owned(),
+        file: None,
+        cwd: None,
+        cwd_writable: None,
+        mentions: Vec::new(),
+        all_bots: false,
+        reply_to: None,
+    }
+}
+
+async fn group_send(socket: &mut Socket, mut message: MessageSend) -> Value {
+    message.mentions.sort_unstable();
+    message.mentions.dedup();
+    command(socket, CommandCall::MessageSend(message)).await
+}
+
+fn queued_bots(result: &Value) -> Vec<Id> {
+    assert!(result["settled"] == true, "{result}");
+    let mut bots = result["runs"]
+        .as_array()
+        .unwrap_or_else(|| panic!("a v5 send carries runs[]: {result}"))
+        .iter()
+        .map(|queued| serde_json::from_value(queued["bot"].clone()).unwrap())
+        .collect::<Vec<Id>>();
+    bots.sort_unstable();
+    bots
+}
+
+async fn group_run(socket: &mut Socket, run: Id, status: &str) -> Value {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let shown = command(socket, CommandCall::RunShow { run }).await;
+            if shown["status"] == status {
+                return shown;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("Run {run} never became {status}"))
+}
+
+async fn group_approval(socket: &mut Socket, group: Id, run: Id) -> Value {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let list = command(socket, CommandCall::ApprovalList { chat: Some(group) }).await;
+            if let Some(found) = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|approval| approval["run"] == run.to_string())
+            {
+                return found.clone();
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("Run {run} never asked for an Approval"))
+}
+
+struct GroupFixture {
+    running: Running,
+    dir: tempfile::TempDir,
+    owner: Socket,
+    member: Socket,
+    owner_id: Id,
+    member_id: Id,
+    group: Id,
+    computer: Id,
+    bots: Vec<Id>,
+    device: Socket,
+    provider: GroupProvider,
+}
+
+impl GroupFixture {
+    async fn close(mut self) {
+        self.provider.task.abort();
+        let _ = self.owner.close(None).await;
+        let _ = self.member.close(None).await;
+        let _ = self.device.close(None).await;
+        self.running.shutdown().await;
+        drop(self.dir);
+    }
+}
+
+/// Two Users, a shared fake Computer, and Bots with real Provider runs.
+async fn group_fixture(names: &[&str], script: Vec<GroupReply>) -> (GroupFixture, Socket) {
+    let (dir, running, invite) = running().await;
+    let (mut owner, owner_id, owner_token) = owner_socket(&running, &invite).await;
+    let secret = make_invite(&mut owner).await;
+    let (member, member_id, member_token) = member_socket(&running, &secret, "Eve").await;
+    let outsider_secret = make_invite(&mut owner).await;
+    let outsider = member_socket(&running, &outsider_secret, "Mallory").await;
+
+    let (base, provider) = group_provider(script).await;
+    command(&mut owner, group_provider_add(base)).await;
+    use base64::Engine as _;
+    let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([7_u8; 32]);
+    let poll = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([9_u8; 32]);
+    let response = reqwest::Client::new()
+        .post(format!("{}/api/computers/pair", running.url()))
+        .json(&json!({
+            "machine": "laptop",
+            "workspace": "/home/ada/.neha/workspace",
+            "token": token,
+            "poll_secret": poll,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let pairing: Value = response.json().await.unwrap();
+    let added = command(
+        &mut owner,
+        CommandCall::ComputerAdd {
+            code: pairing["code"].as_str().unwrap().to_owned(),
+        },
+    )
+    .await;
+    let computer: Id = serde_json::from_value(added["id"].clone()).unwrap();
+    let mut request = format!("ws://{}/api/computer/socket", running.addr)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let (mut device, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    device
+        .send(Message::Text(
+            serde_json::to_string(&neha_computer::channel::DeviceFrame::Hello {
+                version: neha_computer::channel::CHANNEL_VERSION,
+                computer: computer.to_string(),
+                workspace: "/home/ada/.neha/workspace".to_owned(),
+                sandbox: true,
+                supports_grants: Some(true),
+                supports_full_access: Some(true),
+                origin: None,
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let listed = command(&mut owner, CommandCall::ComputerList).await;
+            if listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|view| view["id"] == computer.to_string() && view["online"] == true)
+            {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the fake Computer comes online");
+
+    let mut bots = Vec::new();
+    for name in names {
+        let (bot, _chat) = bot_of(&mut owner, name).await;
+        command(&mut owner, CommandCall::BotMove { bot, computer }).await;
+        command(
+            &mut owner,
+            CommandCall::BotSharing(BotSharing {
+                bot,
+                access: BotAccess::Everyone,
+            }),
+        )
+        .await;
+        bots.push(bot);
+    }
+    bots.sort_unstable();
+    let created = command(
+        &mut owner,
+        CommandCall::GroupCreate(neha::surface::GroupCreate {
+            name: "Launch".to_owned(),
+            users: vec![member_id],
+            bots: bots.clone(),
+        }),
+    )
+    .await;
+    let group: Id = serde_json::from_value(created["group"].clone()).unwrap();
+    let _ = (owner_token, member_token);
+
+    (
+        GroupFixture {
+            running,
+            dir,
+            owner,
+            member,
+            owner_id,
+            member_id,
+            group,
+            computer,
+            bots,
+            device,
+            provider,
+        },
+        outsider.0,
+    )
+}
+
+async fn group_history(fixture: &mut GroupFixture) -> Vec<Value> {
+    command(
+        &mut fixture.owner,
+        CommandCall::ConversationRead {
+            conversation: fixture.group,
+            from: None,
+        },
+    )
+    .await
+    .as_array()
+    .unwrap()
+    .clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_gives_both_users_the_same_history_and_new_members_the_past() {
+    let (mut fixture, mut outsider) = group_fixture(&["Scout", "Helper", "Eve"], Vec::new()).await;
+    let sent = group_send(
+        &mut fixture.owner,
+        group_message(fixture.group, "before the third User"),
+    )
+    .await;
+    assert_eq!(sent["status"], "sent");
+    let owner_history = group_history(&mut fixture).await;
+    let member_history = command(
+        &mut fixture.member,
+        CommandCall::ConversationRead {
+            conversation: fixture.group,
+            from: None,
+        },
+    )
+    .await;
+    assert_eq!(member_history, json!(owner_history));
+    assert_eq!(owner_history.len(), 1);
+    assert_eq!(owner_history[0]["text"], "before the third User");
+
+    let shown = command(
+        &mut fixture.owner,
+        CommandCall::GroupShow {
+            group: fixture.group,
+        },
+    )
+    .await;
+    assert_eq!(shown["owner"], fixture.owner_id.to_string());
+    assert_eq!(shown["members"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        try_command(
+            &mut outsider,
+            CommandCall::ConversationRead {
+                conversation: fixture.group,
+                from: None,
+            },
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::NotFound
+    );
+
+    let secret = make_invite(&mut fixture.owner).await;
+    let (mut late, late_id, _late_token) = member_socket(&fixture.running, &secret, "Late").await;
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupMemberAdd {
+            group: fixture.group,
+            member: GroupMemberRef::User { id: late_id },
+        },
+    )
+    .await;
+    let late_history = command(
+        &mut late,
+        CommandCall::ConversationRead {
+            conversation: fixture.group,
+            from: None,
+        },
+    )
+    .await;
+    assert_eq!(late_history, json!(owner_history));
+    let member_history = command(
+        &mut fixture.member,
+        CommandCall::ConversationRead {
+            conversation: fixture.group,
+            from: None,
+        },
+    )
+    .await;
+    assert_eq!(member_history, late_history);
+
+    late.close(None).await.unwrap();
+    outsider.close(None).await.unwrap();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn group_addresses_resolve_unique_names_all_replies_and_users() {
+    let (mut fixture, mut _outsider) = group_fixture(
+        &["Scout", "Helper", "Eve"],
+        vec![GroupReply::Text("answered".to_owned())],
+    )
+    .await;
+    let [scout, helper, eve] = fixture.bots.as_slice() else {
+        unreachable!()
+    };
+
+    // A handwritten ambiguous name stays text. An explicit id still addresses it.
+    let ambiguous = group_send(
+        &mut fixture.owner,
+        group_message(fixture.group, "@Eve is ambiguous"),
+    )
+    .await;
+    assert_eq!(queued_bots(&ambiguous), Vec::<Id>::new());
+    assert_eq!(ambiguous["status"], "sent");
+    let mut explicit = group_message(fixture.group, "@Eve but the picker chose Scout");
+    explicit.mentions.push(*eve);
+    let explicit = group_send(&mut fixture.owner, explicit).await;
+    assert_eq!(queued_bots(&explicit), vec![*eve]);
+    group_run(
+        &mut fixture.owner,
+        serde_json::from_value(explicit["runs"][0]["run"].clone()).unwrap(),
+        "succeeded",
+    )
+    .await;
+
+    let unique = group_send(
+        &mut fixture.owner,
+        group_message(fixture.group, "@Helper please answer"),
+    )
+    .await;
+    assert_eq!(queued_bots(&unique), vec![*helper]);
+    let helper_run: Id = serde_json::from_value(unique["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, helper_run, "succeeded").await;
+
+    let all = group_send(
+        &mut fixture.owner,
+        group_message(fixture.group, "@all please answer"),
+    )
+    .await;
+    assert_eq!(queued_bots(&all), fixture.bots);
+    assert_eq!(all["status"], "queued");
+
+    // A Reply to a User's Message addresses no Bot. A Reply to a Bot does.
+    let user_message = all["message"].as_str().unwrap().parse().unwrap();
+    let mut reply = group_message(fixture.group, "replying to a User");
+    reply.reply_to = Some(user_message);
+    let reply = group_send(&mut fixture.owner, reply).await;
+    assert!(queued_bots(&reply).is_empty());
+
+    let scout_message = group_send(
+        &mut fixture.owner,
+        group_message(fixture.group, "@Scout first"),
+    )
+    .await;
+    let scout_run: Id = serde_json::from_value(scout_message["runs"][0]["run"].clone()).unwrap();
+    let scout_done = group_run(&mut fixture.owner, scout_run, "succeeded").await;
+    let bot_reply: Id = serde_json::from_value(scout_done["reply"].clone()).unwrap();
+    let mut reply = group_message(fixture.group, "replying to the Bot");
+    reply.reply_to = Some(bot_reply);
+    let reply = group_send(&mut fixture.owner, reply).await;
+    assert_eq!(queued_bots(&reply), vec![*scout]);
+
+    // An explicit User address wins over that same Reply and starts no Run.
+    let mut user_reply = group_message(fixture.group, "@Eve look at this");
+    user_reply.reply_to = Some(bot_reply);
+    user_reply.mentions.push(fixture.member_id);
+    let user_reply = group_send(&mut fixture.owner, user_reply).await;
+    assert!(queued_bots(&user_reply).is_empty());
+    let messages = group_history(&mut fixture).await;
+    let addressed = messages
+        .iter()
+        .find(|message| message["id"] == user_reply["message"])
+        .unwrap();
+    assert_eq!(addressed["mentions"], json!([fixture.member_id]));
+
+    // Once a member is named `all`, the handwritten alias names only it. The
+    // structured picker address still chooses every Bot.
+    let created = command(
+        &mut fixture.owner,
+        CommandCall::BotCreate(BotCreate {
+            name: "all".to_owned(),
+            computer: Some(neha::surface::BotComputer::Id(fixture.computer)),
+            thinking: None,
+            model: None,
+            picture: None,
+        }),
+    )
+    .await;
+    let all_bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    command(
+        &mut fixture.owner,
+        CommandCall::BotSharing(BotSharing {
+            bot: all_bot,
+            access: BotAccess::Everyone,
+        }),
+    )
+    .await;
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupMemberAdd {
+            group: fixture.group,
+            member: GroupMemberRef::Bot { id: all_bot },
+        },
+    )
+    .await;
+    let alias = group_send(
+        &mut fixture.owner,
+        group_message(fixture.group, "@all now names a member"),
+    )
+    .await;
+    assert_eq!(queued_bots(&alias), vec![all_bot]);
+    let mut picker = group_message(fixture.group, "every Bot from the picker");
+    picker.all_bots = true;
+    let picker = group_send(&mut fixture.owner, picker).await;
+    let mut every_bot = fixture.bots.clone();
+    every_bot.push(all_bot);
+    every_bot.sort_unstable();
+    assert_eq!(queued_bots(&picker), every_bot);
+
+    _outsider.close(None).await.unwrap();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_message_queues_multiple_runs_and_its_retry_keeps_the_snapshot() {
+    let (mut fixture, mut _outsider) = group_fixture(
+        &["Scout", "Helper"],
+        vec![GroupReply::Text("done".to_owned())],
+    )
+    .await;
+    let command_id = Id::new();
+    let mut message = group_message(fixture.group, "@all do the work");
+    message.all_bots = true;
+    let first = try_command_with_id(
+        &mut fixture.owner,
+        command_id,
+        CommandCall::MessageSend(message.clone()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(first["status"], "queued");
+    assert_eq!(queued_bots(&first), fixture.bots);
+    assert_eq!(first["runs"].as_array().unwrap().len(), 2);
+    assert!(
+        first["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|run| run["position"] == 1)
+    );
+
+    for queued in first["runs"].as_array().unwrap() {
+        let run: Id = serde_json::from_value(queued["run"].clone()).unwrap();
+        group_run(&mut fixture.owner, run, "succeeded").await;
+    }
+    let retry = try_command_with_id(
+        &mut fixture.owner,
+        command_id,
+        CommandCall::MessageSend(message),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        retry, first,
+        "completion never rewrites the enqueue snapshot"
+    );
+    assert_eq!(
+        group_history(&mut fixture).await.len(),
+        3,
+        "one Message and two Bot replies"
+    );
+    let events = fixture
+        .running
+        .test_fields()
+        .store
+        .events_from(neha::seq::Seq::ZERO, 100_000)
+        .await
+        .unwrap();
+    assert_eq!(
+        events
+            .events
+            .iter()
+            .filter(|event| event.kind == EventKind::RunQueued
+                && first["runs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|queued| event.data["run"] == queued["run"]))
+            .count(),
+        2
+    );
+    assert!(events.events.iter().all(|event| {
+        event.kind != EventKind::RunQueued || event.data["settles_command"] == false
+    }));
+
+    _outsider.close(None).await.unwrap();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_approval_is_redacted_for_others_and_only_its_actor_answers() {
+    let (mut fixture, mut outsider) = group_fixture(
+        &["Scout"],
+        vec![
+            GroupReply::Tool(json!({"command": "printf private-token"})),
+            GroupReply::Text("done".to_owned()),
+        ],
+    )
+    .await;
+    let mut message = group_message(fixture.group, "@Scout run it");
+    message.mentions.push(fixture.bots[0]);
+    let sent = group_send(&mut fixture.owner, message).await;
+    let run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
+    let approval = group_approval(&mut fixture.owner, fixture.group, run).await;
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    assert_eq!(approval["acting"], fixture.owner_id.to_string());
+    assert_eq!(approval["arguments"]["command"], "printf private-token");
+    assert!(approval["summary"].is_string());
+
+    let audience = command(
+        &mut fixture.member,
+        CommandCall::ApprovalList {
+            chat: Some(fixture.group),
+        },
+    )
+    .await;
+    let audience = audience.as_array().unwrap();
+    assert_eq!(audience.len(), 1);
+    assert_eq!(audience[0]["conversation"], fixture.group.to_string());
+    assert_eq!(audience[0]["waiting_on"], fixture.owner_id.to_string());
+    assert_eq!(audience[0]["can_answer"], false);
+    for field in [
+        "arguments",
+        "summary",
+        "cwd",
+        "lasting_scope",
+        "computer",
+        "action",
+    ] {
+        assert!(
+            audience[0].get(field).is_none(),
+            "the audience sees {field}: {audience:?}"
+        );
+    }
+    assert!(!audience[0].to_string().contains("private-token"));
+    assert_eq!(
+        try_command(
+            &mut fixture.member,
+            CommandCall::ApprovalDecide {
+                approval: approval_id,
+                allow: true,
+                lasting: false,
+            },
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::Forbidden
+    );
+    assert_eq!(
+        try_command(
+            &mut fixture.owner,
+            CommandCall::ApprovalDecide {
+                approval: approval_id,
+                allow: true,
+                lasting: true,
+            },
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::InvalidArgument
+    );
+    for socket in [&mut fixture.member, &mut outsider] {
+        assert_eq!(
+            try_command(socket, CommandCall::RunShow { run })
+                .await
+                .unwrap_err()
+                .0,
+            ErrorCode::NotFound,
+            "Group membership grants no Run diagnostics"
+        );
+    }
+    assert_eq!(
+        try_command(
+            &mut outsider,
+            CommandCall::ApprovalList {
+                chat: Some(fixture.group),
+            },
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::NotFound
+    );
+
+    command(
+        &mut fixture.owner,
+        CommandCall::ApprovalDecide {
+            approval: approval_id,
+            allow: false,
+            lasting: false,
+        },
+    )
+    .await;
+    group_run(&mut fixture.owner, run, "failed").await;
+    let events = fixture
+        .running
+        .test_fields()
+        .store
+        .events_from(neha::seq::Seq::ZERO, 100_000)
+        .await
+        .unwrap();
+    assert!(
+        events
+            .events
+            .iter()
+            .all(|event| event.kind != EventKind::ActionStarted
+                || event.data["run"] != run.to_string()),
+        "a denied Group action never starts"
+    );
+    assert!(
+        command(
+            &mut fixture.owner,
+            CommandCall::RuleList {
+                bot: Some(fixture.bots[0])
+            }
+        )
+        .await
+        .as_array()
+        .unwrap()
+        .is_empty()
+    );
+
+    outsider.close(None).await.unwrap();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_group_members_and_revoking_access_end_the_affected_runs() {
+    let (mut fixture, mut _outsider) = group_fixture(
+        &["Scout"],
+        vec![
+            GroupReply::Hold("first".to_owned()),
+            GroupReply::Hold("second".to_owned()),
+            GroupReply::Hold("third".to_owned()),
+        ],
+    )
+    .await;
+    let mut addressed = group_message(fixture.group, "work");
+    addressed.mentions.push(fixture.bots[0]);
+
+    // Removing a User cancels that User's queued work, not the owner's active Run.
+    let owner_sent = group_send(&mut fixture.owner, addressed.clone()).await;
+    let owner_run: Id = serde_json::from_value(owner_sent["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, owner_run, "running").await;
+    let member_sent = group_send(&mut fixture.member, addressed.clone()).await;
+    let member_run: Id = serde_json::from_value(member_sent["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.member, member_run, "queued").await;
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupMemberRemove {
+            group: fixture.group,
+            member: GroupMemberRef::User {
+                id: fixture.member_id,
+            },
+        },
+    )
+    .await;
+    assert_eq!(
+        group_run(&mut fixture.member, member_run, "cancelled").await["status"],
+        "cancelled"
+    );
+    assert_eq!(
+        try_command(
+            &mut fixture.member,
+            CommandCall::ConversationRead {
+                conversation: fixture.group,
+                from: None,
+            },
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::NotFound,
+        "a removed member loses the Group record at once"
+    );
+    assert_eq!(
+        group_run(&mut fixture.owner, owner_run, "running").await["status"],
+        "running"
+    );
+    fixture.provider.release(0);
+    group_run(&mut fixture.owner, owner_run, "succeeded").await;
+
+    // Explicitly removing a Bot ends every User's Run for that Bot.
+    let owner_sent = group_send(&mut fixture.owner, addressed.clone()).await;
+    let owner_run: Id = serde_json::from_value(owner_sent["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, owner_run, "running").await;
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupMemberRemove {
+            group: fixture.group,
+            member: GroupMemberRef::Bot {
+                id: fixture.bots[0],
+            },
+        },
+    )
+    .await;
+    assert_eq!(
+        group_run(&mut fixture.owner, owner_run, "cancelled").await["status"],
+        "cancelled"
+    );
+    fixture.provider.release(1);
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupMemberAdd {
+            group: fixture.group,
+            member: GroupMemberRef::Bot {
+                id: fixture.bots[0],
+            },
+        },
+    )
+    .await;
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupMemberAdd {
+            group: fixture.group,
+            member: GroupMemberRef::User {
+                id: fixture.member_id,
+            },
+        },
+    )
+    .await;
+
+    // Losing Bot Access removes the Bot from the Group and ends its Runs, while
+    // the User keeps the Group and its complete Message history.
+    let member_sent = group_send(&mut fixture.member, addressed).await;
+    let member_run: Id = serde_json::from_value(member_sent["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.member, member_run, "running").await;
+    let history = group_history(&mut fixture).await;
+    command(
+        &mut fixture.owner,
+        CommandCall::BotSharing(BotSharing {
+            bot: fixture.bots[0],
+            access: BotAccess::OwnerOnly,
+        }),
+    )
+    .await;
+    assert_eq!(
+        group_run(&mut fixture.member, member_run, "cancelled").await["status"],
+        "cancelled"
+    );
+    let shown = command(
+        &mut fixture.member,
+        CommandCall::GroupShow {
+            group: fixture.group,
+        },
+    )
+    .await;
+    assert!(
+        shown["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|member| { member["member"] == json!({"kind": "user", "id": fixture.member_id}) })
+    );
+    assert!(
+        !shown["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|member| { member["member"] == json!({"kind": "bot", "id": fixture.bots[0]}) })
+    );
+    assert_eq!(group_history(&mut fixture).await, history);
+
+    _outsider.close(None).await.unwrap();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_owner_outside_the_group_can_remove_but_not_add_its_bot() {
+    let (mut fixture, mut outsider) = group_fixture(&["Scout"], Vec::new()).await;
+    let bot = fixture.bots[0];
+    let created = command(
+        &mut fixture.member,
+        CommandCall::GroupCreate(neha::surface::GroupCreate {
+            name: "Second".to_owned(),
+            users: vec![fixture.owner_id],
+            bots: vec![bot],
+        }),
+    )
+    .await;
+    let group: Id = serde_json::from_value(created["group"].clone()).unwrap();
+    command(
+        &mut fixture.member,
+        CommandCall::GroupMemberRemove {
+            group,
+            member: GroupMemberRef::User {
+                id: fixture.owner_id,
+            },
+        },
+    )
+    .await;
+    assert_eq!(
+        try_command(
+            &mut fixture.owner,
+            CommandCall::GroupMemberAdd {
+                group,
+                member: GroupMemberRef::Bot { id: bot },
+            },
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::NotFound,
+        "a Bot owner outside the Group cannot add itself"
+    );
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupMemberRemove {
+            group,
+            member: GroupMemberRef::Bot { id: bot },
+        },
+    )
+    .await;
+
+    command(
+        &mut fixture.owner,
+        CommandCall::BotSharing(BotSharing {
+            bot,
+            access: BotAccess::OwnerOnly,
+        }),
+    )
+    .await;
+    let refused = try_command(
+        &mut fixture.member,
+        CommandCall::GroupCreate(neha::surface::GroupCreate {
+            name: "Refused".to_owned(),
+            users: vec![fixture.owner_id],
+            bots: vec![bot],
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.0, ErrorCode::InvalidArgument);
+    assert!(
+        refused.1.contains("Eve cannot use Scout yet"),
+        "{refused:?}"
+    );
+
+    outsider.close(None).await.unwrap();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_send_snapshot_survives_interruption_and_restart() {
+    let (mut fixture, mut outsider) =
+        group_fixture(&["Scout"], vec![GroupReply::Hold("unfinished".to_owned())]).await;
+    let command_id = Id::new();
+    let mut message = group_message(fixture.group, "work");
+    message.mentions.push(fixture.bots[0]);
+    let first = try_command_with_id(
+        &mut fixture.owner,
+        command_id,
+        CommandCall::MessageSend(message),
+    )
+    .await
+    .unwrap();
+    let run: Id = serde_json::from_value(first["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, run, "running").await;
+    let root = fixture.running.server_home();
+    outsider.close(None).await.unwrap();
+    fixture.owner.close(None).await.unwrap();
+    fixture.member.close(None).await.unwrap();
+    fixture.device.close(None).await.unwrap();
+    fixture.running.shutdown().await;
+
+    let restarted = crate::start(test_home(&root), 0).await.unwrap();
+    let recorded = restarted
+        .test_fields()
+        .store
+        .command(command_id)
+        .await
+        .unwrap()
+        .expect("the send command is recorded");
+    assert_eq!(recorded.result, Some(first));
+    restarted.shutdown().await;
+    fixture.provider.task.abort();
 }

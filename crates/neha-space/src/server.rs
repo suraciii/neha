@@ -152,6 +152,8 @@ pub struct SpaceServer {
     /// reads the projection and then appends, so two writes that read one
     /// state must not both land.
     pub(crate) approvals: tokio::sync::Mutex<()>,
+    /// Serializes Group membership and sends.
+    pub(crate) groups: crate::commands::GroupLocks,
     /// Serializes Computer creation and Bot assignment, so an exclusive
     /// Computer cannot take two Bots and a create cannot race a move.
     pub(crate) computer_assignments: tokio::sync::Mutex<()>,
@@ -461,6 +463,7 @@ impl SpaceServer {
             screens: crate::screens::Screens::default(),
             pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
             approvals: tokio::sync::Mutex::new(()),
+            groups: crate::commands::GroupLocks::default(),
             computer_assignments: tokio::sync::Mutex::new(()),
             provider_writes: tokio::sync::Mutex::new(()),
             library: tokio::sync::Mutex::new(()),
@@ -2980,6 +2983,7 @@ impl SpaceServer {
             screens: &self.screens,
             pairings: &self.pairings,
             approvals: &self.approvals,
+            groups: &self.groups,
             computer_assignments: &self.computer_assignments,
             provider_writes: &self.provider_writes,
             workers: self.worker_runtime.is_some(),
@@ -6581,7 +6585,7 @@ async fn handle_socket(
                         // A recorded command answers from the record; it must not
                         // hold the Bot's place while it waits for the run's result.
                         let replayed = match &command {
-                            CommandCall::MessageSend(_) | CommandCall::BotMove { .. } => {
+                            CommandCall::BotMove { .. } => {
                                 matches!(server.store.command(id).await, Ok(Some(_)))
                             }
                             _ => false,
@@ -6601,15 +6605,6 @@ async fn handle_socket(
                         // move that waited behind another move is refused instead
                         // of silently becoming a second, different move.
                         let admit = match &command {
-                            CommandCall::MessageSend(message) if !replayed => {
-                                let bot = server.state.lock().ok().and_then(|state| {
-                                    state.chats.get(&message.chat).map(|chat| chat.bot)
-                                });
-                                match bot {
-                                    Some(bot) => Some(server.runs.admit(bot).await),
-                                    None => None,
-                                }
-                            }
                             CommandCall::BotMove { bot, .. } if !replayed => {
                                 let observed = server.state.lock().ok().and_then(|state| {
                                     state.bots.get(bot).map(|bot| bot.computer)
@@ -6664,7 +6659,7 @@ async fn handle_socket(
                                 broadcast(&server, &outcome.events);
                                 // The pump is woken before any frame whose failure
                                 // ends this loop: a lost answer must not lose the run.
-                                if let Some(bot) = outcome.queued {
+                                for bot in outcome.queued {
                                     server.runs.enqueue(&server, bot);
                                 }
                                 drop(admit);
@@ -6870,15 +6865,13 @@ fn spawn_forwarder(
                     // and a later kind only when it named the capability that
                     // admits it. A skipped event still advances the cursor, so
                     // a later reconnect neither repeats nor misses it.
-                    if !visible_to(account, &event, &visibility(&server, account))
-                        || !admits(&capabilities, event.kind)
-                    {
+                    let view = visibility(&server, account);
+                    let Some(event) = event_for_account(account, event, &view, &capabilities)
+                    else {
                         cursor = seq;
                         continue;
-                    }
-                    let frame = ServerFrame::Event {
-                        event: project_event(event, &capabilities),
                     };
+                    let frame = ServerFrame::Event { event };
                     if !frame_fits(&frame) {
                         let _ = out
                             .send(ServerFrame::ProtocolError {
@@ -6996,6 +6989,69 @@ fn project_event(
     event
 }
 
+fn event_for_account(
+    account: Id,
+    event: neha::record::Event,
+    view: &Visibility,
+    capabilities: &HashSet<String>,
+) -> Option<neha::record::Event> {
+    if matches!(
+        event.kind,
+        EventKind::RunQueued
+            | EventKind::RunStarted
+            | EventKind::RunFinished
+            | EventKind::RunWaiting
+            | EventKind::RunResumed
+    ) && let Some(run) = event
+        .data
+        .get("run")
+        .and_then(Value::as_str)
+        .and_then(|run| run.parse::<Id>().ok())
+        && let Some(group) = view.run_conversations.get(&run).copied()
+        && view.readable_groups.contains(&group)
+        && !view.readable_runs.contains(&run)
+    {
+        let mut projected = event;
+        projected.kind = EventKind::GroupStateChanged;
+        projected.data = serde_json::json!({"group": group});
+        projected.acting = None;
+        return Some(projected);
+    }
+    if !visible_to(account, &event, view) || !admits(capabilities, event.kind) {
+        return None;
+    }
+    let mut event = project_event(event, capabilities);
+    if matches!(
+        event.kind,
+        EventKind::ApprovalRequested | EventKind::ApprovalDecided
+    ) && event.acting != Some(account)
+        && let Some(conversation) = conversation_of_event(&event, view)
+        && view.known_groups.contains(&conversation)
+    {
+        event.data = match event.kind {
+            EventKind::ApprovalRequested => serde_json::json!({
+                "approval": event.data.get("approval"),
+                "conversation": conversation,
+                "bot": event.data.get("bot"),
+                "tool": event.data.get("tool"),
+                "cautions": event.data.get("cautions"),
+                "waiting_on": event.data.get("acting"),
+                "decided": null,
+                "can_answer": false,
+            }),
+            EventKind::ApprovalDecided => serde_json::json!({
+                "approval": event.data.get("approval"),
+                "conversation": conversation,
+                "allow": event.data.get("allow"),
+                "decided": event.data.get("allow"),
+                "can_answer": false,
+            }),
+            _ => unreachable!(),
+        };
+    }
+    Some(event)
+}
+
 fn frame_fits(frame: &ServerFrame) -> bool {
     serde_json::to_vec(frame).is_ok_and(|bytes| bytes.len() + 4096 <= MAX_FRAME_BYTES)
 }
@@ -7062,13 +7118,16 @@ async fn catch_up(
             if matches!(
                 event.kind,
                 neha::record::EventKind::BotAccessChanged
+                    | neha::record::EventKind::GroupCreated
+                    | neha::record::EventKind::GroupMemberAdded
+                    | neha::record::EventKind::GroupMemberRemoved
                     | neha::record::EventKind::PageAccessChanged
                     | neha::record::EventKind::PageDeleted
             ) {
                 view = visibility();
             }
-            if visible_to(account, &event, &view) && admits(capabilities, event.kind) {
-                events.push(project_event(event, capabilities));
+            if let Some(event) = event_for_account(account, event, &view, capabilities) {
+                events.push(event);
             }
         }
         if events.is_empty() {
@@ -7159,6 +7218,7 @@ fn admits(capabilities: &HashSet<String>, kind: neha::record::EventKind) -> bool
 /// The filter is rebuilt when a page starts, never held across a send: a
 /// record page is filtered from a snapshot, and an event that changed the
 /// snapshot reaches the next page.
+#[derive(Clone, Default)]
 pub(crate) struct Visibility {
     /// Whether the account administers the Space.
     pub(crate) administers: bool,
@@ -7166,8 +7226,16 @@ pub(crate) struct Visibility {
     pub(crate) usable_bots: HashSet<Id>,
     /// The Chats the account owns and may still open.
     pub(crate) readable_chats: HashSet<Id>,
-    /// The Runs whose Chat the account owns and may still open.
+    /// The Groups the account currently belongs to.
+    pub(crate) readable_groups: HashSet<Id>,
+    /// Every Group the projection knows.
+    pub(crate) known_groups: HashSet<Id>,
+    /// The Runs the account acts for.
     pub(crate) readable_runs: HashSet<Id>,
+    /// The Conversation that holds each Approval.
+    pub(crate) approval_conversations: HashMap<Id, Id>,
+    /// The Conversation that holds each Run.
+    pub(crate) run_conversations: HashMap<Id, Id>,
     /// The Pages the account may read.
     pub(crate) readable_pages: HashSet<Id>,
     /// Whether `readable_chats` and `readable_runs` are the projection's answer
@@ -7198,8 +7266,29 @@ fn visibility(server: &SpaceServer, account: Id) -> Visibility {
             readable_runs: state
                 .runs
                 .values()
-                .filter(|run| state.reads_chat(run.chat, account).is_some())
+                .filter(|run| {
+                    run.acting == account
+                        && (state.reads_chat(run.chat, account).is_some()
+                            || state.reads_group(run.chat, account).is_some())
+                })
                 .map(|run| run.id)
+                .collect(),
+            readable_groups: state
+                .groups
+                .values()
+                .filter(|group| state.user_in_group(group.id, account))
+                .map(|group| group.id)
+                .collect(),
+            known_groups: state.groups.keys().copied().collect(),
+            approval_conversations: state
+                .approvals
+                .iter()
+                .map(|approval| (approval.approval, approval.chat))
+                .collect(),
+            run_conversations: state
+                .runs
+                .iter()
+                .map(|(run, view)| (*run, view.chat))
                 .collect(),
             readable_pages: state
                 .pages
@@ -7213,7 +7302,11 @@ fn visibility(server: &SpaceServer, account: Id) -> Visibility {
             administers: false,
             usable_bots: HashSet::new(),
             readable_chats: HashSet::new(),
+            readable_groups: HashSet::new(),
+            known_groups: HashSet::new(),
             readable_runs: HashSet::new(),
+            approval_conversations: HashMap::new(),
+            run_conversations: HashMap::new(),
             readable_pages: HashSet::new(),
             readable_chats_known: true,
         },
@@ -7229,6 +7322,22 @@ fn event_bot(event: &neha::record::Event) -> Option<Id> {
         .and_then(|bot| bot.parse().ok())
 }
 
+fn conversation_of_event(event: &neha::record::Event, view: &Visibility) -> Option<Id> {
+    event
+        .data
+        .get("chat")
+        .and_then(Value::as_str)
+        .and_then(|chat| chat.parse().ok())
+        .or_else(|| {
+            event
+                .data
+                .get("approval")
+                .and_then(Value::as_str)
+                .and_then(|approval| approval.parse::<Id>().ok())
+                .and_then(|approval| view.approval_conversations.get(&approval).copied())
+        })
+}
+
 /// Whether one account may see an event, given what the projection lets it
 /// read now.
 fn visible_to(account: Id, event: &neha::record::Event, view: &Visibility) -> bool {
@@ -7241,19 +7350,52 @@ fn visible_to(account: Id, event: &neha::record::Event, view: &Visibility) -> bo
     if event.kind == EventKind::RunAccess {
         return false;
     }
+    if matches!(
+        event.kind,
+        EventKind::GroupCreated | EventKind::GroupMemberAdded | EventKind::GroupMemberRemoved
+    ) {
+        let Some(group) = event
+            .data
+            .get("group")
+            .and_then(Value::as_str)
+            .and_then(|group| group.parse::<Id>().ok())
+        else {
+            return false;
+        };
+        if event.kind == EventKind::GroupCreated {
+            return matches!(event.author, neha::record::Author::User(id) if id == account);
+        }
+        let member = event.data.get("member").and_then(|member| {
+            serde_json::from_value::<neha::record::GroupMemberRef>(member.clone()).ok()
+        });
+        return view.readable_groups.contains(&group)
+            || matches!(member, Some(neha::record::GroupMemberRef::User { id }) if id == account);
+    }
+    if matches!(
+        event.kind,
+        EventKind::ApprovalRequested | EventKind::ApprovalDecided
+    ) && let Some(conversation) = conversation_of_event(event, view)
+        && view.known_groups.contains(&conversation)
+    {
+        return view.readable_groups.contains(&conversation);
+    }
     // The stream of a Chat belongs to the User who owns it, and only while the
     // Bot still lets them use it: revoking access takes the Chat, its messages,
     // and its Cards out of the record that User reads, not only out of its
     // commands. The projection keeps the Chat; the reader may not.
     if view.readable_chats_known
-        && let Some(chat) = event
-            .data
-            .get("chat")
-            .and_then(Value::as_str)
-            .and_then(|chat| chat.parse::<Id>().ok())
-        && !view.readable_chats.contains(&chat)
+        && let Some(conversation) = conversation_of_event(event, view)
     {
-        return false;
+        if view.known_groups.contains(&conversation) {
+            if !view.readable_groups.contains(&conversation) {
+                return false;
+            }
+            if matches!(event.kind, EventKind::MessageAdded | EventKind::FileAdded) {
+                return true;
+            }
+        } else if !view.readable_chats.contains(&conversation) {
+            return false;
+        }
     }
     // A Run's stream is the Chat's stream: its replies, steps, actions, and
     // replies name work the reader only follows while the Chat is readable.
@@ -7722,21 +7864,21 @@ async fn fail_interrupted(
         )
         .acting(run.acting),
     ];
-    let appended = store
-        .append(
-            AppendRequest::new(Id::new(), format!("recover:{}", run.id), drafts).with_confirmation(
-                run.command,
-                serde_json::json!({
-                    "run": run.id,
-                    "message": run.message,
-                    "status": "failed",
-                    "reply": message,
-                    "text": text,
-                    "error": error,
-                }),
-            ),
-        )
-        .await?;
+    let mut request = AppendRequest::new(Id::new(), format!("recover:{}", run.id), drafts);
+    if run.settles_command {
+        request = request.with_confirmation(
+            run.command,
+            serde_json::json!({
+                "run": run.id,
+                "message": run.message,
+                "status": "failed",
+                "reply": message,
+                "text": text,
+                "error": error,
+            }),
+        );
+    }
+    let appended = store.append(request).await?;
     let mut state = state
         .lock()
         .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
@@ -8317,6 +8459,7 @@ pub mod test_support {
             readable_runs: std::collections::HashSet::new(),
             readable_pages: std::collections::HashSet::new(),
             readable_chats_known: false,
+            ..Default::default()
         };
         super::catch_up(reader, out, cursor, limit, account, capabilities, &allows)
             .await
@@ -8621,6 +8764,7 @@ mod tests {
             readable_runs: HashSet::new(),
             readable_pages: HashSet::new(),
             readable_chats_known: true,
+            ..Default::default()
         };
         assert!(super::visible_to(account, &message, &allowed));
 
@@ -8631,6 +8775,7 @@ mod tests {
             readable_runs: HashSet::new(),
             readable_pages: HashSet::new(),
             readable_chats_known: true,
+            ..Default::default()
         };
         assert!(
             !super::visible_to(account, &message, &revoked),
@@ -8654,6 +8799,7 @@ mod tests {
             readable_runs: HashSet::from([run]),
             readable_pages: HashSet::new(),
             readable_chats_known: true,
+            ..Default::default()
         };
         assert!(super::visible_to(account, &reply, &run_readable));
         run_readable.readable_runs.clear();
@@ -8676,6 +8822,105 @@ mod tests {
             serde_json::json!({"bot": bot, "access": {"kind": "owner_only"}}),
         );
         assert!(super::visible_to(account, &changed, &revoked));
+    }
+
+    #[test]
+    fn a_group_approval_projection_keeps_identity_and_hides_action_details() {
+        use neha::record::{Author, EventKind};
+        use serde_json::json;
+        use std::collections::{HashMap, HashSet};
+
+        let actor = Id::new();
+        let member = Id::new();
+        let bot = Id::new();
+        let group = Id::new();
+        let approval = Id::new();
+        let requested = event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            Some(actor),
+            serde_json::json!({
+                "approval": approval,
+                "run": Id::new(),
+                "bot": bot,
+                "chat": group,
+                "acting": actor,
+                "tool": "shell",
+                "arguments": {"command": "printf private-token"},
+                "summary": "shell: printf private-token",
+                "cwd": "/private",
+                "cautions": [],
+            }),
+        );
+        let view = super::Visibility {
+            readable_groups: HashSet::from([group]),
+            known_groups: HashSet::from([group]),
+            approval_conversations: HashMap::from([(approval, group)]),
+            run_conversations: HashMap::from([(Id::new(), group)]),
+            readable_chats_known: true,
+            ..Default::default()
+        };
+        let capabilities = HashSet::new();
+        let audience = super::event_for_account(member, requested.clone(), &view, &capabilities)
+            .expect("a Group member reads the Approval projection");
+        assert_eq!(audience.data["approval"], json!(approval));
+        assert_eq!(audience.data["conversation"], json!(group));
+        assert_eq!(audience.data["waiting_on"], json!(actor));
+        assert_eq!(audience.data["can_answer"], false);
+        for field in ["arguments", "summary", "cwd", "computer", "action"] {
+            assert!(
+                audience.data.get(field).is_none(),
+                "the audience reads {field}"
+            );
+        }
+        assert!(!audience.data.to_string().contains("private-token"));
+
+        let actor_view = super::event_for_account(actor, requested, &view, &capabilities)
+            .expect("the Acting User reads the complete Approval");
+        assert_eq!(
+            actor_view.data["arguments"]["command"],
+            "printf private-token"
+        );
+
+        let decided = event(
+            EventKind::ApprovalDecided,
+            Author::User(actor),
+            Some(actor),
+            serde_json::json!({"approval": approval, "run": Id::new(), "allow": true, "lasting": false, "user": actor}),
+        );
+        let audience = super::event_for_account(member, decided, &view, &capabilities)
+            .expect("a Group member reads the decision projection");
+        assert_eq!(audience.data["approval"], json!(approval));
+        assert_eq!(audience.data["decided"], true);
+        assert!(audience.data.get("run").is_none());
+
+        let run = Id::new();
+        let finished = event(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            Some(actor),
+            serde_json::json!({"run": run, "status": "succeeded", "reply": null, "usage": null, "error": null}),
+        );
+        let mut run_view = view.clone();
+        run_view.run_conversations.insert(run, group);
+        let changed = super::event_for_account(member, finished.clone(), &run_view, &capabilities)
+            .expect("a Group member receives an aggregate state change");
+        assert_eq!(changed.kind, EventKind::GroupStateChanged);
+        assert_eq!(changed.data, serde_json::json!({"group": group}));
+        assert!(!changed.data.to_string().contains(&run.to_string()));
+        let mut actor_view = run_view.clone();
+        actor_view.readable_runs.insert(run);
+        let own = super::event_for_account(actor, finished.clone(), &actor_view, &capabilities)
+            .expect("the Acting User keeps the real Run event");
+        assert_eq!(own.kind, EventKind::RunFinished);
+        assert_eq!(own.data["run"], json!(run));
+        let mut outsider_view = actor_view;
+        outsider_view.readable_groups.clear();
+        outsider_view.known_groups.clear();
+        outsider_view.readable_runs.clear();
+        assert!(
+            super::event_for_account(Id::new(), finished, &outsider_view, &capabilities).is_none()
+        );
     }
 
     #[test]
@@ -8707,6 +8952,7 @@ mod tests {
             readable_runs: HashSet::new(),
             readable_pages: HashSet::from([page]),
             readable_chats_known: true,
+            ..Default::default()
         };
         assert!(
             super::visible_to(owner, &created, &view),
@@ -8719,6 +8965,7 @@ mod tests {
             readable_runs: HashSet::new(),
             readable_pages: HashSet::new(),
             readable_chats_known: true,
+            ..Default::default()
         };
         assert!(
             !super::visible_to(member, &created, &member_view),
@@ -8831,6 +9078,7 @@ mod tests {
             readable_runs: std::collections::HashSet::new(),
             readable_pages: std::collections::HashSet::new(),
             readable_chats_known: false,
+            ..Default::default()
         };
         super::catch_up(
             &reader,

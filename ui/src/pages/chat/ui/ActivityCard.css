@@ -68,6 +68,13 @@
   white-space: nowrap;
 }
 
+.activity__bot {
+  flex: none;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
 .activity--failed .activity__title {
   color: var(--danger);
 }

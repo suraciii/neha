@@ -52,6 +52,8 @@ The client words that range in the reader's language. The recorded prefix, path,
 
 It offers Allow once, Always allow, and Deny. The first use of a Local Computer shows no Always allow.
 
+An Approval in a Group offers Allow once and Deny. Other members see only the Bot, tool, cautions, and the User the Approval waits for; they receive no arguments, summary, directory, working directory, or lasting scope.
+
 A card that the User answered shows its outcome in place of its actions: Action approved or Action denied. A card whose offer ended without an answer shows Approval expired and takes no answer.
 
 A Chat can hold more than one waiting approval. The client shows one waiting card at a time, names its place such as "1 of 3", and offers the next card, the previous card, and Allow all while several wait. Allow all answers every waiting card with Allow once.
@@ -67,6 +69,10 @@ An ambiguous form still offers Always allow when the action can make a lasting r
 ## Sending a Message
 
 A request that names a working directory carries the write authorization for it. A request that names a directory without that authorization is refused before it joins a queue, and it records no Message and no run.
+
+A Message's recipients are member ids chosen when it is sent. A Reply supplies a recipient only when the Message has no explicit recipient and the Message it answers belongs to a Bot.
+
+The Space fixes a Message's route when it records the Message. An edit changes its text and keeps its earlier text in the record; it does not resolve recipients again or start a Run. A deletion hides the content and does not cancel a Run.
 
 ## Files
 

@@ -1,7 +1,14 @@
 // A Chat's approval cards: their order, the ones a read keeps, the offer
 // the page gives each one time to answer, and the event that asks.
 
-import type { Approval, ApprovalScope, Caution, RecordEvent } from "@/shared/api";
+import type {
+  Approval,
+  ApprovalAudienceView,
+  ApprovalScope,
+  Caution,
+  GroupApproval,
+  RecordEvent,
+} from "@/shared/api";
 import type { MessageKey } from "@/shared/i18n";
 
 // How long a waiting Approval's offer stands on this page. The record holds no
@@ -17,6 +24,36 @@ export const EXPIRY_TICK_MS = 30 * 1_000;
 // Approvals arrive in order of their identifiers, which carry the time.
 export function byApproval(left: Approval, right: Approval): number {
   return left.approval.localeCompare(right.approval);
+}
+
+// The Group audience projection has a Conversation where a complete Approval
+// has a Chat. The shape itself is the authority for which one the Space sent.
+export function isAudienceApproval(card: GroupApproval): card is ApprovalAudienceView {
+  return "conversation" in card;
+}
+
+export function approvalConversation(card: GroupApproval): string {
+  return isAudienceApproval(card) ? card.conversation : card.chat;
+}
+
+export function byGroupApproval(left: GroupApproval, right: GroupApproval): number {
+  return left.approval.localeCompare(right.approval);
+}
+
+// A Group keeps answered projections as well as waiting ones, so a member sees
+// the outcome without receiving the Acting User's private action details.
+export function mergeGroupApprovals(
+  listed: GroupApproval[],
+  shown: GroupApproval[],
+): GroupApproval[] {
+  const merged = new Map<string, GroupApproval>();
+  for (const card of shown) {
+    if (card.decided === true || card.decided === false) merged.set(card.approval, card);
+  }
+  for (const card of listed) {
+    if (!merged.has(card.approval)) merged.set(card.approval, card);
+  }
+  return [...merged.values()].sort(byGroupApproval);
 }
 
 // The cards a refresh keeps: what the Space still lists, and the ones this
@@ -100,6 +137,32 @@ export function approvalRequested(event: RecordEvent): Approval | null {
   return card;
 }
 
+// The bounded Approval event a Group member other than the Acting User reads.
+// It deliberately carries no action, arguments, summary, directory, or scope.
+export function approvalAudience(event: RecordEvent): ApprovalAudienceView | null {
+  const data = event.data;
+  const text = (key: string): string | null => {
+    const value = data[key];
+    return typeof value === "string" ? value : null;
+  };
+  const approval = text("approval");
+  const conversation = text("conversation");
+  const bot = text("bot");
+  const tool = text("tool");
+  const waitingOn = text("waiting_on");
+  if (!approval || !conversation || !bot || !tool || !waitingOn) return null;
+  return {
+    approval,
+    conversation,
+    bot,
+    tool,
+    cautions: knownCautions(data.cautions),
+    waiting_on: waitingOn,
+    decided: data.decided === true ? true : data.decided === false ? false : null,
+    can_answer: data.can_answer === true,
+  };
+}
+
 // The tools whose Always allow covers a directory.
 const FILE_TOOLS = new Set(["read_file", "write_file", "list_files"]);
 
@@ -113,7 +176,7 @@ type Scope = { key: MessageKey; params: Record<string, string> };
 // unanswered card two ways — an absent answer and an empty one — so both count
 // as waiting, and the Chat, its cards, and the page's expiry all read this one
 // predicate.
-export function isWaitingApproval(approval: Approval): boolean {
+export function isWaitingApproval(approval: Pick<Approval, "decided">): boolean {
   return approval.decided !== true && approval.decided !== false;
 }
 

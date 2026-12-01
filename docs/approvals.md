@@ -16,7 +16,7 @@ Files move through the Bot's shell (`neha file get` and `neha chat send --file`)
 
 In granted mode a `write_file` that would write outside the Bot's own directory inside its Computer's Workspace, its granted folders, and the run's `--cwd` directory asks as well, when the Space can locate the target path. Allow runs it once, Always allow grants the folder for later runs, and Deny ends the run. A shell that writes outside that range is refused by the fence rather than turned into a request, and a Bot with full access never gets a folder card. [Computers](computer.md#file-access-and-a-runs-directory) covers the fence and the commands that widen it.
 
-Only the User the Bot acts for can answer. An Allow runs the action once; an Always allow also covers later actions of that kind.
+Only the User the Bot acts for can answer. An Allow runs the action once; an Always allow also covers later actions of that kind. A Group Allow runs the action once and creates no lasting rule.
 
 ## Answer in the Chat
 
@@ -26,7 +26,7 @@ Run `neha chat send` as usual. When the run waits, a terminal shows the approval
 [a]llow / [A]lways allow / [d]eny / [q]uit
 ```
 
-The first use of a Local Computer offers no Always allow; a screen consent offers one, and its rule covers every screen tool. `q` leaves the run waiting, and the command prints the run and approval ids.
+The first use of a Local Computer offers no Always allow; a screen consent offers one, and its rule covers every screen tool. A Group Approval offers no Always allow. `q` leaves the run waiting, and the command prints the run and approval ids.
 
 Without a terminal, the command prints the ids and stops instead of waiting:
 
@@ -62,6 +62,16 @@ target/debug/neha approval deny "$APPROVAL_ID"
 ```
 
 A Deny ends the run, and the Bot says that it stopped.
+
+## Answer in a Group
+
+A Group Approval appears in the Group where the request was made. Every member sees it, but only the Acting User can answer it.
+
+The Acting User sees the action, a redacted summary, and the cautions the Space records. A sensitive value never appears.
+
+Other members see a read-only card with the Bot, tool, cautions, and the User the Approval waits for. They see no action arguments, command summary, directory, or working directory, and they get no answer controls.
+
+An Allow covers one action. `neha approval allow <approval-id> --always` is refused for a Group Approval. Give a lasting rule in a Chat instead. [Chat in a Group](groups.md#approvals-in-a-group) covers the Group stream.
 
 ## What an Always allow covers
 
@@ -144,7 +154,7 @@ The waiting run resumes after its last recorded action when allowed, and no acti
 - A Question from the Bot, and a Model asking for approval on its own, are not available.
 - An approval of a run no User is with does not expire yet.
 - The other actions that always ask, such as paying or filling a saved credential, are not available.
-- A Group approval, cancelling an approval, and undoing a decision are not available.
+- Cancelling an approval and undoing a decision are not available.
 - A Hosted Computer asks only before a screen action, the first run of a skill's script, and the first call of an MCP server's tool.
 - The Bot's details panel does not show approvals yet.
 - An independent reviewer of approvals is not available.

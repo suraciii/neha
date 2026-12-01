@@ -23,3 +23,9 @@ With the token, `neha file get <id>` and `neha chat send --file <path>` move a F
 ## Pairing a Local Computer
 
 A Local Computer pairs with `neha computer pair` on the machine that `neha computer run` later serves. A `--space` that names a non-loopback origin pairs through the Space's code flow, prints the Space origin and a pairing code, and sends that origin no local ticket or saved session token. [Space](../space/design.md#pairing) and [Identity](../identity/design.md#codes) state it.
+
+## Group sends
+
+A Group send returns an immutable enqueue snapshot marked settled. Run completion does not replace it, and a retry returns the same snapshot. The snapshot belongs to the Account that sent it; another Account MUST NOT replay it, and the sender MAY replay it after losing Group access.
+
+A Chat send keeps its single-Run result and settles when that Run ends. The CLI follows Runs through their events and `run_show` rather than treating a send snapshot as their final state.

@@ -138,13 +138,17 @@ A Bot's access is one of three modes, and `owner_only` is the default.
 | `everyone` | Every User of the Space |
 | `named` | The Users the owner names |
 
-Only the owner changes the access, on the Bot's details panel or with `neha bot share` and `neha bot unshare`; [CLI](../cli/product.md#sharing-a-bot) owns the commands. M7 has no Manager, so no other User changes it.
+Only the owner changes the access, on the Bot's details panel or with `neha bot share` and `neha bot unshare`; [CLI](../cli/product.md#sharing-a-bot) owns the commands. No other User changes it.
 
 An allowed User sees the Bot in the roster and opens a Chat with it. That Chat is the User's own: the owner cannot read it, answer its Approvals, or stop its Runs. [Chat](../messaging/chat/product.md#opening-a-chat) owns the Chat.
 
-A User who is not allowed sees the Bot's name and picture in shared Groups and nothing else.
+A User who is not allowed sees the Bot's name and picture in shared Group history and no live Bot work or private details.
 
-The owner takes access away by setting the mode back to `owner_only` or by naming fewer Users. The Bot and its Chats leave that User's view at once, and the record keeps the Chat. Access that comes back returns the same Chat.
+The owner takes access away by setting the mode back to `owner_only` or by naming fewer Users. The Bot and its Chats leave that User's view at once, and the Bot leaves any Group they share.
+
+The record keeps the Chat and the Group history. Access that comes back returns the same Chat.
+
+When a User loses access to a Bot they share a Group with, the Bot leaves that Group. The User stays in the Group, and the Bot's work in that Group ends.
 
 Taking access away leaves no Run acting with nobody able to stop it: the User it acts for MAY stop it, and the Bot's owner MAY stop it once the access no longer covers that User.
 
@@ -155,6 +159,8 @@ When the Bot's Computer is a Local Computer, the client states the machine risk 
 A Bot's work is in progress, waiting, or done. While it is in progress, a User redirects it by sending a Message, and stops it by saying so.
 
 A Bot works on one request at a time. A new Message stops the request in progress and becomes the Bot's next work. A Message that arrives while earlier requests wait in the queue joins that queue, and the Chat shows how many requests are ahead of it.
+
+In a Group, a new Message redirects only a request of the User who sent it. Another User's Message waits in the Bot's queue, and only the Acting User MAY stop or redirect the request.
 
 A run that waits for a User's screen control or takeover answer is waiting, and the Chat says why. It resumes from the record when the screen is given back or the User cannot take over. An accepted Takeover request stays on its Card until the User holds the screen, and Not now withdraws it.
 

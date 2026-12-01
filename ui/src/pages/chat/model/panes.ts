@@ -7,6 +7,8 @@ import type {
   ChatStatus,
   Computer,
   FileSummary,
+  Group,
+  GroupApproval,
   Message,
   RunActivity,
   RunProgress,
@@ -20,6 +22,10 @@ import type {
 // rather than remounted while they answer the host's teardown request.
 export interface FrozenChat {
   bot: Bot | null;
+  group: Group | null;
+  groupApprovals: GroupApproval[];
+  activities: (RunActivity | null)[];
+  groupWaitingOn: string | null | undefined;
   computer: Computer | null;
   messages: Message[];
   files: Record<string, FileSummary>;

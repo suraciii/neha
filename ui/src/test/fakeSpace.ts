@@ -16,6 +16,8 @@ import type {
   Computer,
   EventKind,
   FileSummary,
+  Group,
+  GroupApproval,
   IndexEntryView,
   InstalledPackage,
   Invitation,
@@ -849,6 +851,14 @@ export const space = {
   otherComputer,
   hostedComputer,
   chat,
+  groups: [] as Group[],
+  groupMessages: [] as Message[],
+  groupApprovals: [] as GroupApproval[],
+  groupCreates: [] as { name: string; users?: string[]; bots?: string[] }[],
+  groupMemberAdds: [] as { group: string; member: Group["members"][number]["member"] }[],
+  groupMemberRemoves: [] as { group: string; member: Group["members"][number]["member"] }[],
+  runConversations: {} as Record<string, string>,
+  runBots: {} as Record<string, string>,
   otherChat,
   thirdChat,
   asked: [] as string[],
@@ -1190,6 +1200,14 @@ export const space = {
     space.searches = [];
     space.searchDelay = null;
     space.chats = [chat];
+    space.groups = [];
+    space.groupMessages = [];
+    space.groupApprovals = [];
+    space.groupCreates = [];
+    space.groupMemberAdds = [];
+    space.groupMemberRemoves = [];
+    space.runConversations = {};
+    space.runBots = {};
     space.extraBots = [];
     space.servers = [searchServer, reportServer, stdioServer];
     space.packages = [installedPackage];
@@ -1693,6 +1711,88 @@ export class FakeCommands {
         // Like the Space's JSON, each answer carries its own copies, with what
         // the Space projects the Chat to be doing and the Run it follows.
         return space.chats.map((known) => project(known)) as T;
+      case "group_list":
+        return JSON.parse(JSON.stringify(space.groups)) as T;
+      case "group_show": {
+        const asked = args as { group: string };
+        const known = space.groups.find((group) => group.id === asked.group);
+        if (!known) throw refuseCommand("not_found", "no such Group");
+        return JSON.parse(JSON.stringify(known)) as T;
+      }
+      case "group_create": {
+        const asked = args as { name: string; users?: string[]; bots?: string[] };
+        space.groupCreates.push(asked);
+        const id = `g${space.groups.length + 1}`;
+        const group: Group = {
+          id,
+          owner: account.id,
+          name: asked.name,
+          members: [
+            { member: { kind: "user", id: account.id } },
+            ...(asked.users ?? []).map((user) => ({
+              member: { kind: "user" as const, id: user },
+            })),
+            ...(asked.bots ?? []).map((bot) => ({
+              member: { kind: "bot" as const, id: bot },
+              added_by: account.id,
+            })),
+          ],
+          status: "idle",
+          active_runs: [],
+        };
+        space.groups = [...space.groups, group];
+        emit("neha.group.created", { group: id, owner: account.id, name: asked.name });
+        for (const member of group.members.slice(1)) {
+          emit("neha.group.member_added", {
+            group: id,
+            member: member.member,
+            added_by: account.id,
+          });
+        }
+        return { group: id, created: true } as T;
+      }
+      case "group_member_add":
+      case "group_member_remove": {
+        const asked = args as { group: string; member: Group["members"][number]["member"] };
+        const known = space.groups.find((group) => group.id === asked.group);
+        if (!known) throw refuseCommand("not_found", "no such Group");
+        const add = name === "group_member_add";
+        if (add) {
+          space.groupMemberAdds.push(asked);
+          known.members = [
+            ...known.members,
+            {
+              member: asked.member,
+              ...(asked.member.kind === "bot" ? { added_by: account.id } : {}),
+            },
+          ];
+          emit("neha.group.member_added", {
+            group: known.id,
+            member: asked.member,
+            added_by: account.id,
+          });
+        } else {
+          space.groupMemberRemoves.push(asked);
+          known.members = known.members.filter(
+            (member) =>
+              member.member.kind !== asked.member.kind || member.member.id !== asked.member.id,
+          );
+          emit("neha.group.member_removed", {
+            group: known.id,
+            member: asked.member,
+            removed_by: account.id,
+          });
+        }
+        return { group: known.id } as T;
+      }
+      case "conversation_read": {
+        const asked = args as { conversation: string };
+        return JSON.parse(
+          JSON.stringify(
+            space.groupMessages.filter((message) => message.chat === asked.conversation),
+          ),
+        ) as T;
+      }
       case "search": {
         const asked = args as { query: string };
         space.searches.push(asked as unknown as Record<string, unknown>);
@@ -1807,9 +1907,19 @@ export class FakeCommands {
         // every Chat's when the call names none.
         const asked = args as { chat?: string };
         if (approvalGate) await approvalGate;
-        return space.approvals
+        const chatCards = space.approvals
           .filter((approval) => asked.chat === undefined || approval.chat === asked.chat)
-          .map((approval) => ({ ...approval })) as T;
+          .map((approval) => ({ ...approval }));
+        const groupCards = space.groupApprovals
+          .filter((approval) =>
+            asked.chat === undefined
+              ? true
+              : "conversation" in approval
+                ? approval.conversation === asked.chat
+                : approval.chat === asked.chat,
+          )
+          .map((approval) => ({ ...approval }));
+        return [...chatCards, ...groupCards] as T;
       }
       case "computer_list":
         return space.computers.map((known) => ({ ...known })) as T;
@@ -2576,9 +2686,74 @@ export class FakeCommands {
       case "message_send": {
         if (sendGate) await sendGate;
         try {
-          const sent = args as { chat: string; text: string; file?: string };
+          const sent = args as {
+            chat: string;
+            text: string;
+            file?: string;
+            mentions?: string[];
+            all_bots?: boolean;
+            reply_to?: string;
+          };
           space.sent.push(sent);
           space.sends += 1;
+          const group = space.groups.find((known) => known.id === sent.chat);
+          if (group) {
+            const memberBots = group.members.flatMap((known) =>
+              known.member.kind === "bot" ? [known.member.id] : [],
+            );
+            let targets = memberBots.filter((bot) => sent.mentions?.includes(bot));
+            if (sent.all_bots) targets = memberBots;
+            if (!sent.all_bots && (sent.mentions?.length ?? 0) === 0 && sent.reply_to) {
+              const answered = space.groupMessages.find((message) => message.id === sent.reply_to);
+              if (answered?.author.kind === "bot" && memberBots.includes(answered.author.id)) {
+                targets = [answered.author.id];
+              }
+            }
+            const runs = targets.map((bot, index) => ({
+              bot,
+              run: `r${space.sends}${index === 0 ? "" : `-${index + 1}`}`,
+              position: index + 1,
+            }));
+            const message: Message = {
+              id: `gm${space.groupMessages.length + 1}`,
+              chat: group.id,
+              author: { kind: "user", id: account.id },
+              acting: null,
+              text: sent.text,
+              at: "2026-01-01T00:00:00.000Z",
+              seq: String(space.seq + 1),
+              run: null,
+              runs: runs.map((queued) => queued.run),
+              mentions: sent.mentions ?? [],
+              all_bots: sent.all_bots === true,
+              reply_to: sent.reply_to ?? null,
+              file: null,
+            };
+            space.groupMessages.push(message);
+            for (const queued of runs) {
+              space.runs[queued.run] = { status: "queued", position: queued.position };
+              space.runConversations[queued.run] = group.id;
+              space.runBots[queued.run] = queued.bot;
+            }
+            emit("neha.message.added", {
+              chat: group.id,
+              message: message.id,
+              text: message.text,
+              file: null,
+              run: null,
+              runs: message.runs,
+              mentions: message.mentions,
+              all_bots: message.all_bots,
+              reply_to: message.reply_to,
+            });
+            return {
+              message: message.id,
+              sender: account.id,
+              status: runs.length > 0 ? "queued" : "sent",
+              runs,
+              settled: true,
+            } as T;
+          }
           // A Message sent while the Chat works or waits redirects that Run:
           // the Space records the stopped end and the new Run follows it.
           for (const [id, known] of Object.entries(space.runs)) {
@@ -2609,9 +2784,14 @@ export class FakeCommands {
             at: "2026-01-01T00:00:00.000Z",
             seq: "3",
             run,
+            runs: [run],
+            mentions: [],
+            all_bots: false,
             file: sent.file ?? null,
           });
           space.runs[run] = { status: "queued", position };
+          space.runConversations[run] = sent.chat;
+          space.runBots[run] = space.chat.id === sent.chat ? space.bot.id : space.otherBot.id;
           if (sendAckLost !== null) {
             const lost = sendAckLost;
             sendAckLost = null;
@@ -2629,11 +2809,19 @@ export class FakeCommands {
           if (decideGate) await decideGate;
           const waiting = space.approvals.find((known) => known.approval === decided.approval);
           if (waiting) space.approvals = space.approvals.filter((known) => known !== waiting);
+          const groupCard = space.groupApprovals.find(
+            (known) => known.approval === decided.approval,
+          );
+          if (groupCard && "run" in groupCard) {
+            space.groupApprovals = space.groupApprovals.map((known) =>
+              known.approval === decided.approval ? { ...known, decided: decided.allow } : known,
+            );
+          }
           // The Space writes the decision to the record, so the page hears
           // about its own answer the same way it hears about any other.
           emit("neha.approval.decided", {
             approval: decided.approval,
-            run: waiting?.run ?? "r0",
+            run: waiting?.run ?? (groupCard && "run" in groupCard ? groupCard.run : "r0"),
             allow: decided.allow,
             lasting: decided.lasting,
             user: "u1",
@@ -2641,7 +2829,7 @@ export class FakeCommands {
           });
           return {
             approval: decided.approval,
-            run: waiting?.run ?? "r0",
+            run: waiting?.run ?? (groupCard && "run" in groupCard ? groupCard.run : "r0"),
             status: decided.allow ? "allowed" : "denied",
           } as T;
         } finally {
@@ -2714,8 +2902,8 @@ export class FakeCommands {
         const known = space.runs[requested] ?? { status: "succeeded" };
         return {
           id: requested,
-          chat: space.chat.id,
-          bot: space.bot.id,
+          chat: space.runConversations[requested] ?? space.chat.id,
+          bot: space.runBots[requested] ?? space.bot.id,
           acting: "u1",
           command: "c1",
           message: "m1",
@@ -3308,6 +3496,7 @@ export class FakeCommands {
         // it or names it explicitly here.
         type UnsupportedCommandName =
           | "computer_add"
+          | "conversation_list"
           | "mcp_sign_in_finish"
           | "plugin_install_pinned"
           | "plugin_preview"

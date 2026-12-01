@@ -1,42 +1,42 @@
 // The desktop Space chip shares the roster header with the account avatar.
 // It names the current Space, counts waits in other Spaces, and anchors its picker.
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account } from "@/shared/api";
+import type { Account, Group } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import Roster from "./Roster";
 
 const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
 
 // A roster with no Bots: the chip is the whole of what this test reads.
-function roster() {
-  return (
-    <Roster
-      account={account}
-      bots={[]}
-      chats={[]}
-      activeChat={null}
-      previews={{}}
-      statuses={{}}
-      progress={{}}
-      unread={{}}
-      attention={[]}
-      libraryOpen={false}
-      computers={[]}
-      canCreateBot={false}
-      onCreateBot={async () => null}
-      onChat={() => {}}
-      onStart={() => {}}
-      onNameBot={() => {}}
-      onSearch={() => {}}
-      searchOpen={false}
-      newBotRequest={0}
-      onPlugins={() => {}}
-      onSettings={() => {}}
-      onSignOut={() => {}}
-    />
-  );
+const base = {
+  account,
+  bots: [],
+  chats: [],
+  activeChat: null,
+  previews: {},
+  statuses: {},
+  progress: {},
+  unread: {},
+  attention: [],
+  libraryOpen: false,
+  computers: [],
+  canCreateBot: false,
+  onCreateBot: async () => null,
+  onChat: () => {},
+  onStart: () => {},
+  onNameBot: () => {},
+  onSearch: () => {},
+  searchOpen: false,
+  newBotRequest: 0,
+  onPlugins: () => {},
+  onSettings: () => {},
+  onSignOut: () => {},
+};
+
+function roster(overrides: Partial<Parameters<typeof Roster>[0]> = {}) {
+  return <Roster {...base} {...overrides} />;
 }
 
 // The bridge a Space page holds.
@@ -148,5 +148,34 @@ describe("the roster's Space chip", () => {
 
     view.unmount();
     expect(shell.stop).toHaveBeenCalled();
+  });
+});
+
+describe("the roster's active Group", () => {
+  it("scrolls a Group row into view when search opens it after mount", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Launch",
+      members: [{ member: { kind: "user", id: "u1" } }],
+      status: "idle",
+      active_runs: [],
+    };
+    const [activeGroup, setActiveGroup] = createSignal<Group | null>(null);
+    render(() => <Roster {...base} groups={[group]} activeGroup={activeGroup()} />);
+    const scrolled: Element[] = [];
+    const hadScroll = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function scrollIntoView() {
+      scrolled.push(this);
+    };
+    try {
+      flush(() => setActiveGroup(group));
+      await waitFor(() => expect(scrolled).toHaveLength(1));
+      expect(scrolled[0]?.classList.contains("roster__row")).toBe(true);
+      expect(scrolled[0]?.classList.contains("is-active")).toBe(true);
+      expect(scrolled[0]?.textContent).toContain("Launch");
+    } finally {
+      Element.prototype.scrollIntoView = hadScroll;
+    }
   });
 });

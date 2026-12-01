@@ -20,6 +20,8 @@ A User who is not allowed to use a Bot sees no Chat with it. Losing the Bot's ac
 
 A Chat shows its Messages oldest first, and a new Message appears at the end.
 
+[Group](../group/product.md) shares this stream and the Message routing rules. A Chat keeps its one User and one Bot; Group membership never widens a Chat's readers.
+
 A User sends a Message from the composer at the bottom of the Chat. Every Message in a Chat is for its Bot.
 
 A User MAY send a Message while the Bot works or waits for the User. The new Message redirects the work: the request in progress stops, and the new Message becomes the Bot's next work. The new Run MAY wait in the queue for the stopped request's in-flight Model answer to land.

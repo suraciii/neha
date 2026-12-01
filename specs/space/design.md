@@ -251,6 +251,16 @@ Each Chat or Group and Bot has zero or one current boundary. A new boundary's `u
 
 A full read, a reload, and a live update show the one mark after the current boundary Message. A read that starts after `up_to_seq` has no boundary Message in its page, so the page carries no mark.
 
+## Group events
+
+| Kind | What it records |
+| --- | --- |
+| `neha.group.created` | The Group, its Group Owner, and its name |
+| `neha.group.member_added` | A User or Bot member and the User who added it |
+| `neha.group.member_removed` | A User or Bot member and the User who removed it |
+
+Each is an Authority event because it changes who MAY read or act. A Group is rebuilt from these events and holds no second authoritative membership table.
+
 ## Redirects
 
 A redirect writes one command's events in one transaction: the redirected Run's stopped end, the new Message, and the new Run's place. An action still in flight gets its end first. A crash leaves the old Run working or the new request recorded.
@@ -260,6 +270,12 @@ The redirect reads the Run, then takes the Bot's gate and reads it again. A Run 
 ## Event visibility
 
 Realtime events and snapshots go only to the User whose account is the event's author or Acting User. Space-level events (`neha.user.joined`, `neha.user.updated`, `neha.user.transferred`, `neha.provider.added`, `neha.provider.models_updated`) go to every account, because each one's data is already readable through the user list, `provider list`, or `model list`.
+
+Group Messages, Files, and Approval projections go to current Group members. Group membership events also reach the member they add or remove, so that client can read full history or clear the Group.
+
+Run and Action events keep the acting-User boundary. A Group member receives no Run diagnostics, Action output, screenshot, or Action image for another User's Run.
+
+An Approval projection for a Group member who is not the Acting User contains only the Approval id, Conversation, Bot, tool, cautions, waiting User, and state. The record keeps the complete Approval for the Acting User.
 
 A `neha.invitation.changed` event goes only to the Space Owner and the Admins, the accounts that can read the pending invitation. An event the account cannot see still advances its cursor.
 

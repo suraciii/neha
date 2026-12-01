@@ -136,11 +136,13 @@ export default function App() {
     chatProgress,
     chatStates,
     chatStatus,
+    changeGroupMember,
     closeBotPage,
     closeChat,
     connectVendor,
     connectProvider,
     createBot,
+    createGroup,
     decideApproval,
     decideTakeover,
     declineCredential,
@@ -151,6 +153,9 @@ export default function App() {
     focus,
     focusMessage,
     grantFolder,
+    groupProgress,
+    groupStates,
+    groupWaitingOn,
     handleRecordEvent,
     invalidateBotReads,
     vendors,
@@ -184,8 +189,10 @@ export default function App() {
     setScreenOpen,
     setTakeoverClaim,
     shownActivity,
+    shownActivities,
     startFollowing,
     stopRun,
+    selectGroup,
     stoppedActivity,
     takeoverClaim,
     waitingBots,
@@ -323,12 +330,16 @@ export default function App() {
   // What a failed management command says, in the User's words.
   const manageErrorText = () =>
     settingsState.manageError ? messageFor(settingsState.manageError) : null;
-  const needsSetup = () => shellState.providers.length === 0 || chatState.chats.length === 0;
+  const needsSetup = () =>
+    shellState.providers.length === 0 ||
+    (chatState.chats.length === 0 && chatState.groups.length === 0);
   // A Space with no Provider has no Model to work with, and the client creates
   // no Bot before one exists.
   const canCreateBot = () => shellState.providers.length > 0;
   const showChat = () =>
-    chatState.activeChat !== null && !needsSetup() && chatState.bots.length > 0;
+    !needsSetup() &&
+    (chatState.activeGroup !== null ||
+      (chatState.activeChat !== null && chatState.bots.length > 0));
   // A Bot's details panel fills the main area once it has something to show, so
   // a narrow viewport shows one surface at a time with a Back action.
   const showManage = () => view() === "bots";
@@ -388,10 +399,15 @@ export default function App() {
                 bots={chatState.bots}
                 users={chatState.users}
                 chats={chatState.chats}
+                groups={chatState.groups}
                 activeChat={chatState.activeChat}
+                activeGroup={chatState.activeGroup}
                 previews={chatState.previews}
                 statuses={chatStates()}
                 progress={chatProgress()}
+                groupStatuses={groupStates()}
+                groupProgress={groupProgress()}
+                groupWaitingOn={groupWaitingOn}
                 unread={chatState.unread}
                 attention={attentionEntries()}
                 libraryOpen={libraryView()}
@@ -413,6 +429,19 @@ export default function App() {
                   });
                   void selectChat(chat);
                 }}
+                onGroup={(group) => {
+                  setView("chats");
+                  remember({
+                    chat: group.id,
+                    view: "chats",
+                    settings: false,
+                    search: false,
+                    section: null,
+                    bot: null,
+                  });
+                  void selectGroup(group);
+                }}
+                onCreateGroup={(name, users, bots) => createGroup(name, users, bots)}
                 onStart={(bot) => void openBotChat(bot)}
                 onNameBot={() => void refreshComputers()}
                 onSearch={() => openSearch()}
@@ -484,6 +513,16 @@ export default function App() {
                   panes={panes}
                   leavingChat={leavingChat}
                   chat={chatState}
+                  group={chatState.activeGroup}
+                  groupApprovals={
+                    chatState.activeGroup
+                      ? (chatState.groupApprovals[chatState.activeGroup.id] ?? [])
+                      : []
+                  }
+                  activities={shownActivities()}
+                  groupWaitingOn={
+                    chatState.activeGroup ? groupWaitingOn(chatState.activeGroup) : undefined
+                  }
                   setChat={setChatState}
                   chatStatus={chatStatus}
                   canStop={canStop}
@@ -523,6 +562,7 @@ export default function App() {
                     />
                   }
                   sendMessage={sendMessage}
+                  changeGroupMember={changeGroupMember}
                   stopRun={stopRun}
                   decideApproval={decideApproval}
                   saveCredential={saveCredential}

@@ -990,6 +990,7 @@ mod tests {
                 bot,
                 acting: user,
                 command: Id::new(),
+                settles_command: true,
                 message: Id::new(),
                 seq: Seq::ZERO,
                 started: None,

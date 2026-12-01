@@ -1,0 +1,121 @@
+# Chat in a Group
+
+A Group is a shared stream for several Users and Bots. Every member reads the same complete history and can use every Bot member. A Bot acts for the User whose request it is working on.
+
+This guide follows [Share a Space with other people](users.md), so the Space, its Users, and its Bots already exist. The product contracts are [Group](../specs/messaging/group/product.md), [CLI](../specs/cli/product.md#chat), and [Client](../specs/client/product.md#groups).
+
+## Create a Group
+
+In the browser, choose **New Group** below the Chats in the roster. Name the Group and pick its User and Bot members. The member picker offers Users of the Space and Bots you can use.
+
+From the CLI, create a Group with the same members:
+
+```bash
+target/debug/neha group create "Project room" --user Grace --bot "$BOT_ID"
+target/debug/neha group list
+target/debug/neha group show "$GROUP_ID"
+```
+
+Set `GROUP_ID` to the created Group's id. The creator becomes the Group Owner. A Group holds at most ten Bots.
+
+Every User member must be allowed to use every Bot member. Share a Bot with those Users before adding it. Adding a User or Bot is refused when it would leave a User without access to a Bot, and the refusal names the missing access.
+
+## Manage members
+
+The Group header's members control opens the Group's Users and Bots. The record names the member who added each Bot.
+
+| Change | Who can make it |
+| --- | --- |
+| Add or remove a User | The Group Owner |
+| Add a Bot | A member, when every User member can use it |
+| Remove a Bot | The Group Owner, the member who added it, or the Bot's owner |
+
+From the CLI, add or remove one member at a time:
+
+```bash
+target/debug/neha group member add "$GROUP_ID" --user Linus
+target/debug/neha group member add "$GROUP_ID" --bot "$SECOND_BOT_ID"
+target/debug/neha group member remove "$GROUP_ID" --user Linus
+target/debug/neha group member remove "$GROUP_ID" --bot "$SECOND_BOT_ID"
+```
+
+Set `SECOND_BOT_ID` to another Bot that every User member can use.
+
+When a User loses access to a Bot, that Bot leaves every Group containing that User. The User stays in those Groups, and their history stays.
+
+## Read the stream
+
+A Group shows its Messages oldest first. Every current member reads the same complete record, including Messages sent before that member joined.
+
+The roster row shows the Group's name, member pictures, latest Message, and your state for that Group. The stream names each Message's author. A Bot Message uses that Bot's picture and name, not one picture for the whole Group.
+
+A removed member loses access to the record at once. Adding that member again restores the same complete history and sends no Notifications for old Messages.
+
+The Group header shows the same state marks as a Chat. Waiting takes precedence over Working, Working over Unread, and Unread over idle. **Waiting for you** appears only for the User whose request waits; other members see whom the Group waits for.
+
+## Address a Message
+
+The mention picker sends resolved member ids. A handwritten `@Name` resolves only when exactly one current member has that name. An ambiguous handwritten name stays text.
+
+| Form | What it does |
+| --- | --- |
+| `@Bot` | Addresses that Bot and starts its Run when the name resolves to one Bot |
+| `@User` | Notifies that User, starts no Run, and prevents an unaddressed Message from starting a Bot that listens to all Messages |
+| `@all` | Addresses every Bot, unless a current member is named `all`; then it names that member |
+| Reply to a Bot Message | Addresses that Bot when the Message has no explicit address |
+| Reply to a User or unaddressed Message | Names no Bot unless the Message also has an explicit address |
+
+An explicit address takes precedence over a Reply. The picker can still choose every Bot explicitly when a member is named `all`.
+
+This version has no `all` Bot response mode. Use `@Bot`, `@all`, or a Reply to a Bot Message to start work; an unaddressed Message starts no Bot.
+
+## Several Bots work in parallel
+
+A Bot works on one request at a time. Different Bots work in parallel, and their answers appear in the order they arrive. Every Bot answers `@all`.
+
+A Message from the Acting User can redirect that User's Run. A Message from another User waits in the Bot's queue. Only the Acting User can stop or redirect a Run; Group membership gives no other User that authority.
+
+## Approvals in a Group
+
+An Approval appears in the Group where the request was made. Every member sees it, but only the Acting User can answer it.
+
+The Acting User sees the action, a redacted summary, and the cautions the Space records. A sensitive value never appears.
+
+Other members see a read-only card with the Bot, tool, cautions, and the User the Approval waits for. They see no action arguments, command summary, directory, or working directory, and they get no answer controls.
+
+An Allow in a Group covers one action. A Group Approval offers no **Always allow** and creates no lasting rule. Give a lasting rule in a Chat instead. [Approvals](approvals.md#answer-in-the-chat) covers the answers.
+
+## Remove a member
+
+Removing a member stops that member's queued and working Runs in the Group and ends their waiting requests. Other members' Runs continue.
+
+The Group Owner removes a User with the members control or:
+
+```bash
+target/debug/neha group member remove "$GROUP_ID" --user Linus
+```
+
+## Send from the CLI
+
+`neha chat send --group` sends to a Group. Repeat `--bot` for explicit Bot addresses, use `--user` to notify a User, or use `--all-bots` to address every Bot. `--reply-to` supplies a Reply within that Group.
+
+```bash
+target/debug/neha chat send --group "$GROUP_ID" --bot "$BOT_ID" "Review the launch plan."
+target/debug/neha chat send --group "$GROUP_ID" --all-bots "What should we check next?"
+target/debug/neha chat send --group "$GROUP_ID" --user Grace --bot "$BOT_ID" "Grace, ask Scout to review this."
+target/debug/neha chat send --group "$GROUP_ID" --reply-to "$MESSAGE_ID" "Please continue."
+```
+
+Set `MESSAGE_ID` to the Group Message you want to reply to.
+
+A Group send follows every Run it starts. Without a terminal, a waiting Approval prints all Run ids and waiting Approval ids, then exits while the Runs continue. With a terminal, the Acting User handles each waiting Approval in turn.
+
+## What this does not do yet
+
+- Bot response-mode settings, including the `all` response mode, are not available.
+- Group Files and Group working directories are not available. The Group composer has no attachment control, and `chat send --group` refuses `--file` and `--cwd`.
+- Group search is not available. Open the Group to read its complete stream.
+- Leaving a Group and deleting a Group are not available.
+- Bot handoff is not available.
+- Sharing a Page with a Group is not available. [Pages](pages.md#share-a-page) covers the available sharing choices.
+- Group memory and Group compaction are not available. [Memory](memory.md) covers the memory that is available.

@@ -24,7 +24,7 @@ interface ApprovalCardProps {
   // The cards the Chat still waits on, and where this one stands among them.
   // The stream shows one at a time, so the card names the place and the way to
   // the others.
-  stack?: Approval[];
+  stack?: { approval: string }[];
   position?: number;
   onDecide: (approval: Approval, allow: boolean, lasting: boolean) => void;
   // Whether the reader may make a lasting answer. A folder grant on a local
@@ -32,10 +32,14 @@ interface ApprovalCardProps {
   // Bot's owner makes one; a User the Bot is shared with still allows the
   // action once.
   canLasting?: boolean;
+  // A Group decision covers one action; a lasting rule belongs to a Chat.
+  group?: boolean;
   // The reader moves to another waiting card, by its place in the stack.
   onNavigate?: (position: number) => void;
   // The reader allows every card that waits.
   onAllowAll?: () => void;
+  // A Group answers one Action at a time and offers no bulk-answer control.
+  allowAllOffered?: boolean;
 }
 
 // The built-in tools whose action runs a command on the Computer.
@@ -190,7 +194,9 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   // Computer widens the owner's machine access for later runs, so only the
   // owner makes one; a User the Bot is shared with allows the action once.
   const lastingOffered = () =>
-    scope() !== null && (props.approval.reason !== "grant" || props.canLasting !== false);
+    !props.group &&
+    scope() !== null &&
+    (props.approval.reason !== "grant" || props.canLasting !== false);
 
   // The sentence an Always allow covers, shown only when the card offers one.
   const offeredScope = () => (lastingOffered() ? scope() : null);
@@ -332,16 +338,18 @@ export default function ApprovalCard(props: ApprovalCardProps) {
             >
               {t("approval.stack.next")}
             </button>
-            <button
-              class="btn btn--quiet"
-              type="button"
-              // The page answers one card at a time; allowing all while an
-              // answer is on its way would start the run with no card to answer.
-              disabled={props.pending}
-              onClick={() => props.onAllowAll?.()}
-            >
-              {t("approval.stack.allowAll")}
-            </button>
+            <Show when={props.allowAllOffered !== false}>
+              <button
+                class="btn btn--quiet"
+                type="button"
+                // The page answers one card at a time; allowing all while an
+                // answer is on its way would start the run with no card to answer.
+                disabled={props.pending}
+                onClick={() => props.onAllowAll?.()}
+              >
+                {t("approval.stack.allowAll")}
+              </button>
+            </Show>
           </div>
         </Show>
       </Show>

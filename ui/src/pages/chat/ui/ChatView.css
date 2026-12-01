@@ -310,6 +310,11 @@
   margin-top: 4px;
 }
 
+.chat-row--bot + .chat-row--bot.chat-row--author-change,
+.chat-row--user + .chat-row--user.chat-row--author-change {
+  margin-top: 16px;
+}
+
 .chat__stream > :first-child {
   margin-top: 0;
 }
@@ -411,6 +416,55 @@
   clip: rect(0 0 0 0);
   white-space: nowrap;
   border: 0;
+}
+
+/* A Group names each Message's real author. One line opens a run of turns by
+   that author; the hidden label remains for assistive technology in Chats. */
+.chat__author-line {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.chat__author {
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.chat__reply {
+  align-self: flex-start;
+  height: 0;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0 4px;
+  border-radius: var(--r-sm);
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+  opacity: 0;
+  margin-top: -4px;
+  transition:
+    color 140ms var(--ease-soft),
+    background-color 140ms var(--ease-soft),
+    opacity 140ms var(--ease-soft);
+}
+
+.chat__turn--user .chat__reply {
+  align-self: flex-end;
+}
+
+.chat__turn:hover .chat__reply,
+.chat__reply:focus-visible {
+  height: 24px;
+  min-height: 24px;
+  margin-top: 0;
+  opacity: 1;
+}
+
+.chat__reply:hover {
+  background: var(--ink-hover-soft);
+  color: var(--ink);
 }
 
 .chat__body {
@@ -684,6 +738,79 @@
   clip: rect(0 0 0 0);
   white-space: nowrap;
   border: 0;
+}
+
+.composer__reply {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: fit-content;
+  max-width: 100%;
+  min-height: 36px;
+  margin: 0 4px 6px;
+  padding: 2px 4px 2px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--raised);
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}
+
+.composer__reply > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The mention picker is the composer's popover: one raised surface with the
+   soft shadow, never a second card around each member. */
+.mention {
+  position: absolute;
+  z-index: 20;
+  bottom: calc(100% + 8px);
+  inset-inline: 0;
+  max-height: min(320px, 50vh);
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: var(--r-lg);
+  background: var(--raised);
+  box-shadow: var(--shadow-pop);
+}
+
+.mention__row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 10px;
+  border-radius: var(--r-sm);
+  color: var(--ink);
+  font-size: var(--text-md);
+  text-align: start;
+}
+
+.mention__row:hover,
+.mention__row[aria-selected="true"] {
+  background: var(--ink-hover-soft);
+}
+
+.mention__row--all {
+  margin-top: 2px;
+  border-top: 1px solid var(--line-soft);
+  border-radius: 0 0 var(--r-sm) var(--r-sm);
+  color: var(--ink-2);
+}
+
+.mention__empty {
+  padding: var(--sp-3);
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
+.chat__name--group .member-pictures > * {
+  border-color: var(--bg);
 }
 
 /* A File the composer picked, shown above the pill as a small chip. */
@@ -1013,6 +1140,20 @@
   .composer__queue,
   .composer__redirect {
     margin: 0 8px 6px;
+  }
+
+  .chat__reply {
+    min-height: 40px;
+    opacity: 1;
+  }
+
+  .composer__reply {
+    min-height: 44px;
+  }
+
+  .composer__reply .attachment__remove {
+    width: 40px;
+    height: 40px;
   }
 }
 

@@ -11,7 +11,7 @@ The **browser client** is the Space-served client a User reaches over HTTP and o
 1. The Space serves the browser client from its own origin.
 2. The browser client keeps its session token only in the Space's HttpOnly cookie.
 3. The browser client never puts the token in JavaScript state, local storage, or a URL.
-4. The browser client shows only the signed-in User's Chats and Bots.
+4. The browser client shows only the signed-in User's Chats, Groups, and Bots.
 5. A browser client reaches one Space.
 
 ## Joining
@@ -147,6 +147,22 @@ On a viewport 900 CSS pixels or narrower, the client shows the roster until a Us
 On that viewport the Chat floats its controls over the white ground: a Back circle, the Bot's name pill, and its state controls. The composer floats the `+` circle beside the pill field and the ink send circle at its end. The roster is the phone's home surface: a white ground, one search pill, and taller rows.
 
 When the User has no Bots, the roster shows its empty state. When the roster lists a Bot and none of its Chats is open, the main area asks the User to select one.
+
+## Groups
+
+The roster lists the User's Groups below their Chats. A Group row shows its name, member pictures, latest Message, and the User's state for that Group.
+
+**New Group** opens a sheet that asks for a name and User and Bot members. The member picker offers Users of the Space and Bots the caller MAY use. The Group opens after it is created.
+
+A Group header names the Group and shows its member pictures and state. Selecting the members control opens a sheet with the Group's Users and Bots. The Group Owner MAY add or remove Users; a member MAY add a Bot; the Group Owner, a Bot's adder, or the Bot's owner MAY remove that Bot.
+
+The Group composer uses the Chat's pill and has no attachment control until Group Files are available. Its mention picker selects Users, Bots, or every Bot and sends resolved member ids. Replying to a Bot's Message addresses that Bot when the composer has no explicit mention.
+
+A Group Message names its author. A Bot's picture and name resolve from that Message's author, not from one Group Bot.
+
+The Group header shows the same state marks as a Chat. Waiting for you appears only for the User whose request waits; other members see whom the Group waits for.
+
+An Approval follows the Group's visibility rule. A member who is not the Acting User sees a read-only card with the Bot, tool, cautions, and waiting User, and no action details or answer controls.
 
 ## The installed client
 

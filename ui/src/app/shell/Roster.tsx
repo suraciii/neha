@@ -7,6 +7,7 @@ import type {
   Chat,
   ChatStatus,
   Computer,
+  Group,
   PlanProgress,
   Preview,
   User,
@@ -26,6 +27,7 @@ import BotAvatar, {
 } from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
+import { GroupRow, NewGroupSheet } from "./Groups";
 import NotificationSetting from "./NotificationSetting";
 
 // What the main area shows beside the roster: the Chats, a Bot's details panel,
@@ -48,8 +50,10 @@ interface RosterProps {
   users?: User[];
   // The Chats this page knows, one per Bot at most.
   chats: Chat[];
+  groups?: Group[];
   // The Chat on screen, so its row reads as the one open.
   activeChat: Chat | null;
+  activeGroup?: Group | null;
   // What each Chat's latest Message says, and when it landed.
   previews: Record<string, Preview>;
   // What each Chat is doing right now, from the Space and the record's events.
@@ -57,6 +61,9 @@ interface RosterProps {
   // How many entries of each working Chat's plan are done, when the page knows
   // the plan.
   progress: Record<string, PlanProgress>;
+  groupStatuses?: Record<string, ChatStatus>;
+  groupProgress?: Record<string, PlanProgress>;
+  groupWaitingOn?: (group: Group) => string | null | undefined;
   // The Chats that received a Bot Message while another Chat was on screen.
   unread: Record<string, boolean>;
   // Every approval and credential request that waits for the User. A row whose
@@ -77,6 +84,8 @@ interface RosterProps {
   ) => Promise<string | null>;
   // Opens the Chat a row's Bot names.
   onChat: (chat: Chat) => void;
+  onGroup?: (group: Group) => void;
+  onCreateGroup?: (name: string, users: string[], bots: string[]) => Promise<string | null>;
   // Opens the Chat a Bot names when this page has not read it yet.
   onStart: (bot: Bot) => void;
   // Reads the Computers a new Bot may work on, before the form offers them.
@@ -303,8 +312,35 @@ export default function Roster(props: RosterProps) {
   // replaces the list rather than sitting under it: a list that long scrolls
   // away from the name being typed.
   const [naming, setNaming] = createSignal(false);
+  const [newGroupOpen, setNewGroupOpen] = createSignal(false);
   let newButton: HTMLButtonElement | undefined;
+  let newGroupButton: HTMLButtonElement | undefined;
+  let list: HTMLDivElement | undefined;
   const [menuOpen, setMenuOpen] = createSignal(false);
+
+  // Chats and Groups share one scrolling list. Whichever Conversation a link,
+  // search result, or creation opened is the row the reader needs to see.
+  createEffect(
+    () => {
+      const groupId = props.activeGroup?.id;
+      const chatId = props.activeChat?.id;
+      const id = groupId ?? chatId;
+      const listed = groupId
+        ? (props.groups ?? []).some((group) => group.id === groupId)
+        : chatId !== null && chatId !== undefined
+          ? props.bots.length > 0
+          : false;
+      return listed ? id : null;
+    },
+    (id) => {
+      if (id === null || id === undefined) return;
+      queueMicrotask(() => {
+        list?.querySelector<HTMLElement>(".roster__row.is-active")?.scrollIntoView?.({
+          block: "nearest",
+        });
+      });
+    },
+  );
 
   // The desktop shell gives a Space page its own name and a count of the waits
   // in the other Spaces, never the list itself. Its chip shares the identity
@@ -447,6 +483,15 @@ export default function Roster(props: RosterProps) {
   function nameBot() {
     props.onNameBot();
     setNaming(true);
+  }
+
+  function openNewGroup() {
+    setNewGroupOpen(true);
+  }
+
+  function closeNewGroup() {
+    setNewGroupOpen(false);
+    queueMicrotask(() => newGroupButton?.focus());
   }
 
   // The New Bot shortcut asks the roster for the form it owns.
@@ -625,8 +670,21 @@ export default function Roster(props: RosterProps) {
         <span class="roster__search-text">{t("search.open")}</span>
       </button>
 
+      <button
+        class="roster__new-group"
+        type="button"
+        ref={newGroupButton}
+        aria-label={t("group.new")}
+        title={t("group.new")}
+        disabled={!props.onCreateGroup}
+        onClick={openNewGroup}
+      >
+        <Icon name="users" size="sm" />
+        <span>{t("group.new")}</span>
+      </button>
+
       <nav class="roster__nav" aria-label={t("roster.nav")}>
-        <div class="roster__list">
+        <div class="roster__list" ref={list}>
           <Show
             when={!naming()}
             fallback={
@@ -644,10 +702,12 @@ export default function Roster(props: RosterProps) {
             <Show
               when={props.bots.length > 0}
               fallback={
-                <div class="side-empty">
-                  <p class="side-empty__title">{t("roster.empty.title")}</p>
-                  <p class="side-empty__text">{t("roster.empty.text")}</p>
-                </div>
+                (props.groups ?? []).length === 0 ? (
+                  <div class="side-empty">
+                    <p class="side-empty__title">{t("roster.empty.title")}</p>
+                    <p class="side-empty__text">{t("roster.empty.text")}</p>
+                  </div>
+                ) : null
               }
             >
               <For each={props.bots}>
@@ -725,6 +785,25 @@ export default function Roster(props: RosterProps) {
                 }}
               </For>
             </Show>
+            <Show when={(props.groups ?? []).length > 0}>
+              <For each={props.groups ?? []}>
+                {(group) => (
+                  <GroupRow
+                    group={group}
+                    account={props.account}
+                    bots={props.bots}
+                    users={props.users ?? []}
+                    active={props.activeGroup?.id === group.id}
+                    status={props.groupStatuses?.[group.id] ?? "idle"}
+                    progress={props.groupProgress?.[group.id]}
+                    preview={props.previews[group.id]}
+                    unread={props.unread[group.id] === true}
+                    waitingOn={props.groupWaitingOn?.(group)}
+                    onOpen={() => props.onGroup?.(group)}
+                  />
+                )}
+              </For>
+            </Show>
           </Show>
         </div>
       </nav>
@@ -746,6 +825,17 @@ export default function Roster(props: RosterProps) {
           </div>
         </div>
       </footer>
+      <Show when={newGroupOpen()}>
+        <NewGroupSheet
+          account={props.account}
+          users={props.users ?? []}
+          bots={props.bots}
+          onCreate={(name, users, bots) =>
+            props.onCreateGroup?.(name, users, bots) ?? Promise.resolve(t("error.generic"))
+          }
+          onClose={closeNewGroup}
+        />
+      </Show>
     </aside>
   );
 }

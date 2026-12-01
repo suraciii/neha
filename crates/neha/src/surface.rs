@@ -10,14 +10,14 @@ use ts_rs::TS;
 use crate::error::ErrorCode;
 use crate::id::Id;
 use crate::record::{
-    Author, BotAccess, ComputerSharing, Event, PageAccess, RuleEffect, SkillLibrary,
+    Author, BotAccess, ComputerSharing, Event, GroupMemberRef, PageAccess, RuleEffect, SkillLibrary,
 };
 use crate::seq::Seq;
 use crate::time::Timestamp;
 use crate::vault::{VaultBots, VaultKind};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 4;
+pub const PROTOCOL_VERSION: u16 = 5;
 
 /// The largest frame a client or the Space accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -262,6 +262,31 @@ pub enum CommandCall {
     },
     /// Lists the caller's Chats.
     ChatList,
+    /// Lists the caller's Chats and Groups.
+    ConversationList,
+    /// Creates a Group.
+    GroupCreate(GroupCreate),
+    /// Lists the caller's Groups.
+    GroupList,
+    /// Shows one Group.
+    GroupShow {
+        /// The Group.
+        group: Id,
+    },
+    /// Adds a User or Bot to a Group.
+    GroupMemberAdd {
+        /// The Group.
+        group: Id,
+        /// The member to add.
+        member: GroupMemberRef,
+    },
+    /// Removes a User or Bot from a Group.
+    GroupMemberRemove {
+        /// The Group.
+        group: Id,
+        /// The member to remove.
+        member: GroupMemberRef,
+    },
     /// Opens the caller's Chat with a Bot, creating it on first open.
     ChatOpen {
         /// The Bot.
@@ -305,6 +330,14 @@ pub enum CommandCall {
     ChatRead {
         /// The Chat.
         chat: Id,
+        /// Starts after this cursor.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<Seq>,
+    },
+    /// Reads a Chat's or Group's Messages.
+    ConversationRead {
+        /// The Conversation.
+        conversation: Id,
         /// Starts after this cursor.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<Seq>,
@@ -1407,6 +1440,74 @@ pub struct MessageSend {
     /// not name for writing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd_writable: Option<bool>,
+    /// The User or Bot members this Message explicitly addresses.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<Id>,
+    /// Whether the structured address names every Bot.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_bots: bool,
+    /// The Message this one replies to, within the same Conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<Id>,
+}
+
+/// The parameters of `group_create`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct GroupCreate {
+    /// The Group's name.
+    pub name: String,
+    /// The initial User members.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub users: Vec<Id>,
+    /// The initial Bot members.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bots: Vec<Id>,
+}
+
+/// One Run a send queued.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct QueuedRun {
+    /// The Bot that works the Run.
+    pub bot: Id,
+    /// The Run.
+    pub run: Id,
+    /// The Run's place in the Bot's queue.
+    pub position: u32,
+    /// The normalized working directory, when the Run named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+}
+
+/// Whether a send started work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum MessageSendStatus {
+    /// The Message started at least one Run.
+    Queued,
+    /// The Message started no Run.
+    Sent,
+}
+
+/// The immutable result of a protocol v5 send.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct MessageSendResult {
+    /// The recorded Message.
+    pub message: Id,
+    /// The Account that sent the Message.
+    pub sender: Id,
+    /// Whether the Message started work.
+    pub status: MessageSendStatus,
+    /// Every Run the Message queued.
+    pub runs: Vec<QueuedRun>,
+    /// A protocol v5 send result is complete when it is confirmed.
+    pub settled: bool,
 }
 
 /// The parameters of `search`.
@@ -2196,6 +2297,9 @@ mod tests {
             file: None,
             cwd: None,
             cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
         });
         let text = serde_json::to_string(&plain).unwrap();
         assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), plain);
@@ -2214,6 +2318,9 @@ mod tests {
             file: Some(Id::new()),
             cwd: None,
             cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
         });
         let text = serde_json::to_string(&file).unwrap();
         assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), file);
@@ -2225,6 +2332,9 @@ mod tests {
             file: None,
             cwd: Some("/data/project".to_owned()),
             cwd_writable: Some(true),
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
         });
         let text = serde_json::to_string(&directory).unwrap();
         assert_eq!(
@@ -2246,6 +2356,25 @@ mod tests {
             panic!("the old form still decodes as a Message");
         };
         assert_eq!(sent.cwd_writable, None);
+        assert!(sent.mentions.is_empty());
+        assert!(!sent.all_bots);
+        assert_eq!(sent.reply_to, None);
+
+        let addressed = CommandCall::MessageSend(MessageSend {
+            chat,
+            text: "@all".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: vec![Id::new()],
+            all_bots: true,
+            reply_to: Some(Id::new()),
+        });
+        let text = serde_json::to_string(&addressed).unwrap();
+        assert_eq!(
+            serde_json::from_str::<CommandCall>(&text).unwrap(),
+            addressed
+        );
     }
 
     #[test]
@@ -2256,7 +2385,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&frame).unwrap(),
-            "{\"type\":\"hello\",\"version\":4}"
+            format!(r#"{{"type":"hello","version":{PROTOCOL_VERSION}}}"#)
         );
 
         let error = ServerFrame::Error {

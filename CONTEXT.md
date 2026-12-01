@@ -214,6 +214,14 @@ _Avoid_: home, DM, 1:1, main chat, private chat
 A conversation among any number of Users and Bots, created by a User. Users and Bots take part alike, and the Group is the shared record in which they coordinate: Tasks, handoffs, and Approvals happen in it.
 _Avoid_: channel, room, chat (unqualified), thread (as a container)
 
+**Group Owner**:
+The User who owns a Group, manages its User members, and deletes it. A Group has one Group Owner.
+_Avoid_: owner (of a Group), Group creator
+
+**Group Member**:
+A User or Bot that belongs to a Group. A Bot's membership never gives a User authority the Bot's owner has not granted.
+_Avoid_: channel member, participant
+
 **Message**:
 A unit of a Chat's or a Group's stream, written by a User or a Bot. Its content is text, and it can carry a File or a Card; any Message can carry a Thread.
 _Avoid_: post, event, reply (as the unit)

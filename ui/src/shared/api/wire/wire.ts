@@ -38,10 +38,14 @@ import type {
 } from "@/generated/record";
 import type {
   ActionView,
+  ApprovalAudienceView,
   BotView,
   ChatStatus,
   ChatView,
   ComputerView,
+  GroupMemberView,
+  GroupRunSummary,
+  GroupView,
   InvitationView,
   MemoryView,
   MessageView,
@@ -75,12 +79,14 @@ import type {
   ServerFrame,
   ThinkingLevel,
   VaultUpdate,
+  MessageSendResult as WireMessageSendResult,
 } from "@/generated/surface";
 import type { Usage } from "@/generated/usage";
 
 export type {
   Account,
   ActionStatus,
+  ApprovalAudienceView,
   ApprovalScope,
   Author,
   BotAccess,
@@ -89,13 +95,14 @@ export type {
   CatalogStatus,
   Caution,
   ChatStatus,
-  ChatView as Chat,
   ClientFrame,
   CommandCall,
   ComputerSharing,
   ComputerView as Computer,
   ErrorCode,
   FileSummary,
+  GroupMemberView,
+  GroupRunSummary,
   IndexEntryView,
   InvitationView as Invitation,
   MemoryKind,
@@ -267,8 +274,27 @@ export interface McpSignInState {
 // Chat with it or null. The Bot's own `chat` is always the owner's Chat; the
 // client opens a Chat with `chat_open`, which answers the caller's own.
 export type Bot = BotView & { viewer_chat?: string | null };
-export type Message = MessageView;
+export type Chat = ChatView;
+export type Group = GroupView;
+// Older records and fixtures predate the routing fields. The runtime treats
+// their absence as no address, while new Group Messages carry resolved ids.
+export type Message = Omit<MessageView, "runs" | "mentions" | "all_bots"> & {
+  runs?: string[];
+  mentions?: string[];
+  all_bots?: boolean;
+};
 export type Card = CardData;
+
+// Chat and Group are distinct Conversation kinds. The tag is optional because
+// the Chat and Group read commands answer the untagged view shapes.
+export type Conversation = (Chat & { kind?: "chat" }) | (Group & { kind?: "group" });
+export const isGroup = (conversation: Conversation): conversation is Group =>
+  "members" in conversation;
+
+// A Group Approval is complete only for its Acting User. Every other member
+// receives the bounded audience projection and can never answer it.
+export type GroupApproval = Approval | ApprovalAudienceView;
+export type GroupSendResult = WireMessageSendResult;
 
 // The record's event kinds, generated from the Rust definitions.
 export type EventKind = WireEventKind;
@@ -533,13 +559,25 @@ export interface CatalogVendor {
   model_count: number;
 }
 
-// The command result that starts a run: the Space accepts it into the queue.
-export interface SendResult {
+// A Chat send keeps its original single-Run answer. A Group send names every
+// Run its Message started; both shapes travel through the same command.
+export type ChatSendResult = {
   run: string;
   status: "queued";
   position: number;
   // The directory the run works in, when the request named one.
   cwd?: string;
+};
+
+export type SendResult = ChatSendResult | GroupSendResult;
+
+// The resolved route a Group composer sends. Handwritten @names stay text; the
+// picker's choices are member ids, and all-Bots remains a structured address
+// even when a member is named “all”.
+export interface MessageRoute {
+  mentions?: string[];
+  allBots?: boolean;
+  replyTo?: string | null;
 }
 
 // What a send left behind. `sent` names a Message the Space took, `failed` one
@@ -599,6 +637,8 @@ export interface ToolAction {
 export interface RunActivity {
   // The Run this belongs to.
   run: string;
+  // The Bot that works it. A Group has several, and each row names its own.
+  bot?: string | null;
   // The newest step the record reported.
   step: number;
   // The actions the Run took, oldest first.

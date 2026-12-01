@@ -455,6 +455,9 @@ async fn a_worker_is_created_and_started_on_demand() {
             file: None,
             cwd: None,
             cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
         }),
     )
     .await;
