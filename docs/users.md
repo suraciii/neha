@@ -95,5 +95,4 @@ From a terminal, `neha session list` shows the same list, `neha session revoke <
 
 - Removing a User from a Space, or leaving one.
 - Resetting a forgotten password.
-- Managing devices and sessions, signing out, and changing your own password.
 - Deleting the Space.
