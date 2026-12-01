@@ -43,6 +43,7 @@ mod chats;
 mod computers;
 mod mcp;
 mod pages;
+mod plugins;
 mod providers;
 mod skills;
 mod users;
@@ -2937,64 +2938,11 @@ impl Projection for State {
             EventData::McpServerRemoved(data) => mcp::apply_removed(self, data)?,
             EventData::BotMcpEnabled(data) => mcp::apply_bot_enabled(self, data)?,
             EventData::BotMcpDisabled(data) => mcp::apply_bot_disabled(self, data)?,
-            EventData::PluginInstalled(data) => {
-                if self.plugins.iter().any(|view| view.name == data.name) {
-                    return Err("a Space holds one package under each name".to_owned());
-                }
-                self.plugins.push(PluginView {
-                    plugin: data.plugin,
-                    name: data.name,
-                    version: data.version,
-                    digest: data.digest,
-                    commit: data.commit,
-                    source: data.source,
-                    enabled: true,
-                    servers: data.servers,
-                    skills: data.skills,
-                    skipped: Vec::new(),
-                    seq: event.seq,
-                });
-            }
-            EventData::PluginReported(data) => {
-                let view = self
-                    .plugins
-                    .iter_mut()
-                    .find(|view| view.plugin == data.plugin)
-                    .ok_or("a reported package must exist")?;
-                view.skipped = data.skipped;
-            }
-            EventData::PluginRemoved(data) => {
-                let position = self
-                    .plugins
-                    .iter()
-                    .position(|view| view.plugin == data.plugin)
-                    .ok_or("a removed package must exist")?;
-                let removed = self.plugins.remove(position);
-                self.mcps
-                    .retain(|server| !removed.servers.contains(&server.server));
-                self.skills
-                    .retain(|skill| !removed.skills.contains(&skill.id));
-                for bot in self.bots.values_mut() {
-                    bot.mcps.retain(|server| !removed.servers.contains(server));
-                    bot.skills.retain(|skill| !removed.skills.contains(skill));
-                }
-            }
-            EventData::PluginEnabled(data) => {
-                let plugin = self
-                    .plugins
-                    .iter_mut()
-                    .find(|view| view.plugin == data.plugin)
-                    .ok_or("an enabled package must exist")?;
-                plugin.enabled = true;
-            }
-            EventData::PluginDisabled(data) => {
-                let plugin = self
-                    .plugins
-                    .iter_mut()
-                    .find(|view| view.plugin == data.plugin)
-                    .ok_or("a disabled package must exist")?;
-                plugin.enabled = false;
-            }
+            EventData::PluginInstalled(data) => plugins::apply_installed(self, event, data)?,
+            EventData::PluginReported(data) => plugins::apply_reported(self, data)?,
+            EventData::PluginRemoved(data) => plugins::apply_removed(self, data)?,
+            EventData::PluginEnabled(data) => plugins::apply_enabled(self, data)?,
+            EventData::PluginDisabled(data) => plugins::apply_disabled(self, data)?,
             EventData::MemoryAdded(data) => {
                 let owner = self
                     .bots
