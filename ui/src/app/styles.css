@@ -2954,7 +2954,7 @@ textarea.library__script__content {
   letter-spacing: -0.01em;
 }
 
-/* The four sections of the Bot: one strip of tabs above one scrolling pane. */
+/* The five sections of the Bot: one strip of tabs above one scrolling pane. */
 .bot-panel__tabs-wrap {
   width: min(100% - 44px, 720px);
   margin: 0 auto;
@@ -2968,7 +2968,7 @@ textarea.library__script__content {
   overflow-x: auto;
 }
 
-/* The four tabs are the reference's quiet pills: a soft filled pill marks the
+/* The five tabs are the reference's quiet pills: a soft filled pill marks the
    chosen one, as the roster's selected row does. No underline is drawn. */
 .bot-panel__tab {
   padding: 6px 12px;
@@ -3045,6 +3045,180 @@ textarea.library__script__content {
 
 .bot-panel__empty {
   padding-top: var(--sp-3);
+}
+
+/* The Library: kind filters over hairline rows, grouped by when the Space last
+   reported the item. A row is the item's own control with its pin beside it. */
+.bot-library {
+  display: grid;
+  gap: var(--sp-5);
+  min-width: 0;
+}
+
+.bot-library__filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.bot-library__filter {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--raised);
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.bot-library__filter:hover {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.bot-library__filter.is-active {
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.bot-library__group {
+  display: grid;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.bot-library__group-title {
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.bot-library__rows {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bot-library__row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.bot-library__row + .bot-library__row {
+  border-top: 1px solid var(--line);
+}
+
+.bot-library__item {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--sp-3);
+  min-width: 0;
+  padding: 10px 0;
+  color: var(--ink);
+  text-align: left;
+  text-decoration: none;
+}
+
+.bot-library__glyph {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--sunken);
+  color: var(--ink-2);
+}
+
+.bot-library__text {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bot-library__name {
+  overflow: hidden;
+  font-size: var(--text-base);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bot-library__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
+.bot-library__dot {
+  color: var(--line-strong);
+}
+
+.bot-library__chevron {
+  flex: none;
+  color: var(--ink-4);
+}
+
+.bot-library__pin {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  color: var(--ink-4);
+}
+
+.bot-library__pin:hover {
+  background: var(--ink-hover);
+  color: var(--ink);
+}
+
+.bot-library__pin.is-pinned {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.bot-library__state {
+  display: grid;
+  gap: var(--sp-3);
+  justify-items: start;
+  padding: var(--sp-3) 0;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}
+
+.bot-library__error {
+  align-items: center;
+  justify-content: space-between;
+}
+
+.bot-library__retry {
+  flex: none;
+  color: inherit;
+  font-size: var(--text-sm);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.bot-library__empty {
+  color: var(--ink-4);
+  font-size: var(--text-sm);
 }
 
 /* One label-value row: the label and its explanation on one side, the value or
@@ -3978,6 +4152,18 @@ textarea.library__script__content {
   .bot-panel__tab {
     min-height: 40px;
     padding-inline: 10px;
+  }
+  /* The Library's filters and its pin keep a finger's target; the row's own
+     control spans the remaining width. */
+  .bot-library__filter {
+    min-height: 40px;
+  }
+  .bot-library__item {
+    min-height: 44px;
+  }
+  .bot-library__pin {
+    width: 44px;
+    height: 44px;
   }
   .detail-row {
     grid-template-columns: minmax(0, 1fr);

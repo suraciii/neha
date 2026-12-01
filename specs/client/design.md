@@ -114,6 +114,14 @@ The Page HTML is a separate authorized response, never part of the record or the
 
 The client does not insert Page HTML with `innerHTML` or `srcdoc`. A failed or unauthorized content request shows the unavailable state and keeps no title or bytes.
 
+## Library
+
+The Library tab reads one Bot's Pages and delivered Files through `page_library`. The Space applies Page access and Chat access before it answers, so the client never filters an unreadable item out of a response.
+
+A Page row opens the Page viewer at the current version. A File row links to the File's authorized download route and keeps no bytes in the client's state.
+
+The Library holds no new record. Its pins are a client preference keyed by account and Bot, and they send no command.
+
 ## Limits
 
 The client has one command connection. It loads its view, then follows the record from a cursor. A reconnect resumes from the last cursor; a cursor the Space can no longer serve gives the client a fresh snapshot.

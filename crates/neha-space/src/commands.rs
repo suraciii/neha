@@ -23988,9 +23988,51 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(updated.result["version"], 2);
-        let state = space.state.lock().unwrap();
-        assert_eq!(state.reads_page(page, owner).unwrap().current_version, 2);
-        assert_eq!(state.messages.len(), 1, "an update posts no new Card");
+        {
+            let state = space.state.lock().unwrap();
+            assert_eq!(state.reads_page(page, owner).unwrap().current_version, 2);
+            assert_eq!(state.messages.len(), 1, "an update posts no new Card");
+        }
+
+        super::bot_file_upload(
+            &space.store,
+            &space.state,
+            &space.blobs,
+            &token,
+            chat,
+            super::FileUpload {
+                name: "q3.png".to_owned(),
+                media_type: "image/png".to_owned(),
+                bytes: b"png".to_vec(),
+            },
+        )
+        .await
+        .unwrap();
+        let owner_account = crate::identity::Account {
+            id: owner,
+            display_name: "Ada".to_owned(),
+            is_admin: true,
+            role: neha::role::Role::Owner,
+        };
+        let session = crate::identity::Session {
+            id: Id::new(),
+            kind: "web".to_owned(),
+            name: String::new(),
+            created_at: 0,
+            last_seen: 0,
+        };
+        let listed = super::execute(
+            &space.context(),
+            &owner_account,
+            &session,
+            Id::new(),
+            neha::surface::CommandCall::PageLibrary { bot },
+        )
+        .await
+        .unwrap();
+        assert_eq!(listed.result["pages"][0]["id"], page.to_string());
+        assert_eq!(listed.result["pages"][0]["title"], "Q3 report");
+        assert_eq!(listed.result["files"][0]["name"], "q3.png");
     }
 
     #[test]

@@ -155,6 +155,7 @@ export default function App() {
     openBotPanel,
     pageBotId,
     pageEvents,
+    fileEvents,
     panes,
     refreshComputers,
     refreshVault,
@@ -409,6 +410,9 @@ export default function App() {
                 <Show when={showManage()}>
                   <BotPanel
                     account={account()}
+                    commands={commands}
+                    pageEvents={pageEvents()}
+                    fileEvents={fileEvents()}
                     bot={chatState.pageBot}
                     computer={chatState.pageComputer}
                     computers={chatState.computers}

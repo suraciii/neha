@@ -212,6 +212,10 @@ _Avoid_: revision, snapshot, draft
 A Card that names a Page and the version its Message showed. The Card opens the Page's current version; it carries no Page content, and it is not a File.
 _Avoid_: page link, document card, preview
 
+**Library**:
+The view of one Bot's Pages and the Files it delivered, grouped for a caller who can read them. A Library holds no record of its own; a pin belongs to the viewer's Library.
+_Avoid_: library item, file manager, knowledge base, Space library
+
 **Card**:
 Structured content in a Message that is more than text: an approval request, a question, a page, a dashboard, a credential request.
 _Avoid_: block, widget, embed, canvas

@@ -277,9 +277,11 @@ A Run that waits for the User to take over the screen shows a Takeover Card in t
 
 A Page Card shows the Page's title and current version when the reader can read it. Choosing the Card opens the Page at its current version. When the current version is newer than the Card's, the Card says **New updates available**.
 
+A Page in the Bot's Library opens the same way.
+
 A reader without Page access sees a generic **Private page** Card. It shows no title or version, and it does not request the Page or its HTML. [Page](../page/product.md) owns access and versions.
 
-The Page viewer covers the main area and leaves the Chat behind it; Back returns to the Chat at the scroll position it held. The viewer shows the current title, version, and HTML. It opens no older version.
+The Page viewer covers the main area and leaves the Chat or Library behind it; Back returns to the surface and scroll position it held. The viewer shows the current title, version, and HTML. It opens no older version.
 
 The HTML runs in a sandbox with no same-origin access, network, forms, popups, or top-level navigation. The client fetches it from the Page's authorized content route and never inserts it into the client's own document.
 
@@ -319,7 +321,7 @@ The Chat header names the Bot, and choosing the name or the picture opens its de
 
 The panel is a surface of the main area, so the roster and the Chat stay behind it.
 
-The panel's head is one compact line with Back, the Bot's picture, its name, and its Computer. The panel has four quiet tab pills, and one shows at a time. The arrow keys move along the tabs, and Home and End go to either end.
+The panel's head is one compact line with Back, the Bot's picture, its name, and its Computer. The panel has five quiet tab pills, and one shows at a time. The arrow keys move along the tabs, and Home and End go to either end.
 
 A row states its label and its value, or the control that changes it; some rows add a sentence that says what the value means. The rows are hairline-separated lines on the body step, and no tab puts a card inside the panel.
 
@@ -329,6 +331,7 @@ A row states its label and its value, or the control that changes it; some rows 
 | Computer | Where the Bot works: the Computer's name, kind, sharing, status, and the Workspace when the Space knows it, the folders it MAY write, full access, moving the Bot, and resetting the Workspace of a Hosted Computer the User created |
 | Info | Who the Bot is: its name and picture, its owner, its Model and thinking level with the Model's limits, who MAY use it, and the skills and MCP servers it has enabled |
 | Rules & memory | What the Bot holds: its Ask and Allow rules and its memory entries |
+| Library | What the Bot made for the reader: its Pages and the Files it delivered, with filters, pins, and time groups |
 
 The owner changes the Bot's name in Info. The Computer tab shows the Computer's kind and whether it is online, and the owner moves the Bot to another Computer they own. A Hosted Computer is not special.
 
@@ -361,6 +364,12 @@ Rules & memory shows each kind's total used size and its limit.
 With no entry, Rules & memory says to ask the Bot in a Chat to remember something.
 
 Rules & memory offers no control that adds or changes an entry. A User adds and changes memory in a Chat.
+
+### Library
+
+The Library tab lists the Pages the reader can read and the Files the Bot delivered in Chats the reader can read. [Library](../library/product.md) owns the rows, filters, pins, grouping, and states.
+
+A Page row opens the Page viewer at its current version. A File row downloads the File. The tab offers no search, upload, rename, delete, or older Page version.
 
 ## Integrations
 

@@ -1,4 +1,4 @@
-// The Bot's details panel: the four tabs, what each one says, and the focus the
+// The Bot's details panel: the five tabs, what each one says, and the focus the
 // Chat header gives it and takes back.
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
@@ -130,6 +130,7 @@ describe("the Bot details panel", () => {
       "Computer",
       "Info",
       "Rules & memory",
+      "Library",
     ]);
     expect(tabs()[0]?.getAttribute("aria-selected")).toBe("true");
     // The chosen pane shows and the others are hidden, not merely off to one
@@ -145,8 +146,8 @@ describe("the Bot details panel", () => {
 
     // Home and End go to either end of the strip.
     flush(() => fireEvent.keyDown(tabs()[1]!, { key: "End" }));
-    await waitFor(() => expect(tabs()[3]?.getAttribute("aria-selected")).toBe("true"));
-    flush(() => fireEvent.keyDown(tabs()[3]!, { key: "Home" }));
+    await waitFor(() => expect(tabs()[4]?.getAttribute("aria-selected")).toBe("true"));
+    flush(() => fireEvent.keyDown(tabs()[4]!, { key: "Home" }));
     await waitFor(() => expect(tabs()[0]?.getAttribute("aria-selected")).toBe("true"));
 
     // A tab also opens on a press.
@@ -154,6 +155,7 @@ describe("the Bot details panel", () => {
     await waitFor(() => expect(tabs()[2]?.getAttribute("aria-selected")).toBe("true"));
     await openBotTab(view, "info");
     expect(element(view, "#bot-tabpanel-info").hasAttribute("hidden")).toBe(false);
+    expect(element(view, "#bot-tabpanel-library").hasAttribute("hidden")).toBe(true);
   });
 
   it("says what the Bot is doing, and how far its plan has come", async () => {

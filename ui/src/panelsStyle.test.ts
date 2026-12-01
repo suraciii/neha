@@ -126,7 +126,7 @@ describe("the Bot details panel", () => {
     expect(declaration(name, "font-weight")).toBe("600");
   });
 
-  it("draws the four tabs as the reference's quiet filled pills", () => {
+  it("draws the five tabs as the reference's quiet filled pills", () => {
     // No underline: the chosen tab is the selected pill V3's roster uses.
     expect(rule(styles, ".bot-panel__tabs")).not.toMatch(/border-bottom/);
     const tab = rule(styles, ".bot-panel__tab");
