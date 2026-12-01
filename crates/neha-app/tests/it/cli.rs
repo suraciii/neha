@@ -7333,7 +7333,7 @@ fn the_cli_invites_a_member_and_shows_roles() {
 }
 
 #[test]
-fn the_cli_lists_revokes_and_replaces_invitations() {
+fn the_cli_lists_revokes_and_keeps_invitations() {
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path().join("home");
     let credential = directory.path().join("session").join("credential.json");
@@ -7353,24 +7353,46 @@ fn the_cli_lists_revokes_and_replaces_invitations() {
     let invitation_id = first_word(&pending);
     assert!(!invitation_id.is_empty(), "{pending}");
 
-    // A new link replaces the pending one: the older secret stops working.
+    // A new link leaves the pending one in place: both admit one User.
     let second = run(&home, &credential, &["invitation", "create"]);
     let second_link = second
         .lines()
         .find_map(|line| line.strip_prefix("Invitation: "))
         .unwrap_or_else(|| panic!("no replacement link:\n{second}"))
         .to_owned();
+    let pending = run(&home, &credential, &["invitation", "list"]);
+    assert_eq!(pending.trim().lines().count(), 2, "{pending}");
     let refused = cli(
         &home,
         &member_credential,
         &["join", &first_link, "--name", "Mallory"],
     );
-    assert!(!refused.status.success(), "a replaced link admits no one");
+    assert!(
+        refused.status.success(),
+        "the older link still admits one User"
+    );
     run(
         &home,
         &member_credential,
         &["join", &second_link, "--name", "Eve"],
     );
+    assert!(
+        run(&home, &credential, &["invitation", "list"])
+            .trim()
+            .is_empty(),
+        "both links are used up"
+    );
+
+    // A label shows in the list.
+    run(
+        &home,
+        &credential,
+        &["invitation", "create", "--for", "Ada's laptop"],
+    );
+    let pending = run(&home, &credential, &["invitation", "list"]);
+    assert!(pending.contains(" for Ada's laptop "), "{pending}");
+    let labeled_id = first_word(&pending);
+    run(&home, &credential, &["invitation", "revoke", &labeled_id]);
 
     // A link made after the two Users' joins can be revoked; it then admits
     // no one.

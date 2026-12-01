@@ -258,15 +258,15 @@ target/debug/neha model default "$MODEL_ID"
 
 ## Invite someone else
 
-An Admin creates an invitation in Settings → Members in the browser, or from the CLI. The browser shows the link and its QR code once, when the invitation is made; share either with the person you invite.
+An Admin creates an invitation in Settings → Invitations in the browser, or from the CLI. The browser shows the link and its QR code once, when the invitation is made; share either with the person you invite.
 
 ```bash
 target/debug/neha invitation create
 ```
 
-The command prints the link once. The invitation admits one new User as a Member and expires after seven days. A new link replaces the earlier one.
+The command prints the link once. The invitation admits one new User as a Member and expires after seven days. Each link stands on its own, so you can invite several people at once.
 
-List the pending invitations and when each expires, or revoke one before it is used:
+List the pending invitations and when each expires, or revoke one before it is used. Pass `--for "Alice"` to label an invitation, and the list shows the label:
 
 ```bash
 target/debug/neha invitation list

@@ -95,11 +95,11 @@ interface SettingsDialogProps {
   // Every vendor the catalog knows that this Space can connect.
   vendors: CatalogVendor[];
   catalog: CatalogStatus | null;
-  // The Space's Users, in the order they joined, and the one invitation that
-  // still admits a User. A Member reads the Users; only the Space Owner and the
-  // Admins read the invitation.
+  // The Space's Users, in the order they joined, and the invitations that still
+  // admit a User. A Member reads the Users; only the Space Owner and the Admins
+  // read the invitations.
   users: User[];
-  invitation: Invitation | null;
+  invitations: Invitation[];
   // Whether a User who joins receives My Bot. Every User reads it; only the
   // Space Owner and the Admins change it.
   welcomeBot: boolean;
@@ -168,10 +168,11 @@ interface SettingsDialogProps {
     levels: { level: ThinkingLevel; api: string | null }[] | null,
   ) => Promise<boolean>;
   onCatalog: () => Promise<boolean>;
-  // Makes an invitation and answers it once, so its link and QR code show in
-  // the panel that creates them. The Space never reads the link back.
-  onInvite: () => Promise<CreatedInvitation | null>;
-  // Revokes the pending invitation.
+  // Makes an invitation with an optional label and answers it once, so its link
+  // and QR code show in the panel that creates them. The Space never reads the
+  // link back.
+  onInvite: (label: string) => Promise<CreatedInvitation | null>;
+  // Revokes one pending invitation.
   onRevokeInvitation: (invitation: string) => Promise<boolean>;
   // Changes another User's role; only the Space Owner may.
   onSetRole: (user: string, role: "admin" | "member") => Promise<boolean>;
@@ -629,8 +630,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   const [note, setNote] = createSignal<string | null>(null);
   // The invitation this page last made, with the secret it showed. The Space
   // answers a create once, so the page keeps the link only until a reload or
-  // the next create, which replaces it.
+  // the next create replaces it.
   const [created, setCreated] = createSignal<CreatedInvitation | null>(null);
+  const [inviteLabel, setInviteLabel] = createSignal("");
   const [copied, setCopied] = createSignal(false);
   // The invitation whose revoke the Owner or an Admin armed with a first press,
   // and the User a transfer was armed for. Deleting and transferring change who
@@ -675,12 +677,12 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     setWelcomeWanted(null);
   }
   // The one-time link the page last created. A second create replaces it, a
-  // reload forgets it, and a revoke or a used invitation takes it away: the
-  // link only lives while it is the pending invitation.
+  // reload forgets it, and revoking or using that invitation takes it away.
+  // Other pending invitations leave the link alone.
   const createdLink = () => {
     const answer = created();
     if (answer === null || typeof answer.secret !== "string") return null;
-    if (props.invitation?.id !== answer.invitation.id) return null;
+    if (!props.invitations.some((known) => known.id === answer.invitation.id)) return null;
     return `${location.origin}/invite#${answer.secret}`;
   };
   // A Local Space's link reaches only the devices that can reach this machine.
@@ -692,13 +694,12 @@ export default function SettingsDialog(props: SettingsDialogProps) {
 
   async function invite() {
     if (props.busy) return;
-    // A second create replaces the first answer, so the link it showed leaves
-    // with it.
     setCreated(null);
     setCopied(false);
     setNote(null);
-    const answer = await props.onInvite();
+    const answer = await props.onInvite(inviteLabel().trim());
     if (answer === null) return;
+    setInviteLabel("");
     if (typeof answer.secret !== "string") {
       // The Space answered from a recorded command, which keeps no secret; a
       // new link is the only way to show one.
@@ -1911,33 +1912,35 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 <section class="settings-section">
                   <h2 class="settings-section__title">{t("settings.section.invitations")}</h2>
                   <p class="panel__note">{t("settings.invitations.hint")}</p>
-                  <Show when={props.invitation}>
+                  <For each={props.invitations}>
                     {(invitation) => (
                       <div class="row">
                         <span class="row__text">
-                          <span class="row__name">{t("settings.people.pending")}</span>
+                          <span class="row__name">
+                            {invitation.label || t("settings.people.pending")}
+                          </span>
                           <span class="row__meta">
                             {t("settings.people.pending.expires", {
-                              time: expiry(invitation()),
+                              time: expiry(invitation),
                             })}
                           </span>
                         </span>
                         <button
                           class={`btn ${
-                            armedRevoke() === invitation().id ? "btn--danger" : "btn--quiet"
+                            armedRevoke() === invitation.id ? "btn--danger" : "btn--quiet"
                           }`}
                           type="button"
                           disabled={props.busy}
-                          onClick={() => void revoke(invitation().id)}
+                          onClick={() => void revoke(invitation.id)}
                         >
                           <Icon name="trash" size="sm" />
-                          {armedRevoke() === invitation().id
+                          {armedRevoke() === invitation.id
                             ? t("settings.people.revoke.armed")
                             : t("settings.people.revoke")}
                         </button>
                       </div>
                     )}
-                  </Show>
+                  </For>
 
                   {/* The one answer a create gives: the link, the way to copy it,
                   and the code a phone scans. It leaves on the next create or
@@ -1975,6 +1978,17 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   </Show>
 
                   <div class="panel__foot panel__foot--end">
+                    <label class="field">
+                      <span class="field__label">{t("settings.people.invite.for")}</span>
+                      <input
+                        class="input"
+                        type="text"
+                        value={inviteLabel()}
+                        placeholder={t("settings.people.invite.for")}
+                        onInput={(event) => setInviteLabel(event.currentTarget.value)}
+                      />
+                      <span class="field__hint">{t("settings.people.invite.for.hint")}</span>
+                    </label>
                     <button
                       class="btn btn--primary"
                       type="button"

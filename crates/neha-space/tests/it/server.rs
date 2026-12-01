@@ -26153,6 +26153,11 @@ async fn a_version_eleven_approval_scope_replays_after_the_upgrade() {
         .execute(&mut connection)
         .await
         .unwrap();
+    // A version 11 database has no invitation label.
+    sqlx::query("ALTER TABLE invitations DROP COLUMN label")
+        .execute(&mut connection)
+        .await
+        .unwrap();
     sqlx::query("PRAGMA user_version = 11")
         .execute(&mut connection)
         .await
@@ -26208,6 +26213,11 @@ async fn a_version_twelve_record_replays_after_the_upgrade() {
         sqlx::SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(home.db_path()))
             .await
             .unwrap();
+    // A version 12 database has no invitation label.
+    sqlx::query("ALTER TABLE invitations DROP COLUMN label")
+        .execute(&mut connection)
+        .await
+        .unwrap();
     sqlx::query("PRAGMA user_version = 12")
         .execute(&mut connection)
         .await

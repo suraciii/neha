@@ -161,6 +161,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "plugin_remove",
   "plugin_enable",
   "plugin_disable",
+  "invitation_create_labeled",
   "invitation_revoke",
   "user_set_role",
   "user_transfer",

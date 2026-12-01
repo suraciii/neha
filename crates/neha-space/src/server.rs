@@ -7910,6 +7910,9 @@ pub(crate) fn identity_error(error: IdentityError) -> ApiError {
         IdentityError::InvalidDeviceCode => {
             ApiError::invalid_argument("the device code is not usable")
         }
+        IdentityError::InvalidLabel => {
+            ApiError::invalid_argument("the invitation label is not usable")
+        }
         IdentityError::WrongPassword => ApiError::invalid_argument("the current password is wrong"),
         IdentityError::SessionNotFound => ApiError::not_found("no such session"),
         IdentityError::SessionEnded => ApiError::new(

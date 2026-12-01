@@ -68,7 +68,7 @@ export default function SettingsPage(props: SettingsPageProps) {
         vendors={props.state.vendors}
         catalog={props.state.catalog}
         users={props.state.users}
-        invitation={props.state.invitation}
+        invitations={props.state.invitations}
         welcomeBot={props.state.welcomeBot}
         computersCapability={props.state.computersCapability}
         adminComputers={props.state.adminComputers}

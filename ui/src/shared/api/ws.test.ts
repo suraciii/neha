@@ -23,6 +23,11 @@ describe("commandFrame", () => {
       id,
       command: { name: "chat_read", args: { chat: id } },
     });
+    expect(commandFrame(id, "invitation_create_labeled", { label: "Alice" })).toStrictEqual({
+      type: "command",
+      id,
+      command: { name: "invitation_create_labeled", args: { label: "Alice" } },
+    });
   });
 
   it("states an empty args object for a command whose fields are all optional", () => {

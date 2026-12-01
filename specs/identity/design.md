@@ -63,15 +63,15 @@ The record enforces one Space Owner on replay. A role change and the transfer se
 
 ## Invitations
 
-An invitation admits one new User to a Space as a Member. The invitation lives in the Space, which stores only a hash of its secret and returns the secret once, in the live answer that creates it.
+An invitation admits one new User to a Space as a Member. Any number of invitations MAY wait at once, and each stands on its own. The invitation lives in the Space, which stores only a hash of its secret and returns the secret once, in the live answer that creates it.
 
-The stored answer names the invitation and omits the secret, so a retry after a crash recovers the invitation but not its link.
+The stored answer names the invitation and its label, and omits the secret, so a retry after a crash recovers the invitation but not its link.
 
-The invitation takes the identifier of the command that made it. The create or revoke writes the command's answer in the same immediate database transaction as the invitation change, so a crash leaves both or neither.
+The invitation takes the identifier of the command that made it and the label that command gave. The create or revoke writes the command's answer in the same immediate database transaction as the invitation change, so a crash leaves both or neither. The recorded answer and the caller's authority are checked before the label.
 
-A retry therefore cannot rotate a newer link or report a revoke it did not just perform. A repeated create answers the same invitation and rotates nothing; a create with a new identifier replaces every earlier link, including a claimed one.
+A retry therefore cannot make a second invitation or report a revoke it did not just perform. A repeated create answers the same invitation and makes nothing; a create with a new identifier adds an invitation and leaves every pending one, claimed or not, in place.
 
-An invitation expires 7 days after it is made, and a used or revoked invitation admits no one. An Admin revokes a pending one.
+Each invitation expires 7 days after it is made, and a used or revoked invitation admits no one. An Admin revokes a pending one alone; the others stay.
 
 Every create and revoke also appends `neha.invitation.changed`, so an Admin's open clients read the pending invitation again. The event names no invitation and carries no secret.
 
