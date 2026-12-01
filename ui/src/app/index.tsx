@@ -6,7 +6,50 @@ import "./styles.css";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("The root element is missing.");
+const mount = root;
 
 registerServiceWorker();
 
-render(() => <App />, root);
+// The entry stylesheets are deliberately non-blocking so index.html can paint
+// its loading surface on a slow connection. Activate them before the app takes
+// over, otherwise the first app paint would be an unstyled flash.
+function activateStyles(): Promise<void> {
+  // boot.css belongs to the static loader; it may arrive late without holding
+  // the app back. Only the app's own entry stylesheets gate the first app
+  // paint.
+  const links = Array.from(
+    document.querySelectorAll<HTMLLinkElement>('link[data-neha-style][href^="/assets/"]'),
+  );
+  return Promise.all(
+    links.map(
+      (link) =>
+        new Promise<void>((resolve) => {
+          const activate = () => {
+            link.media = "all";
+            resolve();
+          };
+          if (link.sheet) {
+            activate();
+            return;
+          }
+          link.addEventListener("load", activate, { once: true });
+          link.addEventListener("error", activate, { once: true });
+        }),
+    ),
+  ).then(() => undefined);
+}
+
+function start(): void {
+  render(() => <App />, mount);
+  // The static boot surface was painted by index.html before this module could
+  // arrive. The app now owns the opening state (its Boot fallback), so retire
+  // the static one and let the app answer for itself from here.
+  document.getElementById("boot")?.remove();
+  (window as Window & { __nehaBootDone?: () => void }).__nehaBootDone?.();
+}
+
+if (document.querySelector('link[data-neha-style][href^="/assets/"]')) {
+  void activateStyles().then(start, start);
+} else {
+  start();
+}

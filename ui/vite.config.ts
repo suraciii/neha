@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import solid from "@solidjs/vite-plugin";
+import type { Plugin } from "vite";
 import { defineConfig } from "vitest/config";
 
 // `neha serve` prints the browser hostname; set NEHA_SPACE to that URL for
@@ -9,8 +10,27 @@ const configured = process.env.NEHA_SPACE;
 const browser = configured ? new URL(configured) : null;
 const backend = browser ? `http://127.0.0.1:${browser.port || "7337"}` : "http://127.0.0.1:7337";
 
+// The static loader owns the first paint. The app's stylesheets must not hold
+// that paint while they are fetched, so the entry page marks them for
+// activation after the document parses; the app entry waits for that step.
+function deferEntryStyles(): Plugin {
+  return {
+    name: "neha-defer-entry-styles",
+    transformIndexHtml: {
+      order: "post",
+      handler(html, ctx) {
+        if (ctx.path !== "/index.html" && !ctx.path.endsWith("/index.html")) return html;
+        return html.replace(
+          /<link rel="stylesheet" crossorigin href="([^"]+)"\s*\/?>/g,
+          '<link rel="stylesheet" crossorigin href="$1" media="print" data-neha-style />',
+        );
+      },
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [solid()],
+  plugins: [solid(), deferEntryStyles()],
   resolve: {
     // The client is organized by Feature-Sliced Design; `@/` names `src/` so a
     // slice can be imported without counting directory levels.

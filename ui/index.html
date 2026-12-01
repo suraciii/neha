@@ -19,8 +19,35 @@
     <!-- The reader's theme is named before the module graph runs, so the first
          paint already carries the palette the reader chose. -->
     <script src="/theme-boot.js"></script>
+    <!-- The static shell paints before this stylesheet arrives. Keeping it off
+         the render path means a slow boot stylesheet cannot turn the loading
+         state into another white page. -->
+    <link rel="stylesheet" href="/boot.css" media="print" data-neha-style />
+    <!-- Kept async: the loader is already in the body, and this script supplies
+         its timeout and error handling without holding the parser. -->
+    <script src="/boot.js" async></script>
   </head>
   <body>
+    <div id="boot" class="boot" role="status" aria-live="polite">
+      <div class="boot__line">
+        <span class="boot__mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32">
+            <title>Neha</title>
+            <path d="M16 4.5 27 16 16 27.5 5 16Z" />
+            <path d="M16 11.4 20.6 16 16 20.6 11.4 16Z" />
+          </svg>
+        </span>
+        <span id="boot-label" class="boot__label">Opening the Space…</span>
+        <span class="boot__spinner" aria-hidden="true"></span>
+      </div>
+      <p id="boot-detail" class="boot__detail">
+        On a slow connection, this can take a moment.
+      </p>
+      <button id="boot-retry" class="boot__retry" type="button" hidden>Try again</button>
+      <noscript>
+        <p class="boot__noscript">JavaScript is required to open Neha.</p>
+      </noscript>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/app/index.tsx"></script>
   </body>

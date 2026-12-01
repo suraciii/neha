@@ -25,7 +25,7 @@ function errorText(message: string, code?: string): string {
   }
 }
 
-interface ScreenPanelProps {
+export interface ScreenPanelProps {
   // The Bot whose screen this panel shows.
   bot: string;
   // The reader closes the panel.
