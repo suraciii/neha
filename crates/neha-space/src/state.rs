@@ -41,6 +41,7 @@ mod approvals;
 mod bots;
 mod chats;
 mod computers;
+mod mcp;
 mod pages;
 mod providers;
 mod skills;
@@ -2931,122 +2932,11 @@ impl Projection for State {
             EventData::SkillRemoved(data) => skills::apply_removed(self, data)?,
             EventData::BotSkillEnabled(data) => skills::apply_bot_enabled(self, data)?,
             EventData::BotSkillDisabled(data) => skills::apply_bot_disabled(self, data)?,
-            EventData::McpServerAdded(data) => {
-                let Author::User(by) = event.author else {
-                    return Err("an MCP server is connected by a User".to_owned());
-                };
-                if by != data.by {
-                    return Err("an MCP server is connected by its account".to_owned());
-                }
-                if self.mcps.len() >= MAX_MCP_SERVERS {
-                    return Err(format!(
-                        "a Space connects at most {MAX_MCP_SERVERS} MCP servers"
-                    ));
-                }
-                if self.mcps.iter().any(|view| view.name == data.name) {
-                    return Err("a Space holds one MCP server under each name".to_owned());
-                }
-                match data.scope {
-                    McpScope::User if data.user != Some(data.by) => {
-                        return Err("a User connects a server for themselves".to_owned());
-                    }
-                    // Who may connect a Space's server is the command's rule;
-                    // the projection only keeps what the record says.
-                    _ => {}
-                }
-                self.mcps.push(McpServerView {
-                    server: data.server,
-                    plugin: data.plugin,
-                    headers: data.headers,
-                    name: data.name,
-                    url: data.url,
-                    command: data.command,
-                    args: data.args,
-                    env: data.env,
-                    cwd: data.cwd,
-                    data_cwd: data.data_cwd,
-                    scope: data.scope,
-                    user: data.user,
-                    by,
-                    seq: event.seq,
-                });
-            }
-            EventData::McpServerUpdated(data) => {
-                let Author::User(by) = event.author else {
-                    return Err("an MCP server is updated by a User".to_owned());
-                };
-                let position = self
-                    .mcps
-                    .iter()
-                    .position(|view| view.server == data.server)
-                    .ok_or("an updated server must exist")?;
-                // The event's `scope` describes the credential change for the
-                // event stream's visibility only: it is never the server's own
-                // scope. The server's scope and user are decided by the
-                // `neha.mcp.server.added` event that put this view here, so
-                // this arm must not (and cannot) change either of them: a
-                // member's personal credential attaching to a Space server
-                // leaves both untouched.
-                if let Some(url) = data.url {
-                    // Only the account that connected a server changes where
-                    // it points. Any User may attach their own credential to
-                    // the Space's server, which records this update without a
-                    // URL.
-                    if self.mcps[position].by != by {
-                        return Err(
-                            "only the account that connected a server changes its address"
-                                .to_owned(),
-                        );
-                    }
-                    self.mcps[position].url = Some(url);
-                }
-            }
-            EventData::McpServerRemoved(data) => {
-                // Keep what a cleanup that names only the server needs before
-                // the view leaves. A removal of a server the projection does
-                // not hold leaves the index alone: a replay of the same removal
-                // is then idempotent, and a historical record's odd shape does
-                // not fail the whole projection.
-                if let Some(position) = self.mcps.iter().position(|view| view.server == data.server)
-                {
-                    let name = self.mcps[position].name.clone();
-                    let scope = self.mcps[position].scope;
-                    let user = self.mcps[position].user;
-                    self.removed_mcps
-                        .insert(data.server, RemovedMcpView { name, scope, user });
-                    self.mcps.remove(position);
-                    for bot in self.bots.values_mut() {
-                        bot.mcps.retain(|server| *server != data.server);
-                    }
-                }
-            }
-            EventData::BotMcpEnabled(data) => {
-                if !self.bots.contains_key(&data.bot) {
-                    return Err("an enabled server belongs to an existing Bot".to_owned());
-                }
-                if self.mcp(data.server).is_none() {
-                    return Err("an enabled server must exist".to_owned());
-                }
-                let bot = self
-                    .bots
-                    .get_mut(&data.bot)
-                    .ok_or("an enabled server belongs to an existing Bot")?;
-                if !bot.mcps.contains(&data.server) {
-                    bot.mcps.push(data.server);
-                }
-            }
-            EventData::BotMcpDisabled(data) => {
-                let bot = self
-                    .bots
-                    .get_mut(&data.bot)
-                    .ok_or("a disabled server belongs to an existing Bot")?;
-                let position = bot
-                    .mcps
-                    .iter()
-                    .position(|server| *server == data.server)
-                    .ok_or("a disabled server must be enabled")?;
-                bot.mcps.remove(position);
-            }
+            EventData::McpServerAdded(data) => mcp::apply_added(self, event, data)?,
+            EventData::McpServerUpdated(data) => mcp::apply_updated(self, event, data)?,
+            EventData::McpServerRemoved(data) => mcp::apply_removed(self, data)?,
+            EventData::BotMcpEnabled(data) => mcp::apply_bot_enabled(self, data)?,
+            EventData::BotMcpDisabled(data) => mcp::apply_bot_disabled(self, data)?,
             EventData::PluginInstalled(data) => {
                 if self.plugins.iter().any(|view| view.name == data.name) {
                     return Err("a Space holds one package under each name".to_owned());
