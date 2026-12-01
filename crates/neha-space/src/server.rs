@@ -60,7 +60,7 @@ use crate::computer_link::{self, AccessCapabilities, ComputerLinks};
 use crate::config::{Config, ConfigError, Storage};
 use crate::diagnostics::{sanitize_value, scrub_error, storage_kind};
 use crate::home::{Home, HomeLock};
-use crate::identity::{Account, Identity, IdentityError, PairingState};
+use crate::identity::{Account, Identity, IdentityError, Login, PairingState};
 use crate::model::{ModelClient, ModelError};
 use crate::proxy::{self, TrustedProxies};
 
@@ -194,6 +194,8 @@ pub struct SpaceServer {
     invite: Mutex<Option<Invite>>,
     login: Mutex<LoginLimiter>,
     joins: Mutex<LoginLimiter>,
+    /// The sign-in second steps waiting for an Authenticator code.
+    authenticators: crate::authenticator::Challenges,
     pub(crate) state: Mutex<SpaceState>,
     pub(crate) secrets: Secrets,
     /// The models.dev catalog and its cache.
@@ -511,6 +513,7 @@ impl SpaceServer {
             invite: Mutex::new(invite),
             login: Mutex::new(LoginLimiter::default()),
             joins: Mutex::new(LoginLimiter::default()),
+            authenticators: crate::authenticator::Challenges::default(),
             state: Mutex::new(state),
             secrets,
             catalog,
@@ -2610,13 +2613,23 @@ struct JoinRequest {
 #[derive(Deserialize)]
 struct LoginRequest {
     display_name: String,
-    password: String,
+    /// The password; the second step of a sign-in carries a challenge
+    /// instead, and the Space ignores the password there.
+    #[serde(default)]
+    password: Option<String>,
     /// The kind of client signing in; absent names an unknown client.
     #[serde(default)]
     kind: Option<String>,
     /// The name the client gives itself; absent names none.
     #[serde(default)]
     name: Option<String>,
+    /// The challenge a password earned for an account with an Authenticator;
+    /// with it, `totp` completes the sign-in.
+    #[serde(default)]
+    challenge: Option<String>,
+    /// A code from the account's Authenticator.
+    #[serde(default)]
+    totp: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -2834,43 +2847,194 @@ async fn login(
         request.name.as_deref(),
     );
 
+    // The second step: a password earned this challenge, and the code
+    // completes the sign-in. The challenge names the account and the client,
+    // so the request needs neither a password nor a client of its own.
+    if let Some(challenge) = request.challenge.as_deref() {
+        return finish_login(&server, challenge, request.totp.as_deref(), source).await;
+    }
+
+    let Some(password) = request
+        .password
+        .as_deref()
+        .filter(|password| !password.is_empty())
+    else {
+        return Err(missing_password());
+    };
     match server
         .identity
-        .login_with(&request.display_name, &request.password, client)
+        .login_with(&request.display_name, password, client.clone())
         .await
     {
-        Ok((account, token)) => {
-            let cookie = browser.then(|| server.session_headers(&token));
-            let response = if browser {
-                Json(account).into_response()
-            } else {
-                Json(SessionResponse { token, account }).into_response()
-            };
-            Ok(match cookie {
-                Some(cookie) => (cookie, response).into_response(),
-                None => response,
-            })
+        Ok(Login::Session { account, token }) => {
+            Ok(session_answer(&server, account, token, browser))
+        }
+        Ok(Login::CodeRequired {
+            account,
+            password_hash,
+            sealed,
+        }) => {
+            let challenge = server
+                .authenticators
+                .issue(account, client, password_hash, sealed);
+            Ok(Json(json!({ "mfa_required": true, "challenge": challenge })).into_response())
         }
         Err(IdentityError::InvalidCredentials) => {
-            tracing::warn!(
-                target: "neha::security",
-                event = "security.login_failed",
-                ip = sanitize_value(&source.to_string()).as_str(),
-                "a sign-in attempt failed"
-            );
-            server
-                .login
-                .lock()
-                .expect("login lock")
-                .record(&request.display_name, source);
-            Err(ApiError::new(
-                StatusCode::UNAUTHORIZED,
-                ErrorCode::Unauthorized,
-                "invalid credentials",
-            ))
+            Err(sign_in_failed(&server, &request.display_name, source))
         }
         Err(error) => Err(identity_error(error)),
     }
+}
+
+/// The refusal a sign-in without a password earns.
+fn missing_password() -> ApiError {
+    ApiError::invalid_argument("a password is required")
+}
+
+/// Records a failed sign-in against its name and source, and answers the one
+/// refusal a wrong password and a wrong code share.
+fn sign_in_failed(server: &SpaceServer, display_name: &str, source: IpAddr) -> ApiError {
+    tracing::warn!(
+        target: "neha::security",
+        event = "security.login_failed",
+        ip = sanitize_value(&source.to_string()).as_str(),
+        "a sign-in attempt failed"
+    );
+    server
+        .login
+        .lock()
+        .expect("login lock")
+        .record(display_name, source);
+    ApiError::new(
+        StatusCode::UNAUTHORIZED,
+        ErrorCode::Unauthorized,
+        "invalid credentials",
+    )
+}
+
+/// Answers a sign-in the way the client carries its session: a cookie for the
+/// Space's own pages, the token for every other client.
+fn session_answer(
+    server: &SpaceServer,
+    account: Account,
+    token: String,
+    browser: bool,
+) -> Response {
+    let cookie = browser.then(|| server.session_headers(&token));
+    let response = if browser {
+        Json(account).into_response()
+    } else {
+        Json(SessionResponse { token, account }).into_response()
+    };
+    match cookie {
+        Some(cookie) => (cookie, response).into_response(),
+        None => response,
+    }
+}
+
+/// The refusal an unknown, expired, or spent challenge earns; the client
+/// starts again with the password.
+fn challenge_not_usable() -> ApiError {
+    ApiError::new(
+        StatusCode::UNAUTHORIZED,
+        ErrorCode::ChallengeExpired,
+        "the sign-in challenge is not usable",
+    )
+}
+
+/// Completes a sign-in whose password checked out.
+///
+/// The challenge names the account, the client, the password hash, and the
+/// sealed seed it was issued against, and the sign-in is rate-limited under
+/// that account. Its code is settled once, and the session is inserted in
+/// the same transaction that checks the password hash, the seed, and the
+/// code's time step.
+async fn finish_login(
+    server: &Arc<SpaceServer>,
+    challenge: &str,
+    code: Option<&str>,
+    source: IpAddr,
+) -> Result<Response, ApiError> {
+    let Some((account, client, _password_hash, sealed)) = server.authenticators.peek(challenge)
+    else {
+        return Err(challenge_not_usable());
+    };
+    // A browser's session stays in its cookie, whichever headers the second
+    // request carries, and the attempt is charged to the account the
+    // challenge names, whichever name the request carries.
+    let browser = client.kind == "browser";
+    if !server
+        .login
+        .lock()
+        .expect("login lock")
+        .allows(&account.display_name, source)
+    {
+        tracing::warn!(
+            target: "neha::security",
+            event = "security.rate_limited",
+            operation = "login",
+            ip = sanitize_value(&source.to_string()).as_str(),
+            "sign-in attempts were rate-limited"
+        );
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            ErrorCode::RateLimited,
+            "too many sign-in attempts",
+        ));
+    }
+    let Some(code) = code else {
+        return Err(ApiError::invalid_argument(
+            "a code from the Authenticator is required",
+        ));
+    };
+    let seed = match server.secrets.open(&sealed) {
+        Ok(seed) => seed,
+        Err(_) => return Err(ApiError::internal("cannot open the seed")),
+    };
+    let step = std::cell::Cell::new(None);
+    let settled = server.authenticators.complete(challenge, || {
+        step.set(crate::authenticator::matches(
+            &seed,
+            code,
+            crate::authenticator::unix_now(),
+        ));
+        step.get().is_some()
+    });
+    let Some((account, client, password_hash, sealed)) = settled else {
+        crate::authenticator::log_refusal("sign-in", account.id);
+        return Err(sign_in_failed(server, &account.display_name, source));
+    };
+    let Some(step) = step.get() else {
+        server.authenticators.remove(challenge);
+        return Err(ApiError::internal("a settled challenge names its step"));
+    };
+    let token = match server
+        .identity
+        .finish_sign_in(account.id, client, &password_hash, &sealed, step)
+        .await
+    {
+        Ok(token) => token,
+        Err(IdentityError::SignInChanged) => {
+            server.authenticators.remove(challenge);
+            return Err(challenge_not_usable());
+        }
+        Err(IdentityError::CodeUsed) => {
+            // The code was real but already taken: it counts against the
+            // challenge, which still takes a fresh code.
+            server.authenticators.spend(challenge);
+            crate::authenticator::log_refusal("sign-in", account.id);
+            return Err(sign_in_failed(server, &account.display_name, source));
+        }
+        Err(error) => return Err(identity_error(error)),
+    };
+    server.authenticators.remove(challenge);
+    tracing::info!(
+        target: "neha::security",
+        event = "security.authenticator.signed_in",
+        account = %account.id,
+        "a User signed in with an Authenticator code"
+    );
+    Ok(session_answer(server, account, token, browser))
 }
 
 impl SpaceServer {
@@ -2883,6 +3047,7 @@ impl SpaceServer {
             blobs: &self.blobs,
             secrets: &self.secrets,
             identity: &self.identity,
+            authenticators: &self.authenticators,
             links: &self.links,
             screens: &self.screens,
             pairings: &self.pairings,

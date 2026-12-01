@@ -7,6 +7,7 @@ import type { Accessor, StoreSetter } from "solid-js";
 import { createEffect } from "solid-js";
 import type {
   Account,
+  AuthenticatorStart,
   CatalogRefreshResult,
   CatalogStatus,
   CatalogVendor,
@@ -380,6 +381,84 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
+  // Authenticator writes change the caller's flag in the directory. The command
+  // answers first; the read that follows keeps every other row current too.
+  async function startAuthenticator(): Promise<AuthenticatorStart | null> {
+    patch({ managing: true, manageError: null });
+    try {
+      const answer = await commands.command<AuthenticatorStart>("authenticator_start");
+      patch({ managing: false });
+      return answer;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return null;
+    }
+  }
+
+  function authenticatorRefusal(reason: unknown): unknown {
+    if (reason instanceof ProtocolError && reason.code === "unauthorized") {
+      return { key: "settings.account.authenticator.invalid" };
+    }
+    if (reason instanceof ProtocolError && reason.code === "rate_limited") {
+      return { key: "settings.account.authenticator.tooMany" };
+    }
+    return reason;
+  }
+
+  async function confirmAuthenticator(code: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command<{ enabled: boolean }>("authenticator_confirm", { code });
+      setState((draft) => {
+        draft.users = draft.users.map((known) =>
+          known.id === account()?.id ? { ...known, authenticator: true } : known,
+        );
+      });
+      await refreshPeople();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: authenticatorRefusal(reason), managing: false });
+      return false;
+    }
+  }
+
+  async function removeAuthenticator(code: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command<{ enabled: boolean }>("authenticator_remove", { code });
+      setState((draft) => {
+        draft.users = draft.users.map((known) =>
+          known.id === account()?.id ? { ...known, authenticator: false } : known,
+        );
+      });
+      await refreshPeople();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: authenticatorRefusal(reason), managing: false });
+      return false;
+    }
+  }
+
+  async function resetAuthenticator(user: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command<{ user: string; enabled: boolean }>("authenticator_reset", { user });
+      setState((draft) => {
+        draft.users = draft.users.map((known) =>
+          known.id === user ? { ...known, authenticator: false } : known,
+        );
+      });
+      await refreshPeople();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
   async function revokeSession(session: string): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
@@ -726,6 +805,10 @@ export function createSettings(deps: SettingsDeps) {
     setUserRole,
     transferSpace,
     setWelcomeBot,
+    startAuthenticator,
+    confirmAuthenticator,
+    removeAuthenticator,
+    resetAuthenticator,
     revokeSession,
     removeVaultEntry,
     updateVaultEntry,

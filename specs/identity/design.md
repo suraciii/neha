@@ -39,6 +39,26 @@ Changing a password verifies the current password, stores the new Argon2id hash,
 
 A password command's fingerprint is keyed by the Space's own secret, so a retry with the same payload matches while the command table holds nothing a password guess could confirm.
 
+## Authenticator
+
+The seed is 160 random bits. The Space seals it with its own key and stores it beside the account, unconfirmed until one code confirms it. The answer that creates the seed is the only place it appears.
+
+A code is RFC 6238: HMAC-SHA1 over the thirty-second counter, six digits, accepted one step either side of the Space's clock. The row keeps the last step the Space took, and a code passes only for a greater step, in the same transaction as what it authorizes.
+
+Whether an account holds a confirmed seed is read under the write lock that inserts a session, so a seed confirmed while a password was checked earns no password-only session.
+
+A password that checks out for such an account earns a challenge: a random identifier held in memory for five minutes and bound to the account, the client, and the password hash it was checked against. A challenge settles in one step, so two requests with one code earn one session.
+
+Only a fresh code settles a challenge. The session is then inserted in one transaction that checks the password hash still matches, the confirmed seed is still the one the code was checked against, and the step is unconsumed. A password change, a reset, or a spent step admits no one.
+
+Five wrong codes void a challenge, and five wrong confirmations within fifteen minutes end the attempts; an attempt counts before its code is checked. A wrong code counts as a failed sign-in against the challenge's account and the source.
+
+Start, confirm, remove, and reset each record their answer in the transaction that reads or changes the seed, so a retry answers from the record and repeats none of the handler's own work.
+
+A retry never rotates a waiting seed, confirms a replaced one, or removes a seed added since. A confirmed seed gives way only to a removal with a code, and a User cannot reset their own.
+
+The Users list names which accounts carry a confirmed seed.
+
 ## Local Space and Hosted Space
 
 Every Space holds Accounts and signs Users in. Where a Space runs changes only its defaults.

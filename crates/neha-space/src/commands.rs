@@ -46,6 +46,7 @@ use rand::{Rng as _, RngExt as _};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::authenticator::{self, Challenges};
 use crate::blobs::Blobs;
 use crate::catalog::CatalogStore;
 use crate::computer_link::{AccessCapabilities, ComputerLinks};
@@ -223,6 +224,9 @@ pub struct CommandContext<'a> {
     pub secrets: &'a Secrets,
     /// Accounts, device tokens, and pairings.
     pub identity: &'a Identity,
+    /// The sign-in second steps waiting for a code, and the confirmation
+    /// attempts each account made.
+    pub authenticators: &'a Challenges,
     /// The live Computer channels.
     pub links: &'a ComputerLinks,
     /// The screens clients are watching.
@@ -911,9 +915,24 @@ pub async fn execute(
             )
             .await
         }
-        CommandCall::UserList => read(context.state, |state| {
-            serde_json::to_value(members(state)).map_err(json_error)
-        }),
+        CommandCall::UserList => {
+            let confirmed = context
+                .identity
+                .confirmed_authenticators()
+                .await
+                .map_err(identity_error)?;
+            read(context.state, |state| {
+                let users: Vec<UserView> = members(state)
+                    .into_iter()
+                    .cloned()
+                    .map(|mut user| {
+                        user.authenticator = confirmed.contains(&user.id);
+                        user
+                    })
+                    .collect();
+                serde_json::to_value(users).map_err(json_error)
+            })
+        }
         CommandCall::InvitationCreate => {
             invitation_create(context, account, command_id, fingerprint, "").await
         }
@@ -921,6 +940,18 @@ pub async fn execute(
             invitation_create(context, account, command_id, fingerprint, &label).await
         }
         CommandCall::InvitationList => invitation_list(context, account).await,
+        CommandCall::AuthenticatorStart => {
+            authenticator_start(context, account, command_id, &fingerprint).await
+        }
+        CommandCall::AuthenticatorConfirm { code } => {
+            authenticator_confirm(context, account, command_id, &fingerprint, &code).await
+        }
+        CommandCall::AuthenticatorRemove { code } => {
+            authenticator_remove(context, account, command_id, &fingerprint, &code).await
+        }
+        CommandCall::AuthenticatorReset { user } => {
+            authenticator_reset(context, account, command_id, &fingerprint, user).await
+        }
         CommandCall::InvitationRevoke { invitation } => {
             invitation_revoke(context, account, command_id, fingerprint, invitation).await
         }
@@ -6226,6 +6257,327 @@ async fn finish_invitation_notice(
         .map_err(identity_error)?;
 
     Ok(appended.events)
+}
+
+/// The answer an earlier run of this command recorded, so a retry repeats
+/// none of the handler's own effects. The transaction checks again.
+async fn replayed(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: &str,
+) -> Result<Option<Outcome>, ApiError> {
+    let Some(answer) = context
+        .identity
+        .recorded_answer(command_id, fingerprint, account.id)
+        .await
+        .map_err(identity_error)?
+    else {
+        return Ok(None);
+    };
+    recorded_owner(&answer, account)?;
+
+    Ok(Some(Outcome {
+        committed: None,
+        result: answer,
+        queued: None,
+        events: Vec::new(),
+    }))
+}
+
+/// Starts the caller's Authenticator: a new seed, sealed at rest, which one
+/// code confirms. The answer carries the seed once, as the URI a QR code
+/// carries and as text; a retry answers from the record without it.
+async fn authenticator_start(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: &str,
+) -> Result<Outcome, ApiError> {
+    if let Some(replay) = replayed(context, account, command_id, fingerprint).await? {
+        return Ok(replay);
+    }
+    let seed = authenticator::seed();
+    let sealed = context
+        .secrets
+        .seal(&seed)
+        .map_err(|_| ApiError::internal("cannot seal the seed"))?;
+    let (result, made) = match context
+        .identity
+        .set_authenticator_for_command(command_id, fingerprint, account.id, &sealed)
+        .await
+        .map_err(identity_error)?
+    {
+        crate::identity::AuthenticatorStarted::Made => {
+            context.authenticators.clear_confirmation(account.id);
+            let secret = authenticator::base32(&seed);
+            (
+                json!({
+                    "uri": authenticator::otpauth_uri(&account.display_name, &secret),
+                    "secret": secret,
+                    "algorithm": "SHA1",
+                    "digits": authenticator::DIGITS,
+                    "period": authenticator::PERIOD_SECS,
+                }),
+                true,
+            )
+        }
+        crate::identity::AuthenticatorStarted::Kept => {
+            return Err(ApiError::conflict(
+                "this account already has an Authenticator; remove it with a code before adding another",
+            ));
+        }
+        crate::identity::AuthenticatorStarted::Recorded { answer } => (answer, false),
+    };
+    if made {
+        tracing::info!(
+            target: "neha::security",
+            event = "security.authenticator.started",
+            account = %account.id,
+            "a User started an Authenticator"
+        );
+    }
+
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: None,
+        events: Vec::new(),
+    })
+}
+
+/// Returns the caller's sealed seed and its opened bytes, when the seed is
+/// in the state the caller asks for: waiting for confirmation, or confirmed.
+async fn open_seed(
+    context: &CommandContext<'_>,
+    account: &Account,
+    confirmed: bool,
+) -> Result<(Vec<u8>, Vec<u8>), ApiError> {
+    let (sealed, is_confirmed) = context
+        .identity
+        .authenticator(account.id)
+        .await
+        .map_err(identity_error)?
+        .ok_or_else(|| {
+            ApiError::not_found(if confirmed {
+                "this account has no Authenticator"
+            } else {
+                "no Authenticator waits for a code; start one first"
+            })
+        })?;
+    if is_confirmed != confirmed {
+        return Err(ApiError::conflict(if confirmed {
+            "this Authenticator is already on"
+        } else {
+            "this Authenticator is already on; remove it to add another"
+        }));
+    }
+    let seed = context
+        .secrets
+        .open(&sealed)
+        .map_err(|_| ApiError::internal("cannot open the seed"))?;
+
+    Ok((sealed, seed))
+}
+
+/// The refusal a wrong code earns: the same words a wrong password earns.
+fn wrong_code() -> ApiError {
+    ApiError::new(
+        axum::http::StatusCode::UNAUTHORIZED,
+        ErrorCode::Unauthorized,
+        "invalid credentials",
+    )
+}
+
+/// The refusal a spent allowance of codes earns.
+fn too_many_codes() -> ApiError {
+    ApiError::new(
+        axum::http::StatusCode::TOO_MANY_REQUESTS,
+        ErrorCode::RateLimited,
+        "too many wrong codes; try again later",
+    )
+}
+
+/// The time step the code matches, or the refusal a wrong code earns.
+fn code_step(
+    seed: &[u8],
+    code: &str,
+    operation: &'static str,
+    account: Id,
+) -> Result<u64, ApiError> {
+    match authenticator::matches(seed, code, authenticator::unix_now()) {
+        Some(step) => Ok(step),
+        None => {
+            authenticator::log_refusal(operation, account);
+            Err(wrong_code())
+        }
+    }
+}
+
+/// Confirms the caller's waiting seed with one code, which turns the
+/// Authenticator on. The attempt is counted before the code is checked, and
+/// five wrong codes end the attempts for a while.
+async fn authenticator_confirm(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: &str,
+    code: &str,
+) -> Result<Outcome, ApiError> {
+    if let Some(replay) = replayed(context, account, command_id, fingerprint).await? {
+        return Ok(replay);
+    }
+    if !context.authenticators.reserve_confirmation(account.id) {
+        return Err(too_many_codes());
+    }
+    let (sealed, seed) = open_seed(context, account, false).await?;
+    let step = code_step(&seed, code, "confirm", account.id)?;
+    let result = match context
+        .identity
+        .confirm_authenticator_for_command(command_id, fingerprint, account.id, &sealed, step)
+        .await
+        .map_err(identity_error)?
+    {
+        crate::identity::AuthenticatorChange::Changed { answer } => {
+            context.authenticators.clear_confirmation(account.id);
+            tracing::info!(
+                target: "neha::security",
+                event = "security.authenticator.enabled",
+                account = %account.id,
+                "a User turned on an Authenticator"
+            );
+            answer
+        }
+        crate::identity::AuthenticatorChange::Recorded { answer } => {
+            recorded_owner(&answer, account)?;
+            answer
+        }
+        crate::identity::AuthenticatorChange::Absent => {
+            return Err(ApiError::not_found(
+                "no Authenticator waits for a code; start one first",
+            ));
+        }
+    };
+
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: None,
+        events: Vec::new(),
+    })
+}
+
+/// Removes the caller's Authenticator with one code, so a stolen session
+/// cannot switch it off.
+async fn authenticator_remove(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: &str,
+    code: &str,
+) -> Result<Outcome, ApiError> {
+    if let Some(replay) = replayed(context, account, command_id, fingerprint).await? {
+        return Ok(replay);
+    }
+    if !context.authenticators.reserve_confirmation(account.id) {
+        return Err(too_many_codes());
+    }
+    let (sealed, seed) = open_seed(context, account, true).await?;
+    let step = code_step(&seed, code, "remove", account.id)?;
+    let result = match context
+        .identity
+        .remove_authenticator_for_command(
+            command_id,
+            fingerprint,
+            account.id,
+            account.id,
+            Some(&sealed),
+            Some(step),
+        )
+        .await
+        .map_err(identity_error)?
+    {
+        crate::identity::AuthenticatorChange::Changed { answer } => {
+            context.authenticators.clear_confirmation(account.id);
+            tracing::info!(
+                target: "neha::security",
+                event = "security.authenticator.removed",
+                account = %account.id,
+                "a User removed an Authenticator"
+            );
+            answer
+        }
+        crate::identity::AuthenticatorChange::Recorded { answer } => {
+            recorded_owner(&answer, account)?;
+            answer
+        }
+        crate::identity::AuthenticatorChange::Absent => {
+            return Err(ApiError::not_found("this account has no Authenticator"));
+        }
+    };
+
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: None,
+        events: Vec::new(),
+    })
+}
+
+/// Removes another User's Authenticator; only the Space Owner or an Admin
+/// may, it needs no code, and a User's own is removed with one. A retry
+/// answers from the record, so it never removes a seed added since.
+async fn authenticator_reset(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: &str,
+    user: Id,
+) -> Result<Outcome, ApiError> {
+    if !account.administers() {
+        return Err(ApiError::forbidden(
+            "only the Space Owner or an Admin resets an Authenticator",
+        ));
+    }
+    if user == account.id {
+        return Err(ApiError::invalid_argument(
+            "remove your own Authenticator with a code",
+        ));
+    }
+    let result = match context
+        .identity
+        .remove_authenticator_for_command(command_id, fingerprint, account.id, user, None, None)
+        .await
+        .map_err(identity_error)?
+    {
+        crate::identity::AuthenticatorChange::Changed { answer } => {
+            context.authenticators.clear_confirmation(user);
+            tracing::info!(
+                target: "neha::security",
+                event = "security.authenticator.reset",
+                account = %account.id,
+                user = %user,
+                "an Admin reset a User's Authenticator"
+            );
+            answer
+        }
+        crate::identity::AuthenticatorChange::Recorded { answer } => {
+            recorded_owner(&answer, account)?;
+            answer
+        }
+        crate::identity::AuthenticatorChange::Absent => json!({
+            "user": account.id.to_string(),
+            "target": user.to_string(),
+            "enabled": false,
+        }),
+    };
+
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: None,
+        events: Vec::new(),
+    })
 }
 
 /// Makes an invitation link that admits one new User as a Member.
@@ -22890,6 +23242,8 @@ mod tests {
 
     use serde_json::{Value, json};
 
+    use crate::authenticator::Challenges;
+
     use super::{
         CommandContext, LoopCall, McpCatalog, MemoryPrompt, MemoryWrite, PendingRun,
         REPLAYED_MEMORY_RESULT, RecoveryPlan, SkillLibrary, VaultAnswer, ambiguous_path,
@@ -22934,6 +23288,7 @@ mod tests {
         blobs: Blobs,
         secrets: Secrets,
         identity: Identity,
+        authenticators: Challenges,
         links: ComputerLinks,
         screens: crate::screens::Screens,
         pairings: tokio::sync::Mutex<PairingAttempts>,
@@ -22975,6 +23330,7 @@ mod tests {
                 blobs,
                 secrets,
                 identity,
+                authenticators: Challenges::default(),
                 links: ComputerLinks::new(),
                 screens: crate::screens::Screens::default(),
                 pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
@@ -23005,6 +23361,7 @@ mod tests {
                 blobs: &self.blobs,
                 secrets: &self.secrets,
                 identity: &self.identity,
+                authenticators: &self.authenticators,
                 links: &self.links,
                 screens: &self.screens,
                 pairings: &self.pairings,
@@ -34931,6 +35288,7 @@ mod tests {
                             id: admin.id,
                             display_name: "Admin".to_owned(),
                             role: neha::role::Role::Member,
+                            authenticator: false,
                         },
                     )
                     .is_none()
@@ -34991,6 +35349,7 @@ mod tests {
                             id: admin.id,
                             display_name: "Admin".to_owned(),
                             role: neha::role::Role::Member,
+                            authenticator: false,
                         },
                     )
                     .is_none()
@@ -35051,6 +35410,7 @@ mod tests {
                             id: admin.id,
                             display_name: "Admin".to_owned(),
                             role: neha::role::Role::Member,
+                            authenticator: false,
                         },
                     )
                     .is_none()

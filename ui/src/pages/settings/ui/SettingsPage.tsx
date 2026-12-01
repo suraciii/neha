@@ -105,6 +105,10 @@ export default function SettingsPage(props: SettingsPageProps) {
         onSetRole={settings.setUserRole}
         onTransfer={settings.transferSpace}
         onWelcomeBot={settings.setWelcomeBot}
+        onAuthenticatorStart={settings.startAuthenticator}
+        onAuthenticatorConfirm={settings.confirmAuthenticator}
+        onAuthenticatorRemove={settings.removeAuthenticator}
+        onAuthenticatorReset={settings.resetAuthenticator}
         onRevokeSession={settings.revokeSession}
         onSignOut={props.signOut}
         onSignOutEverywhere={props.signOutEverywhere}

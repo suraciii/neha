@@ -578,7 +578,19 @@ label: string, } } | { "name": "invitation_list" } | { "name": "invitation_revok
 /**
  * The invitation.
  */
-invitation: string, } } | { "name": "space_settings" } | { "name": "space_update", "args": { 
+invitation: string, } } | { "name": "authenticator_start" } | { "name": "authenticator_confirm", "args": { 
+/**
+ * A code the caller's Authenticator shows.
+ */
+code: string, } } | { "name": "authenticator_remove", "args": { 
+/**
+ * A code the caller's Authenticator shows.
+ */
+code: string, } } | { "name": "authenticator_reset", "args": { 
+/**
+ * The User whose Authenticator to remove.
+ */
+user: string, } } | { "name": "space_settings" } | { "name": "space_update", "args": { 
 /**
  * Whether a User who joins receives their first Bot.
  */

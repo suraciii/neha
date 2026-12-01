@@ -37,8 +37,19 @@ The record holds at most one Space Owner. A transfer makes its receiver the Spac
 | Passkey | The Space has a domain and HTTPS |
 | Password | Every Space reached over the network |
 | An external provider | An Admin has added one as a Plugin |
+| An Authenticator code | The User has added an Authenticator |
 
 A signed-in client stays signed in until the User signs out, signs out everywhere, removes that client from the session list, or changes the password the client signed in with.
+
+## Authenticator
+
+A User MAY add an Authenticator to their account. The Space shows the key once, as a QR code and as text, and one code turns the Authenticator on.
+
+From then on a password signs the User in only with a code the app shows now, and the User removes the Authenticator with a code. A code passes once: the Space refuses it again within its thirty seconds, and refuses any code older than the last one it took.
+
+A wrong code ends the sign-in attempt as a wrong password does. A challenge admits no one after five wrong codes, five minutes, or a password change, and the User starts again with the password.
+
+The Space Owner or an Admin MAY remove another User's Authenticator without a code, so a User who lost the app signs in with the password alone and adds a new one. A User removes their own with a code. The Users list shows which Users added one.
 
 A User sees the clients signed in as them: each client's kind, the name it gave itself, when it signed in, when it last acted, and which one is the current client. The list records no address. A removed client is signed out at once, and its open connection closes.
 
@@ -80,4 +91,5 @@ The Space gives each of a Bot's Runs its own credential, which lets the Run act 
 
 - Removing a User from a Space, demoting one as removal, or leaving a Space.
 - Changing a forgotten password, or resetting another User's account.
+- Recovering an account whose Authenticator is lost when no other Admin can reset it.
 - Deleting a Space.

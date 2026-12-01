@@ -84,6 +84,7 @@ const UNIT_COMMAND_NAMES = [
   "space_settings",
   "invitation_create",
   "invitation_list",
+  "authenticator_start",
   "session_list",
   "session_revoke_all",
 ] as const;
@@ -163,6 +164,9 @@ const ARGUMENT_COMMAND_NAMES = [
   "plugin_disable",
   "invitation_create_labeled",
   "invitation_revoke",
+  "authenticator_confirm",
+  "authenticator_remove",
+  "authenticator_reset",
   "user_set_role",
   "user_transfer",
   "space_update",

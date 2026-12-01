@@ -1802,14 +1802,20 @@ async fn a_client_lists_and_ends_its_own_sessions() {
         )
         .await
         .unwrap();
-    let (_browser, browser_token) = identity
+    let neha_space::identity::Login::Session {
+        token: browser_token,
+        ..
+    } = identity
         .login_with(
             "Ada",
             "correct horse battery",
             neha_space::identity::SessionClient::new("browser", "Firefox"),
         )
         .await
-        .unwrap();
+        .unwrap()
+    else {
+        panic!("an account without an Authenticator signs in with the password");
+    };
     let owner_session = identity
         .authenticate_session(&owner_token)
         .await

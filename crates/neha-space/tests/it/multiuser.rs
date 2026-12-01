@@ -319,6 +319,361 @@ async fn pending_invitations_carry_a_label_and_revoke_alone() {
     running.shutdown().await;
 }
 
+/// Signs in with the test password and returns the answer's status and body.
+async fn password_sign_in(running: &Running, name: &str) -> (Value, reqwest::StatusCode) {
+    sign_in_as(running, name, PASSWORD).await
+}
+
+/// Signs in with a password and returns the answer's status and body.
+async fn sign_in_as(running: &Running, name: &str, password: &str) -> (Value, reqwest::StatusCode) {
+    let response = reqwest::Client::new()
+        .post(format!("{}/api/login", running.url()))
+        .json(&json!({"display_name": name, "password": password}))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    (json_or_text(response).await, status)
+}
+
+/// Reads a sign-in answer; a refusal may be plain text.
+async fn json_or_text(response: reqwest::Response) -> Value {
+    let text = response.text().await.unwrap();
+    serde_json::from_str(&text).unwrap_or(Value::String(text))
+}
+
+/// Completes a sign-in with the code and returns the status and body.
+async fn code_sign_in(
+    running: &Running,
+    name: &str,
+    challenge: &str,
+    code: &str,
+) -> (Value, reqwest::StatusCode) {
+    let response = reqwest::Client::new()
+        .post(format!("{}/api/login", running.url()))
+        .json(&json!({"display_name": name, "challenge": challenge, "totp": code}))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    (json_or_text(response).await, status)
+}
+
+/// A code that differs from the one the seed shows now.
+fn wrong_code(secret: &str) -> String {
+    let right = neha_space::test_support::authenticator::code(secret);
+    let flipped = if right.starts_with('0') { '1' } else { '0' };
+    format!("{flipped}{}", &right[1..])
+}
+
+/// A User with an Authenticator proves the password first and earns a
+/// challenge, which only a fresh code turns into one session, once. A wrong
+/// code is refused like a wrong password, a password change or a reset voids
+/// a challenge, a User cannot reset their own, every command replays its
+/// recorded answer, and removal needs a code.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_authenticator_asks_for_a_code_after_the_password() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner, owner_id, _owner_token) = owner_socket(&running, &invite).await;
+    use neha_space::test_support::authenticator as codes;
+    // A code passes once within its step, and the Space accepts a code one
+    // step either side of now and never one older than the last it took, so
+    // each seed spends at most two codes here.
+    let now = 0;
+    let next = 1;
+
+    // The seed comes once; a wrong code changes nothing, one code confirms
+    // it, and a retry of that command answers from the record.
+    let start = command(&mut owner, CommandCall::AuthenticatorStart).await;
+    let secret = start["secret"].as_str().unwrap().to_owned();
+    assert!(
+        start["uri"]
+            .as_str()
+            .unwrap()
+            .starts_with("otpauth://totp/Ada?secret="),
+        "{start}"
+    );
+    assert_eq!(start["digits"], 6);
+    assert_eq!(
+        try_command(
+            &mut owner,
+            CommandCall::AuthenticatorConfirm {
+                code: wrong_code(&secret)
+            }
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::Unauthorized
+    );
+    let list = command(&mut owner, CommandCall::UserList).await;
+    assert_eq!(list[0]["authenticator"], false, "{list}");
+    let confirm_id = Id::new();
+    let confirmed = try_command_with_id(
+        &mut owner,
+        confirm_id,
+        CommandCall::AuthenticatorConfirm {
+            code: codes::code_after(&secret, now),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(confirmed["enabled"], true);
+    let replayed = try_command_with_id(
+        &mut owner,
+        confirm_id,
+        CommandCall::AuthenticatorConfirm {
+            code: codes::code_after(&secret, now),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(replayed, confirmed, "a retry replays the confirmation");
+    assert_eq!(
+        try_command(&mut owner, CommandCall::AuthenticatorStart)
+            .await
+            .unwrap_err()
+            .0,
+        ErrorCode::Conflict
+    );
+    let list = command(&mut owner, CommandCall::UserList).await;
+    assert_eq!(list[0]["authenticator"], true, "{list}");
+
+    // The password alone earns a challenge and no session.
+    let (first, status) = password_sign_in(&running, "Ada").await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(first["mfa_required"], true, "{first}");
+    assert!(first.get("token").is_none(), "{first}");
+    let challenge = first["challenge"].as_str().unwrap().to_owned();
+
+    // A wrong code is refused like a wrong password; the right one turns a
+    // challenge into one session, which the challenge never gives twice. The
+    // confirmation used the current step, so the sign-in takes the next.
+    let (_body, status) = code_sign_in(&running, "Ada", &challenge, &wrong_code(&secret)).await;
+    assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED);
+    let right = codes::code_after(&secret, next);
+    let (second, status) = code_sign_in(&running, "Ada", &challenge, &right).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{second}");
+    let token = second["token"].as_str().unwrap().to_owned();
+    assert_eq!(me(&running, &token).await["display_name"], "Ada");
+    let (_body, status) = code_sign_in(&running, "Ada", &challenge, &right).await;
+    assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED);
+    // A code passes once within its step: a new challenge refuses it too,
+    // and the request's name does not move the attempt to another account.
+    let (again, status) = password_sign_in(&running, "Ada").await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{again}");
+    let again = again["challenge"].as_str().unwrap().to_owned();
+    let (_body, status) = code_sign_in(&running, "Mallory", &again, &right).await;
+    assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED);
+
+    // A password change voids the challenges the old password earned, before
+    // the code is even counted.
+    let (pending, status) = password_sign_in(&running, "Ada").await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    let pending = pending["challenge"].as_str().unwrap().to_owned();
+    command(
+        &mut owner,
+        CommandCall::PasswordChange {
+            current: PASSWORD.to_owned(),
+            new: "a fresh correct horse".to_owned(),
+        },
+    )
+    .await;
+    let (refused, status) = code_sign_in(&running, "Ada", &pending, &right).await;
+    assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED);
+    assert_eq!(refused["code"], "challenge_expired", "{refused}");
+
+    // Every wrong code was charged to Ada whatever name the request carried:
+    // a challenge's five wrong codes fill her bucket on their own, so her
+    // next password earns 429 while a name the request borrowed is untouched.
+    let fresh = "a fresh correct horse";
+    let (another, status) = sign_in_as(&running, "Ada", fresh).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{another}");
+    let another = another["challenge"].as_str().unwrap().to_owned();
+    let mut limited = false;
+    for _ in 0..5 {
+        let (_body, status) =
+            code_sign_in(&running, "Mallory", &another, &wrong_code(&secret)).await;
+        assert!(
+            status == reqwest::StatusCode::UNAUTHORIZED
+                || status == reqwest::StatusCode::TOO_MANY_REQUESTS,
+            "{_body}"
+        );
+        limited |= status == reqwest::StatusCode::TOO_MANY_REQUESTS;
+    }
+    assert!(limited, "Ada's bucket filled under a borrowed name");
+    let (refused, status) = sign_in_as(&running, "Ada", fresh).await;
+    assert_eq!(status, reqwest::StatusCode::TOO_MANY_REQUESTS, "{refused}");
+    let (other, status) = password_sign_in(&running, "Mallory").await;
+    assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED, "{other}");
+
+    // A User cannot reset their own without a code.
+    assert_eq!(
+        try_command(
+            &mut owner,
+            CommandCall::AuthenticatorReset { user: owner_id }
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::InvalidArgument
+    );
+
+    // A reset of a User who has no Authenticator is recorded too, so its
+    // retry never removes a seed the User added since.
+    let link = make_invite(&mut owner).await;
+    let (mut eve, eve_id, _eve_token) = member_socket(&running, &link, "Eve").await;
+    let no_op = Id::new();
+    let reset = try_command_with_id(
+        &mut owner,
+        no_op,
+        CommandCall::AuthenticatorReset { user: eve_id },
+    )
+    .await
+    .unwrap();
+    assert_eq!(reset["enabled"], false, "{reset}");
+    let eve_start = command(&mut eve, CommandCall::AuthenticatorStart).await;
+    let eve_secret = eve_start["secret"].as_str().unwrap().to_owned();
+    command(
+        &mut eve,
+        CommandCall::AuthenticatorConfirm {
+            code: codes::code_after(&eve_secret, now),
+        },
+    )
+    .await;
+    let replayed = try_command_with_id(
+        &mut owner,
+        no_op,
+        CommandCall::AuthenticatorReset { user: eve_id },
+    )
+    .await
+    .unwrap();
+    assert_eq!(replayed, reset, "a retry replays the no-op reset");
+    let list = users(&command(&mut owner, CommandCall::UserList).await);
+    let eve_row = list
+        .iter()
+        .find(|user| user["display_name"] == "Eve")
+        .unwrap();
+    assert_eq!(eve_row["authenticator"], true, "{eve_row}");
+
+    // A Member cannot reset another User's Authenticator.
+    assert_eq!(
+        try_command(&mut eve, CommandCall::AuthenticatorReset { user: owner_id })
+            .await
+            .unwrap_err()
+            .0,
+        ErrorCode::Forbidden
+    );
+
+    // A challenge names the seed it was issued against: after a reset and a
+    // new enrollment, the old challenge admits no one, even with a code the
+    // old Authenticator shows; a code the new one shows never matches it.
+    let (eve_pending, status) = password_sign_in(&running, "Eve").await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{eve_pending}");
+    let eve_pending = eve_pending["challenge"].as_str().unwrap().to_owned();
+    let reset_id = Id::new();
+    let reset = try_command_with_id(
+        &mut owner,
+        reset_id,
+        CommandCall::AuthenticatorReset { user: eve_id },
+    )
+    .await
+    .unwrap();
+    assert_eq!(reset["enabled"], false);
+    let list = users(&command(&mut owner, CommandCall::UserList).await);
+    let eve_row = list
+        .iter()
+        .find(|user| user["display_name"] == "Eve")
+        .unwrap();
+    assert_eq!(eve_row["authenticator"], false, "{eve_row}");
+    let (signed_in, status) = password_sign_in(&running, "Eve").await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert!(signed_in["token"].is_string(), "{signed_in}");
+    let eve_again = command(&mut eve, CommandCall::AuthenticatorStart).await;
+    let eve_again = eve_again["secret"].as_str().unwrap().to_owned();
+    command(
+        &mut eve,
+        CommandCall::AuthenticatorConfirm {
+            code: codes::code_after(&eve_again, now),
+        },
+    )
+    .await;
+    let (refused, status) = code_sign_in(
+        &running,
+        "Eve",
+        &eve_pending,
+        &codes::code_after(&eve_again, next),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED, "{refused}");
+    let (refused, status) = code_sign_in(
+        &running,
+        "Eve",
+        &eve_pending,
+        &codes::code_after(&eve_secret, next),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED);
+    assert_eq!(refused["code"], "challenge_expired", "{refused}");
+    let replayed = try_command_with_id(
+        &mut owner,
+        reset_id,
+        CommandCall::AuthenticatorReset { user: eve_id },
+    )
+    .await
+    .unwrap();
+    assert_eq!(replayed, reset, "a retry replays the reset");
+    let list = users(&command(&mut owner, CommandCall::UserList).await);
+    let eve_row = list
+        .iter()
+        .find(|user| user["display_name"] == "Eve")
+        .unwrap();
+    assert_eq!(eve_row["authenticator"], true, "{eve_row}");
+
+    // Eve removes her own with a code; a wrong one is refused, a retry
+    // replays the removal, and the password then signs her in alone again.
+    assert_eq!(
+        try_command(
+            &mut eve,
+            CommandCall::AuthenticatorRemove {
+                code: wrong_code(&eve_again)
+            }
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::Unauthorized
+    );
+    let remove_id = Id::new();
+    let removed = try_command_with_id(
+        &mut eve,
+        remove_id,
+        CommandCall::AuthenticatorRemove {
+            code: codes::code_after(&eve_again, next),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(removed["enabled"], false);
+    let replayed = try_command_with_id(
+        &mut eve,
+        remove_id,
+        CommandCall::AuthenticatorRemove {
+            code: codes::code_after(&eve_again, next),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(replayed, removed, "a retry replays the removal");
+    let (signed_in, status) = password_sign_in(&running, "Eve").await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert!(signed_in["token"].is_string(), "{signed_in}");
+
+    owner.close(None).await.unwrap();
+    eve.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_owner_changes_roles() {
     let (_dir, running, invite) = running().await;

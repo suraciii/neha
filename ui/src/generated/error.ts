@@ -3,4 +3,4 @@
 /**
  * A stable command-surface error code.
  */
-export type ErrorCode = "invalid_argument" | "unauthorized" | "forbidden" | "not_found" | "conflict" | "idempotency_conflict" | "cursor_expired" | "unsupported_version" | "rate_limited" | "cancelled" | "internal" | "unavailable" | "quota";
+export type ErrorCode = "invalid_argument" | "unauthorized" | "forbidden" | "not_found" | "conflict" | "idempotency_conflict" | "cursor_expired" | "unsupported_version" | "rate_limited" | "cancelled" | "internal" | "unavailable" | "quota" | "challenge_expired";

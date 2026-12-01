@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, api } from "@/shared/api";
+import { type Account, ApiError, api } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import AuthView from "./AuthView";
 
@@ -12,6 +12,120 @@ afterEach(() => {
 });
 
 describe("AuthView", () => {
+  const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
+
+  function answer(body: unknown, status = 200): Response {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+  }
+
+  async function passwordStep(onAuthed: (account: Account) => void = () => undefined) {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(answer({ mfa_required: true, challenge: "challenge-1" }));
+    const view = render(() => <AuthView mode="login" secret="" onAuthed={onAuthed} />);
+    const inputs = view.container.querySelectorAll("input");
+    flush(() => fireEvent.input(inputs[0]!, { target: { value: "Ada" } }));
+    flush(() => fireEvent.input(inputs[1]!, { target: { value: "correct horse battery" } }));
+    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+    await waitFor(() =>
+      expect(view.container.querySelector(".auth__card h2")?.textContent).toBe(
+        "Enter the code from your Authenticator",
+      ),
+    );
+    return { view, fetchSpy };
+  }
+
+  it("opens the code step when the password asks for an Authenticator", async () => {
+    const { view, fetchSpy } = await passwordStep();
+    expect(view.container.querySelector(".auth__hint")?.textContent).toBe(
+      "Open your Authenticator app and enter the six-digit code.",
+    );
+    const input = view.container.querySelector<HTMLInputElement>('input[name="totp"]')!;
+    expect(input.inputMode).toBe("numeric");
+    expect(input.autocomplete).toBe("one-time-code");
+    expect(input.maxLength).toBe(6);
+    expect(view.container.querySelector('input[name="password"]')).toBeNull();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/login",
+      expect.objectContaining({
+        credentials: "same-origin",
+        body: JSON.stringify({ display_name: "Ada", password: "correct horse battery" }),
+      }),
+    );
+    flush(() => fireEvent.click(buttonByText(view, "Back")));
+    expect(view.container.querySelector(".auth__card h2")?.textContent).toBe("Sign in to Neha");
+    expect(view.container.querySelector('input[name="password"]')).toBeTruthy();
+  });
+
+  it("signs in after the code, sending the challenge and six digits", async () => {
+    const onAuthed = vi.fn();
+    const fetchSecond = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(answer({ mfa_required: true, challenge: "challenge-1" }))
+      .mockResolvedValueOnce(answer(account));
+    const { view } = await passwordStep(onAuthed);
+    flush(() =>
+      fireEvent.input(view.container.querySelector('input[name="totp"]')!, {
+        target: { value: "123456" },
+      }),
+    );
+    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+    await waitFor(() => expect(onAuthed).toHaveBeenCalledWith(account));
+    expect(fetchSecond).toHaveBeenNthCalledWith(
+      2,
+      "/api/login",
+      expect.objectContaining({
+        credentials: "same-origin",
+        body: JSON.stringify({ display_name: "Ada", challenge: "challenge-1", totp: "123456" }),
+      }),
+    );
+  });
+
+  it("keeps the code step open and shows an inline error for a wrong code", async () => {
+    const { view, fetchSpy } = await passwordStep();
+    fetchSpy.mockResolvedValueOnce(
+      answer({ code: "unauthorized", message: "invalid credentials" }, 401),
+    );
+    flush(() =>
+      fireEvent.input(view.container.querySelector('input[name="totp"]')!, {
+        target: { value: "000000" },
+      }),
+    );
+    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+    await waitFor(() =>
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
+        "The code is not correct. Try again.",
+      ),
+    );
+    expect(view.container.querySelector('input[name="totp"]')).toBeTruthy();
+  });
+
+  it("returns to the password step with a note when the challenge is spent", async () => {
+    const { view, fetchSpy } = await passwordStep();
+    fetchSpy.mockResolvedValueOnce(
+      answer({ code: "challenge_expired", message: "the sign-in challenge is not usable" }, 401),
+    );
+    flush(() =>
+      fireEvent.input(view.container.querySelector('input[name="totp"]')!, {
+        target: { value: "123456" },
+      }),
+    );
+    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+    await waitFor(() =>
+      expect(view.container.querySelector(".auth__hint")?.textContent).toBe(
+        "Use the account that already belongs to this Space.",
+      ),
+    );
+    expect(view.container.querySelector(".auth__card")?.textContent).toContain(
+      "The sign-in timed out. Enter your password again.",
+    );
+    expect(view.container.querySelector('input[name="totp"]')).toBeNull();
+    expect(view.container.querySelector('input[name="password"]')).toBeTruthy();
+  });
+
   it("re-renders a sign-in error in the selected language", async () => {
     vi.spyOn(api, "login").mockRejectedValue(
       new ApiError(401, "unauthorized", "invalid credentials"),
@@ -89,3 +203,11 @@ describe("AuthView", () => {
     );
   });
 });
+
+function buttonByText(view: ReturnType<typeof render>, text: string): HTMLButtonElement {
+  const found = Array.from(view.container.querySelectorAll("button")).find(
+    (known) => known.textContent?.trim() === text,
+  );
+  if (!found) throw new Error(`no ${text} button`);
+  return found;
+}

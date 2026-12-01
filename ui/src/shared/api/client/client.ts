@@ -19,6 +19,14 @@ export class ApiError extends Error {
   }
 }
 
+/** Step one of a sign-in for an account with an Authenticator. */
+export interface LoginChallenge {
+  mfa_required: true;
+  challenge: string;
+}
+
+export type LoginResult = Account | LoginChallenge;
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     credentials: "same-origin",
@@ -51,10 +59,15 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ secret, display_name: displayName, password }),
     }),
-  login: async (displayName: string, password: string): Promise<Account> =>
-    request<Account>("/api/login", {
+  login: async (displayName: string, password: string): Promise<LoginResult> =>
+    request<LoginResult>("/api/login", {
       method: "POST",
       body: JSON.stringify({ display_name: displayName, password }),
+    }),
+  loginChallenge: async (displayName: string, challenge: string, totp: string): Promise<Account> =>
+    request<Account>("/api/login", {
+      method: "POST",
+      body: JSON.stringify({ display_name: displayName, challenge, totp }),
     }),
   // The bytes are the body; the name and media type ride in the query.
   uploadFile: async (

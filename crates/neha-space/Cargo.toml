@@ -17,6 +17,8 @@ aes-gcm = "0.10"
 argon2 = { version = "0.5", features = ["std"] }
 axum = { version = "0.8", features = ["http1", "json", "tokio", "ws"] }
 base64 = "0.23"
+data-encoding = "2"
+hmac = "0.13"
 eventsource-stream = "0.2"
 flate2 = "1"
 tar = "0.4"
@@ -33,6 +35,7 @@ semver = "1"
 sha2 = "0.11"
 serde_json.workspace = true
 serde_norway = "0.9.42"
+sha1 = "0.11"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
 subtle = "2"
 thiserror.workspace = true

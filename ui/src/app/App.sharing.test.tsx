@@ -35,9 +35,9 @@ function memberSpace() {
   space.account.role = "member";
   space.account.is_admin = false;
   space.users = [
-    { id: "u1", display_name: "Ada", role: "member" },
-    { id: "u2", display_name: "Grace", role: "owner" },
-    { id: "u3", display_name: "Linus", role: "member" },
+    { id: "u1", display_name: "Ada", role: "member", authenticator: false },
+    { id: "u2", display_name: "Grace", role: "owner", authenticator: false },
+    { id: "u3", display_name: "Linus", role: "member", authenticator: false },
   ];
   space.sharedBot.access = { kind: "named", users: ["u1"] };
   space.extraBots = [space.sharedBot];
@@ -225,8 +225,8 @@ describe("the Settings split", () => {
     space.account.role = "admin";
     space.account.is_admin = true;
     space.users = [
-      { id: "u1", display_name: "Ada", role: "admin" },
-      { id: "u2", display_name: "Grace", role: "owner" },
+      { id: "u1", display_name: "Ada", role: "admin", authenticator: false },
+      { id: "u2", display_name: "Grace", role: "owner", authenticator: false },
     ];
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
@@ -241,8 +241,8 @@ describe("the Settings split", () => {
     // The Owner makes the reader a Member: the Invitations section leaves the
     // list and its pane falls back to a section the reader may still read.
     space.users = [
-      { id: "u1", display_name: "Ada", role: "member" },
-      { id: "u2", display_name: "Grace", role: "owner" },
+      { id: "u1", display_name: "Ada", role: "member", authenticator: false },
+      { id: "u2", display_name: "Grace", role: "owner", authenticator: false },
     ];
     record("neha.user.updated", { user: "u1", role: "member" });
     await waitFor(() => expect(() => settingsSection(view, "Invitations")).toThrow());

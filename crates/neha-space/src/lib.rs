@@ -4,6 +4,7 @@
 //! every change enters it as an event whose sequence number is the cursor a
 //! reader resumes from.
 
+pub mod authenticator;
 pub mod blobs;
 pub mod catalog;
 pub mod commands;
@@ -56,6 +57,7 @@ pub use store::{AppendRequest, AppendResult, EventPage, Projection, Store, Store
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support {
+    pub use super::authenticator::test_support as authenticator;
     pub use super::commands::test_support as commands;
     pub use super::identity::test_support as identity;
     pub use super::server::test_support as server;

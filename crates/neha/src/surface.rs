@@ -624,6 +624,26 @@ pub enum CommandCall {
         /// The invitation.
         invitation: Id,
     },
+    /// Starts an Authenticator for the caller. The Space answers the seed
+    /// once: as the URI a QR code carries, and as text to type.
+    AuthenticatorStart,
+    /// Confirms the caller's waiting seed with one code, which turns the
+    /// Authenticator on.
+    AuthenticatorConfirm {
+        /// A code the caller's Authenticator shows.
+        code: String,
+    },
+    /// Removes the caller's Authenticator with one code.
+    AuthenticatorRemove {
+        /// A code the caller's Authenticator shows.
+        code: String,
+    },
+    /// Removes another User's Authenticator, so that User can sign in with
+    /// the password alone and add a new one. Only the Space Owner or an Admin may.
+    AuthenticatorReset {
+        /// The User whose Authenticator to remove.
+        user: Id,
+    },
     /// Reads the Space's settings.
     SpaceSettings,
     /// Changes the Space's settings. Only the Space Owner or an Admin may.

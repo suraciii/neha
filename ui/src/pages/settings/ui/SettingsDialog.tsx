@@ -1,7 +1,7 @@
-import qrcode from "qrcode-generator";
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type {
   Account,
+  AuthenticatorStart,
   Bot,
   CatalogStatus,
   CatalogVendor,
@@ -29,7 +29,9 @@ import { reachesOnlyLocally } from "../model/reach";
 import type { SettingsSection } from "../model/settings";
 import type { AdminComputer, DesktopCapability } from "../model/store";
 import { sameVaultBots } from "../model/vault";
+import AccountAuthenticator from "./AccountAuthenticator";
 import ModelSection from "./ModelSection";
+import QrCode from "./QrCode";
 
 // The glyph each section's row shows.
 const SECTION_ICON: Record<SettingsSection, string> = {
@@ -196,6 +198,10 @@ interface SettingsDialogProps {
   onTransfer: (user: string) => Promise<boolean>;
   // Turns the First Bot setting on or off; only the Space Owner or an Admin may.
   onWelcomeBot: (value: boolean) => Promise<boolean>;
+  onAuthenticatorStart: () => Promise<AuthenticatorStart | null>;
+  onAuthenticatorConfirm: (code: string) => Promise<boolean>;
+  onAuthenticatorRemove: (code: string) => Promise<boolean>;
+  onAuthenticatorReset: (user: string) => Promise<boolean>;
   // Ends one of the User's other sessions.
   onRevokeSession: (session: string) => Promise<boolean>;
   // Signs this client out, or every client of the User out.
@@ -237,42 +243,6 @@ function sessionLabel(session: Session): string {
 // states microseconds since the epoch.
 function sessionStamp(microseconds: number): string {
   return new Date(Math.floor(microseconds / 1_000)).toLocaleString(locale());
-}
-
-// The invitation link as a QR code, drawn from the code's own module grid. The
-// SVG keeps the light ground and the quiet zone a scanner expects, and the
-// modules stay crisp at any size.
-function InvitationQr(props: { link: string }) {
-  const code = createMemo(() => {
-    const qr = qrcode(0, "M");
-    qr.addData(props.link);
-    qr.make();
-    const count = qr.getModuleCount();
-    // The quiet zone around the grid, in modules, keeps a camera's finder
-    // pattern clear of the page behind the code.
-    const quiet = 4;
-    const modules: string[] = [];
-    for (let row = 0; row < count; row += 1) {
-      for (let col = 0; col < count; col += 1) {
-        if (qr.isDark(row, col)) modules.push(`M${col + quiet} ${row + quiet}h1v1h-1z`);
-      }
-    }
-    return { size: count + quiet * 2, path: modules.join("") };
-  });
-  return (
-    <svg
-      class="invite__qr"
-      role="img"
-      aria-label={t("settings.people.qr")}
-      viewBox={`0 0 ${code().size} ${code().size}`}
-      width="200"
-      height="200"
-      shape-rendering="crispEdges"
-    >
-      <rect class="invite__qr-ground" width={code().size} height={code().size} />
-      <path class="invite__qr-modules" d={code().path} />
-    </svg>
-  );
 }
 
 // Where a Model comes from, which is the base URL of its Provider.
@@ -655,6 +625,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // the Space is, so both ask twice.
   const [armedRevoke, setArmedRevoke] = createSignal<string | null>(null);
   const [armedTransfer, setArmedTransfer] = createSignal<string | null>(null);
+  // Losing an Authenticator needs an Admin's reset. It asks twice, like the
+  // other destructive actions in this dialog.
+  const [armedAuthenticatorReset, setArmedAuthenticatorReset] = createSignal<string | null>(null);
   // The Vault entry the User armed with a first press. Removing one discards the
   // value the Bot may use, so it asks twice.
   const [armedVaultRemove, setArmedVaultRemove] = createSignal<string | null>(null);
@@ -793,6 +766,19 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     setArmedTransfer(null);
     setNote(null);
     if (await props.onTransfer(user.id)) setNote(t("settings.people.transfer.done"));
+  }
+
+  async function resetAuthenticator(user: User) {
+    if (props.busy) return;
+    if (armedAuthenticatorReset() !== user.id) {
+      setArmedAuthenticatorReset(user.id);
+      return;
+    }
+    setArmedAuthenticatorReset(null);
+    setNote(null);
+    if (await props.onAuthenticatorReset(user.id)) {
+      setNote(t("settings.members.authenticator.reset.done"));
+    }
   }
 
   // What one section is called, in the User's words.
@@ -1903,6 +1889,12 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                                 </Show>
                               </span>
                               <span class="row__meta">{roleLabel(user.role)}</span>
+                              <Show when={user.authenticator}>
+                                <span class="row__meta">
+                                  <Icon name="key" size="sm" />{" "}
+                                  {t("settings.members.authenticator.on")}
+                                </span>
+                              </Show>
                             </span>
                             {/* The Space Owner's role changes only by transfer, and
                             a User never changes its own: both controls stay off
@@ -1934,6 +1926,29 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                                 {armedTransfer() === user.id
                                   ? t("settings.people.transfer.armed", { name: user.display_name })
                                   : t("settings.people.transfer")}
+                              </button>
+                            </Show>
+                            {/* A User removes their own with a code in Account; a
+                                reset is for another User's. */}
+                            <Show
+                              when={
+                                administers() && user.authenticator && user.id !== props.account.id
+                              }
+                            >
+                              <button
+                                class={`btn ${
+                                  armedAuthenticatorReset() === user.id
+                                    ? "btn--danger"
+                                    : "btn--quiet"
+                                }`}
+                                type="button"
+                                disabled={props.busy}
+                                onClick={() => void resetAuthenticator(user)}
+                              >
+                                <Icon name="key" size="sm" />
+                                {armedAuthenticatorReset() === user.id
+                                  ? t("settings.members.authenticator.reset.armed")
+                                  : t("settings.members.authenticator.reset")}
                               </button>
                             </Show>
                           </div>
@@ -2010,7 +2025,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                             </button>
                           </div>
                         </div>
-                        <InvitationQr link={link()} />
+                        <QrCode value={link()} label={t("settings.people.qr")} />
                       </section>
                     )}
                   </Show>
@@ -2052,6 +2067,16 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   <p class="settings-section__meta">
                     {props.account.display_name} · {roleLabel(props.account.role)}
                   </p>
+
+                  <AccountAuthenticator
+                    userId={props.account.id}
+                    users={props.users}
+                    busy={props.busy}
+                    error={props.error}
+                    onStart={props.onAuthenticatorStart}
+                    onConfirm={props.onAuthenticatorConfirm}
+                    onRemove={props.onAuthenticatorRemove}
+                  />
 
                   <h3 class="panel__subtitle">{t("settings.account.sessions")}</h3>
                   <p class="panel__note">{t("settings.account.sessions.note")}</p>
