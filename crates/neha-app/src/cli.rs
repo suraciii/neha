@@ -293,7 +293,7 @@ enum ProviderCommand {
         #[arg(long, conflicts_with = "models")]
         discover: bool,
     },
-    /// Connect a vendor the catalog knows.
+    /// Connect a Provider the catalog knows.
     Connect {
         /// The catalog vendor id, such as openai or deepseek.
         vendor: String,
