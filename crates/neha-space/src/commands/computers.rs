@@ -6,7 +6,10 @@
 //! movement call the same helpers so a Computer is never assembled under
 //! two different rule sets.
 
+use neha::error::ErrorCode;
+
 use crate::identity::PairingRequest;
+use crate::server::identity_error;
 use crate::workers::WorkerPhase;
 
 use super::*;
