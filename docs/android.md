@@ -13,8 +13,8 @@ Actions. Android asks you to allow installs from that source the first time.
 The artifact is a signed release when the repository holds the signing secrets,
 and a debug preview otherwise.
 
-The app needs Android 7.0 (API 24) or later. The repository builds it with
-Platform 36 and Build-Tools 36.0.0.
+The app needs Android 7.0 (API 24) or later with a current Android System
+WebView. The repository builds it with Platform 36 and Build-Tools 36.0.0.
 
 ## Connect
 
@@ -31,11 +31,14 @@ app.
 ## What the app does
 
 - A link outside the Space opens in your browser.
+- A provider sign-in the Space starts opens in a Neha window and returns to the
+  same Space; the window closes when the Space answers.
 - A File in a Chat downloads to Android's Downloads folder.
 - A Space that cannot be reached shows a retry screen; it holds no offline
   Messages.
 - Safe areas, the on-screen keyboard, and the phone Back action behave as they
-  do in the installed browser client: Back closes an open Chat first.
+  do in the installed browser client: Back closes an open Chat or library
+  first.
 - The pages come from the Space, so updating the Space updates the app. A new
   APK is only needed when the shell itself changes.
 

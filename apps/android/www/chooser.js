@@ -36,21 +36,17 @@
       note.textContent = "This screen runs inside the Neha app.";
       return;
     }
-    // A later launch opens the last Space. Back from a Space's root loads this
-    // screen with ?choose=1, which keeps the chooser on screen instead.
+    // A later launch opens the last Space natively. This screen shows the
+    // saved address when Back from the Space's first page opens it with
+    // ?choose=1; a first launch has no saved address and shows the empty form.
     const choosing = new URLSearchParams(window.location.search).has("choose");
     try {
-      const state = await bridge.state();
-      if (state && state.origin) {
-        if (!choosing) {
-          // Replace this shell page rather than stacking the Space above it,
-          // so Back from the Space's first page reaches the address screen
-          // instead of this booting one.
-          window.location.replace(state.origin);
-          return;
+      if (choosing) {
+        const state = await bridge.state();
+        if (state && state.origin) {
+          input.value = state.origin;
+          input.select();
         }
-        input.value = state.origin;
-        input.select();
       }
     } catch {
       // A missing saved Space is the normal first launch.

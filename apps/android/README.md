@@ -1,10 +1,15 @@
 # Neha for Android
 
 The Android shell of Neha. It is a Capacitor 8 project outside the core Rust
-workspace. The shell loads a Space's own origin in the system WebView, so the
-browser client, its sign-in, and its session cookie stay in the Space; the app
-only adds the address screen, the Back action, downloads, external links, and
-the offline screen.
+workspace. The shell loads a Space's own origin in a WebView, so the browser
+client, its sign-in, and its session cookie stay in the Space; the app only adds
+the address screen, the Back action, downloads, external links, and the offline
+screen.
+
+The Space runs in a WebView of its own, without Capacitor's bridge. The bundled
+address and error pages run in Capacitor's WebView and are the only pages that
+may call the shell plugin. Both WebViews share Android's cookie jar, so the
+Space's session and a provider sign-in still work.
 
 ## What the shell adds
 
@@ -12,18 +17,25 @@ the offline screen.
   page. It accepts `https://`, an invitation link, or loopback `http://` for
   development. The exact page is loaded, so an invitation's fragment reaches
   the Space's own join screen.
+- **A plain Space WebView.** The remote page gets no JavaScript interface and
+  no Capacitor bridge; it may use its own client and session, not the shell's
+  native operations.
 - **One saved Space**, because Android's WebView keeps one cookie jar and the
   app shows one Space at a time. Only the origin is saved; an invitation page
   is used once.
-- **Back** follows the WebView's history, so the client's own Chat and surface
-  history closes first. On the Space's first page it opens the address screen,
-  and on the address screen it leaves the app.
-- **External links** open in the system browser. Only the saved Space's origin
-  and the shell's own pages load inside the WebView.
+- **Back** steps the client's own route history, so an open Chat, library, or
+  other surface closes first. On the Space's first page it opens the address
+  screen, and on the address screen it leaves the app.
+- **External links** open in the system browser. The Space's pages stay in
+  their WebView; a provider sign-in page gets a temporary window of its own.
+- **A provider sign-in** opened by the Space runs in an in-app window that
+  shares the cookie jar, so the Space's bind nonce and the provider's callback
+  stay in one browser. The window has no native bridge and closes when the
+  Space answers the callback.
 - **Downloads** go through Android's `DownloadManager`, carrying the Space's
   cookie, so a File lands in the system Downloads folder.
-- **Offline** uses Capacitor's error page: the `error.html` here offers Try
-  again and Change Space. The shell has no copy of the record.
+- **Offline** uses the bundled error page: `error.html` offers Try again and
+  Change Space. The shell has no copy of the record.
 
 ## Requirements
 
@@ -110,6 +122,8 @@ origin change and saves the canonical address.
   browser client and the desktop app still support notifications.
 - There is no in-app updater. The Space serves the client, so a Space update
   reaches the app; a shell update needs a new APK.
+- A downloaded File keeps the name the Space's URL carries; the Space serves
+  File bytes by id, so the saved name can differ from the File's display name.
 - A `blob:` or `data:` download has no URL for `DownloadManager`; the app
   reports that it cannot download it. Files in Chats are served over HTTPS and
   download normally.

@@ -4,7 +4,7 @@
   "webDir": "www",
   "server": {
     "androidScheme": "https",
-    "allowNavigation": ["*"],
+    "allowNavigation": [],
     "errorPath": "error.html"
   },
   "android": {
