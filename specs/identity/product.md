@@ -70,7 +70,9 @@ A Local Computer on the Space's own machine needs no code. A User starts the pai
 
 A Local Computer on another machine prints a pairing code. A signed-in User enters that code in an app or a browser to approve the machine, and the Computer belongs to that User.
 
-A Bot has no account. The Space gives a Bot its own credential when the Bot is created, and the Bot's loop uses it to act as the Bot.
+A Bot has no account.
+
+The Space gives each of a Bot's Runs its own credential, which lets the Run act as the Bot in that Run's Chat for the User who asked. The credential stops working when the Run ends.
 
 ## What this does not do yet
 

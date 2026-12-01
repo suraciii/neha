@@ -10,7 +10,7 @@ Identity has to disappear for a user alone, work on whatever the Space runs on, 
 
 A User's identity is an account on the Space: a display name and a way to sign in.
 
-A Local Space signs its first user in without a prompt; that user is its Space Owner.
+A Local Space opens its startup invitation by itself, and its first User joins from that page. That User becomes its Space Owner.
 
 A Space reached over the network signs a User in with a passkey, with a password, or with an external provider added as a Plugin.
 
@@ -33,7 +33,7 @@ Sign-in methods are Plugins because a Space that already has an identity provide
 ## Principles
 
 - **Accounts live on the Space.** A User is known to a Space by an account on it, with a display name and a way to sign in.
-- **No sign-in step when alone.** A Local Space signs its first user in without a prompt, and that user is its Space Owner.
+- **No link to obtain when alone.** A Local Space opens its startup invitation by itself for its first User.
 - **Passkey when the Space can, password always.** A Space with a domain and HTTPS offers a passkey; every Space reached over the network offers a password.
 - **Invite by link.** An Admin makes an invitation link; the invited User sets up their own account.
 - **Devices join by code; a same-machine Computer by ticket.** A CLI shows a code, and a signed-in User enters it; a Local Computer on the Space's own machine joins through a local ticket.
@@ -41,7 +41,7 @@ Sign-in methods are Plugins because a Space that already has an identity provide
 
 ## What this enables
 
-- Using Neha alone with nothing to set up.
+- Using Neha alone, from the page the desktop opens by itself.
 - A home server on a local network that anyone in the house can join.
 - A Space that reuses the identity provider a household or company already runs.
 - A CLI and headless machines that never ask for a password.
