@@ -1964,8 +1964,10 @@ async fn a_session_ends_when_it_is_idle_or_old_enough() {
     assert!(identity.authenticate(&token).await.unwrap().is_none());
     assert_eq!(session_rows(&identity).await, 0, "the expired row is gone");
 
-    // A session signed in long enough ago ends whatever it did since.
-    let (_owner, token) = identity
+    // A session signed in long enough ago ends whatever it did since, and
+    // every reader agrees before it acts: a socket's commands, a push
+    // dispatch, the list the User reads, and the broadcast of live sessions.
+    let (owner, token) = identity
         .login("Ada", "correct horse battery")
         .await
         .unwrap();
@@ -1976,6 +1978,19 @@ async fn a_session_ends_when_it_is_idle_or_old_enough() {
         Some(now - SESSION_AGE_TTL_SECS * 1_000_000 - 1),
     )
     .await;
+    let session: Id = sqlx::query_scalar::<_, String>("SELECT id FROM sessions")
+        .fetch_one(pool(&identity))
+        .await
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        identity.sessions(owner.id).await.unwrap().is_empty(),
+        "the list the User reads skips it"
+    );
+    assert!(identity.live_session_ids().await.unwrap().is_empty());
+    assert!(!identity.session_exists(owner.id, session).await.unwrap());
+    assert!(!identity.session_is_live(owner.id, session).await.unwrap());
     assert!(identity.authenticate(&token).await.unwrap().is_none());
     assert_eq!(session_rows(&identity).await, 0, "the aged row is gone");
 }

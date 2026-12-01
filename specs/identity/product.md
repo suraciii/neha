@@ -39,9 +39,9 @@ The record holds at most one Space Owner. A transfer makes its receiver the Spac
 | An external provider | An Admin has added one as a Plugin |
 | An Authenticator code | The User has added an Authenticator |
 
-A signed-in client stays signed in until the User signs out, signs out everywhere, removes that client from the session list, or changes the password the client signed in with.
+A signed-in client stays signed in until the User signs out, signs out everywhere, removes that client from the session list, changes the password the client signed in with, or its lifetime runs out.
 
-A client that acts no more for thirty days signs in again. A client signed in more than six months ago signs in again, whatever it did since.
+The lifetime ends a client that has not acted for thirty days, and one that signed in more than a hundred and eighty days ago whatever it did since. The Space refuses such a client before it acts again, and no longer lists it.
 
 ## Authenticator
 
