@@ -576,7 +576,9 @@ fn browser_command(settings: &DesktopSettings, display: &str, folder: &Path) -> 
         .env("PATH", DESKTOP_PATH)
         .env("DISPLAY", display)
         .env("HOME", folder)
-        .args(["--user-data-dir", &profile.to_string_lossy()])
+        // Debian's chromium wrapper reorders unknown flags and their separate
+        // values, so the profile must be one argument.
+        .arg(format!("--user-data-dir={}", profile.display()))
         .args(["--no-sandbox", "--disable-dev-shm-usage"])
         .args([
             "--test-type",
@@ -843,11 +845,11 @@ mod tests {
             .collect();
         let at = args
             .iter()
-            .position(|arg| arg == "--user-data-dir")
+            .position(|arg| arg.starts_with("--user-data-dir="))
             .expect("the command names the profile");
         assert_eq!(
-            args[at + 1],
-            folder.join(".browser").to_string_lossy(),
+            args[at],
+            format!("--user-data-dir={}", folder.join(".browser").display()),
             "the profile sits beside the Bot's files"
         );
         assert!(args.iter().any(|arg| arg == "--no-sandbox"));
