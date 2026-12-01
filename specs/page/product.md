@@ -62,7 +62,7 @@ A change to sharing takes effect for the next read. A reader whose access is rev
 
 ## Opening a Page
 
-A reader opens a Page Card or a Page from its Bot's Library. The viewer shows the Page's current title and version and its HTML, and a Back control returns to the Chat or Library it came from.
+A reader opens a Page Card or a Page from its Bot's [Library](../library/product.md). The viewer shows the Page's current title and version and its HTML, and a Back control returns to the Chat or Library it came from.
 
 The HTML runs sandboxed: it MAY run inline scripts and styles, but it has no same-origin access, no network, no forms, no popups, no top-level navigation, and no access to the Space. The Space serves the current version only, with a policy that enforces those limits and with the reader's access checked on every request.
 

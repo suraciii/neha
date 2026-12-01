@@ -38,6 +38,12 @@ The owner can rename a Page in the viewer. A rename changes the title without ad
 
 Deleting a Page removes it from every reader, revokes its shares, and makes its Cards unavailable. The Space keeps the stored HTML; no reader can reach it.
 
+## In the Bot's Library
+
+The **Library** tab of the Bot's page lists the Pages you can read and the Files the Bot delivered in your Chats. Filter it to All, Pages, Files, or Shared.
+
+Pin an item to keep it at the top; a pin belongs to your view in this browser, not to the Page or the Space. The remaining rows fall into Today, This week, and Older. Opening a Page from the Library uses the same viewer and its current version.
+
 ## From the CLI
 
 ```bash
@@ -57,4 +63,4 @@ A User's credential can read and manage a Page. Only a Bot's shell creates or up
 - A Page version is at most 2 MiB.
 - A title is at most 200 bytes.
 - A Page has no public link, no Group sharing, and no older-version viewer yet.
-- The first release has no Page search or pinned Pages.
+- The Library has no search in this release.

@@ -724,6 +724,24 @@ export function pageOf(overrides: Partial<PageView> = {}): PageView {
   };
 }
 
+// One File as the record holds it, with the fields a test does not name left
+// as the fake Space's first File a Bot delivered.
+export function fileOf(overrides: Partial<FileSummary> = {}): FileSummary {
+  return {
+    id: "lf1",
+    chat: "h1",
+    name: "report.html",
+    media_type: "text/html",
+    size: 1200,
+    sha256: "ab".repeat(32),
+    author: { kind: "bot", id: "b1" },
+    acting: "u1",
+    at: new Date().toISOString(),
+    seq: "6",
+    ...overrides,
+  };
+}
+
 // A copy of one Page, so a caller cannot change the fake Space's own state
 // through the answer it renders.
 function copyPage(view: PageView): PageView {
@@ -908,6 +926,9 @@ export const space = {
     waiting?: RunWait | null;
   },
   chatDelay: null as null | ((chatId: string) => Promise<void>),
+  // A `page_library` read can be held open, so a test can read the loading
+  // state and a failed read's retry.
+  pageLibraryDelay: null as null | (() => Promise<void>),
   handlers: null as SubscriptionHandlers | null,
   // What the record says about each Run. A Run this map omits has succeeded.
   // A Run can also carry the steps and actions the record holds for it, which
@@ -1175,6 +1196,7 @@ export const space = {
     space.takeovers = [];
     space.takeoverReply = null;
     space.chatDelay = null;
+    space.pageLibraryDelay = null;
     space.handlers = null;
     space.runs = {};
     space.runShows = [];
@@ -1674,6 +1696,7 @@ export class FakeCommands {
       }
       case "page_library": {
         const asked = args as { bot: string };
+        if (space.pageLibraryDelay) await space.pageLibraryDelay();
         const pages: PageSummary[] = space.pages
           .filter((page) => page.bot === asked.bot && space.pagePrivate[page.id] !== true)
           .map((page) => ({
@@ -1687,7 +1710,12 @@ export class FakeCommands {
             shared: page.owner !== space.account.id,
             updated: page.updated,
           }));
-        const answer: PageLibraryView = { bot: asked.bot, pages, files: [] };
+        // The Space answers only the Files this Bot delivered in Chats the
+        // caller may read; the fake Space's Chats are all the caller's own.
+        const files = space.files.filter(
+          (file) => file.author.kind === "bot" && file.author.id === asked.bot,
+        );
+        const answer: PageLibraryView = { bot: asked.bot, pages, files };
         return answer as T;
       }
       case "page_rename": {

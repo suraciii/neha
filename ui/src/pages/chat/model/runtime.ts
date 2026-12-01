@@ -197,6 +197,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // viewer re-read the Page they show when this moves, so another client's
   // save, rename, sharing change, or deletion reaches them without polling.
   const [pageEvents, setPageEvents] = createSignal(0);
+  // How many Files the record reported. A Bot's Library re-reads when this
+  // moves, so a File the Bot delivers while the Library is open appears
+  // without polling; the open Chat keeps refreshing as it always did.
+  const [fileEvents, setFileEvents] = createSignal(0);
   // Which opening of a Bot page the User is on. A write that lands after they
   // opened another Bot belongs to the page they left, so every answer checks
   // this before it writes: the User may have moved on while it was on its way.
@@ -1213,6 +1217,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       setPageEvents((count) => count + 1);
       return;
     }
+    // A File arrived. The event still refreshes the open Chat below; the count
+    // is what tells a Bot's Library that its Files changed.
+    if (event.kind === "neha.file.added") setFileEvents((count) => count + 1);
     // An event that changed what a library holds or who may use it: the views
     // read the lists it touched again. Every other event leaves them alone.
     if (isLibraryEvent(event.kind)) setLibraryEvents((count) => count + 1);
@@ -3051,6 +3058,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     openBotPanel,
     pageBotId,
     pageEvents,
+    fileEvents,
     panes,
     refreshComputers,
     refreshVault,
