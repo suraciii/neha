@@ -22,23 +22,12 @@ pnpm --dir ui install --frozen-lockfile
 pnpm --dir ui build
 ```
 
-`just` is the supported command surface:
+`just` is the supported command surface; `just --list` prints every recipe with its comment, and the [Justfile](../Justfile) is the source. Three recipes matter most:
 
 ```bash
-just fmt          # formatting check
-just clippy       # lints; warnings fail
-just test         # workspace tests
-just deny         # licenses, advisories, duplicate versions, registry sources
-just test-s3      # neha-space tests with the S3 tests switched on
-just doc          # documentation build; warnings fail
-just check-specs  # links, headings, modal case, presentation
-just checks       # the gate's fast half
-just ci           # the full gate, including the browser client
-just ui-deps      # install the browser client's locked dependencies
-just ui-check     # type-check, test, and build the browser client
-just android-deps # install the Android shell's locked dependencies
-just android-check # run the Android shell's unit tests
-just android-apk  # build the Android APK; see docs/android.md
+just checks               # the gate's fast half
+just ci                   # the full gate, including the browser client
+just verify ../neha-evidence   # run the gate and retain its evidence outside the repository
 ```
 
 `just ci` does not build the Android APK; a release build is signed, and
