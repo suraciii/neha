@@ -112,14 +112,7 @@ public class NehaSpacePlugin extends Plugin {
     }
 
     private boolean isLocal(Uri url) {
-        Uri local = Uri.parse(getBridge().getLocalUrl());
-        String host = url.getHost();
-        return host != null
-            && url.getScheme() != null
-            && local.getScheme() != null
-            && url.getScheme().equalsIgnoreCase(local.getScheme())
-            && local.getHost() != null
-            && host.equalsIgnoreCase(local.getHost());
+        return SpaceAddress.sameOrigin(url.toString(), getBridge().getLocalUrl());
     }
 
     private void openExternal(Uri url) {

@@ -4,6 +4,7 @@ import android.graphics.Bitmap;
 import android.net.Uri;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import java.util.Locale;
@@ -18,6 +19,7 @@ import java.util.Locale;
 final class SpaceWebViewClient extends WebViewClient {
 
     private final MainActivity activity;
+    private boolean failedMainFrame;
 
     SpaceWebViewClient(MainActivity activity) {
         this.activity = activity;
@@ -53,17 +55,33 @@ final class SpaceWebViewClient extends WebViewClient {
             activity.restoreSpace(view);
             return;
         }
+        failedMainFrame = false;
         activity.onSpacePageStarted(url);
     }
 
     @Override
     public void onPageFinished(WebView view, String url) {
+        if (failedMainFrame) return;
         activity.onSpacePageFinished(url);
     }
 
     @Override
     public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-        if (request.isForMainFrame()) activity.showError();
+        if (!request.isForMainFrame()) return;
+        failedMainFrame = true;
+        activity.showError();
+    }
+
+    @Override
+    public void onReceivedHttpError(
+        WebView view,
+        WebResourceRequest request,
+        WebResourceResponse errorResponse
+    ) {
+        if (!request.isForMainFrame()) return;
+        if (errorResponse.getStatusCode() < 500) return;
+        failedMainFrame = true;
+        activity.showError();
     }
 
     private static String lower(String value) {

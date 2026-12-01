@@ -257,7 +257,9 @@ public class MainActivity extends BridgeActivity {
         if (url == null) return;
         String origin = new SpaceStore(this).origin();
         if (origin != null && SpaceAddress.sameOrigin(url, origin)) {
-            lastRequested = origin;
+            // Keep the address the load was asked for until it succeeds: an
+            // initial invitation that fails must be retried with its path and
+            // fragment intact, not replaced by the Space root.
             lastSpaceUrl = url;
         }
     }
@@ -460,14 +462,7 @@ public class MainActivity extends BridgeActivity {
 
     private boolean isLocalPage(String shown, String local, String path) {
         if (shown == null || local == null) return false;
-        Uri page = Uri.parse(shown);
-        Uri base = Uri.parse(local);
-        return path.equals(page.getPath())
-            && page.getScheme() != null
-            && page.getScheme().equalsIgnoreCase(base.getScheme())
-            && page.getHost() != null
-            && base.getHost() != null
-            && page.getHost().equalsIgnoreCase(base.getHost());
+        return path.equals(Uri.parse(shown).getPath()) && SpaceAddress.sameOrigin(shown, local);
     }
 
     void openExternal(Uri url) {
