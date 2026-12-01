@@ -1,0 +1,180 @@
+//! How a Bot's durable Memory entries project the rules and notes it keeps.
+//!
+//! An entry belongs to its Bot's owner, one User's Chat, or a Group. A write
+//! can replace only entries the acting User may remove, and the old entries
+//! stay in the record as superseded. Removal and recorded answers keep the
+//! same authority rules as the command that wrote them.
+
+use neha::memory::{MemoryKind, MemoryScope};
+use neha::record::{Author, Event, MemoryAdded, MemoryAnswered, MemoryRemoved};
+
+use super::{MemoryView, State};
+
+/// Adds a Memory entry and supersedes the entries it replaces.
+pub(super) fn apply_added(
+    state: &mut State,
+    event: &Event,
+    data: MemoryAdded,
+) -> Result<(), String> {
+    let owner = state
+        .bots
+        .get(&data.bot)
+        .map(|bot| bot.owner)
+        .ok_or("a memory entry must belong to an existing Bot")?;
+    if !matches!(event.author, Author::Bot(author) if author == data.bot) {
+        return Err("a memory entry is written by its Bot".to_owned());
+    }
+    if event.acting != Some(data.acting) {
+        return Err("a memory entry names the User the Bot acts for".to_owned());
+    }
+    // The scope follows from the conversation the entry was written in: the
+    // owner's entries are `owner`, and a User's entries live in that User's
+    // own Chat with the Bot.
+    match data.scope {
+        MemoryScope::Owner => {
+            if data.acting != owner {
+                return Err("an owner entry is written for the Bot's owner".to_owned());
+            }
+        }
+        MemoryScope::User => {
+            let Some(scope) = data.scope_id else {
+                return Err("a user entry names its Chat".to_owned());
+            };
+            let chat = state
+                .chats
+                .get(&scope)
+                .ok_or("a user entry belongs to one of the Bot's Chats")?;
+            if chat.bot != data.bot {
+                return Err("a user entry belongs to one of the Bot's Chats".to_owned());
+            }
+            if chat.owner != data.acting || data.acting == owner {
+                return Err("a user entry belongs to the acting User's own Chat".to_owned());
+            }
+        }
+        MemoryScope::Group => {}
+    }
+    if state
+        .memories
+        .iter()
+        .any(|entry| entry.memory == data.memory)
+    {
+        return Err("a memory entry is recorded once".to_owned());
+    }
+    // The write replaces only entries the acting User may remove, so a rule
+    // cannot be replaced by someone it does not bind.
+    for replaced in &data.replaces {
+        let target = state
+            .memories
+            .iter()
+            .find(|entry| entry.memory == *replaced && entry.bot == data.bot)
+            .ok_or("a replaced entry must belong to the Bot's memory")?;
+        if target.superseded {
+            return Err("a replaced entry must still apply".to_owned());
+        }
+        if !target.removable_by(data.acting, owner) {
+            return Err("only the acting User's entries can be replaced".to_owned());
+        }
+    }
+    for replaced in &data.replaces {
+        if let Some(target) = state
+            .memories
+            .iter_mut()
+            .find(|entry| entry.memory == *replaced)
+        {
+            target.superseded = true;
+            target.superseded_by = Some(data.memory);
+        }
+    }
+    state.memories.push(MemoryView {
+        memory: data.memory,
+        bot: data.bot,
+        kind: data.kind,
+        scope: data.scope,
+        scope_id: data.scope_id,
+        author: data.author,
+        author_bot: data.author_bot,
+        acting: data.acting,
+        source: data.source,
+        source_kind: data.source_kind,
+        text: data.text,
+        seq: event.seq,
+        superseded: false,
+        superseded_by: None,
+    });
+    Ok(())
+}
+
+/// Removes a Memory entry under the Bot or User's authority.
+pub(super) fn apply_removed(
+    state: &mut State,
+    event: &Event,
+    data: MemoryRemoved,
+) -> Result<(), String> {
+    let position = state
+        .memories
+        .iter()
+        .position(|entry| entry.memory == data.memory)
+        .ok_or("a removed memory entry must exist")?;
+    if state.memories[position].superseded {
+        return Err("a removed memory entry must still apply".to_owned());
+    }
+    let entry = state.memories[position].clone();
+    let owner = state
+        .bots
+        .get(&entry.bot)
+        .map(|bot| bot.owner)
+        .ok_or("a memory entry must belong to an existing Bot")?;
+    match event.author {
+        // The Bot removes a note it wrote for the User it acts for; it never
+        // removes a rule on its own.
+        Author::Bot(bot) => {
+            if bot != entry.bot {
+                return Err("the Bot removes only its own memory".to_owned());
+            }
+            let acting = event
+                .acting
+                .ok_or("a Bot's removal names the User it acts for")?;
+            if entry.kind != MemoryKind::Note || !entry.author_bot || entry.acting != acting {
+                return Err("a Bot removes only its own note".to_owned());
+            }
+        }
+        Author::User(user) => {
+            let acting = event.acting.unwrap_or(user);
+            if !entry.removable_by(acting, owner) {
+                return Err("only an entry its remover may clear".to_owned());
+            }
+        }
+    }
+    state.memories.remove(position);
+    Ok(())
+}
+
+/// Records the answer a Run's Memory call received.
+pub(super) fn apply_answered(
+    state: &mut State,
+    event: &Event,
+    data: MemoryAnswered,
+) -> Result<(), String> {
+    let (bot, acting) = state
+        .runs
+        .get(&data.run)
+        .map(|run| (run.bot, run.acting))
+        .ok_or("a memory answer must belong to an existing run")?;
+    if !matches!(event.author, Author::Bot(author) if author == bot) {
+        return Err("a memory answer is written by the run's Bot".to_owned());
+    }
+    if event.acting != Some(acting) {
+        return Err("a memory answer names the User the run acts for".to_owned());
+    }
+    if data.call.trim().is_empty() {
+        return Err("a memory answer names its call".to_owned());
+    }
+    if state
+        .memory_answers
+        .insert((data.run, data.step, data.call), data.answer)
+        .is_some()
+    {
+        return Err("a memory answer is recorded once".to_owned());
+    }
+    Ok(())
+}
