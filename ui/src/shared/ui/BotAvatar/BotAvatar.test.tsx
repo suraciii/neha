@@ -78,16 +78,30 @@ function artFor(value: number) {
   return host.querySelector("svg")!;
 }
 
-// The central face's corners: the numeral anchor must stay inside the
-// triangle even though the whole d20 is drawn with a -7° tilt.
-function insideFace(x: number, y: number): boolean {
-  const [ax, ay, bx, by, cx, cy] = [64, 26, 98, 86, 30, 86];
+// Reads the central face the artwork actually drew, then checks the numeral
+// anchor against it. Checking a copy of the triangle here would pass even when
+// the drawing moved underneath the test.
+function facePoints(svg: SVGSVGElement): [number, number][] {
+  const d = svg.querySelector("[data-die-face]")?.getAttribute("d") ?? "";
+  const numbers = (d.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
+  return Array.from({ length: numbers.length / 2 }, (_, index) => [
+    numbers[index * 2]!,
+    numbers[index * 2 + 1]!,
+  ]);
+}
+
+function insideFace(svg: SVGSVGElement, x: number, y: number): boolean {
+  const points = facePoints(svg);
+  if (points.length < 3) return false;
+  const [a, b, c] = points as [[number, number], [number, number], [number, number]];
   const cross = (px: number, py: number, qx: number, qy: number, rx: number, ry: number) =>
     (qx - px) * (ry - py) - (qy - py) * (rx - px);
-  const a = cross(ax, ay, bx, by, x, y);
-  const b = cross(bx, by, cx, cy, x, y);
-  const c = cross(cx, cy, ax, ay, x, y);
-  return (a >= 0 && b >= 0 && c >= 0) || (a <= 0 && b <= 0 && c <= 0);
+  const values = [
+    cross(a[0], a[1], b[0], b[1], x, y),
+    cross(b[0], b[1], c[0], c[1], x, y),
+    cross(c[0], c[1], a[0], a[1], x, y),
+  ];
+  return values.every((value) => value >= 0) || values.every((value) => value <= 0);
 }
 
 describe("BotAvatar", () => {
@@ -147,8 +161,10 @@ describe("BotAvatar", () => {
       const crit = svg.querySelector("[data-die-crit]");
       expect(Boolean(crit), String(value)).toBe(value === 20);
       expect(crit?.querySelectorAll("path").length ?? 0, String(value)).toBe(value === 20 ? 3 : 0);
-      const baseline = value >= 10 ? 77 : 78;
-      expect(insideFace(64, baseline), String(value)).toBe(true);
+      expect(facePoints(svg).length, String(value)).toBe(3);
+      const anchorX = Number(numeral?.getAttribute("x"));
+      const anchorY = Number(numeral?.getAttribute("y"));
+      expect(insideFace(svg, anchorX, anchorY), String(value)).toBe(true);
     }
     expect(dieValue(undefined, 4)).toBe(4);
     expect(dieValue(0, 4)).toBe(4);

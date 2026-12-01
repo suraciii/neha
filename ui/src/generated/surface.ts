@@ -28,9 +28,10 @@ model?: string | null,
 /**
  * The picture the User chose, if any.
  *
- * An absent value leaves the picture to the client, which derives it from
- * the Bot's name. A picture set here is kept with the Bot and wins over
- * that derivation.
+ * An absent picture gets one from the Space, which persists a colour and
+ * a d20 result with the Bot. A picture set here is kept with the Bot; a
+ * picture recorded before the dice engine derives its result from the
+ * name.
  */
 picture?: BotPicture | null, };
 

@@ -40,22 +40,14 @@ afterEach(() => {
 });
 
 describe("the first Bot", () => {
-  it("rolls a d20, can roll again, and sends the result with the name", async () => {
+  it("rolls a d20, rerolls, and sends the rerolled result with the name", async () => {
     const calls: { name: string; picture: Picture }[] = [];
     const view = page((name, picture) => calls.push({ name, picture }));
     const input = view.container.querySelector<HTMLInputElement>('[name="bot_name"]');
     if (!input) throw new Error("the first Bot form did not render");
-    fireEvent.input(input, { target: { value: "Nova" } });
-    flush();
-    const form = view.container.querySelector("form");
-    if (!form) throw new Error("the first Bot form did not render");
-    fireEvent.submit(form);
-    expect(calls).toEqual([
-      {
-        name: "Nova",
-        picture: { shape: botShape("Nova"), colour: botColour("Nova"), value: 1 },
-      },
-    ]);
+    expect(
+      view.container.querySelector("svg[data-die-value]")?.getAttribute("data-die-value"),
+    ).toBe("1");
 
     vi.spyOn(Math, "random").mockReturnValue(0.999);
     const again = Array.from(view.container.querySelectorAll<HTMLButtonElement>("button")).find(
@@ -69,5 +61,17 @@ describe("the first Bot", () => {
         view.container.querySelector("svg[data-die-value]")?.getAttribute("data-die-value"),
       ).toBe("20"),
     );
+
+    fireEvent.input(input, { target: { value: "Nova" } });
+    flush();
+    const form = view.container.querySelector("form");
+    if (!form) throw new Error("the first Bot form did not render");
+    fireEvent.submit(form);
+    expect(calls).toEqual([
+      {
+        name: "Nova",
+        picture: { shape: botShape("Nova"), colour: botColour("Nova"), value: 20 },
+      },
+    ]);
   });
 });
