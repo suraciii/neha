@@ -25,7 +25,7 @@ credential.
 
 | Variable | Values | Default | Invalid |
 | --- | --- | --- | --- |
-| `NEHA_LOG` | level names or `target=level` directives | `info` for `serve` and `computer run`, `warn` for a one-shot command | the start fails before the home opens |
+| `NEHA_LOG` | level names or `target=level` directives | `info` for `serve`, `computer run`, and `computer worker`, `warn` for a one-shot command | the start fails before the home opens |
 | `NEHA_LOG_FORMAT` | `json` or `text` | `json` | the start fails |
 | `NEHA_ENV` | `development`, `staging`, `production`, `test` | `production` | the start fails |
 
@@ -132,7 +132,7 @@ identifiers that connect it to the record, and no content.
 | `mcp.call` | debug or warn | `method`, `transport`, `outcome`, `error_kind` on failure | one MCP call ends |
 | `computer.connected` | debug | `computer_id` | a Computer channel opened |
 | `computer.disconnected` | debug | `computer_id` | a Computer channel closed |
-| `computer.action` | debug | `bot_id`, `status` | a daemon finished one action |
+| `computer.action` | debug | `bot_id`, `status` | a Computer process finished one Action |
 | `worker.operation` | debug or warn | `computer_id`, `operation`, `outcome` | one Supervisor request ends |
 | `push.delivery` | debug | `endpoint_host`, `status`, `outcome` | one push delivery ends |
 | `security.reject` | warn | `reason` | the Host/Origin guard refused a request |
@@ -151,7 +151,7 @@ identifiers that connect it to the record, and no content.
 | `computer.pairing.rollback.failed` | error | `computer_id`, `error_message` | a pairing token cannot be rolled back |
 | `computer.pairing.reconcile.failed` | warn | `computer_id`, `reason` | a recorded Computer's claim vanished at start |
 | `computer.connect.failed` | warn | `error_message`, `retry_ms` | a Local Computer loses its channel |
-| `computer.stop` | info or warn | `reason`, or `error_message` when the signal cannot be watched | the daemon stops |
+| `computer.stop` | info or warn | `reason`, or `error_message` when the signal cannot be watched | the Computer process stops |
 | `computer.ticket.cleanup.failed` | warn | `error_message` | a used pairing ticket cannot be removed |
 | `computer.unsandboxed` | warn | `platform`, `reason` | a Windows build runs without an OS sandbox |
 | `worker.disabled` | error or warn | `reason`, `error_kind` | the worker Supervisor cannot be built |
@@ -159,9 +159,8 @@ identifiers that connect it to the record, and no content.
 | `push.disabled` | warn | `reason`, `error_kind` | Web Push is off for this start |
 | `push.fail` | warn | `endpoint_host`, `status` | a push delivery fails |
 
-The run lifecycle, request correlation, metrics, and the support report add
-their events and fields in the pull request that implements them; this page
-grows with each capability and never lists an event the code does not emit.
+This page never lists an event the code does not emit; a capability adds its
+events and fields here in the change that emits them.
 
 ## Correlation
 
@@ -278,12 +277,10 @@ A diagnostic field never carries:
   number of discarded bytes;
 - an absolute path outside the diagnostic's own file, except the startup
   report path the user must find;
-- a client IP address, except in the authentication and rate-limit events
-  that a later pull request adds.
-
-`neha detect`-style support reports are not part of this page; the support
-report has its own allowlist and the pull request that adds it updates this
-page.
+- a client IP address, outside the authentication and rate-limit events in
+  the catalog above;
+- an audit trail of sign-ins or approvals; the record is the User-visible
+  history, and diagnostics are not a compliance audit.
 
 ## Tests
 
@@ -304,5 +301,4 @@ the whole line. The default test set covers:
 - stderr that never contains a password or an invitation secret.
 
 A test that starts a process is bounded and reuses one fixture where it can;
-`just ci` measures the gate's cost and a pull request reports any increase over
-thirty seconds.
+[Test architecture](testing.md#cost) states the gate's cost rule.

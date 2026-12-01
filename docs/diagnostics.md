@@ -14,7 +14,7 @@ lines the desktop and the tests read, so a diagnostic never appears there.
 A Space usually runs under systemd or Docker, and that manager collects stderr:
 
 ```sh
-journalctl -u neha --user -o cat | jq .
+journalctl -u neha -o cat | jq .
 docker compose logs -f space
 ```
 
@@ -37,7 +37,7 @@ error that names the bad directive.
 
 | Variable | Values | Default |
 | --- | --- | --- |
-| `NEHA_LOG` | a level, or `target=level` directives separated by commas | `info` for a daemon, `warn` for a one-shot command |
+| `NEHA_LOG` | a level, or `target=level` directives separated by commas | `info` for `neha serve`, `neha computer run`, and `neha computer worker`, `warn` for a one-shot command |
 | `NEHA_LOG_FORMAT` | `json` or `text` | `json` |
 | `NEHA_ENV` | `development`, `staging`, `production`, or `test` | `production` |
 
@@ -48,7 +48,7 @@ and trace identifiers, and is the one a log pipeline reads.
 ## Read one line
 
 ```json
-{"timestamp":"2026-11-28T21:07:55.123456Z","level":"INFO","target":"neha::space","event":"space.start","message":"the Space is serving","service":"neha-space","service_version":"0.1.0","deployment_environment":"production","version":"0.1.0","schema_version":6,"protocol_version":3,"addr":"127.0.0.1:7337","public_origin":"","storage_kind":"local","worker_mode":false,"ui":false}
+{"timestamp":"2026-11-28T21:07:55.123456Z","level":"INFO","target":"neha::space","event":"space.start","message":"the Space is serving","service":"neha-space","service_version":"0.1.0","deployment_environment":"production","version":"0.1.0","schema_version":16,"protocol_version":4,"addr":"127.0.0.1:7337","public_origin":"","storage_kind":"local","worker_mode":false,"ui":false}
 ```
 
 The `event` name is the stable part. The `message` is for a person and may
@@ -169,6 +169,9 @@ summary warning; review it before you paste it into an issue.
 - display names, passwords, invitation secrets, bearer tokens, cookies,
   headers, or provider keys;
 - the content of an MCP stdio server's stderr;
+- an absolute path outside the diagnostic's own file, except the startup
+  report path you must find;
+- a client IP address, outside the sign-in and rate-limit events;
 - an audit trail of sign-ins or approvals; the record is the User-visible
   history, and diagnostics are not a compliance audit.
 

@@ -4,7 +4,7 @@ This file defines the domain language shared by the specifications, the code, an
 
 ## Language
 
-Real operations own the unqualified vocabulary. A modeled convention carries a distinguishing qualifier and does not occupy an unqualified term of a real operation.
+Real operations own the unqualified vocabulary: Watch and Take control name what the interface offers. A modeled convention carries a distinguishing qualifier and does not occupy an unqualified term of a real operation: Memory rule and Space Computer name what the model introduces.
 
 A term enters this file when a specification needs it. Each entry is one paragraph: the term in bold, a colon, the definition, then an `_Avoid_:` line naming the words it replaces.
 
@@ -17,7 +17,7 @@ A User's identity on a Space: a display name, a picture, and one or more ways to
 _Avoid_: login, profile, credential
 
 **Space**:
-The Neha that Users belong to: it holds the record, the Users, the Bots, and their memory. A Space runs as a Local Space or a Hosted Space.
+The Neha that Users belong to: it holds the Record, the Users, the Bots, and their memory. A Space runs as a Local Space or a Hosted Space.
 _Avoid_: instance, workspace, server, community, tenant, organization
 
 **Local Space**:
@@ -25,31 +25,43 @@ A Space the desktop app runs on the User's computer. The User who starts it is i
 _Avoid_: built-in Space, desktop Space, local server
 
 **Hosted Space**:
-A Space deployed on a server. Its Users reach it over the network; an operator, which may be the User or Neha, runs it. A Hosted Space may be containerized, with one worker container per Hosted Computer.
+A Space deployed on a server. Its Users reach it over the network; its Operator, which may be a User or Neha, runs it. A Hosted Space may be containerized, with one Worker per Hosted Computer.
 _Avoid_: remote Space, cloud Space, hosted server
 
 **Worker**:
-The container that runs one Hosted Computer's actions in a containerized Hosted Space. It is a Computer, connects out to the Space, and listens on no network port.
-_Avoid_: sandbox, pod, container Computer
+The process that runs one Hosted Computer's operations in a containerized Hosted Space, one container each. It connects out to the Space and listens on no network port.
+_Avoid_: sandbox, pod, container Computer, worker container (as the Worker), Hosted Computer worker
 
 **Supervisor**:
-The internal control process that creates, starts, and stops worker containers through the Docker API in a containerized Hosted Space. It is not a Computer and publishes no port.
-_Avoid_: agent, orchestrator, daemon
+The internal control process that creates, starts, and stops the Workers of a containerized Hosted Space. It publishes no port.
+_Avoid_: agent, orchestrator, daemon, manager (as the Supervisor)
+
+**Record**:
+The event history the Space keeps and replays into what it shows. A File's bytes and a Vault's values live outside it.
+_Avoid_: database, state, storage
+
+**Command surface**:
+The set of commands a Space accepts and the events it sends. Every client, the CLI, and a Bot's loop talk to the Space through it.
+_Avoid_: API, protocol (as the term), endpoint (as the term)
 
 **Space Owner**:
 The User who owns a Space: makes Admins, changes any other User's role, and transfers the Space. A Space has one Space Owner.
 _Avoid_: owner (of a Space), creator, founder
 
 **Admin**:
-A User who administers a Space: invites Users, connects its Providers, installs Plugins, and changes its settings. The Space Owner is an Admin, and a Space has any number of Admins.
-_Avoid_: operator, manager
+A User who administers a Space: invites Users, connects its Providers, installs Plugins, and changes its Settings. The Space Owner is an Admin, and a Space has any number of Admins.
+_Avoid_: manager
 
 **Member**:
 A User who belongs to a Space without administering it: uses the Space, reads its Settings, and owns their own Bots, Chats, and Computers.
 _Avoid_: regular user, participant, non-admin
 
+**Operator**:
+The party that runs a Space's deployment: supplies its machine and its origin, names its configuration, and can read its Record. A Local Space's Operator is its first User; a Hosted Space's Operator supplies its server, may hold no Account on the Space, and may be Neha.
+_Avoid_: sysadmin, system administrator, deployment owner
+
 **Invitation**:
-A link the Space Owner or an Admin gives a new User to join a Space as a Member. The Space shows it once, keeps only a hash of its secret, admits one User, and expires.
+A link that admits exactly one new User to a Space. The Space prints the first one at start while it has no User, and the User who completes sign-up with it becomes Space Owner; the Space Owner or an Admin makes the rest for Members. The Space shows an Invitation an Admin made once and stores only a hash of its secret.
 _Avoid_: invite, invite link, referral
 
 **Authenticator**:
@@ -60,8 +72,12 @@ _Avoid_: TOTP, MFA, second factor, 2FA, one-time password
 Neha's own agent: a persistent identity with memory and a Computer that takes work and returns results. The vision calls it a teammate.
 _Avoid_: teammate (as a term), agent (when meaning Neha's own), assistant, primary bot
 
+**Hosted Bot**:
+A Bot whose Computer is a Hosted Computer; a Bot on a Local Computer is a Local Bot. The kind follows the Computer the Bot is on now.
+_Avoid_: managed Bot, built-in Bot, real Bot
+
 **Computer**:
-The machine a Bot's actions run on, Hosted or Local; a Local Computer runs Neha, and the record names its kind `local` or `hosted`. A Bot's loop and record remain in its Space; only its actions run on its Computer. A Bot has one Computer at a time, chosen by its owner, and several Bots may share one.
+Where a Bot's computer operations run, Hosted or Local. A Bot's Record remains in its Space; only its computer operations run on its Computer. A Bot has one Computer at a time, chosen by its owner, and several Bots may share one.
 _Avoid_: host, sandbox (as the umbrella), VM, device
 
 **Local Computer**:
@@ -69,11 +85,11 @@ A Computer provided by a machine a User controls. It runs Neha's Computer proces
 _Avoid_: real Computer, user Computer, local machine
 
 **Hosted Computer**:
-A Computer the Space provides on its own machine, isolated from the record and from other Computers. A User owns the Hosted Computers they create or receive. It runs in the Space process in a Local Space and in a worker container in a containerized Hosted Space.
+A Computer the Space provides on its own machine, isolated from the Record and from other Computers. A User owns the Hosted Computers they create or receive. It runs in the Space process in a Local Space or a Hosted Space without containers, and in a Worker in a containerized Hosted Space.
 _Avoid_: managed Computer, sandbox Computer, cloud Computer
 
 **Desktop**:
-A worker-backed Hosted Computer. It has a screen, a worker the Space starts and stops, and a per-User and per-Space quota; a Hosted Computer the Space runs in its own process is not a Desktop.
+A Hosted Computer backed by a Worker. It has a Screen, a Worker the Space starts and stops, and a per-User and per-Space quota; a Hosted Computer the Space runs in its own process is not a Desktop.
 _Avoid_: virtual machine, remote desktop, sandbox Computer
 
 **Space Computer**:
@@ -89,23 +105,23 @@ A Computer assigned to one Bot. Another Bot may use it only after its owner make
 _Avoid_: private Computer, dedicated Computer, personal Computer
 
 **Screen**:
-What a Computer shows: a Hosted Computer gives each Bot one, while a Local Computer has one screen, the machine's. A screen holds what a Bot operates with a keyboard and a mouse, and its browser profile on a Hosted Computer belongs to that Bot.
+What a Computer shows: a Hosted Computer gives each Bot one, while a Local Computer has one Screen, the machine's. A Screen holds what a Bot operates with a keyboard and a mouse, and its browser profile on a Hosted Computer belongs to that Bot.
 _Avoid_: desktop, display, monitor, view
 
 **Controller**:
-The actor holding a screen's keyboard and mouse. It is a User who took control, and otherwise the Bot.
+The actor holding a Screen's keyboard and mouse. It is a User who took control, and otherwise the Bot.
 _Avoid_: owner, driver, holder
 
 **Watch**:
-To see a screen without its keyboard and mouse.
+To see a Screen without its keyboard and mouse.
 _Avoid_: view, monitor, peek
 
 **Take control**:
-A User's action that gives them a screen's keyboard and mouse and pauses the Bots on it, until I'm done.
+A User's action that gives them a Screen's keyboard and mouse and pauses the Bots on it, until I'm done.
 _Avoid_: takeover, seize, grab, hijack
 
 **I'm done**:
-A User's action that gives a screen back to the Bots on it.
+A User's action that gives a Screen back to the Bots on it.
 _Avoid_: release, handoff, hand back
 
 **Takeover request**:
@@ -121,11 +137,15 @@ The durable file tree of one Computer. A Hosted Computer keeps its Workspace in 
 _Avoid_: home, volume, sandbox disk
 
 **Run**:
-One pass of a Bot's loop, from a request to a reply or a failure. A run holds steps and the actions the Bot took.
+One pass of a Bot's loop, from a request to a reply or a failure. A Run holds Steps and the Actions the Bot took.
 _Avoid_: turn, job, execution
 
+**Acting User**:
+The User a Run acts for and whose authority it holds. Approvals go to the Acting User, and a Page the Bot authors in the Run belongs to them.
+_Avoid_: requester, initiator
+
 **Step**:
-A checkpoint in a run: one Model call and the actions that call requests. A run resumes from a completed step.
+A checkpoint in a Run: one Model call and the Actions it requested. A Run resumes from a completed Step.
 _Avoid_: iteration, cycle, phase
 
 **Plan**:
@@ -137,19 +157,23 @@ One line of a Plan: a title and a state, `pending`, `doing`, or `done`.
 _Avoid_: item, subtask
 
 **Action**:
-A Computer action: one thing a Bot does on its Computer. The record holds an action before it runs. A memory operation is not an Action.
+One thing a Bot does outside its own loop: a command, file, or screen operation on its Computer, or a call to an MCP server, which the Space runs. The Record holds an Action before it runs and after it returns.
 _Avoid_: call, command, tool call
 
+**Record operation**:
+A call on the built-in loop's memory, `plan`, or Vault tools. It reaches no Computer or MCP server, asks no Approval, and no Rule covers it.
+_Avoid_: internal action, loop action
+
 **Approval**:
-A request from a Bot's loop to the User it acts for, asking whether one action may run. The action runs on a Computer or calls an MCP server. The User answers Allow, Always allow, or Deny.
+A request from a Bot's loop to the Acting User, asking whether one Action may run. The User answers Allow, Always allow, or Deny.
 _Avoid_: permission, consent, confirmation (as the term)
 
 **Rule**:
-A lasting choice by a User that a kind of action always asks (Ask) or allows (Allow). Also called an Ask rule or an Allow rule, to tell it from a memory rule.
+A lasting choice by a User that a kind of Action always asks (Ask) or allows (Allow). Also called an Ask rule or an Allow rule, to tell it from a Memory rule.
 _Avoid_: policy, permission, setting, mode
 
 **Memory entry**:
-What a Bot keeps from a conversation: a memory rule or a note.
+What a Bot keeps from a conversation: a Memory rule or a Note.
 _Avoid_: memory item, fact, memory
 
 **Memory rule**:
@@ -169,7 +193,7 @@ One item in the Vault: its kind, the User it belongs to, its name, a label, a hi
 _Avoid_: secret, credential item, key (as the entry)
 
 **Credential request**:
-A Card with which a Bot asks the acting User for a Vault entry. The value goes to the Vault and never enters the Bot's context.
+A Card with which a Bot asks the Acting User for a Vault entry. The value goes to the Vault and never enters the Bot's context.
 _Avoid_: secret prompt, credential card
 
 **Provider**:
@@ -189,7 +213,7 @@ The conversation between one User and one Bot. Each User allowed to use a Bot ha
 _Avoid_: home, DM, 1:1, main chat, private chat
 
 **Group**:
-A conversation among any number of Users and Bots, created by a User. Users and Bots take part alike, and the Group is the shared record in which they coordinate: Tasks, handoffs, and approvals happen in it.
+A conversation among any number of Users and Bots, created by a User. Users and Bots take part alike, and the Group is the shared record in which they coordinate: Tasks, handoffs, and Approvals happen in it.
 _Avoid_: channel, room, chat (unqualified), thread (as a container)
 
 **Message**:
@@ -200,6 +224,10 @@ _Avoid_: post, event, reply (as the unit)
 A single-level reply chain under a Message. Under a Task, it is the work log.
 _Avoid_: nested thread, thread (as a Chat or Group)
 
+**Notification**:
+A notice the Space sends a User about a Chat or Group; opening it opens that Chat or Group at the Message that started it. A Notification carries nothing the User cannot read.
+_Avoid_: push (as the term), alert, toast, banner
+
 **File**:
 An image, document, or other artifact the Space holds for a Chat or Group. A File lives in the Space, whatever Computer produced it. A Message can carry a File, and a File belongs to the Chat or Group it was sent in.
 _Avoid_: attachment, artifact, upload, block
@@ -209,7 +237,7 @@ A durable item a Bot authors for one User in a Chat: a report, memo, dashboard, 
 _Avoid_: document, canvas, library item, client page (use view)
 
 **Page version**:
-One immutable copy of a Page's content, numbered from one and written only by the Page's Bot acting for its owner. A Page opens its current version; older versions are kept in the record but have no browser in the first release.
+One immutable copy of a Page's content, numbered from one and written only by the Page's Bot acting for its owner. A Page opens its current version; older versions are kept in the Record.
 _Avoid_: revision, snapshot, draft
 
 **Page Card**:
@@ -217,11 +245,11 @@ A Card that names a Page and the version its Message showed. The Card opens the 
 _Avoid_: page link, document card, preview
 
 **Library**:
-The view of one Bot's Pages and the Files it delivered, grouped for a caller who can read them. A Library holds no record of its own; a pin belongs to the viewer's Library.
+The view of one Bot's Pages and the Files it delivered, grouped for the User who reads them. A Library holds no record of its own; a pin belongs to the viewer's Library.
 _Avoid_: library item, file manager, knowledge base, Space library
 
 **Card**:
-Structured content in a Message that is more than text: an approval request, a question, a page, a dashboard, a credential request.
+Structured content in a Message that is more than text, such as an Approval, a Question, a Takeover request, a Task, a Page Card, a Dashboard, a Credential request, or an App.
 _Avoid_: block, widget, embed, canvas
 
 **Task**:
@@ -241,17 +269,17 @@ A standing instruction that tells a Bot to start work when a condition is met.
 _Avoid_: routine, trigger, automation, job
 
 **Skill**:
-A reusable set of instructions for how to do a task. A skill tells a Bot how and adds no authority. A skill is an instruction kept in the record, in a Space's library or a Bot's; a Plugin distributes it.
+A reusable set of instructions for how to do something. A Skill tells a Bot how and adds no authority. A Skill is an instruction kept in the Record, among a Space's Skills or a Bot's own; a Plugin distributes it.
 _Avoid_: recipe, playbook, macro, workflow
 
 **Package index**:
-An HTTPS directory with an `index.json` at its base that lists packages a Space may browse. An operator configures the indexes a Space reads.
+A directory served over HTTPS that lists the packages a Space may browse. An Operator names the indexes a Space reads.
 _Avoid_: catalog, registry, store, marketplace
 
 **Kernel**:
-The fixed part of Neha that Plugins attach to: accounts and authority, the record, the composition of Plugins, the clock, and the Approval gate.
+The fixed part of Neha that Plugins attach to: Accounts and authority, the Record, the composition of Plugins, the clock, and the Approval gate.
 _Avoid_: core, platform, foundation, system
 
 **Plugin**:
-The unit of replaceability and of distribution. Every part of Neha outside the Kernel — model, tools, Bot loop, Group — is a Plugin, and a Plugin replaces any of them or adds to it. A Plugin a User installs is a package of tools, skills, and cards.
+The unit of replaceability and of distribution. Every part of Neha outside the Kernel — Model, tools, Bot loop, Group — is a Plugin, and a Plugin replaces any of them or adds to it. A Plugin a User installs is a package of tools, Skills, and Cards.
 _Avoid_: extension, addon, integration, connector

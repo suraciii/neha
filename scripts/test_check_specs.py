@@ -121,6 +121,55 @@ def test_presentation_warning() -> None:
         assert strict.returncode == 1, strict.stdout
 
 
+def test_transient_warning_scans_context_and_skips_gaps() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_fixture(root)
+        write(
+            root,
+            "specs/topic/spec.md",
+            "# Topic\n\n## Contract\n\nIn this release one tab.\n\n"
+            "## TODO\n\n## Gaps in authority\n\n- M7 has no Manager.\n\n"
+            "```text\n## Gaps\n```\n\nA first release shows one tab.\n\n"
+            "- The record spans 12\n  lines of code.\n\n"
+            "~~~text\n## Gaps\n~~~\n\nA second tab is TBD.\n\n"
+            "````text\n```\n## Gaps\n```\n````\n\nA third tab is WIP.\n\n"
+            "## Gaps\n\n### Detail\n\nA fourth tab is not yet implemented.\n\n"
+            "## Gaps\n\nA fifth tab is not yet implemented.\n",
+        )
+        write(
+            root,
+            "CONTEXT.md",
+            "# Context\n\n## Language\n\n**Term**: a thing the first release lacks.\n"
+            "_Avoid_: todo, task list\n",
+        )
+        result = run(root)
+        assert result.returncode == 0, result.stdout
+        assert "transient warning" in result.stdout
+        assert "spec.md:5: transient release marker: In this release" in result.stdout
+        assert "spec.md:7: transient state marker: TODO" in result.stdout
+        assert "spec.md:11: transient milestone marker: M7" in result.stdout
+        assert "spec.md:17: transient release marker: first release" in result.stdout
+        assert "spec.md:19: transient count marker: 12" in result.stdout
+        assert "spec.md:26: transient state marker: TBD" in result.stdout
+        assert "spec.md:34: transient state marker: WIP" in result.stdout
+        assert "CONTEXT.md:5: transient release marker: first release" in result.stdout
+        assert "CONTEXT.md:6" not in result.stdout
+        assert "not yet implemented" not in result.stdout
+        assert "spec.md:40" not in result.stdout
+        assert "spec.md:44" not in result.stdout
+
+
+def test_entry_files_are_governed() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_fixture(root)
+        write(root, "README.md", "# Neha\n\nA crate MUST own one capability.\n")
+        result = run(root)
+        assert result.returncode == 1, result.stdout
+        assert "README.md:3: use lowercase must/may/should outside specs" in result.stdout
+
+
 def test_only_filter() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -223,6 +272,8 @@ def main() -> int:
         test_uppercase_modal_in_docs,
         test_heading_structure,
         test_presentation_warning,
+        test_transient_warning_scans_context_and_skips_gaps,
+        test_entry_files_are_governed,
         test_only_filter,
         test_only_normalizes_paths_and_rejects_empty_selection,
         test_fenced_and_inline_code_is_not_prose,

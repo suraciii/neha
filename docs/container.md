@@ -56,13 +56,13 @@ Edit `.env`:
 | `NEHA_WORKER_IMAGE` | The worker image tag you built, `neha-worker:dev` for a local build |
 | `NEHA_WORKER_ALWAYS_ON` | `0` to wake a worker when it has work; `1` to keep every worker running |
 | `NEHA_WORKER_IDLE_SECONDS` | How long a worker with no work stays running; the default is 600 seconds |
-| `NEHA_DESKTOPS_PER_USER` | How many Desktops one User may hold; the default is 3 |
-| `NEHA_DESKTOPS_PER_SPACE` | How many Desktops the Space may hold; the default is 10 |
 | `NEHA_WORKER_EGRESS` | `auto`, `restricted`, or `open`; [Worker egress](#worker-egress) explains the tradeoff |
 | `NEHA_LOG` | The JSON diagnostics level; `info` by default, `debug` for more detail |
 | `NEHA_LOG_FORMAT` | `json` by default; `text` for a person reading the container output |
 | `NEHA_ENV` | The `deployment_environment` value on each line; `production` by default |
 | `NEHA_METRICS_TOKEN` | A 32+ character token that enables `GET /metrics`; empty keeps it closed |
+
+The Desktop quotas are not passed through `.env`: an Admin sets them in Settings → Computers, or you add `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` to the `space` service's `environment` in `compose.yml`.
 
 Change `deploy/Caddyfile` if the public host is not the `NEHA_DOMAIN` value; the file uses `{$NEHA_DOMAIN:localhost}`.
 

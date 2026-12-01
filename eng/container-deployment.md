@@ -103,7 +103,7 @@ The Supervisor can create containers with host authority, so the host's Docker d
 
 ## Network
 
-- Caddy publishes ports 80 and 443 and joins the edge, internal, and worker networks.
+- Caddy publishes ports 80 and 443 and joins the edge and internal networks.
 - The Space joins the internal and worker networks and publishes no port.
 - The Supervisor joins the internal and worker networks and publishes no port.
 - A worker joins one network: the internal network when egress is `restricted`, or the worker bridge when egress is `auto` or `open`.
@@ -136,7 +136,7 @@ A worker with no queued, running, or waiting run is stopped after `NEHA_WORKER_I
 
 A failure before step 3 leaves an offline Computer that the manager retries. A failure after step 3 leaves an offline Computer with a token and a stopped or unreachable container; the manager retries the start when work arrives. A space restart reuses the token file and asks the Supervisor to ensure the same container, so an existing worker is adopted rather than duplicated.
 
-Reset clears every Bot's directory in the Computer's Workspace, and only when the Computer has no queued, running, or waiting run. The worker may be running but idle during the clear; it opens files per run, so the reset races no open file. Removing a Bot removes its directory when that removal is implemented; the worker and Workspace root stay while another Bot uses them. Removing a Computer, and removing the last Bot's worker and Workspace root, are not implemented yet.
+Reset clears every Bot's directory in the Computer's Workspace, and only when the Computer has no queued, running, or waiting run. The worker may be running but idle during the clear; it opens files per run, so the reset races no open file. Removing a Bot removes its directory when that removal is implemented; the worker and Workspace root stay while another Bot uses them. Only the owner can delete an empty Hosted Computer other than the Space Computer. Deletion removes its worker and then attempts to remove its Workspace root.
 
 The Supervisor does not delete orphan containers on its own. An operator who deletes the Space's data directory must remove `neha-worker-*` containers explicitly; the guide says how.
 
@@ -167,7 +167,6 @@ The Supervisor's Docker API client uses `/var/run/docker.sock` and API version `
 
 - Kubernetes or multi-node scheduling.
 - A hosted, multi-tenant control plane.
-- Hosted Computer browsers or screens.
 - Remote Local Computers.
 - Provider-backed Hosted Computers.
 - Treating a worker container as a trusted boundary between mutually hostile Users.
