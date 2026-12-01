@@ -30,7 +30,6 @@ import type { AdminComputer, DesktopCapability, SettingsState } from "./store";
 // theme this browser draws. The dialog shows one list of sections, and the
 // chosen section beside it.
 export type SettingsSection =
-  | "providers"
   | "models"
   | "computers"
   | "vault"
@@ -607,7 +606,7 @@ export function createSettings(deps: SettingsDeps) {
   // the list is about sessions, not about the Space's configuration, and it
   // changes whenever another client signs in or out.
   createEffect(
-    () => (deps.open() ? (deps.section() ?? "providers") : null),
+    () => (deps.open() ? (deps.section() ?? "models") : null),
     (shown) => {
       if (shown === "account") void refreshSessions();
     },

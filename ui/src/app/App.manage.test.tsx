@@ -177,10 +177,21 @@ async function openBotLoading(): Promise<View> {
 
 // Opens the Settings surface on the section the test names: Providers, Models,
 // Computers, Devices, or the catalog.
-async function openSettings(section = "Providers"): Promise<View> {
+async function openSettings(section = "Models"): Promise<View> {
   const view = renderApp();
   await openSettingsSection(view, section);
   return view;
+}
+
+// Opens one Provider's row in the Model section: the row's own action opens it
+// in place, and the row is found by the name the section gives it.
+function openProvider(view: View, name: string) {
+  const row = Array.from(view.container.querySelectorAll<HTMLElement>(".rows .row")).find((known) =>
+    known.querySelector(".provider-line__name")?.textContent?.startsWith(name),
+  );
+  const action = row?.querySelector<HTMLButtonElement>(".row-action");
+  if (!action) throw new Error(`no ${name} Provider row in the view`);
+  flush(() => fireEvent.click(action));
 }
 
 // Opens the Bot the test names: its Chat from the roster, then its page from
@@ -840,6 +851,10 @@ describe("App management", () => {
     const view = await openSettings();
 
     expect(element(view, ".side-empty__title").textContent).toBe("No Provider yet");
+    // The form is one action under the list, never a form that sits open.
+    expect(view.container.querySelector('[name="vendor"]')).toBeNull();
+    press(view, "Add Provider");
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
     const vendors = field<HTMLSelectElement>(view, "vendor");
     expect(vendors.options).toHaveLength(2);
     expect(vendors.options[1]?.textContent).toBe("OpenAI");
@@ -847,7 +862,7 @@ describe("App management", () => {
     // The primary never reads as broken: pressing it empty says what it needs.
     press(view, "Connect Provider");
     await waitFor(() =>
-      expect(element(view, ".field__hint--warn").textContent).toContain("Choose a Provider"),
+      expect(element(view, ".field__error").textContent).toContain("Choose a Provider"),
     );
     expect(space.connects).toHaveLength(0);
     choose(view, "vendor", "openai");
@@ -862,14 +877,13 @@ describe("App management", () => {
     press(view, "Connect Provider");
     await waitFor(() => expect(space.connects).toHaveLength(1));
     expect(space.connects[0]).toMatchObject({ vendor: "openai", api_key: "sk-test" });
-    // The new Provider is listed, and the key is never shown again.
+    // The new Provider is listed under the name a reader knows, and the key is
+    // never shown again: the form it was typed into is gone.
     await waitFor(() =>
-      expect(element(view, ".row__name").textContent).toBe("https://api.openai.com/v1"),
+      expect(element(view, ".provider-line__name").textContent).toContain("OpenAI"),
     );
-    await waitFor(() => expect(field<HTMLInputElement>(view, "api_key").value).toBe(""));
-    await waitFor(() =>
-      expect(element(view, ".dialog__note").textContent).toBe("Models refreshed"),
-    );
+    await waitFor(() => expect(view.container.querySelector('[name="api_key"]')).toBeNull());
+    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Provider added."));
   });
 
   it("makes one Model the default every Bot starts from", async () => {
@@ -883,25 +897,29 @@ describe("App management", () => {
         thinking_levels: ["low"],
       },
     ];
-    const view = await openSettings("Models");
+    const view = await openSettings();
 
-    // The default Model says so, and the others offer the change.
-    const rows = view.container.querySelectorAll(".row");
-    expect(rows[0]?.textContent).toContain("Space default");
-    expect(rows[1]?.textContent).toContain("Make default");
-    expect(rows[0]?.textContent).toContain("Context 400000");
+    // The section states the default Model, and the chooser offers the change.
+    expect(element(view, ".model-default").textContent).toContain("Space default");
+    expect(element(view, ".model-default").textContent).toContain("Atlas");
+    flush(() => fireEvent.click(element(view, ".model-default")));
+    await waitFor(() => expect(view.container.querySelector(".model-picker")).toBeTruthy());
+    const radios = () =>
+      view.container.querySelectorAll<HTMLInputElement>('input[name="default_model"]');
+    expect(radios()).toHaveLength(2);
+    expect(radios()[0]?.checked).toBe(true);
+    expect(radios()[1]?.checked).toBe(false);
 
-    press(view, "Make default");
+    flush(() => fireEvent.click(radios()[1] as HTMLInputElement));
     await waitFor(() => expect(space.defaults).toEqual(["m2"]));
     await waitFor(() =>
       expect(element(view, ".dialog__note").textContent).toBe("Default Model saved"),
     );
-    // The default moved to the Model that was chosen.
-    await waitFor(() => {
-      const after = view.container.querySelectorAll(".row");
-      expect(after[1]?.textContent).toContain("Space default");
-      expect(after[0]?.textContent).toContain("Make default");
-    });
+    // The default moved to the Model that was chosen, and the chooser closed.
+    await waitFor(() =>
+      expect(element(view, ".model-default").textContent).toContain("Atlas mini"),
+    );
+    expect(view.container.querySelector(".model-picker")).toBeNull();
   });
 
   it("shows what the catalog's cache holds and refreshes it", async () => {
@@ -935,8 +953,11 @@ describe("App management", () => {
   it("refreshes the Models a Provider offers", async () => {
     space.models = [thinker];
     const view = await openSettings();
-    expect(element(view, ".row__name").textContent).toBe("http://provider");
+    expect(element(view, ".provider-line__name").textContent).toBe("provider");
 
+    // Refreshing is the Provider's own action, so its row opens first.
+    openProvider(view, "provider");
+    await waitFor(() => expect(button(view, "Refresh Models")).toBeTruthy());
     press(view, "Refresh Models");
     await waitFor(() => expect(space.refreshes).toEqual(["v1"]));
     await waitFor(() =>
@@ -976,20 +997,16 @@ describe("App management", () => {
     expect(element(view, ".side-empty__title").textContent).toBe("No Bots yet");
     expect(view.container.querySelector(".bot-panel")).toBeNull();
 
-    // The Providers are empty until one is connected.
+    // One section holds Providers and their Models: with no Provider, it says
+    // what is missing and offers the one action that fixes it.
     await openSettingsSurface(view);
-    flush(() => fireEvent.click(button(view, "Providers")));
+    flush(() => fireEvent.click(button(view, "Models")));
     await waitFor(() =>
       expect(element(view, ".settings__pane .side-empty__title").textContent).toBe(
         "No Provider yet",
       ),
     );
-
-    // So are the Models, which come with them.
-    flush(() => fireEvent.click(button(view, "Models")));
-    await waitFor(() =>
-      expect(element(view, ".settings__pane .side-empty__title").textContent).toBe("No Model yet"),
-    );
+    expect(button(view, "Add Provider")).toBeTruthy();
   });
 
   it("shows a rename another client made", async () => {
@@ -1612,7 +1629,7 @@ describe("App management", () => {
     const view = await openSettings("Computers");
     await waitFor(() => expect(view.container.querySelector(".admin-computers")).toBeTruthy());
 
-    flush(() => fireEvent.click(settingsSection(view, "Providers")));
+    flush(() => fireEvent.click(settingsSection(view, "Models")));
     await waitFor(() => expect(view.container.querySelector('[name="computer_name"]')).toBeNull());
     space.adminComputers = [
       {
@@ -1960,34 +1977,42 @@ describe("App management", () => {
       { id: "v2", protocol: "chat_completions", base_url: "http://two", vendor: null },
     ];
     space.models = [thinker];
-    const view = await openSettings("Models");
+    const view = await openSettings();
 
     const rows = view.container.querySelectorAll(".rows .row");
-    // The Provider with Models lists them, and the one without says so where
-    // its Models would be.
+    // The row names the Provider, and the one without Models says so in place.
     expect(rows).toHaveLength(2);
-    expect(rows[0]?.textContent).toContain("Atlas");
-    expect(rows[0]?.textContent).toContain("http://one");
+    expect(rows[0]?.querySelector(".provider-line__name")?.textContent).toContain("one");
     expect(rows[1]?.textContent).toContain("This Provider offers no Models yet.");
+    // The Provider that has Models lists them when its row is opened.
+    openProvider(view, "one");
+    await waitFor(() => expect(element(view, ".model-line__name").textContent).toBe("Atlas"));
     // A Space with no Provider at all keeps its own empty state, which the
     // "says when nothing is connected yet" test reads.
   });
 
   it("keeps a Model that cannot call tools from being the default", async () => {
     space.models = [thinker, quiet];
-    const view = await openSettings("Models");
+    const view = await openSettings();
 
-    const rows = view.container.querySelectorAll(".row");
-    expect(rows[0]?.textContent).toContain("Space default");
-    // The quiet Model cannot answer a Chat, so the Space would refuse it.
-    const offer = rows[1]?.querySelector("button") as HTMLButtonElement;
-    expect(offer.textContent).toBe("Make default");
+    expect(element(view, ".model-default").textContent).toContain("Space default");
+    flush(() => fireEvent.click(element(view, ".model-default")));
+    await waitFor(() => expect(view.container.querySelector(".model-picker")).toBeTruthy());
+    const radios = view.container.querySelectorAll<HTMLInputElement>('input[name="default_model"]');
+    expect(radios[0]?.checked).toBe(true);
+    // The quiet Model cannot answer a Chat, so the Space would refuse it: its
+    // choice stays out of reach and says why.
+    const offer = radios[1] as HTMLInputElement;
     expect(offer.disabled).toBe(true);
-    expect(offer.title).toBe("This Model cannot call tools, so it cannot be the default.");
-    // Pressing it writes nothing.
-    flush(() => fireEvent.click(offer));
+    expect(offer.closest("label")?.title).toBe(
+      "This Model cannot call tools, so it cannot be the default.",
+    );
+    // A press on it is a browser's press on a disabled control: it selects
+    // nothing, so the Space is never asked.
+    flush(() => offer.click());
     await drain();
     expect(space.defaults).toEqual([]);
+    expect(radios[0]?.checked).toBe(true);
   });
 
   it("edits a manual Model's thinking values and the Bot page accepts the level", async () => {
@@ -2008,14 +2033,20 @@ describe("App management", () => {
       },
       { ...plain, id: "m3", provider: "v2", thinking: null, thinking_levels: [] },
     ];
-    const view = await openSettings("Models");
+    const view = await openSettings();
 
     // Only a manual Provider's Model is editable; the catalog's keeps its own
-    // values.
-    const rows = view.container.querySelectorAll(".rows .row");
-    expect(rows[0]?.textContent).toContain("Thinking levels");
-    expect(rows[1]?.querySelector(".link-btn")).toBeNull();
+    // values, so its row offers no editor.
+    openProvider(view, "api.openai.com");
+    await waitFor(() => expect(element(view, ".model-line__name").textContent).toBe("Atlas plain"));
+    expect(
+      Array.from(view.container.querySelectorAll("button")).some(
+        (known) => known.textContent?.trim() === "Thinking levels",
+      ),
+    ).toBe(false);
 
+    openProvider(view, "manual");
+    await waitFor(() => expect(button(view, "Thinking levels")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Thinking levels")));
     await waitFor(() => expect(field<HTMLInputElement>(view, "thinking_api_high")).toBeTruthy());
     expect(field<HTMLInputElement>(view, "thinking_api_high").value).toBe("high");
@@ -2080,7 +2111,9 @@ describe("App management", () => {
         thinking_levels: ["low", "high"],
       },
     ];
-    const view = await openSettings("Models");
+    const view = await openSettings();
+    openProvider(view, "manual");
+    await waitFor(() => expect(button(view, "Thinking levels")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Thinking levels")));
     await waitFor(() =>
       expect(field<HTMLInputElement>(view, "thinking_offered_low").checked).toBe(true),
@@ -2125,7 +2158,9 @@ describe("App management", () => {
         thinking_levels: ["low", "high"],
       },
     ];
-    const view = await openSettings("Models");
+    const view = await openSettings();
+    openProvider(view, "manual");
+    await waitFor(() => expect(button(view, "Thinking levels")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Thinking levels")));
     await waitFor(() =>
       expect(field<HTMLInputElement>(view, "thinking_offered_low").checked).toBe(true),
@@ -2178,6 +2213,8 @@ describe("App management", () => {
 
     // The same page opens Settings > Models and the Model offers its editor.
     await openSettingsSection(view, "Models");
+    openProvider(view, "127.0.0.1");
+    await waitFor(() => expect(button(view, "Thinking levels")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Thinking levels")));
     await waitFor(() =>
       expect(field<HTMLInputElement>(view, "thinking_offered_high")).toBeTruthy(),
@@ -2210,9 +2247,9 @@ describe("App management", () => {
       { id: "v1", protocol: "chat_completions", base_url: "http://manual", vendor: null },
     ];
     space.models = [{ ...plain, id: "m1", provider: "v1", thinking: null }];
-    const view = await openSettings("Models");
-
-    expect(element(view, ".row--model").textContent).toContain("Atlas plain");
+    const view = await openSettings();
+    openProvider(view, "manual");
+    await waitFor(() => expect(element(view, ".model-line__name").textContent).toBe("Atlas plain"));
     flush(() => fireEvent.click(button(view, "Thinking levels")));
     await waitFor(() =>
       expect(field<HTMLInputElement>(view, "thinking_offered_high")).toBeTruthy(),
@@ -2220,12 +2257,9 @@ describe("App management", () => {
     for (const level of ["off", "minimal", "low", "medium", "high", "max"]) {
       expect(field<HTMLInputElement>(view, `thinking_offered_${level}`).checked).toBe(false);
     }
-    // Reset needs a mapping to restore, and only a non-Off level enables Save.
-    expect(
-      Array.from(view.container.querySelectorAll("button")).some(
-        (known) => known.textContent?.trim() === "Reset levels",
-      ),
-    ).toBe(false);
+    // A Model with no mapping has nothing to reset, and only a non-Off level
+    // enables Save.
+    expect(view.container.textContent).not.toContain("Reset levels");
     expect(button(view, "Save").disabled).toBe(true);
     flush(() => fireEvent.click(field<HTMLInputElement>(view, "thinking_offered_off")));
     expect(button(view, "Save").disabled).toBe(true);
@@ -2266,10 +2300,14 @@ describe("App management", () => {
     };
     delete legacy.thinking;
     space.models = [legacy as unknown as Model];
-    const view = await openSettings("Models");
-
-    expect(element(view, ".row--model").textContent).toContain("Atlas");
-    expect(view.container.querySelector(".link-btn")).toBeNull();
+    const view = await openSettings();
+    openProvider(view, "manual");
+    await waitFor(() => expect(element(view, ".model-line__name").textContent).toBe("Atlas"));
+    expect(
+      Array.from(view.container.querySelectorAll("button")).some(
+        (known) => known.textContent?.trim() === "Thinking levels",
+      ),
+    ).toBe(false);
     expect(view.container.querySelector(".model-thinking")).toBeNull();
     expect(space.frames.some((frame) => frame.name === "model_thinking_set")).toBe(false);
   });
@@ -2290,6 +2328,8 @@ describe("App management", () => {
       },
     ];
     const view = await openSettings();
+    press(view, "Add Provider");
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
     choose(view, "vendor", "openai");
     type(view, "api_key", "sk-test");
 
@@ -2302,7 +2342,7 @@ describe("App management", () => {
     expect(space.connects[0]).not.toHaveProperty("thinking");
     // The new Provider carries the catalog's preset, not one the page made up.
     await waitFor(() =>
-      expect(element(view, ".row__name").textContent).toBe("https://api.openai.com/v1"),
+      expect(element(view, ".provider-line__name").textContent).toContain("OpenAI"),
     );
   });
 
@@ -2335,6 +2375,8 @@ describe("App management", () => {
     const view = await openSettings();
 
     // The Admin connected one vendor through an override they filled in.
+    press(view, "Add Provider");
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
     choose(view, "vendor", "openai");
     type(view, "api_key", "sk-openai");
     press(view, "Advanced");
@@ -2345,15 +2387,23 @@ describe("App management", () => {
       vendor: "openai",
       base_url: "https://proxy.example/v1",
     });
-    // The key and the override are never shown again once they are spent.
-    await waitFor(() => expect(field<HTMLInputElement>(view, "api_key").value).toBe(""));
-    await waitFor(() => expect(field<HTMLInputElement>(view, "connect_base_url").value).toBe(""));
+    // The key and the override are never shown again once they are spent: the
+    // form that held them closes.
+    await waitFor(() => expect(view.container.querySelector('[name="api_key"]')).toBeNull());
 
-    // The next vendor is chosen and only its own key is pasted. The base URL
-    // and the overrides of the first vendor are gone with it.
+    // The next vendor starts from an empty form, so the first vendor's key and
+    // override cannot travel with it.
+    press(view, "Add Provider");
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
+    // An override belongs to the vendor it was typed for: switching vendors
+    // drops it, the same way it drops the key.
+    press(view, "Advanced");
+    type(view, "connect_base_url", "https://proxy.example/v1");
+    choose(view, "vendor", "openai");
+    expect(field<HTMLInputElement>(view, "connect_base_url").value).toBe("");
     choose(view, "vendor", "anthropic");
     expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
-    expect(field<HTMLInputElement>(view, "connect_base_url").value).toBe("");
     type(view, "api_key", "sk-anthropic");
     press(view, "Connect Provider");
     await waitFor(() => expect(space.connects).toHaveLength(2));
@@ -2447,20 +2497,18 @@ describe("App management", () => {
         thinking_levels: ["low"],
       },
     ];
-    const view = await openSettings("Models");
+    const view = await openSettings();
 
-    const before = view.container.querySelectorAll(".row");
-    expect(before[0]?.textContent).toContain("Space default");
-    expect(before[1]?.textContent).toContain("Make default");
+    expect(element(view, ".model-default").textContent).toContain("Space default");
+    expect(element(view, ".model-default").textContent).toContain("Atlas");
+    expect(element(view, ".model-default").textContent).not.toContain("mini");
 
     // Another client made the second Model the one every Bot starts from.
     space.models = space.models.map((known) => ({ ...known, is_default: known.id === "m2" }));
     record("neha.provider.models_updated", { provider: "v1" });
-    await waitFor(() => {
-      const after = view.container.querySelectorAll(".row");
-      expect(after[0]?.textContent).toContain("Make default");
-      expect(after[1]?.textContent).toContain("Space default");
-    });
+    await waitFor(() =>
+      expect(element(view, ".model-default").textContent).toContain("Atlas mini"),
+    );
   });
 
   it("marks a reply that arrived while a management page was open", async () => {
@@ -2549,8 +2597,10 @@ describe("App management", () => {
     expect(dialog.getAttribute("role")).toBe("dialog");
     expect(dialog.getAttribute("aria-modal")).toBe("true");
     expect(dialog.getAttribute("aria-labelledby")).toBe("settings-title");
-    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(10);
-    expect(element(view, ".settings__item").textContent).toBe("Providers");
+    // One Models section holds the Providers and their Models; Providers has
+    // no row of its own.
+    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(9);
+    expect(element(view, ".settings__item").textContent).toBe("Models");
     // Members and Invitations are two sections now, in the product's order.
     expect(settingsSection(view, "Members")).toBeTruthy();
     expect(settingsSection(view, "Invitations")).toBeTruthy();
