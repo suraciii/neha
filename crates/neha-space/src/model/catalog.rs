@@ -28,7 +28,7 @@ use crate::home::Home;
 pub const DEFAULT_URL: &str = "https://models.dev/api.json";
 
 /// The seed shipped with the build.
-const SEED: &[u8] = include_bytes!("../data/models.dev.json.gz");
+const SEED: &[u8] = include_bytes!("../../data/models.dev.json.gz");
 
 /// The version of the cache file this build reads and writes.
 const CACHE_VERSION: u32 = 2;
