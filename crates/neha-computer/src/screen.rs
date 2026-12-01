@@ -564,6 +564,12 @@ impl Drop for StartGuard {
 /// inside it, and its shared memory is small by default.
 fn browser_command(settings: &DesktopSettings, display: &str, folder: &Path) -> Command {
     let profile = folder.join(".browser");
+    // A worker restart reuses the Bot's profile, but Chromium leaves a
+    // SingletonLock naming the old container. A stale lock makes the new
+    // browser answer with an "already in use" dialog instead of a page.
+    for name in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
+        let _ = std::fs::remove_file(profile.join(name));
+    }
     let mut browser = Command::new(&settings.browser);
     browser
         .env_clear()
@@ -852,6 +858,25 @@ mod tests {
             if name == "DISPLAY" {
                 assert_eq!(value, Some(std::ffi::OsStr::new(":90")));
             }
+        }
+    }
+
+    #[test]
+    fn a_new_browser_drops_the_stale_profile_lock() {
+        let root = tempfile::tempdir().expect("a temporary folder");
+        let profile = root.path().join(".browser");
+        std::fs::create_dir_all(&profile).expect("the profile folder");
+        for name in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
+            std::fs::write(profile.join(name), b"stale").expect("a stale lock");
+        }
+
+        let _ = super::browser_command(&settings("x"), ":90", root.path());
+
+        for name in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
+            assert!(
+                !profile.join(name).exists(),
+                "the stale lock is gone before the browser starts"
+            );
         }
     }
 
