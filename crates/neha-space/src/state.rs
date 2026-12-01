@@ -35,6 +35,9 @@ pub use neha::surface::{PageSummary as PageSummaryView, PageView};
 use crate::model::Usage;
 use crate::store::Projection;
 
+mod providers;
+pub(crate) use providers::{LEGACY_THINKING_LEVELS, legacy_thinking_levels};
+
 /// A person in the Space.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
@@ -168,18 +171,6 @@ fn unix_epoch() -> Timestamp {
     Timestamp::UNIX_EPOCH
 }
 
-/// The thinking levels a record written before `off` existed knows.
-///
-/// Such a record accepts only these five; replaying it must never add `off`,
-/// which that record never named.
-pub(crate) const LEGACY_THINKING_LEVELS: [neha::surface::ThinkingLevel; 5] = [
-    neha::surface::ThinkingLevel::Minimal,
-    neha::surface::ThinkingLevel::Low,
-    neha::surface::ThinkingLevel::Medium,
-    neha::surface::ThinkingLevel::High,
-    neha::surface::ThinkingLevel::Max,
-];
-
 impl ModelView {
     /// The thinking levels this Model accepts, cheapest first.
     ///
@@ -204,104 +195,6 @@ impl ModelView {
         levels.sort_unstable();
         levels.dedup();
         levels
-    }
-}
-
-/// Returns the accepted-level list an older reader expects.
-///
-/// Such a reader knows the five levels before `off` and reads an empty list as
-/// "every level", so a mapping that accepts all five sends nothing while one
-/// that accepts fewer names them.
-pub(crate) fn legacy_thinking_levels(
-    thinking: Option<&neha::surface::Thinking>,
-) -> Vec<neha::surface::ThinkingLevel> {
-    let Some(thinking) = thinking else {
-        return Vec::new();
-    };
-    let old: Vec<neha::surface::ThinkingLevel> = thinking
-        .levels()
-        .into_iter()
-        .filter(|level| *level != neha::surface::ThinkingLevel::Off)
-        .collect();
-    if old.len() == LEGACY_THINKING_LEVELS.len() {
-        Vec::new()
-    } else {
-        old
-    }
-}
-
-/// Reads a recorded protocol's wire name.
-fn recorded_protocol(wire: &str) -> Option<neha::surface::ProviderProtocol> {
-    use neha::surface::ProviderProtocol;
-
-    match wire {
-        "chat_completions" => Some(ProviderProtocol::ChatCompletions),
-        "openai_responses" => Some(ProviderProtocol::OpenAiResponses),
-        "anthropic_messages" => Some(ProviderProtocol::AnthropicMessages),
-        _ => None,
-    }
-}
-
-/// Resolves the mapping a recorded Model holds.
-///
-/// A record written before a Model carried a mapping gets one materialized
-/// from its protocol's defaults: exactly the levels it listed, the five levels
-/// of its time when it thinks and lists none, and none when it cannot think.
-fn resolved_thinking(
-    model: &neha::record::ModelData,
-    protocol: Option<neha::surface::ProviderProtocol>,
-) -> Option<neha::surface::Thinking> {
-    if model.thinking.is_some() {
-        return model.thinking.clone();
-    }
-    if !model.thinks {
-        return None;
-    }
-    let protocol = protocol?;
-    let defaults = neha::surface::Thinking::defaults(protocol);
-    if model.thinking_levels.is_empty() {
-        // The record predates `off`: keep the five levels it knew.
-        Some(defaults.restrict(&LEGACY_THINKING_LEVELS))
-    } else {
-        Some(defaults.restrict(&model.thinking_levels))
-    }
-}
-
-/// Projects a Model as its Provider recorded it, whether the record created
-/// the Provider or replaced its catalogue.
-///
-/// Old records materialize their thinking mapping from the protocol they
-/// named. Both Provider events must read that history the same way; in
-/// particular, an old record that can think, names a known protocol, and has
-/// no explicit mapping keeps the five levels of its own time instead of
-/// gaining `off` from today's defaults.
-fn recorded_model(
-    model: neha::record::ModelData,
-    provider: Id,
-    protocol: Option<neha::surface::ProviderProtocol>,
-    default: Option<Id>,
-) -> ModelView {
-    let thinking = resolved_thinking(&model, protocol);
-    let thinking_levels = if thinking.is_some() {
-        legacy_thinking_levels(thinking.as_ref())
-    } else {
-        model.thinking_levels
-    };
-    ModelView {
-        id: model.id,
-        provider,
-        name: model.name,
-        context_limit: model.context_limit,
-        max_output: model.max_output,
-        reads_images: model.reads_images,
-        thinks: match &model.thinking {
-            Some(mapping) => mapping.is_thinking(),
-            None => model.thinks,
-        },
-        tools: model.tools,
-        thinking,
-        thinking_levels,
-        is_default: default == Some(model.id),
     }
 }
 
@@ -2569,33 +2462,8 @@ impl Projection for State {
                     .expect("the author was just checked")
                     .role = neha::role::Role::Admin;
             }
-            EventData::ProviderAdded(data) => {
-                let protocol = recorded_protocol(&data.protocol);
-                self.providers.insert(
-                    data.provider,
-                    ProviderView {
-                        id: data.provider,
-                        protocol: data.protocol,
-                        base_url: data.base_url,
-                        vendor: data.vendor,
-                    },
-                );
-                if data.default_model.is_some() {
-                    for model in self.models.values_mut() {
-                        model.is_default = false;
-                    }
-                    self.default_thinking = data.thinking;
-                }
-                for model in data.models {
-                    let view = recorded_model(model, data.provider, protocol, data.default_model);
-                    self.models.insert(view.id, view);
-                }
-            }
-            EventData::ProviderKeyReplaced(data) => {
-                if !self.providers.contains_key(&data.provider) {
-                    return Err("no such Provider".to_owned());
-                }
-            }
+            EventData::ProviderAdded(data) => providers::apply_added(self, data)?,
+            EventData::ProviderKeyReplaced(data) => providers::apply_key_replaced(self, data)?,
             EventData::BotCreated(data) => {
                 let computer = self
                     .computers
@@ -2705,65 +2573,8 @@ impl Projection for State {
                 }
                 bot.access = data.access;
             }
-            EventData::ProviderModelsUpdated(data) => {
-                if !self.providers.contains_key(&data.provider) {
-                    return Err("an updated Provider must exist".to_owned());
-                }
-                if let Some(default) = data.default_model
-                    && !data.models.iter().any(|model| model.id == default)
-                {
-                    return Err("an updated Provider's default Model must exist".to_owned());
-                }
-                let old: Vec<Id> = self
-                    .models
-                    .values()
-                    .filter(|model| model.provider == data.provider)
-                    .map(|model| model.id)
-                    .collect();
-                for id in &old {
-                    self.models.remove(id);
-                }
-                if data.default_model.is_some() {
-                    for model in self.models.values_mut() {
-                        model.is_default = false;
-                    }
-                }
-                let protocol = self
-                    .providers
-                    .get(&data.provider)
-                    .and_then(|provider| recorded_protocol(&provider.protocol));
-                for model in data.models {
-                    let view = recorded_model(model, data.provider, protocol, data.default_model);
-                    self.models.insert(view.id, view);
-                }
-                // A Bot whose Model disappeared falls back to the default;
-                // the next run's preflight then checks the new capabilities.
-                for bot in self.bots.values_mut() {
-                    if bot
-                        .model
-                        .is_some_and(|model| !self.models.contains_key(&model))
-                    {
-                        bot.model = None;
-                    }
-                }
-            }
-            EventData::ProviderRemoved(data) => {
-                if self.providers.remove(&data.provider).is_none() {
-                    return Err("no such Provider".to_owned());
-                }
-                let removed_default = self
-                    .models
-                    .values()
-                    .any(|model| model.provider == data.provider && model.is_default);
-                self.models
-                    .retain(|_, model| model.provider != data.provider);
-                // The command refuses to remove a Provider that carries the
-                // Space's default. A record that holds one anyway replays to a
-                // Space without a default, not one that names a missing Model.
-                if removed_default {
-                    self.default_thinking = None;
-                }
-            }
+            EventData::ProviderModelsUpdated(data) => providers::apply_models_updated(self, data)?,
+            EventData::ProviderRemoved(data) => providers::apply_removed(self, data)?,
             EventData::ComputerCreated(data) => {
                 let kind = data.kind.as_str().to_owned();
                 let local = kind == "local";
