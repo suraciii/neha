@@ -94,10 +94,14 @@ Open the invitation link on the phone. The first User joins as the Space Owner.
 
 Then install the client from the same URL:
 
+Neha for Android installs from a signed APK rather than the browser;
+[Use Neha on Android](android.md) covers the app. The client also installs as a
+browser web app from the Space's public origin:
+
 | Device | Install |
 | --- | --- |
 | iPhone, iPad | Open the Space in Safari, tap Share, then Add to Home Screen. |
-| Android | Open the Space in Chrome, open the menu, then tap Install app or Add to Home screen. |
+| Android browser | Open the Space in Chrome, open the menu, then tap Install app or Add to Home screen. |
 | Desktop | Use the install icon in the browser's address bar. |
 
 An installed client opens in its own window. It keeps its shell when the Space cannot be reached and offers to retry; it holds no Messages offline. A new build is used the next time the client opens.

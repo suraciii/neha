@@ -1,0 +1,93 @@
+package ai.neha.android;
+
+import android.net.Uri;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import java.util.Locale;
+
+/**
+ * The one window in which a provider sign-in may cross origins.
+ *
+ * <p>The MCP sign-in starts on the Space's own bind page, which sets a nonce
+ * cookie, then redirects to the provider and back to the Space's callback. The
+ * nonce and the callback must share one cookie jar, so this window shares the
+ * app's CookieManager but has no native bridge. It only opens after a same-origin
+ * sign-in page asked for it; an ordinary external popup goes to the browser.
+ */
+final class AuthWebViewClient extends WebViewClient {
+
+    private final MainActivity activity;
+    private boolean sawSignIn;
+
+    AuthWebViewClient(MainActivity activity) {
+        this.activity = activity;
+    }
+
+    @Override
+    public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+        Uri url = request.getUrl();
+        String scheme = lower(url.getScheme());
+        if (scheme.equals("http") || scheme.equals("https")) {
+            if (activity.isSpaceAddress(url.toString())) {
+                if (isSignIn(url)) {
+                    sawSignIn = true;
+                    return false;
+                }
+                // A same-origin popup that is not a sign-in belongs to the
+                // Space's own client, not to this temporary window.
+                activity.openInSpace(url.toString());
+                activity.closeAuth();
+                return true;
+            }
+            if (sawSignIn) return false;
+            activity.openExternal(url);
+            activity.closeAuth();
+            return true;
+        }
+        if (scheme.equals("about")) return false;
+        activity.openExternal(url);
+        activity.closeAuth();
+        return true;
+    }
+
+    @Override
+    public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+        if (sawSignIn || url == null) return;
+        Uri uri = Uri.parse(url);
+        String scheme = lower(uri.getScheme());
+        if ((scheme.equals("http") || scheme.equals("https")) && !activity.isSpaceAddress(url)) {
+            view.stopLoading();
+            activity.openExternal(uri);
+            activity.closeAuth();
+        }
+    }
+
+    @Override
+    public void onPageFinished(WebView view, String url) {
+        if (!sawSignIn || url == null) return;
+        Uri uri = Uri.parse(url);
+        if (activity.isSpaceAddress(url) && isSignIn(uri) && !isBind(uri)) {
+            // The Space answered the callback with its fixed finished or
+            // failed page. The client polls the sign-in's status; close the
+            // temporary window after the page has had a moment to render.
+            view.postDelayed(() -> {
+                if (activity.isAuth(view)) activity.closeAuth();
+            }, 1200);
+        }
+    }
+
+    private static boolean isSignIn(Uri url) {
+        String path = url.getPath();
+        return path != null && path.startsWith("/api/mcp/signin/");
+    }
+
+    private static boolean isBind(Uri url) {
+        String path = url.getPath();
+        return path != null && path.endsWith("/bind");
+    }
+
+    private static String lower(String value) {
+        return value == null ? "" : value.toLowerCase(Locale.ROOT);
+    }
+}

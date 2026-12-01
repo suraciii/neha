@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; font-src 'self'; connect-src 'self'"
+    />
+    <title>Neha</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script src="error.js" defer></script>
+  </head>
+  <body>
+    <main class="screen screen--message">
+      <img class="mark" src="neha-mark.svg" alt="" width="56" height="56" />
+      <h1 class="title">This Space cannot be reached.</h1>
+      <p class="detail">Check the connection and try again.</p>
+      <p class="error" id="error" role="alert" hidden></p>
+      <button class="action" id="retry" type="button">Try again</button>
+      <button class="quiet" id="choose" type="button">Change Space</button>
+    </main>
+  </body>
+</html>

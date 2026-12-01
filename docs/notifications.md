@@ -15,6 +15,10 @@ Notifications need the public HTTPS origin from [Serve a Space on a domain](depl
 
 ### Android and desktop browsers
 
+The Android app from [Use Neha on Android](android.md) cannot enable
+notifications: Android's system WebView has no Web Push, so the app offers no
+notification control. Install the browser client instead.
+
 1. Install Neha from its public origin, or open it in a supported browser.
 2. Open **Notifications** at the foot of the roster.
 3. Choose **Enable notifications**, and allow them in the browser.

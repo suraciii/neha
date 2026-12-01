@@ -1,0 +1,22 @@
+{
+  "name": "neha-android",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Neha's Android shell",
+  "scripts": {
+    "sync": "cap sync android",
+    "test": "cap sync android && cd android && ./gradlew testDebugUnitTest",
+    "apk:debug": "cap sync android && cd android && ./gradlew assembleDebug",
+    "apk:release": "cap sync android && cd android && ./gradlew assembleRelease"
+  },
+  "dependencies": {
+    "@capacitor/android": "8.6.3",
+    "@capacitor/core": "8.6.3"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "8.6.3"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

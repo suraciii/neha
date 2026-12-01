@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Neha</string>
+    <string name="title_activity_main">Neha</string>
+    <string name="package_name">ai.neha.android</string>
+    <string name="custom_url_scheme">ai.neha.android</string>
+</resources>

@@ -55,6 +55,18 @@ desktop-deps:
 desktop-check: desktop-deps
     pnpm --dir apps/desktop test
 
+# Install the Android shell's locked dependencies.
+android-deps:
+    pnpm --dir apps/android install --frozen-lockfile
+
+# Run the Android shell's unit tests.
+android-check: android-deps
+    pnpm --dir apps/android test
+
+# Build the Android APK; a release APK is signed when NEHA_ANDROID_* names a keystore.
+android-apk: android-deps
+    pnpm --dir apps/android run apk:release
+
 # Check licenses, advisories, duplicate versions, and registry sources.
 deny:
     cargo deny --locked check

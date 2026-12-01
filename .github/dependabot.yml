@@ -48,3 +48,14 @@ updates:
       desktop:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+
+  - package-ecosystem: npm
+    directory: /apps/android
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "build(android)"
+    groups:
+      android:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]

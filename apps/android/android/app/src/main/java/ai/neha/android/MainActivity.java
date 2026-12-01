@@ -1,0 +1,572 @@
+package ai.neha.android;
+
+import android.Manifest;
+import android.app.DownloadManager;
+import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Message;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.CookieManager;
+import android.webkit.URLUtil;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.Toast;
+import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.annotation.NonNull;
+import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
+import com.getcapacitor.BridgeActivity;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * The activity around the Space's page.
+ *
+ * <p>Two WebViews keep the shell's native surface away from the Space: the
+ * Capacitor WebView only ever shows the bundled address and error pages, and
+ * the Space itself runs in a plain WebView with no JavaScript interface. The
+ * two share Android's cookie jar, so the Space's session and an MCP sign-in
+ * keep working, while the Space page cannot call the shell's plugin.
+ *
+ * <p>The activity owns Android's Back action, file downloads, the file picker,
+ * and the one provider sign-in window that has to cross origins.
+ */
+public class MainActivity extends BridgeActivity {
+
+    private static final int DOWNLOAD_PERMISSION = 7001;
+
+    private static final String ROOT_STATE_JS =
+        "(function(){try{var s=history.state||null;" +
+        "return s===null||(s.chat==null&&s.bot==null&&s.section==null&&!s.settings&&!s.search" +
+        "&&(s.view==null||s.view==='chats'));}catch(e){return true;}})()";
+
+    private WebView local;
+    private WebView space;
+    private FrameLayout authLayer;
+    private WebView auth;
+    private String lastRequested;
+    private String lastSpaceUrl;
+    private ValueCallback<Uri[]> pendingFileChooser;
+    private boolean fileChooserMultiple;
+    private ActivityResultLauncher<String[]> fileChooserLauncher;
+
+    private String pendingDownloadUrl;
+    private String pendingDownloadUserAgent;
+    private String pendingDownloadContentDisposition;
+    private String pendingDownloadMimeType;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            // A debug build exposes its WebViews to Chrome so the shell can be
+            // inspected while developing; a release build never does.
+            WebView.setWebContentsDebuggingEnabled(true);
+        }
+        registerPlugin(NehaSpacePlugin.class);
+        super.onCreate(savedInstanceState);
+
+        local = getBridge().getWebView();
+        configureLocalWebView();
+        createSpaceWebView();
+        fileChooserLauncher = registerForActivityResult(
+            new ActivityResultContracts.OpenMultipleDocuments(),
+            uris -> {
+                ValueCallback<Uri[]> callback = pendingFileChooser;
+                pendingFileChooser = null;
+                if (callback == null) return;
+                if (uris == null || uris.isEmpty()) {
+                    callback.onReceiveValue(null);
+                    return;
+                }
+                List<Uri> chosen = new ArrayList<>(uris);
+                if (!fileChooserMultiple) chosen = chosen.subList(0, 1);
+                callback.onReceiveValue(chosen.toArray(new Uri[0]));
+            }
+        );
+        watchBack();
+
+        String saved = new SpaceStore(this).origin();
+        if (saved != null) openSpace(saved);
+    }
+
+    @Override
+    public void onPause() {
+        super.onPause();
+        // Android may stop the process while the app is in the background; the
+        // session cookie must survive that.
+        CookieManager.getInstance().flush();
+        if (space != null && space.getVisibility() == View.VISIBLE) space.onPause();
+        if (auth != null) auth.onPause();
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (space != null && space.getVisibility() == View.VISIBLE) space.onResume();
+        if (auth != null) auth.onResume();
+    }
+
+    @Override
+    public void onDestroy() {
+        if (auth != null) {
+            auth.destroy();
+            auth = null;
+            authLayer = null;
+        }
+        if (space != null) {
+            space.destroy();
+            space = null;
+        }
+        super.onDestroy();
+    }
+
+    private void configureLocalWebView() {
+        if (local == null) return;
+        CookieManager cookies = CookieManager.getInstance();
+        cookies.setAcceptCookie(true);
+        cookies.setAcceptThirdPartyCookies(local, false);
+    }
+
+    private void createSpaceWebView() {
+        space = new WebView(this);
+        WebSettings settings = space.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setDatabaseEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setAllowFileAccessFromFileURLs(false);
+        settings.setAllowUniversalAccessFromFileURLs(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        settings.setSupportMultipleWindows(true);
+        settings.setJavaScriptCanOpenWindowsAutomatically(false);
+        settings.setMediaPlaybackRequiresUserGesture(true);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) settings.setSafeBrowsingEnabled(true);
+        space.setBackgroundColor(Color.WHITE);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(space, false);
+        space.setWebViewClient(new SpaceWebViewClient(this));
+        space.setWebChromeClient(new SpaceWebChromeClient(this));
+        space.setDownloadListener(this::download);
+        applySystemBarInsets(space);
+
+        ViewGroup content = findViewById(android.R.id.content);
+        if (content == null) return;
+        content.addView(space, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        space.setVisibility(View.GONE);
+    }
+
+    /** Shows the Space. Only the Space WebView ever receives this address. */
+    void openSpace(String url) {
+        runOnUiThread(() -> {
+            lastRequested = url;
+            if (space == null || local == null) return;
+            closeAuth();
+            local.setVisibility(View.GONE);
+            space.setVisibility(View.VISIBLE);
+            space.onResume();
+            space.loadUrl(url);
+        });
+    }
+
+    /** Shows the bundled address screen; the Space stays loaded but hidden. */
+    void showChooser() {
+        runOnUiThread(() -> {
+            closeAuth();
+            if (space != null) {
+                space.setVisibility(View.GONE);
+                space.onPause();
+            }
+            if (local == null) {
+                finish();
+                return;
+            }
+            local.setVisibility(View.VISIBLE);
+            local.loadUrl(localUrl() + "/index.html?choose=1");
+        });
+    }
+
+    /** Shows the bundled retry screen after the Space failed to load. */
+    void showError() {
+        runOnUiThread(() -> {
+            closeAuth();
+            if (space != null) {
+                space.setVisibility(View.GONE);
+                space.onPause();
+            }
+            if (local == null) {
+                finish();
+                return;
+            }
+            local.setVisibility(View.VISIBLE);
+            local.loadUrl(localUrl() + "/error.html");
+        });
+    }
+
+    /** Retries the last Space address from the bundled error screen. */
+    void retrySpace() {
+        runOnUiThread(() -> {
+            String target = lastRequested != null ? lastRequested : new SpaceStore(this).origin();
+            if (target == null) {
+                showChooser();
+            } else {
+                openSpace(target);
+            }
+        });
+    }
+
+    /** Loads a same-origin popup in the Space's own WebView. */
+    void openInSpace(String url) {
+        runOnUiThread(() -> {
+            if (space == null) return;
+            space.setVisibility(View.VISIBLE);
+            space.onResume();
+            space.loadUrl(url);
+            if (local != null) local.setVisibility(View.GONE);
+        });
+    }
+
+    boolean isSpaceAddress(String url) {
+        String origin = new SpaceStore(this).origin();
+        return origin != null
+            && (SpaceAddress.sameOrigin(url, origin) || SpaceAddress.canonicalLocalRedirect(origin, url));
+    }
+
+    void onSpacePageStarted(String url) {
+        if (url == null) return;
+        String origin = new SpaceStore(this).origin();
+        if (origin != null && SpaceAddress.sameOrigin(url, origin)) {
+            // Keep the address the load was asked for until it succeeds: an
+            // initial invitation that fails must be retried with its path and
+            // fragment intact, not replaced by the Space root.
+            lastSpaceUrl = url;
+        }
+    }
+
+    void onSpacePageFinished(String url) {
+        if (url == null) return;
+        String origin = new SpaceStore(this).origin();
+        if (origin == null) return;
+        if (SpaceAddress.sameOrigin(url, origin)) {
+            lastRequested = origin;
+            lastSpaceUrl = url;
+            return;
+        }
+        if (SpaceAddress.canonicalLocalRedirect(origin, url)) {
+            String canonical = SpaceAddress.originOf(url);
+            if (canonical != null) {
+                new SpaceStore(this).saveOrigin(canonical);
+                lastRequested = canonical;
+                lastSpaceUrl = url;
+            }
+        }
+    }
+
+    void restoreSpace(WebView view) {
+        String target = lastSpaceUrl != null ? lastSpaceUrl : new SpaceStore(this).origin();
+        if (target == null) {
+            showChooser();
+        } else {
+            view.loadUrl(target);
+        }
+    }
+
+    /**
+     * A provider sign-in needs one browser: the Space's bind page sets a nonce
+     * cookie and the provider's callback reads it. Opening the provider in the
+     * system browser would leave that cookie in another jar, so the Space
+     * would refuse the callback. This window shares the app's cookie jar and
+     * has no native bridge.
+     */
+    boolean openAuthWindow(Message resultMsg) {
+        runOnUiThread(() -> {
+            closeAuth();
+            if (resultMsg == null || !(resultMsg.obj instanceof WebView.WebViewTransport)) return;
+
+            FrameLayout layer = new FrameLayout(this);
+            layer.setBackgroundColor(Color.WHITE);
+            WebView view = new WebView(this);
+            WebSettings settings = view.getSettings();
+            settings.setJavaScriptEnabled(true);
+            settings.setDomStorageEnabled(true);
+            settings.setAllowFileAccess(false);
+            settings.setAllowContentAccess(false);
+            settings.setAllowFileAccessFromFileURLs(false);
+            settings.setAllowUniversalAccessFromFileURLs(false);
+            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+            settings.setSupportMultipleWindows(false);
+            settings.setJavaScriptCanOpenWindowsAutomatically(false);
+            CookieManager.getInstance().setAcceptThirdPartyCookies(view, false);
+            view.setBackgroundColor(Color.WHITE);
+            view.setWebViewClient(new AuthWebViewClient(this));
+            view.setWebChromeClient(
+                new WebChromeClient() {
+                    @Override
+                    public void onCloseWindow(WebView window) {
+                        closeAuthWindow(window);
+                    }
+                }
+            );
+
+            layer.addView(view, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            ));
+            applySystemBarInsets(layer);
+            Button close = new Button(this);
+            close.setText("Close");
+            close.setAllCaps(false);
+            close.setTextColor(Color.BLACK);
+            close.setBackgroundColor(Color.WHITE);
+            close.setElevation(dp(6));
+            FrameLayout.LayoutParams closeParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            closeParams.gravity = Gravity.TOP | Gravity.END;
+            closeParams.setMargins(0, dp(12), dp(12), 0);
+            close.setOnClickListener(ignored -> closeAuth());
+            layer.addView(close, closeParams);
+
+            ViewGroup content = findViewById(android.R.id.content);
+            if (content == null) return;
+            content.addView(layer, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            ));
+            authLayer = layer;
+            auth = view;
+
+            WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+            transport.setWebView(view);
+            resultMsg.sendToTarget();
+        });
+        return true;
+    }
+
+    boolean isAuth(WebView view) {
+        return view != null && view == auth;
+    }
+
+    void closeAuthWindow(WebView window) {
+        runOnUiThread(() -> {
+            if (window != null && window == auth) closeAuth();
+        });
+    }
+
+    void closeAuth() {
+        WebView view = auth;
+        FrameLayout layer = authLayer;
+        auth = null;
+        authLayer = null;
+        if (view != null) view.stopLoading();
+        if (layer != null && layer.getParent() instanceof ViewGroup) {
+            ((ViewGroup) layer.getParent()).removeView(layer);
+        }
+        if (view != null) view.destroy();
+    }
+
+    boolean showFileChooser(ValueCallback<Uri[]> callback, WebChromeClient.FileChooserParams params) {
+        if (fileChooserLauncher == null) return false;
+        pendingFileChooser = callback;
+        fileChooserMultiple = params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE;
+        List<String> types = new ArrayList<>();
+        String[] accepted = params.getAcceptTypes();
+        if (accepted != null) {
+            for (String type : accepted) {
+                if (type != null && type.contains("/")) types.add(type);
+            }
+        }
+        if (types.isEmpty()) types.add("*/*");
+        fileChooserLauncher.launch(types.toArray(new String[0]));
+        return true;
+    }
+
+    private void watchBack() {
+        getOnBackPressedDispatcher().addCallback(
+            this,
+            new OnBackPressedCallback(true) {
+                @Override
+                public void handleOnBackPressed() {
+                    if (auth != null) {
+                        closeAuth();
+                        return;
+                    }
+                    if (local != null && local.getVisibility() == View.VISIBLE) {
+                        String shown = local.getUrl();
+                        if (isLocalPage(shown, localUrl(), "/error.html")) {
+                            showChooser();
+                        } else {
+                            finish();
+                        }
+                        return;
+                    }
+                    if (space != null && space.getVisibility() == View.VISIBLE) {
+                        String shown = space.getUrl();
+                        if (shown == null) {
+                            finish();
+                            return;
+                        }
+                        // The client keeps its phone routes as history state, not
+                        // as URL changes, so ask it whether a Chat, library, or
+                        // other surface is open before deciding what Back means.
+                        space.evaluateJavascript(
+                            ROOT_STATE_JS,
+                            value -> {
+                                if (!"true".equals(value)) {
+                                    // Android's canGoBack() does not count the
+                                    // client's same-document pushState entries,
+                                    // so step its own history instead.
+                                    space.evaluateJavascript("history.back()", null);
+                                    return;
+                                }
+                                if (new SpaceStore(MainActivity.this).origin() != null) {
+                                    showChooser();
+                                } else {
+                                    finish();
+                                }
+                            }
+                        );
+                        return;
+                    }
+                    finish();
+                }
+            }
+        );
+    }
+
+    private String localUrl() {
+        return getBridge() == null ? null : getBridge().getLocalUrl();
+    }
+
+    private boolean isLocalPage(String shown, String local, String path) {
+        if (shown == null || local == null) return false;
+        return path.equals(Uri.parse(shown).getPath()) && SpaceAddress.sameOrigin(shown, local);
+    }
+
+    void openExternal(Uri url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, url));
+        } catch (ActivityNotFoundException | SecurityException ignored) {
+            // No app accepts the address; staying put is the safe answer.
+        }
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    /** Keeps the Space's page below the status bar and above the gesture bar. */
+    private void applySystemBarInsets(View view) {
+        ViewCompat.setOnApplyWindowInsetsListener(view, (target, insets) -> {
+            Insets bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+            );
+            Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+            target.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, ime.bottom));
+            return insets;
+        });
+        ViewCompat.requestApplyInsets(view);
+    }
+
+    /**
+     * Downloads stay in Android's DownloadManager, not in the WebView, so the
+     * file lands in Downloads and the notification belongs to the system. The
+     * request carries the Space's cookie because the URL is same-origin with
+     * the page and the endpoint expects the signed-in session.
+     */
+    private void download(
+        String url,
+        String userAgent,
+        String contentDisposition,
+        String mimeType,
+        long contentLength
+    ) {
+        if (url == null) return;
+        String scheme = Uri.parse(url).getScheme();
+        scheme = scheme == null ? "" : scheme.toLowerCase(Locale.ROOT);
+        if (!scheme.equals("http") && !scheme.equals("https")) {
+            Toast.makeText(this, "This file cannot be downloaded here.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingDownloadUrl = url;
+            pendingDownloadUserAgent = userAgent;
+            pendingDownloadContentDisposition = contentDisposition;
+            pendingDownloadMimeType = mimeType;
+            requestPermissions(new String[] { Manifest.permission.WRITE_EXTERNAL_STORAGE }, DOWNLOAD_PERMISSION);
+            return;
+        }
+        enqueueDownload(url, userAgent, contentDisposition, mimeType);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != DOWNLOAD_PERMISSION) return;
+        boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        if (granted) {
+            enqueueDownload(
+                pendingDownloadUrl,
+                pendingDownloadUserAgent,
+                pendingDownloadContentDisposition,
+                pendingDownloadMimeType
+            );
+        } else {
+            Toast.makeText(this, "Allow storage to save the download.", Toast.LENGTH_SHORT).show();
+        }
+        pendingDownloadUrl = null;
+        pendingDownloadUserAgent = null;
+        pendingDownloadContentDisposition = null;
+        pendingDownloadMimeType = null;
+    }
+
+    private void enqueueDownload(String url, String userAgent, String contentDisposition, String mimeType) {
+        if (url == null) return;
+        String name = URLUtil.guessFileName(url, contentDisposition, mimeType);
+        if (name == null || name.isEmpty()) name = "download";
+        name = name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
+
+        try {
+            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
+            request.setMimeType(mimeType);
+            request.setTitle(name);
+            request.setDescription("Neha");
+            if (userAgent != null) request.addRequestHeader("User-Agent", userAgent);
+            String cookie = CookieManager.getInstance().getCookie(url);
+            if (cookie != null) request.addRequestHeader("Cookie", cookie);
+            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+            DownloadManager manager = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+            manager.enqueue(request);
+            Toast.makeText(this, "Downloading " + name, Toast.LENGTH_SHORT).show();
+        } catch (RuntimeException refused) {
+            Toast.makeText(this, "This file cannot be downloaded here.", Toast.LENGTH_SHORT).show();
+        }
+    }
+}
