@@ -15,6 +15,7 @@ import type {
   Invitation,
   Model,
   Provider,
+  ProviderProtocol,
   Session,
   ThinkingLevel,
   User,
@@ -180,7 +181,7 @@ export function createSettings(deps: SettingsDeps) {
     vendor: string;
     apiKey: string;
     baseUrl: string | null;
-    protocol: string | null;
+    protocol: ProviderProtocol | null;
     thinking: ThinkingLevel | null;
   }): Promise<boolean> {
     patch({ managing: true, manageError: null });

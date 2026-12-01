@@ -134,6 +134,7 @@ export default function App() {
     chatStatus,
     closeBotPage,
     closeChat,
+    connectVendor,
     connectProvider,
     createBot,
     decideApproval,
@@ -148,6 +149,7 @@ export default function App() {
     grantFolder,
     handleRecordEvent,
     invalidateBotReads,
+    vendors,
     leavingChat,
     loadWorkspace,
     moveBotTo,
@@ -486,10 +488,12 @@ export default function App() {
                       account={account()}
                       providers={shellState.providers}
                       models={shellState.models}
+                      vendors={vendors()}
                       bots={chatState.bots}
                       busy={shellState.busy}
                       error={errorText()}
-                      onProvider={(input) => void connectProvider(input)}
+                      onConnectVendor={(input) => connectVendor(input)}
+                      onProvider={(input) => connectProvider(input)}
                       onBot={(name) => void createBot(name)}
                     />
                   }
