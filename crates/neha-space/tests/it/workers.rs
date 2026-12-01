@@ -669,6 +669,7 @@ async fn a_desktop_with_a_bot_is_not_deleted() {
             computer: Some(BotComputer::Id(computer)),
             thinking: None,
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -764,6 +765,7 @@ async fn desktop_quotas_are_a_space_setting() {
             computer: Some(BotComputer::Hosted),
             thinking: None,
             model: None,
+            picture: None,
         }),
     )
     .await
@@ -895,6 +897,7 @@ async fn admin_inventory_lists_every_managed_computer() {
             computer: Some(BotComputer::Id(ada_box)),
             thinking: None,
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -906,6 +909,7 @@ async fn admin_inventory_lists_every_managed_computer() {
             computer: None,
             thinking: None,
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -928,6 +932,7 @@ async fn admin_inventory_lists_every_managed_computer() {
             computer: Some(BotComputer::Id(eve_box)),
             thinking: None,
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -1027,6 +1032,7 @@ async fn an_admin_force_stops_another_users_desktop() {
             computer: Some(BotComputer::Id(computer)),
             thinking: None,
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -1223,6 +1229,7 @@ async fn desktops_can_be_renamed() {
             computer: None,
             thinking: None,
             model: None,
+            picture: None,
         }),
     )
     .await;
@@ -1275,6 +1282,7 @@ async fn desktop_quota_refuses_the_next_desktop() {
             computer: Some(BotComputer::Hosted),
             thinking: None,
             model: None,
+            picture: None,
         }),
     )
     .await

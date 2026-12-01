@@ -7425,6 +7425,7 @@ async fn removing_a_provider_a_bot_uses_is_refused() {
             computer: None,
             thinking: None,
             model: Some(beta),
+            picture: None,
         }),
     )
     .await;
