@@ -58,6 +58,8 @@ export interface ModelSectionProps {
     thinking: ThinkingLevel | null;
   }) => Promise<boolean>;
   onRefresh: (provider: string) => Promise<boolean>;
+  onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
+  onRemove: (provider: string) => Promise<boolean>;
   onDefault: (model: string) => Promise<boolean>;
   onThinking: (
     model: string,
@@ -80,6 +82,12 @@ export default function ModelSection(props: ModelSectionProps) {
   const [addError, setAddError] = createSignal<string | null>(null);
   // Whether the default Model's chooser is open.
   const [picking, setPicking] = createSignal(false);
+  // The Provider whose key is being replaced, the draft key, and the Provider
+  // an Admin armed with a first press. Removing one drops every Model it
+  // offers, so it asks twice.
+  const [replacing, setReplacing] = createSignal<string | null>(null);
+  const [replacement, setReplacement] = createSignal("");
+  const [armedRemove, setArmedRemove] = createSignal<string | null>(null);
   // What the last accepted action did, so a quiet write still answers.
   const [note, setNote] = createSignal<string | null>(null);
 
@@ -133,6 +141,30 @@ export default function ModelSection(props: ModelSectionProps) {
     if (props.busy) return;
     setNote(null);
     if (await props.onRefresh(provider)) setNote(t("settings.providers.refreshed"));
+  }
+
+  async function replaceKey(provider: string) {
+    if (props.busy || replacement().trim() === "") return;
+    setNote(null);
+    if (await props.onReplaceKey(provider, replacement().trim())) {
+      setReplacing(null);
+      setReplacement("");
+      setNote(t("settings.providers.keySaved"));
+    }
+  }
+
+  async function remove(provider: string) {
+    if (props.busy) return;
+    if (armedRemove() !== provider) {
+      setArmedRemove(provider);
+      return;
+    }
+    setArmedRemove(null);
+    setNote(null);
+    if (await props.onRemove(provider)) {
+      setOpen(null);
+      setNote(t("settings.providers.removed"));
+    }
   }
 
   async function makeDefault(model: string) {
@@ -230,17 +262,58 @@ export default function ModelSection(props: ModelSectionProps) {
                         </span>
                       </Show>
                     </span>
-                    <button
-                      class="row-action"
-                      type="button"
-                      aria-expanded="false"
-                      onClick={() => {
-                        setNote(null);
-                        setOpen(provider.id);
-                      }}
+                    <Show
+                      when={armedRemove() === provider.id}
+                      fallback={
+                        <>
+                          <Show when={props.admin}>
+                            <Show when={modelsOf(provider.id).some((model) => model.is_default)}>
+                              <button
+                                class="row-action row-action--danger"
+                                type="button"
+                                disabled
+                                title={t("settings.providers.remove.default")}
+                              >
+                                {t("settings.providers.remove")}
+                              </button>
+                            </Show>
+                            <Show when={!modelsOf(provider.id).some((model) => model.is_default)}>
+                              <button
+                                class="row-action row-action--danger"
+                                type="button"
+                                disabled={props.busy}
+                                onClick={() => void remove(provider.id)}
+                              >
+                                {t("settings.providers.remove")}
+                              </button>
+                            </Show>
+                          </Show>
+                          <button
+                            class="row-action"
+                            type="button"
+                            aria-expanded="false"
+                            onClick={() => {
+                              setNote(null);
+                              setOpen(provider.id);
+                            }}
+                          >
+                            {props.admin ? t("settings.models.edit") : t("settings.models.view")}
+                          </button>
+                        </>
+                      }
                     >
-                      {props.admin ? t("settings.models.edit") : t("settings.models.view")}
-                    </button>
+                      <button
+                        class="row-action row-action--danger"
+                        type="button"
+                        disabled={props.busy}
+                        onClick={() => void remove(provider.id)}
+                      >
+                        {t("settings.providers.remove.confirm")}
+                      </button>
+                      <button class="row-action" type="button" onClick={() => setArmedRemove(null)}>
+                        {t("common.cancel")}
+                      </button>
+                    </Show>
                   </div>
                 }
               >
@@ -264,7 +337,58 @@ export default function ModelSection(props: ModelSectionProps) {
                         <span class="dot" />
                         {t("settings.providers.configured")}
                       </span>
+                      <Show when={props.admin && replacing() !== provider.id}>
+                        <button
+                          class="row-action"
+                          type="button"
+                          disabled={props.busy}
+                          onClick={() => {
+                            setNote(null);
+                            setReplacement("");
+                            setReplacing(provider.id);
+                          }}
+                        >
+                          {t("settings.providers.replace")}
+                        </button>
+                      </Show>
                     </span>
+
+                    <Show when={replacing() === provider.id}>
+                      <form
+                        class="provider-replace"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          void replaceKey(provider.id);
+                        }}
+                      >
+                        <input
+                          class="input"
+                          name="replace_api_key"
+                          type="password"
+                          autocomplete="off"
+                          aria-label={t("settings.providers.replace.label")}
+                          value={replacement()}
+                          onInput={(event) => setReplacement(event.currentTarget.value)}
+                        />
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          onClick={() => {
+                            setReplacing(null);
+                            setReplacement("");
+                          }}
+                        >
+                          {t("common.cancel")}
+                        </button>
+                        <button
+                          class="btn btn--primary"
+                          type="submit"
+                          disabled={props.busy || replacement().trim() === ""}
+                        >
+                          {props.busy ? t("common.working") : t("common.save")}
+                        </button>
+                      </form>
+                    </Show>
 
                     <div class="provider-models__head">
                       <span class="provider-group__title">{t("settings.models.group")}</span>

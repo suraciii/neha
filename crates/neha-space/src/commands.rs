@@ -34,8 +34,8 @@ use neha::seq::Seq;
 use neha::surface::{
     BotComputer, BotCreate, BotSharing, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate,
     FileSummary, McpSignInStart, MessageSend, ModelSpec, ProviderAdd, ProviderConnect,
-    ProviderProtocol, Search, SearchGroup, SearchKind, SearchResult, SearchResults, SkillAdd,
-    Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, VaultSet,
+    ProviderProtocol, ProviderUpdate, Search, SearchGroup, SearchKind, SearchResult, SearchResults,
+    SkillAdd, Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, VaultSet,
     VaultUpdate,
 };
 use neha::vault::{
@@ -366,6 +366,20 @@ pub async fn execute(
                 return Err(ApiError::forbidden("only the Admin refreshes a Provider"));
             }
             provider_refresh(context, account, command_id, fingerprint, provider).await
+        }
+        CommandCall::ProviderUpdate(arguments) => {
+            if !account.is_admin {
+                return Err(ApiError::forbidden(
+                    "only the Admin replaces a Provider's key",
+                ));
+            }
+            provider_update(context, account, command_id, fingerprint, arguments).await
+        }
+        CommandCall::ProviderRemove { provider } => {
+            if !account.is_admin {
+                return Err(ApiError::forbidden("only the Admin removes a Provider"));
+            }
+            provider_remove(context, account, command_id, fingerprint, provider).await
         }
         CommandCall::CatalogList => catalog_list(context).await,
         CommandCall::CatalogStatus => catalog_status(context).await,
@@ -9840,6 +9854,172 @@ async fn provider_connect(
         arguments.thinking,
     )
     .await
+}
+
+async fn provider_update(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: ProviderUpdate,
+) -> Result<Outcome, ApiError> {
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    // A key replacement is a Provider write: it waits for the same lock as an
+    // add, refresh, default change, or removal, so no other Provider write
+    // lands between the check below and the event.
+    let _provider_write = context.provider_writes.lock().await;
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if !state.providers.contains_key(&arguments.provider) {
+            return Err(ApiError::not_found("no such Provider"));
+        }
+    }
+    // The key keeps its bytes; a value that is only whitespace names no key.
+    if arguments.api_key.trim().is_empty() {
+        return Err(ApiError::invalid_argument("a Provider key cannot be empty"));
+    }
+    // The append decides whether the replacement lands. Keep the key that
+    // worked until it commits, and put it back when it does not.
+    let previous = context.secrets.provider_key(arguments.provider).ok();
+    context
+        .secrets
+        .store_provider_key(arguments.provider, &arguments.api_key)
+        .map_err(|_| ApiError::internal("cannot store the Provider key"))?;
+    let draft = EventDraft::new(
+        EventKind::ProviderKeyReplaced,
+        Author::User(account.id),
+        json!({"provider": arguments.provider}),
+    );
+    let result = json!({"provider": arguments.provider});
+    let appended = match append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await
+    {
+        Ok(appended) => appended,
+        Err(error) => {
+            // The record did not change, so the key that worked before this
+            // command must not stay replaced by the one it wrote.
+            match previous {
+                Some(previous) => {
+                    let _ = context
+                        .secrets
+                        .store_provider_key(arguments.provider, &previous);
+                }
+                None => context.secrets.discard_provider_key(arguments.provider),
+            }
+            return Err(error);
+        }
+    };
+    if appended.existing {
+        // Another execution recorded this command; the key it stored is the
+        // one the record names, so it stays.
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: None,
+        events: appended.events,
+    })
+}
+
+async fn provider_remove(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    provider: Id,
+) -> Result<Outcome, ApiError> {
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    let _provider_write = context.provider_writes.lock().await;
+    // A Bot selection changes under the approvals lock; holding it keeps a Bot
+    // from choosing one of the Models this removal is about to drop between the
+    // check below and the event.
+    let _decisions = context.approvals.lock().await;
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if !state.providers.contains_key(&provider) {
+            return Err(ApiError::not_found("no such Provider"));
+        }
+        let models: HashSet<Id> = state
+            .models
+            .values()
+            .filter(|model| model.provider == provider)
+            .map(|model| model.id)
+            .collect();
+        if state
+            .models
+            .values()
+            .any(|model| model.provider == provider && model.is_default)
+        {
+            return Err(ApiError::invalid_argument(
+                "the Space's default Model belongs to this Provider",
+            ));
+        }
+        let users = state
+            .bots
+            .values()
+            .filter(|bot| bot.model.is_some_and(|model| models.contains(&model)))
+            .count();
+        if users > 0 {
+            return Err(ApiError::invalid_argument(format!(
+                "{users} Bot(s) still use a Model this Provider offers; change their Model first"
+            )));
+        }
+    }
+    let result = json!({"provider": provider});
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![EventDraft::new(
+            EventKind::ProviderRemoved,
+            Author::User(account.id),
+            json!({"provider": provider}),
+        )],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    // The event is the removal: the key of a Provider the record no longer
+    // holds leaves only once that removal is recorded, so a refusal above or a
+    // failed append never loses it.
+    context.secrets.discard_provider_key(provider);
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: None,
+        events: appended.events,
+    })
 }
 
 /// Builds a Provider plan from a catalog vendor.

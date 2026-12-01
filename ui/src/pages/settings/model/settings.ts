@@ -199,6 +199,32 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
+  async function replaceProviderKey(provider: string, apiKey: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("provider_update", { provider, api_key: apiKey });
+      await refreshProviders();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function removeProvider(provider: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("provider_remove", { provider });
+      await refreshProviders();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
   async function refreshProviderModels(provider: string): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
@@ -672,6 +698,8 @@ export function createSettings(deps: SettingsDeps) {
     revokeComputer,
     approveDevice,
     connectVendor,
+    replaceProviderKey,
+    removeProvider,
     refreshProviderModels,
     makeDefaultModel,
     setModelThinking,

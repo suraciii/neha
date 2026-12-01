@@ -140,6 +140,13 @@ pub enum CommandCall {
         /// The Provider to refresh.
         provider: Id,
     },
+    /// Replaces a Provider's API key.
+    ProviderUpdate(ProviderUpdate),
+    /// Removes a Provider and the Models it offers.
+    ProviderRemove {
+        /// The Provider to remove.
+        provider: Id,
+    },
     /// Lists every Provider the catalog knows.
     CatalogList,
     /// Shows the catalog's cache state.
@@ -853,6 +860,16 @@ pub struct ProviderConnect {
     /// The Space's default thinking level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<ThinkingLevel>,
+}
+
+/// The parameters of `provider_update`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ProviderUpdate {
+    /// The Provider whose key is replaced.
+    pub provider: Id,
+    /// The API key, which the Space stores encrypted.
+    pub api_key: String,
 }
 
 /// A provider protocol the Space can speak.

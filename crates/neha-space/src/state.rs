@@ -2566,6 +2566,11 @@ impl Projection for State {
                     );
                 }
             }
+            EventData::ProviderKeyReplaced(data) => {
+                if !self.providers.contains_key(&data.provider) {
+                    return Err("no such Provider".to_owned());
+                }
+            }
             EventData::BotCreated(data) => {
                 let computer = self
                     .computers
@@ -2737,6 +2742,23 @@ impl Projection for State {
                     {
                         bot.model = None;
                     }
+                }
+            }
+            EventData::ProviderRemoved(data) => {
+                if self.providers.remove(&data.provider).is_none() {
+                    return Err("no such Provider".to_owned());
+                }
+                let removed_default = self
+                    .models
+                    .values()
+                    .any(|model| model.provider == data.provider && model.is_default);
+                self.models
+                    .retain(|_, model| model.provider != data.provider);
+                // The command refuses to remove a Provider that carries the
+                // Space's default. A record that holds one anyway replays to a
+                // Space without a default, not one that names a missing Model.
+                if removed_default {
+                    self.default_thinking = None;
                 }
             }
             EventData::ComputerCreated(data) => {

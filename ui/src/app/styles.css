@@ -3916,6 +3916,35 @@ textarea.library__script__content {
   color: var(--ink-4);
 }
 
+/* Removing a Provider asks twice, and only the second press wears the warning
+   colour: an action that is merely available stays quiet. */
+.row-action--danger {
+  color: var(--danger);
+}
+
+.row-action--danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.row-action--danger:disabled {
+  color: var(--ink-4);
+}
+
+/* Replacing a key keeps the field and its two answers on one line under the
+   key it replaces. */
+.provider-replace {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 2px 0 var(--sp-2);
+}
+
+.provider-replace .input {
+  flex: 1;
+  min-width: 0;
+}
+
 /* The open Provider: its body sits under its name, on the same left edge. It
    carries the hairlines its closed row would have drawn. */
 .row + .provider-open {

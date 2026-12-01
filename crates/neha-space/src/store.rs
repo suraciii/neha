@@ -1020,6 +1020,16 @@ mod tests {
                     "default_model": null,
                 }),
             ),
+            EventKind::ProviderKeyReplaced => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"provider": Id::new()}),
+            ),
+            EventKind::ProviderRemoved => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"provider": Id::new()}),
+            ),
             EventKind::RunContext => EventDraft::new(
                 kind,
                 Author::Bot(Id::new()),

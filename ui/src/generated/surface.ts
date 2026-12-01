@@ -146,6 +146,10 @@ export type CommandCall = { "name": "provider_add", "args": ProviderAdd } | { "n
 /**
  * The Provider to refresh.
  */
+provider: string, } } | { "name": "provider_update", "args": ProviderUpdate } | { "name": "provider_remove", "args": { 
+/**
+ * The Provider to remove.
+ */
 provider: string, } } | { "name": "catalog_list" } | { "name": "catalog_status" } | { "name": "catalog_refresh" } | { "name": "provider_list" } | { "name": "model_list" } | { "name": "model_default", "args": { 
 /**
  * The Model the Space uses by default from now on.
@@ -1142,6 +1146,19 @@ thinking?: ThinkingLevel | null, };
  * A provider protocol the Space can speak.
  */
 export type ProviderProtocol = "chat_completions" | "openai_responses" | "anthropic_messages";
+
+/**
+ * The parameters of `provider_update`.
+ */
+export type ProviderUpdate = { 
+/**
+ * The Provider whose key is replaced.
+ */
+provider: string, 
+/**
+ * The API key, which the Space stores encrypted.
+ */
+api_key: string, };
 
 /**
  * The parameters of `search`.

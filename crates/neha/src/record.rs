@@ -58,6 +58,12 @@ pub enum EventKind {
     /// The Admin refreshed a Provider's Models or chose their default.
     #[serde(rename = "neha.provider.models_updated")]
     ProviderModelsUpdated,
+    /// The Admin replaced a Provider's API key.
+    #[serde(rename = "neha.provider.key_replaced")]
+    ProviderKeyReplaced,
+    /// The Admin removed a Provider and its Models.
+    #[serde(rename = "neha.provider.removed")]
+    ProviderRemoved,
     /// A Bot was created.
     #[serde(rename = "neha.bot.created")]
     BotCreated,
@@ -250,6 +256,8 @@ impl EventKind {
             Self::SpaceQuotasUpdated => "neha.space.quotas_updated",
             Self::ProviderAdded => "neha.provider.added",
             Self::ProviderModelsUpdated => "neha.provider.models_updated",
+            Self::ProviderKeyReplaced => "neha.provider.key_replaced",
+            Self::ProviderRemoved => "neha.provider.removed",
             Self::BotCreated => "neha.bot.created",
             Self::BotMoved => "neha.bot.moved",
             Self::BotUpdated => "neha.bot.updated",
@@ -399,6 +407,8 @@ impl EventKind {
             | Self::SpaceQuotasUpdated
             | Self::ProviderAdded
             | Self::ProviderModelsUpdated
+            | Self::ProviderKeyReplaced
+            | Self::ProviderRemoved
             | Self::BotCreated
             | Self::BotMoved
             | Self::BotUpdated
@@ -424,6 +434,8 @@ impl FromStr for EventKind {
             "neha.space.quotas_updated" => Ok(Self::SpaceQuotasUpdated),
             "neha.provider.added" => Ok(Self::ProviderAdded),
             "neha.provider.models_updated" => Ok(Self::ProviderModelsUpdated),
+            "neha.provider.key_replaced" => Ok(Self::ProviderKeyReplaced),
+            "neha.provider.removed" => Ok(Self::ProviderRemoved),
             "neha.bot.created" => Ok(Self::BotCreated),
             "neha.bot.moved" => Ok(Self::BotMoved),
             "neha.bot.updated" => Ok(Self::BotUpdated),
@@ -991,6 +1003,8 @@ mod tests {
             EventKind::SpaceQuotasUpdated,
             EventKind::ProviderAdded,
             EventKind::ProviderModelsUpdated,
+            EventKind::ProviderKeyReplaced,
+            EventKind::ProviderRemoved,
             EventKind::BotCreated,
             EventKind::BotMoved,
             EventKind::BotUpdated,
@@ -3805,6 +3819,10 @@ pub enum EventData {
     ProviderAdded(ProviderAdded),
     /// A Provider's Models were refreshed.
     ProviderModelsUpdated(ProviderModelsUpdated),
+    /// A Provider's API key was replaced.
+    ProviderKeyReplaced(ProviderKeyReplaced),
+    /// A Provider and its Models were removed.
+    ProviderRemoved(ProviderRemoved),
     /// A Bot was created.
     BotCreated(BotCreated),
     /// A Bot moved to another Computer.
@@ -3953,6 +3971,8 @@ impl EventKind {
             Self::SpaceQuotasUpdated => EventData::SpaceQuotasUpdated(decode(data)?),
             Self::ProviderAdded => EventData::ProviderAdded(decode(data)?),
             Self::ProviderModelsUpdated => EventData::ProviderModelsUpdated(decode(data)?),
+            Self::ProviderKeyReplaced => EventData::ProviderKeyReplaced(decode(data)?),
+            Self::ProviderRemoved => EventData::ProviderRemoved(decode(data)?),
             Self::BotCreated => EventData::BotCreated(decode(data)?),
             Self::BotMoved => EventData::BotMoved(decode(data)?),
             Self::BotUpdated => EventData::BotUpdated(decode(data)?),
@@ -4145,6 +4165,8 @@ impl EventKind {
             | Self::SpaceQuotasUpdated
             | Self::ProviderAdded
             | Self::ProviderModelsUpdated
+            | Self::ProviderKeyReplaced
+            | Self::ProviderRemoved
             | Self::BotCreated
             | Self::BotMoved
             | Self::BotUpdated
@@ -4503,6 +4525,24 @@ pub struct ProviderModelsUpdated {
     /// The Model the Space uses by default now.
     #[serde(default)]
     pub default_model: Option<Id>,
+}
+
+/// The data of `neha.provider.key_replaced`.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ProviderKeyReplaced {
+    /// The Provider whose key was replaced.
+    pub provider: Id,
+}
+
+/// The data of `neha.provider.removed`.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ProviderRemoved {
+    /// The Provider that was removed.
+    pub provider: Id,
 }
 
 /// The data of `neha.bot.created`.

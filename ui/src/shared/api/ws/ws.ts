@@ -91,6 +91,8 @@ const UNIT_COMMAND_NAMES = [
 const ARGUMENT_COMMAND_NAMES = [
   "provider_add",
   "provider_connect",
+  "provider_update",
+  "provider_remove",
   "provider_refresh",
   "computer_add",
   "computer_reset",
