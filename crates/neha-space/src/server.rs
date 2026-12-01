@@ -4730,7 +4730,7 @@ async fn serve_viewer(
                                     // hears it. A store failure leaves the
                                     // screen held, so the retry records one
                                     // release and wakes the waiting run.
-                                    let settled = commands::control_resume_drafts(
+                                    let settled = crate::screens::control_resume_drafts(
                                         &server.state,
                                         change.computer(),
                                         change.bot(),
@@ -5118,8 +5118,11 @@ async fn wait_out_grace(server: std::sync::Weak<SpaceServer>, grace: crate::scre
             // The record takes the end and the resumes it settles before the
             // live grace ends or the Computer hears it: a store failure leaves
             // the control held, and a retry records one end.
-            let settled =
-                commands::control_resume_drafts(&active.state, change.computer(), change.bot());
+            let settled = crate::screens::control_resume_drafts(
+                &active.state,
+                change.computer(),
+                change.bot(),
+            );
             match record_control_change(&active, &change, settled).await {
                 Ok(resumed) => {
                     let expired =
@@ -5149,57 +5152,6 @@ async fn wait_out_grace(server: std::sync::Weak<SpaceServer>, grace: crate::scre
                     // a reconnection in between ends its work here.
                 }
             }
-        }
-    }
-}
-
-/// Records the resume of a Bot's runs whose wait for control ended after the
-/// screen was already free.
-///
-/// A release can land between the loop's yield point and the record of the
-/// wait. Nothing holds the screen then, so the run does not wait for a User
-/// who already left: it resumes like a run the release woke.
-pub(crate) async fn resume_control_if_free(server: &Arc<SpaceServer>, run: Id) {
-    // The run keeps the Computer it started on, and the wait it just recorded
-    // names that Computer only through the run: a move must not make this
-    // check look at the screen the Bot went to. The Bot's current assignment
-    // is the fallback for a record that pinned no Computer.
-    let (bot, computer) = {
-        let Ok(state) = server.state.lock() else {
-            return;
-        };
-        let Some(view) = state.runs.get(&run) else {
-            return;
-        };
-        let Some(computer) = view
-            .computer
-            .or_else(|| state.bots.get(&view.bot).map(|bot| bot.computer))
-        else {
-            return;
-        };
-        (view.bot, computer)
-    };
-    // The whole step happens under the screen's guard: a release or claim that
-    // races the run's wait is ordered before or after it, so two of them can
-    // never append two resumes for one wait.
-    #[cfg(any(test, feature = "test-support"))]
-    pause_resume_free(bot).await;
-    let ordering = server.screens.lock_control(computer, bot).await;
-    if server.screens.controlled(computer, bot) {
-        return;
-    }
-    let drafts = commands::control_resume_drafts(&server.state, computer, bot);
-    if drafts.is_empty() {
-        return;
-    }
-    match record_events(server, format!("run.resume:{}", bot), drafts).await {
-        Ok(()) => {
-            drop(ordering);
-            server.runs.enqueue(server, bot);
-        }
-        Err(error) => {
-            eprintln!("neha: cannot record a run's resume: {error}");
-            drop(ordering);
         }
     }
 }
@@ -5386,7 +5338,8 @@ async fn end_lost_input(
     };
     // The record takes the end and the resumes it settles before the live
     // control ends or the Computer hears it.
-    let settled = commands::control_resume_drafts(&server.state, change.computer(), change.bot());
+    let settled =
+        crate::screens::control_resume_drafts(&server.state, change.computer(), change.bot());
     let resumed = match record_control_change(server, &change, settled).await {
         Ok(resumed) => resumed,
         Err(error) => {
@@ -6134,44 +6087,6 @@ async fn pause_claim(computer: Id) {
         .expect("claim pause lock")
         .as_mut()
         .and_then(|pauses| pauses.remove(&computer));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
-}
-
-/// A pause installed before a screen that may be free resumes the runs that
-/// waited for it, for a release-versus-resume test.
-#[cfg(any(test, feature = "test-support"))]
-type ResumeFreePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
-
-#[cfg(any(test, feature = "test-support"))]
-static RESUME_FREE_PAUSES: Mutex<Option<HashMap<Id, ResumeFreePause>>> = Mutex::new(None);
-
-/// Installs a pause before one Bot's free screen resumes its runs; returns
-/// (reached, release).
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn pause_resume_free_for_test(bot: Id) -> ResumeFreePause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    RESUME_FREE_PAUSES
-        .lock()
-        .expect("resume free pause lock")
-        .get_or_insert_with(HashMap::new)
-        .insert(bot, pause.clone());
-    pause
-}
-
-/// Waits before a free screen resumes its runs, when a test installed a pause.
-#[cfg(any(test, feature = "test-support"))]
-async fn pause_resume_free(bot: Id) {
-    let pause = RESUME_FREE_PAUSES
-        .lock()
-        .expect("resume free pause lock")
-        .as_mut()
-        .and_then(|pauses| pauses.remove(&bot));
     if let Some((reached, release)) = pause {
         reached.notify_one();
         release.notified().await;
@@ -7602,7 +7517,7 @@ async fn recover_interrupted(store: &Store, state: &Mutex<SpaceState>) -> Result
         ) {
             Ok(plan) => {
                 if let Some((reason, instruction)) = resume {
-                    let draft = commands::run_resumed_draft(&run, reason, instruction);
+                    let draft = crate::screens::run_resumed_draft(&run, reason, instruction);
                     record_startup_events(
                         store,
                         state,
@@ -8412,20 +8327,12 @@ pub mod test_support {
     /// Installs a pause before a free screen resumes the runs that waited for
     /// it; returns (reached, release).
     pub fn pause_resume_control_if_free_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
-        super::pause_resume_free_for_test(bot)
+        crate::screens::pause_resume_free_for_test(bot)
     }
 
     /// The server one test Space runs, for a task that outlives the borrow.
     pub fn server_for_test(running: &super::Running) -> Arc<super::SpaceServer> {
         Arc::clone(&running.server)
-    }
-
-    /// Runs the free-screen resume step for one run's wait, as the pump does.
-    pub async fn resume_control_if_free_for_server(
-        server: &Arc<super::SpaceServer>,
-        run: neha::id::Id,
-    ) {
-        super::resume_control_if_free(server, run).await;
     }
 
     /// Installs a pause after a run stood aside and before its wait is

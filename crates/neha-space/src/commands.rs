@@ -1635,7 +1635,7 @@ async fn takeover_decide(
             )
             .acting(account.id),
         );
-        drafts.push(run_resumed_draft(
+        drafts.push(crate::screens::run_resumed_draft(
             &view,
             neha::record::RunResumeReason::TakeoverDeclined,
             crate::state::TAKEOVER_DECLINED_NOTE,
@@ -1707,62 +1707,6 @@ async fn current_takeover(
         queued: None,
         events: Vec::new(),
     })
-}
-
-/// The record event that ends one run's wait and lets it continue.
-pub(crate) fn run_resumed_draft(
-    run: &crate::state::RunView,
-    reason: neha::record::RunResumeReason,
-    instruction: &str,
-) -> EventDraft {
-    EventDraft::new(
-        EventKind::RunResumed,
-        Author::Bot(run.bot),
-        json!({"run": run.id, "reason": reason, "instruction": instruction}),
-    )
-    .acting(run.acting)
-}
-
-/// The resume event for a run whose wait for control just ended, or `None`
-/// when its wait is not one a release ends.
-///
-/// A wait a takeover acceptance turned into a wait for control ends as the
-/// accepted takeover, which names the sentence it reads; any other wait for
-/// control ends as the screen's User finishing with it.
-pub(crate) fn control_resume_draft(run: &crate::state::RunView) -> Option<EventDraft> {
-    let wait = run.waiting.as_ref()?;
-    if wait.reason != neha::record::RunWaitReason::Control {
-        return None;
-    }
-    let reason = if wait.answer == Some(neha::record::TakeoverAnswer::TakeControl) {
-        neha::record::RunResumeReason::TakeoverAccepted
-    } else {
-        neha::record::RunResumeReason::Control
-    };
-    Some(run_resumed_draft(
-        run,
-        reason,
-        crate::state::AFTER_CONTROL_NOTE,
-    ))
-}
-
-/// The drafts that resume the runs waiting on one released screen.
-///
-/// Only the runs whose wait is for control resume; a run waiting for an answer
-/// keeps its request.
-pub(crate) fn control_resume_drafts(
-    state: &Mutex<State>,
-    computer: Id,
-    bot: Id,
-) -> Vec<EventDraft> {
-    let Ok(state) = state.lock() else {
-        return Vec::new();
-    };
-    state
-        .runs_waiting_for_control(computer, bot)
-        .iter()
-        .filter_map(control_resume_draft)
-        .collect()
 }
 
 /// The drafts that turn the takeover requests one User accepted on a screen
@@ -1861,7 +1805,8 @@ async fn control_release(
         )
         .await;
     };
-    let resumed = control_resume_drafts(context.state, change.computer(), change.bot());
+    let resumed =
+        crate::screens::control_resume_drafts(context.state, change.computer(), change.bot());
     // The release reads the waits its screen held, then records them: the
     // screen's guard stays held across both, so another resume path cannot
     // record a second resume for the same wait in between.
@@ -1997,7 +1942,7 @@ async fn release_unclaimed_takeover(
             }),
         )
         .acting(account.id),
-        run_resumed_draft(
+        crate::screens::run_resumed_draft(
             &run,
             neha::record::RunResumeReason::TakeoverDeclined,
             crate::state::TAKEOVER_DECLINED_NOTE,
@@ -12109,7 +12054,9 @@ async fn bot_move(
     // control and that resume are recorded together, so a restart reads the
     // same state, and the record names the move as what ended it.
     let resumed = match &ended.control {
-        Some(control) => control_resume_drafts(context.state, control.computer, bot),
+        Some(control) => {
+            crate::screens::control_resume_drafts(context.state, control.computer, bot)
+        }
         None => Vec::new(),
     };
     let mut drafts = Vec::new();
