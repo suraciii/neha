@@ -608,8 +608,8 @@ async fn pair_remote(
         .context("the Workspace path is not valid UTF-8; pairing needs a text path")?;
 
     let machine = machine_name();
-    let token = random_secret();
-    let poll_secret = random_secret();
+    let token = client::random_secret();
+    let poll_secret = client::random_secret();
     let started = client::start_pairing(&space_url, &machine, workspace_text, &token, &poll_secret)
         .await
         .with_context(|| format!("cannot start pairing with the Space at {space_url}"))?;
@@ -649,26 +649,24 @@ async fn wait_for_remote_approval(
     started: &client::StartedPairing,
     poll_secret: &str,
 ) -> Result<String> {
-    let deadline = std::time::Instant::now()
-        .checked_add(Duration::from_secs(started.expires_in))
-        .context("the Space announced an unusable pairing lifetime")?;
-    let interval = Duration::from_secs(started.interval);
-    let mut retry = Duration::from_secs(1);
+    let Some(mut budget) = crate::client::PollBudget::new(started.expires_in, started.interval)
+    else {
+        bail!("the Space announced an unusable pairing lifetime");
+    };
     loop {
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        if remaining.is_zero() {
+        let Some(timeout) = budget.request_timeout() else {
             bail!(
                 "the pairing code expired before a User approved it; run \
                  `neha computer pair --space {space_url}` again"
             );
-        }
+        };
         let outcome = tokio::time::timeout(
-            remaining.min(Duration::from_secs(30)),
+            timeout,
             client::poll_pairing(space_url, &started.device, poll_secret),
         )
         .await;
         let wait = match outcome {
-            Ok(Ok(client::PairingPoll::Pending)) => interval,
+            Ok(Ok(client::PairingPoll::Pending)) => budget.interval(),
             Ok(Ok(client::PairingPoll::Approved { computer })) => return Ok(computer),
             Ok(Ok(client::PairingPoll::Gone)) => bail!(
                 "the pairing code expired or was replaced before a User approved it; run \
@@ -676,22 +674,17 @@ async fn wait_for_remote_approval(
             ),
             Ok(Err(error)) => {
                 eprintln!("warning: a pairing poll failed; retrying: {error:#}");
-                let wait = retry;
-                retry = (retry * 2).min(Duration::from_secs(30));
-                wait
+                budget.retry_delay()
             }
             Err(_) => {
                 eprintln!("warning: a pairing poll timed out; retrying");
-                let wait = retry;
-                retry = (retry * 2).min(Duration::from_secs(30));
-                wait
+                budget.retry_delay()
             }
         };
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        if remaining.is_zero() {
+        let Some(wait) = budget.pause(wait) else {
             continue;
-        }
-        tokio::time::sleep(wait.min(remaining)).await;
+        };
+        tokio::time::sleep(wait).await;
     }
 }
 
@@ -2691,13 +2684,6 @@ pub(crate) fn machine_name() -> String {
     }
 
     name.chars().take(64).collect()
-}
-
-/// Returns a fresh 32-byte URL-safe base64 secret.
-fn random_secret() -> String {
-    let mut bytes = [0_u8; 32];
-    rand::Rng::fill_bytes(&mut rand::rng(), &mut bytes);
-    URL_SAFE_NO_PAD.encode(bytes)
 }
 
 /// Shows a pairing code the way a User types it.

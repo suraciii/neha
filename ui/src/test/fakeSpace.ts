@@ -12,6 +12,7 @@ import type {
   CatalogVendor,
   Chat,
   ChatStatus,
+  CommandCall,
   Computer,
   EventKind,
   FileSummary,
@@ -1662,7 +1663,7 @@ export class FakeCommands {
     space.handlers = null;
   }
 
-  async command<T>(name: string, args?: unknown, timeoutMs?: number): Promise<T> {
+  async command<T>(name: CommandCall["name"], args?: unknown, timeoutMs?: number): Promise<T> {
     // The real decoder refuses a unit command that names `args` and an argument
     // command that names none. Checking with the client's own rule makes a
     // wrong-shaped call site fail here instead of passing only against the fake.
@@ -3300,8 +3301,21 @@ export class FakeCommands {
         space.sessions = space.sessions.filter((known) => known.id === space.sessionId);
         return { user: space.account.id, changed: true, revoked } as T;
       }
-      default:
-        throw new Error(`the fake Space cannot answer ${name}`);
+      default: {
+        // These commands exist in the wire contract but no browser scenario
+        // needs yet. A newly generated command reaches this branch too, and
+        // the assignment below fails to compile until the test either handles
+        // it or names it explicitly here.
+        type UnsupportedCommandName =
+          | "computer_add"
+          | "mcp_sign_in_finish"
+          | "plugin_install_pinned"
+          | "plugin_preview"
+          | "control_release"
+          | "vault_set";
+        const unsupported: UnsupportedCommandName = name;
+        throw new Error(`the fake Space cannot answer ${unsupported}`);
+      }
     }
   }
 }
