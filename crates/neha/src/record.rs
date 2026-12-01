@@ -602,17 +602,17 @@ mod tests {
         APP_CARD_KIND, ActionFinished, ActionStatus, Author, BotAccess, BotAccessChanged, BotMoved,
         BotRenamed, BotUpdated, CardData, Compacted, ComputerKind, ComputerSharing,
         ComputerUpdated, EventData, EventDataError, EventDraft, EventKind, FileAdded, FileError,
-        GroupMemberRef, MAX_CARD_CSP_BYTES, MAX_CARD_VALUE_BYTES, MAX_MCP_ARG_BYTES, MAX_MCP_ARGS,
-        MAX_MCP_ARGS_BYTES, MAX_MCP_COMMAND_BYTES, MAX_MCP_ENV, MAX_MCP_ENV_VALUE_BYTES,
-        MAX_PAGE_BYTES, MAX_PAGE_TITLE_BYTES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES,
-        MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES, MAX_RESUME_INSTRUCTION_BYTES,
-        MAX_TAKEOVER_TEXT_BYTES, McpScope, McpServerAdded, McpTransport, MemoryAdded,
-        MemoryAnswered, MemoryRemoved, PAGE_CARD_KIND, PageCardReference, PageCreated, PageSaved,
-        PlanEntry, PlanState, PluginReported, RunAccess, RunPlanned, RunQueued, RunResumeReason,
-        RunResumed, RunStep, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction,
-        SkillAdded, SkillLibrary, SkillScript, SkippedCall, TakeoverAnswer, VaultAnswered,
-        VaultDeclined, VaultKind, VaultRemoved, VaultRequested, VaultSaved, VaultUpdated,
-        VaultUsed, check_page_title,
+        GroupMemberRef, Handoff, MAX_CARD_CSP_BYTES, MAX_CARD_VALUE_BYTES, MAX_MCP_ARG_BYTES,
+        MAX_MCP_ARGS, MAX_MCP_ARGS_BYTES, MAX_MCP_COMMAND_BYTES, MAX_MCP_ENV,
+        MAX_MCP_ENV_VALUE_BYTES, MAX_PAGE_BYTES, MAX_PAGE_TITLE_BYTES, MAX_PLAN_ENTRIES,
+        MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES,
+        MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES, McpScope, McpServerAdded,
+        McpTransport, MemoryAdded, MemoryAnswered, MemoryRemoved, MessageAdded, PAGE_CARD_KIND,
+        PageCardReference, PageCreated, PageSaved, PlanEntry, PlanState, PluginReported, RunAccess,
+        RunPlanned, RunQueued, RunResumeReason, RunResumed, RunStep, RunWaitReason, RunWaiting,
+        ScreenControl, ScreenControlAction, SkillAdded, SkillLibrary, SkillScript, SkippedCall,
+        TakeoverAnswer, VaultAnswered, VaultDeclined, VaultKind, VaultRemoved, VaultRequested,
+        VaultSaved, VaultUpdated, VaultUsed, check_page_title,
     };
     use crate::event::EventClass;
     use crate::file::MAX_FILE_BYTES;
@@ -1288,6 +1288,37 @@ mod tests {
         let mut unknown = value.clone();
         unknown["position"] = serde_json::json!(1);
         assert!(EventKind::RunQueued.decode(&unknown).is_err());
+    }
+
+    #[test]
+    fn a_handoff_stops_at_four_hops() {
+        let run = Id::new();
+        let target = Id::new();
+        let path = (0..5).map(|_| Id::new()).collect::<Vec<_>>();
+        let message = MessageAdded {
+            message: Id::new(),
+            chat: Id::new(),
+            text: "continue".to_owned(),
+            file: None,
+            run: Some(run),
+            runs: vec![target],
+            mentions: vec![target],
+            all_bots: false,
+            reply_to: None,
+            card: None,
+            handoff: Some(Handoff {
+                root: Id::new(),
+                hop: 4,
+                path,
+                command: Id::new(),
+            }),
+        };
+        assert!(message.validate().is_ok());
+        let mut fifth = message;
+        let handoff = fifth.handoff.as_mut().unwrap();
+        handoff.hop = 5;
+        handoff.path.push(Id::new());
+        assert!(fifth.validate().is_err());
     }
 
     #[test]
@@ -5042,6 +5073,21 @@ pub struct GroupStateChanged {
     pub group: Id,
 }
 
+/// The chain projection of a Bot Message that hands work to another Bot.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct Handoff {
+    /// The Message that started the root request.
+    pub root: Id,
+    /// How many handoffs have happened, starting at one.
+    pub hop: u8,
+    /// The Bots on the chain, including the source and target.
+    pub path: Vec<Id>,
+    /// The send command that makes this Message idempotent.
+    pub command: Id,
+}
+
 /// The data of `neha.message.added`.
 #[derive(Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -5074,6 +5120,9 @@ pub struct MessageAdded {
     /// The Card it carries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<CardData>,
+    /// The handoff chain, when this Bot Message requests another Bot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<Handoff>,
 }
 
 impl MessageAdded {
@@ -5081,6 +5130,19 @@ impl MessageAdded {
     pub fn validate(&self) -> Result<(), EventDataError> {
         if let Some(card) = &self.card {
             card.validate()?;
+        }
+        if let Some(handoff) = &self.handoff
+            && (!(1..=4).contains(&handoff.hop)
+                || handoff.path.len() != usize::from(handoff.hop) + 1)
+        {
+            return Err(EventDataError::Data(
+                "a handoff has one to four hops and names every Bot on its path".to_owned(),
+            ));
+        }
+        if self.handoff.is_some() && (self.run.is_none() || self.runs.len() != 1 || self.all_bots) {
+            return Err(EventDataError::Data(
+                "a handoff names its source Run and one target Run".to_owned(),
+            ));
         }
 
         Ok(())

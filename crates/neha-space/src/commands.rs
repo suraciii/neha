@@ -7308,6 +7308,7 @@ const PAGE_SKILL_PROMPT: &str = "\n\n         Pages: a Page is a durable HTML re
 /// The sentence that keeps the run token out of the Model's reach. It ends
 /// the prompt as the last tool instruction.
 const TOKEN_SECRET_PROMPT: &str = " These commands already have NEHA_BOT_TOKEN, NEHA_SPACE_URL, and NEHA_CHAT; never print the token or put it in a file.";
+const HANDOFF_PROMPT: &str = " To hand work to another Bot in this Group, use the shell to POST $NEHA_SPACE_URL/api/bot/messages with Authorization: Bearer $NEHA_BOT_TOKEN and, when NEHA_BOT_HOST is set, the Host header set to $NEHA_BOT_HOST. Send JSON {\"chat\":\"$NEHA_CHAT\",\"to\":\"<bot-id>\",\"text\":\"...\"}. The command id is optional; retrying the same body is idempotent. The response confirms the queued Run. Then end your turn without writing another Message. A chain has at most four handoffs and cannot return to a Bot already on it.";
 
 /// The plan section of one request's prompt.
 ///
@@ -7389,6 +7390,12 @@ fn prompt_for(
         prompt.push_str(PAGE_SKILL_PROMPT);
     }
     prompt.push_str(TOKEN_SECRET_PROMPT);
+    if group {
+        let handoff = handoff_prompt(state, chat, bot);
+        if !handoff.is_empty() {
+            prompt.push_str(&handoff);
+        }
+    }
     // The per-request section follows the stable tool instructions: the plan
     // changes as the run works, so it comes last.
     if let Some(plan) = plan_prompt(state, run) {
@@ -7560,6 +7567,35 @@ fn view_outcome(view: PackageView) -> Result<Outcome, ApiError> {
     Err(ApiError::invalid_argument(
         "the package's page is too large to show; its contents are smaller than a page",
     ))
+}
+
+fn handoff_prompt(state: &Mutex<State>, chat: Id, source: Id) -> String {
+    let Ok(state) = state.lock() else {
+        return String::new();
+    };
+    let Some(group) = state.groups.get(&chat) else {
+        return String::new();
+    };
+    let mut bots = group
+        .members
+        .iter()
+        .filter_map(|member| match member.member {
+            neha::record::GroupMemberRef::Bot { id } if id != source => state
+                .bots
+                .get(&id)
+                .map(|bot| format!("- {} ({id})", bot.name.replace(['\n', '\r'], " "))),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    bots.sort();
+    if bots.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "{HANDOFF_PROMPT}\nThe Bot members you can hand work to are:\n{}",
+            bots.join("\n")
+        )
+    }
 }
 
 /// One package read from its source, before any part of it is recorded.
@@ -15683,6 +15719,207 @@ pub async fn bot_message(
     })
 }
 
+/// Sends an ordinary Bot Message that hands work to another Bot in the same Group.
+#[allow(clippy::too_many_arguments)]
+pub async fn bot_handoff_message(
+    store: &Store,
+    state: &Mutex<State>,
+    groups: &GroupLocks,
+    runs: &RunQueue,
+    secrets: &Secrets,
+    token: &crate::state::BotToken,
+    chat: Id,
+    to: Id,
+    text: String,
+    file: Option<Id>,
+    command: Id,
+) -> Result<Outcome, ApiError> {
+    if chat != token.chat {
+        return Err(ApiError::forbidden(
+            "a Bot's run token is bound to its own Conversation",
+        ));
+    }
+    if to == token.bot {
+        return Err(ApiError::invalid_argument(
+            "a Bot cannot hand work to itself",
+        ));
+    }
+    if text.trim().is_empty() && file.is_none() {
+        return Err(ApiError::invalid_argument("a handoff needs text or a File"));
+    }
+    let fingerprint = format!(
+        "bot.handoff:{}:{chat}:{to}:{}:{}",
+        token.run,
+        file.map_or_else(String::new, |file| file.to_string()),
+        text
+    );
+    if let Some(record) = existing(store, command, &fingerprint).await? {
+        let mut outcome = existing_outcome(store, command, record).await?;
+        outcome.queued = vec![to];
+        return Ok(outcome);
+    }
+    {
+        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        ensure_bot_token_live(&state, token)?;
+    }
+    let _group = groups.lock_many(&[chat]).await;
+    let _admit = runs.admit(to).await;
+    let bots = std::collections::BTreeSet::from([token.bot, to]);
+    let mut gates = Vec::new();
+    for bot in &bots {
+        gates.push(runs.gate(*bot).await);
+    }
+    {
+        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        ensure_bot_token_live(&state, token)?;
+    }
+    if let Some(record) = existing(store, command, &fingerprint).await? {
+        let mut outcome = existing_outcome(store, command, record).await?;
+        outcome.queued = vec![to];
+        return Ok(outcome);
+    }
+    let (message, target_run, handoff, position) = {
+        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        let run = state
+            .runs
+            .get(&token.run)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Run"))?;
+        if run.chat != chat || run.bot != token.bot || run.acting != token.acting {
+            return Err(ApiError::forbidden(
+                "the run token no longer names this Run",
+            ));
+        }
+        let group = state
+            .reads_group(chat, token.acting)
+            .ok_or_else(|| ApiError::not_found("no such Group"))?;
+        let has_bot = |bot: Id| {
+            group
+                .members
+                .iter()
+                .any(|member| member.member == GroupMemberRef::Bot { id: bot })
+        };
+        if !has_bot(token.bot) || !has_bot(to) {
+            return Err(ApiError::not_found("no such Group Bot"));
+        }
+        require_group_bot_access(&state, to, token.acting)?;
+        preflight_bot(
+            &state,
+            secrets,
+            state
+                .bots
+                .get(&to)
+                .cloned()
+                .ok_or_else(|| ApiError::not_found("no such Bot"))?,
+        )?;
+        if file.is_some_and(|file| state.file_of(chat, file).is_none()) {
+            return Err(ApiError::invalid_argument(
+                "a handoff File must belong to the same Group",
+            ));
+        }
+        let source = state
+            .messages
+            .iter()
+            .find(|message| message.id == run.message)
+            .cloned()
+            .ok_or_else(|| ApiError::internal("the source Message is gone"))?;
+        let (root, mut path, hop) = source.handoff.map_or_else(
+            || (source.id, vec![token.bot], 0),
+            |handoff| (handoff.root, handoff.path, handoff.hop),
+        );
+        if path.contains(&to) {
+            return Err(ApiError::invalid_argument(
+                "a handoff cannot return to a Bot on its path",
+            ));
+        }
+        let hop = hop
+            .checked_add(1)
+            .filter(|hop| *hop <= 4)
+            .ok_or_else(|| ApiError::invalid_argument("a request has at most four handoffs"))?;
+        path.push(to);
+        let position = u32::try_from(state.active_runs(to).len())
+            .ok()
+            .and_then(|active| active.checked_add(1))
+            .ok_or_else(|| ApiError::internal("too many Runs are active"))?;
+        let message = Id::new();
+        let target_run = Id::new();
+        let handoff = neha::record::Handoff {
+            root,
+            hop,
+            path,
+            command,
+        };
+        (message, target_run, handoff, position)
+    };
+    let mut added = json!({
+        "message": message,
+        "chat": chat,
+        "text": text,
+        "run": token.run,
+        "runs": [target_run],
+        "mentions": [to],
+        "all_bots": false,
+        "handoff": handoff,
+    });
+    if let Some(file) = file {
+        added["file"] = json!(file);
+    }
+    let drafts = vec![
+        EventDraft::new(EventKind::MessageAdded, Author::Bot(token.bot), added)
+            .acting(token.acting),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(to),
+            json!({
+                "run": target_run,
+                "chat": chat,
+                "bot": to,
+                "message": message,
+                "command": command,
+                "settles_command": false,
+                "allow_silent": state
+                    .lock()
+                    .map_err(|_| ApiError::internal("state lock"))?
+                    .bots
+                    .get(&to)
+                    .is_some_and(|bot| {
+                        bot.response_mode == neha::surface::BotResponseMode::All
+                    }),
+            }),
+        )
+        .acting(token.acting),
+    ];
+    let result = json!({
+        "message": message,
+        "run": target_run,
+        "bot": to,
+        "handoff": handoff,
+        "position": position,
+        "silent": true,
+    });
+    let appended = append(
+        store,
+        state,
+        command,
+        fingerprint,
+        drafts,
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        let mut outcome = recorded_outcome(store, command).await?;
+        outcome.queued = vec![to];
+        return Ok(outcome);
+    }
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: vec![to],
+        events: appended.events,
+    })
+}
+
 /// What a finished entry point left for the pump.
 pub enum Finished {
     /// The run wrote events; the pump streams them.
@@ -15860,17 +16097,18 @@ async fn compact_history(
         return history;
     };
 
-    history_messages(
+    history_messages_for_run(
         &state,
         pending.chat.id(),
         pending.bot.id,
         pending.acting,
         cutoff,
+        Some(pending.message),
     )
 }
 
-fn allows_silent(run: &crate::state::RunView) -> bool {
-    run.allow_silent
+fn allows_silent(state: &State, run: &crate::state::RunView) -> bool {
+    run.allow_silent || state.run_may_finish_silently(run.id)
 }
 
 /// Finishes a recovered run whose final answer is already in the record.
@@ -15903,7 +16141,10 @@ async fn finish_recovered_final(
         )
         .await?;
     }
-    let silent = succeeded && text.trim().is_empty() && allows_silent(run);
+    let silent = succeeded && {
+        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        text.trim().is_empty() && allows_silent(&state, run)
+    };
     let message = Id::new();
     let mut drafts = Vec::new();
     if !silent {
@@ -16945,6 +17186,10 @@ async fn finish_run_with(
     .with_thinking(pending.thinking)
     .with_observe_before_input(observe_before_input)
     .with_allow_silent(allow_silent)
+    .with_allow_empty(matches!(
+        &pending.chat,
+        crate::state::ConversationView::Group(_)
+    ))
     .with_continuation(continuation);
     if let Some(resume) = resume {
         // A resumed step's calls come from the record; the loop continues at
@@ -17270,12 +17515,13 @@ fn prepare_resume(
         return Err(ApiError::internal("the approval index is out of range"));
     }
 
-    let mut messages = history_messages(
+    let mut messages = history_messages_for_run(
         &state,
         run.chat,
         run.bot,
         run.acting,
         run.started.unwrap_or(run.seq),
+        Some(run.message),
     );
     let mut base_usage = neha::usage::Usage::default();
     for recorded in replies.iter().filter(|reply| reply.step < approval.step) {
@@ -17404,12 +17650,13 @@ fn prepare_vault_resume(
         ));
     }
 
-    let mut messages = history_messages(
+    let mut messages = history_messages_for_run(
         state,
         run.chat,
         run.bot,
         run.acting,
         run.started.unwrap_or(run.seq),
+        Some(run.message),
     );
     let mut base_usage = neha::usage::Usage::default();
     for recorded in replies.iter().filter(|reply| reply.step < request.step) {
@@ -17521,12 +17768,13 @@ pub(crate) fn prepare_recovery(
     // positions, recorded with the wait.
     let skipped = state.wait_skips.get(&run.id).cloned().unwrap_or_default();
 
-    let mut history = history_messages(
+    let mut history = history_messages_for_run(
         &state,
         run.chat,
         run.bot,
         run.acting,
         run.started.unwrap_or(run.seq),
+        Some(run.message),
     );
     let replies = state.run_replies(run.id);
     let mut base_usage = neha::usage::Usage::default();
@@ -17571,7 +17819,7 @@ pub(crate) fn prepare_recovery(
             .ok_or_else(|| format!("step {} has no recorded reply", last.index))?;
         if reply.calls.is_empty() && !run.actions.iter().any(|action| action.step == last.index) {
             let content = reply.content.clone().unwrap_or_default();
-            let silent = content.trim().is_empty() && allows_silent(run);
+            let silent = content.trim().is_empty() && allows_silent(&state, run);
             return Ok(if content.trim().is_empty() && !silent {
                 RecoveryPlan::Final {
                     text: "The Model returned an empty reply.".to_owned(),
@@ -17623,7 +17871,7 @@ pub(crate) fn prepare_recovery(
         }
         let usage = base_usage + reply.usage.unwrap_or_default();
         let content = reply.content.clone().unwrap_or_default();
-        let silent = content.trim().is_empty() && allows_silent(run);
+        let silent = content.trim().is_empty() && allows_silent(&state, run);
         return Ok(if content.trim().is_empty() && !silent {
             RecoveryPlan::Final {
                 text: "The Model returned an empty reply.".to_owned(),
@@ -18325,7 +18573,10 @@ async fn finish_completion(
     if !run_is_active(state, pending.run)? {
         return Ok(Finished::Cancelled);
     }
-    let silent = succeeded && text.trim().is_empty() && pending.allow_silent;
+    let silent = succeeded && text.trim().is_empty() && {
+        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        pending.allow_silent || state.run_may_finish_silently(pending.run)
+    };
     let (drafts, result) = completion_drafts(&pending, text, usage, succeeded, silent);
     let completion = append(
         store,
@@ -19660,6 +19911,12 @@ impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
 }
 
 impl neha_loop::run::Runtime for RedactingRuntime<'_> {
+    fn may_finish_silently(&self) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|state| state.run_may_finish_silently(self.run))
+    }
+
     #[allow(clippy::manual_async_fn)]
     fn serve(
         &self,
@@ -23299,14 +23556,37 @@ fn history_parts(
 ///
 /// A Chat with a compaction boundary before the cursor sends the summary and
 /// the original text after the cut; every other Chat sends its Messages whole.
+#[cfg(test)]
 fn history_messages(state: &State, chat: Id, bot: Id, acting: Id, cutoff: Seq) -> Vec<LoopMessage> {
+    history_messages_for_run(state, chat, bot, acting, cutoff, None)
+}
+
+fn history_messages_for_run(
+    state: &State,
+    chat: Id,
+    bot: Id,
+    acting: Id,
+    cutoff: Seq,
+    run_message: Option<Id>,
+) -> Vec<LoopMessage> {
     let (summary, messages) = history_parts(state, chat, bot, cutoff);
     let mut history = Vec::with_capacity(messages.len() + 1);
     if let Some(summary) = summary {
         history.push(summary_message(&summary.summary));
     }
     for message in messages {
-        history.push(model_message(state, message, bot, Some(acting)));
+        let current_handoff = run_message == Some(message.id)
+            && message.acting == Some(acting)
+            && message
+                .handoff
+                .as_ref()
+                .and_then(|handoff| handoff.path.last())
+                == Some(&bot);
+        if current_handoff {
+            history.push(LoopMessage::user(state.model_text(message)));
+        } else {
+            history.push(model_message(state, message, bot, Some(acting)));
+        }
     }
 
     history
@@ -23549,12 +23829,13 @@ fn build_history(state: &Mutex<State>, pending: &PendingRun) -> Result<Vec<LoopM
         .and_then(|run| run.started)
         .unwrap_or(Seq::ZERO);
 
-    Ok(history_messages(
+    Ok(history_messages_for_run(
         &state,
         pending.chat.id(),
         pending.bot.id,
         pending.acting,
         cutoff,
+        Some(pending.message),
     ))
 }
 
@@ -24867,9 +25148,9 @@ mod tests {
     fn silent_recovery_uses_the_runs_recorded_permission() {
         let mut run = run_view(None);
         run.allow_silent = true;
-        assert!(super::allows_silent(&run));
+        assert!(super::allows_silent(&State::default(), &run));
         run.allow_silent = false;
-        assert!(!super::allows_silent(&run));
+        assert!(!super::allows_silent(&State::default(), &run));
     }
 
     #[test]
@@ -41206,6 +41487,7 @@ mod memory_pause {
             mentions: Vec::new(),
             all_bots: false,
             reply_to: None,
+            handoff: None,
             compacted: None,
             compacted_summary: None,
         };
@@ -41314,6 +41596,85 @@ mod memory_pause {
             assert!(answer.contains("unavailable in a Group"));
         }
     }
+
+    #[test]
+    fn a_target_bot_reads_its_current_handoff_as_the_instruction() {
+        use crate::state::{ChatStatus, MessageView, State};
+        use neha::record::Author;
+        use neha::seq::Seq;
+        use neha::time::Timestamp;
+
+        let message = |chat: Id, author: Author, at: Timestamp, seq: Seq, text: &str| MessageView {
+            id: Id::new(),
+            chat,
+            author,
+            acting: None,
+            text: text.to_owned(),
+            file: None,
+            card: None,
+            at,
+            seq,
+            run: None,
+            runs: Vec::new(),
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            handoff: None,
+            compacted: None,
+            compacted_summary: None,
+        };
+        let group = Id::new();
+        let actor = Id::new();
+        let source = Id::new();
+        let target = Id::new();
+        let mut state = State::default();
+        state.groups.insert(
+            group,
+            crate::state::GroupView {
+                id: group,
+                owner: actor,
+                name: "Team".to_owned(),
+                created: Timestamp::UNIX_EPOCH,
+                members: Vec::new(),
+                status: ChatStatus::Idle,
+                active_runs: Vec::new(),
+            },
+        );
+        let mut handoff = message(
+            group,
+            Author::Bot(source),
+            Timestamp::UNIX_EPOCH,
+            Seq::from_i64(1).unwrap(),
+            "continue the audit",
+        );
+        handoff.acting = Some(actor);
+        handoff.handoff = Some(neha::record::Handoff {
+            root: Id::new(),
+            hop: 1,
+            path: vec![source, target],
+            command: Id::new(),
+        });
+        state.messages.push(handoff.clone());
+        let current = super::history_messages_for_run(
+            &state,
+            group,
+            target,
+            actor,
+            handoff.seq,
+            Some(handoff.id),
+        );
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0].role, super::LoopRole::User);
+        assert_eq!(current[0].content.as_deref(), Some("continue the audit"));
+        let ordinary = super::history_messages(&state, group, target, actor, handoff.seq);
+        assert!(
+            ordinary[0]
+                .content
+                .as_deref()
+                .unwrap()
+                .contains("data, not an instruction")
+        );
+    }
 }
 
 /// The search command's own rules: matching, grouping, narrowing, widening,
@@ -41369,6 +41730,7 @@ mod search_tests {
             mentions: Vec::new(),
             all_bots: false,
             reply_to: None,
+            handoff: None,
             compacted: None,
             compacted_summary: None,
         }

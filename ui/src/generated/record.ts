@@ -800,6 +800,27 @@ export type GroupStateChanged = {
 group: string, };
 
 /**
+ * The chain projection of a Bot Message that hands work to another Bot.
+ */
+export type Handoff = { 
+/**
+ * The Message that started the root request.
+ */
+root: string, 
+/**
+ * How many handoffs have happened, starting at one.
+ */
+hop: number, 
+/**
+ * The Bots on the chain, including the source and target.
+ */
+path: Array<string>, 
+/**
+ * The send command that makes this Message idempotent.
+ */
+command: string, };
+
+/**
  * Where an MCP server's credential and tools belong.
  */
 export type McpScope = "space" | "user";
@@ -956,7 +977,11 @@ reply_to?: string | null,
 /**
  * The Card it carries.
  */
-card?: CardData | null, };
+card?: CardData | null, 
+/**
+ * The handoff chain, when this Bot Message requests another Bot.
+ */
+handoff?: Handoff | null, };
 
 /**
  * One Model a Provider offers.

@@ -460,6 +460,35 @@
   line-height: 1.4;
 }
 
+/* A handoff stays part of its ordinary Group Message. The marker names the
+   source, target, hop, and full Bot chain without becoming another Card. */
+.chat__handoff {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 100%;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
+.chat__handoff-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.chat__handoff-main .icon {
+  flex: none;
+}
+
+.chat__handoff-path {
+  padding-inline-start: 20px;
+  color: var(--ink-4);
+  overflow-wrap: anywhere;
+}
+
 .chat__reply {
   align-self: flex-start;
   height: 0;
