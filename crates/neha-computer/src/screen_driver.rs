@@ -815,20 +815,14 @@ impl ScreenDriver {
     /// Maps a picture coordinate to the display's.
     ///
     /// The picture a Bot reads may be smaller than the display, so every
-    /// coordinate it answers is scaled back here, with the same rule
-    /// [`Picture::to_screen`] uses for the picture it was shown.
+    /// coordinate it answers is scaled back here with the same rule
+    /// [`Picture::to_screen`] uses, from the size the display's picture has
+    /// once its longest edge is capped.
     fn to_screen(&self, x: u32, y: u32) -> (u16, u16) {
-        let (picture_width, picture_height) =
-            crate::picture::fit(u32::from(self.width), u32::from(self.height));
-        let scale_x = f64::from(self.width) / f64::from(picture_width.max(1));
-        let scale_y = f64::from(self.height) / f64::from(picture_height.max(1));
-        (
-            (f64::from(x) * scale_x)
-                .round()
-                .min(f64::from(self.width - 1)) as u16,
-            (f64::from(y) * scale_y)
-                .round()
-                .min(f64::from(self.height - 1)) as u16,
+        crate::picture::map_to_display(
+            (x, y),
+            crate::picture::fit(u32::from(self.width), u32::from(self.height)),
+            (u32::from(self.width), u32::from(self.height)),
         )
     }
 

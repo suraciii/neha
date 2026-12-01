@@ -437,21 +437,20 @@ pub async fn execute(
         CommandCall::ComputerCapabilities => read(context.state, |state| {
             // A Space without workers runs no Desktop, so no quota applies and
             // nothing counts against one.
-            let (limit, space_limit, used, space_used) =
-                context.worker.map_or((0, 0, 0, 0), |worker| {
-                    let (limit, space_limit) = state.desktop_limits(worker.limits());
-                    let mut used = 0;
-                    let mut space_used = 0;
-                    for computer in state.computers.values() {
-                        if computer.kind == "hosted" && !computer.space {
-                            space_used += 1;
-                            if computer.owner == account.id {
-                                used += 1;
-                            }
-                        }
-                    }
-                    (limit, space_limit, used, space_used)
-                });
+            let DesktopUsage {
+                user_limit: limit,
+                space_limit,
+                user_used: used,
+                space_used,
+            } = context.worker.map_or(
+                DesktopUsage {
+                    user_limit: 0,
+                    space_limit: 0,
+                    user_used: 0,
+                    space_used: 0,
+                },
+                |worker| desktop_usage(state, worker.limits(), account.id),
+            );
             Ok(json!({
                 "desktops": context.worker.is_some(),
                 "limit": limit,
@@ -13195,6 +13194,41 @@ fn fresh_hosted(
     Ok((view, draft))
 }
 
+/// How many Desktops a worker's limits allow, and how many are taken.
+struct DesktopUsage {
+    user_limit: u32,
+    space_limit: u32,
+    user_used: u32,
+    space_used: u32,
+}
+
+/// Counts the Desktops one User and the whole Space hold against a worker's
+/// limits.
+///
+/// A Desktop is a Hosted Computer the Space provides rather than the Space
+/// Computer every User receives; one rule decides what counts against the
+/// quota for the capabilities a client reads and for the refusal that stops
+/// a creation.
+fn desktop_usage(state: &State, defaults: (u32, u32), owner: Id) -> DesktopUsage {
+    let (user_limit, space_limit) = state.desktop_limits(defaults);
+    let mut user_used = 0;
+    let mut space_used = 0;
+    for computer in state.computers.values() {
+        if computer.kind == "hosted" && !computer.space {
+            space_used += 1;
+            if computer.owner == owner {
+                user_used += 1;
+            }
+        }
+    }
+    DesktopUsage {
+        user_limit,
+        space_limit,
+        user_used,
+        space_used,
+    }
+}
+
 /// Checks the Space's Desktop quota before a non-space Hosted Computer is made.
 ///
 /// Only a worker-backed Space creates Desktops; a process-local Hosted
@@ -13203,32 +13237,23 @@ fn check_desktop_quota(context: &CommandContext<'_>, account: &Account) -> Resul
     let Some(worker) = context.worker else {
         return Ok(());
     };
-    let (per_user, per_space, used_user, used_space) = {
+    let usage = {
         let state = context
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let (per_user, per_space) = state.desktop_limits(worker.limits());
-        let mut used_user = 0;
-        let mut used_space = 0;
-        for computer in state.computers.values() {
-            if computer.kind == "hosted" && !computer.space {
-                used_space += 1;
-                if computer.owner == account.id {
-                    used_user += 1;
-                }
-            }
-        }
-        (per_user, per_space, used_user, used_space)
+        desktop_usage(&state, worker.limits(), account.id)
     };
-    if used_user >= per_user {
+    if usage.user_used >= usage.user_limit {
         return Err(ApiError::quota(format!(
-            "this User may have {per_user} Desktops"
+            "this User may have {} Desktops",
+            usage.user_limit
         )));
     }
-    if used_space >= per_space {
+    if usage.space_used >= usage.space_limit {
         return Err(ApiError::quota(format!(
-            "this Space may have {per_space} Desktops"
+            "this Space may have {} Desktops",
+            usage.space_limit
         )));
     }
     Ok(())

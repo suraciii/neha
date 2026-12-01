@@ -157,20 +157,36 @@ impl Picture {
     }
 
     /// Returns the display coordinate a picture coordinate names.
-    ///
-    /// A coordinate outside the picture is clamped to the display, so a Model
-    /// that answers just past an edge asks for the edge instead of nothing.
     #[must_use]
     pub fn to_screen(&self, x: u32, y: u32) -> (u16, u16) {
-        let scale_x = f64::from(self.display_width) / f64::from(self.width.max(1));
-        let scale_y = f64::from(self.display_height) / f64::from(self.height.max(1));
-        let screen_x = (f64::from(x) * scale_x).round() as u32;
-        let screen_y = (f64::from(y) * scale_y).round() as u32;
-        (
-            screen_x.min(self.display_width.saturating_sub(1)) as u16,
-            screen_y.min(self.display_height.saturating_sub(1)) as u16,
+        map_to_display(
+            (x, y),
+            (self.width, self.height),
+            (self.display_width, self.display_height),
         )
     }
+}
+
+/// Maps a picture coordinate to the display the picture was scaled from.
+///
+/// Each axis scales on its own, rounds to the nearest pixel, and is clamped
+/// to the display's last pixel, so a Model that answers just past an edge
+/// asks for the edge instead of nothing. Each picture dimension uses a
+/// minimum divisor of one; a zero display dimension maps that axis to zero.
+#[must_use]
+pub(crate) fn map_to_display(
+    point: (u32, u32),
+    picture: (u32, u32),
+    display: (u32, u32),
+) -> (u16, u16) {
+    let scale_x = f64::from(display.0) / f64::from(picture.0.max(1));
+    let scale_y = f64::from(display.1) / f64::from(picture.1.max(1));
+    let x = (f64::from(point.0) * scale_x).round() as u32;
+    let y = (f64::from(point.1) * scale_y).round() as u32;
+    (
+        x.min(display.0.saturating_sub(1)) as u16,
+        y.min(display.1.saturating_sub(1)) as u16,
+    )
 }
 
 /// Returns the size of the bounded JPEG these bytes hold, when they decode.

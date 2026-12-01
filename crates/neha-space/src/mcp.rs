@@ -123,6 +123,82 @@ pub struct McpTool {
     pub ui_resource: Option<String>,
 }
 
+/// The tools a server declares across all pages of one listing.
+///
+/// Both transports follow the same `tools/list` pagination: a declaration
+/// counts even when the tool is not public, the last page may end exactly at
+/// the page limit, and a repeated cursor is refused. Only the RPC belongs to
+/// a transport; this owns the listing's state and limits.
+#[derive(Default)]
+pub(crate) struct ToolPages {
+    tools: Vec<McpTool>,
+    declared: usize,
+    cursor: Option<String>,
+    seen: HashSet<String>,
+    pages: usize,
+}
+
+impl ToolPages {
+    /// Starts a listing with its first request.
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// The parameters for the next page request.
+    pub(crate) fn params(&self) -> Value {
+        match &self.cursor {
+            Some(cursor) => json!({ "cursor": cursor }),
+            None => json!({}),
+        }
+    }
+
+    /// Accepts one page and returns whether another page follows.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`McpError::Protocol`] when the page does not fit the
+    /// protocol, exceeds a listing limit, or repeats a cursor.
+    pub(crate) fn accept(&mut self, result: &Value) -> Result<bool, McpError> {
+        self.pages = self.pages.saturating_add(1);
+        let page = result.as_object().ok_or_else(malformed)?;
+        let listed = page
+            .get("tools")
+            .and_then(Value::as_array)
+            .ok_or_else(malformed)?;
+        for tool in listed {
+            if self.declared >= MAX_TOOLS {
+                return Err(protocol_error("the MCP server lists too many tools"));
+            }
+            self.declared = self.declared.saturating_add(1);
+            if let Some(tool) = tool_from_json(tool)? {
+                self.tools.push(tool);
+            }
+        }
+        let next = page
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .filter(|cursor| !cursor.is_empty())
+            .map(str::to_owned);
+        let Some(next) = next else {
+            return Ok(false);
+        };
+        if self.pages >= MAX_TOOL_PAGES {
+            return Err(protocol_error("the MCP server lists too many pages"));
+        }
+        // A server that repeats a cursor would page forever.
+        if !self.seen.insert(next.clone()) {
+            return Err(protocol_error("the MCP server repeated a page cursor"));
+        }
+        self.cursor = Some(next);
+        Ok(true)
+    }
+
+    /// The tools every accepted page made public.
+    pub(crate) fn into_tools(self) -> Vec<McpTool> {
+        self.tools
+    }
+}
+
 /// One content block of a tool result.
 #[derive(Clone, Debug, PartialEq)]
 pub enum McpContent {
@@ -516,48 +592,12 @@ impl McpClient {
 
     async fn tools_inner(&mut self) -> Result<Vec<McpTool>, McpError> {
         self.require_open()?;
-        let mut tools = Vec::new();
-        let mut declared = 0_usize;
-        let mut cursor: Option<String> = None;
-        let mut seen = std::collections::HashSet::new();
-        let mut pages = 0_usize;
+        let mut pages = ToolPages::new();
         loop {
-            pages = pages.saturating_add(1);
-            let params = match &cursor {
-                Some(cursor) => json!({ "cursor": cursor }),
-                None => json!({}),
-            };
-            let answer = self.rpc("tools/list", Some(params)).await?;
-            let page = answer.result.as_object().ok_or_else(malformed)?;
-            let listed = page
-                .get("tools")
-                .and_then(Value::as_array)
-                .ok_or_else(malformed)?;
-            for tool in listed {
-                if declared >= MAX_TOOLS {
-                    return Err(protocol_error("the MCP server lists too many tools"));
-                }
-                declared = declared.saturating_add(1);
-                if let Some(tool) = tool_from_json(tool)? {
-                    tools.push(tool);
-                }
+            let answer = self.rpc("tools/list", Some(pages.params())).await?;
+            if !pages.accept(&answer.result)? {
+                return Ok(pages.into_tools());
             }
-            let next = page
-                .get("nextCursor")
-                .and_then(Value::as_str)
-                .filter(|cursor| !cursor.is_empty())
-                .map(str::to_owned);
-            let Some(next) = next else {
-                return Ok(tools);
-            };
-            if pages >= MAX_TOOL_PAGES {
-                return Err(protocol_error("the MCP server lists too many pages"));
-            }
-            // A server that repeats a cursor would page forever.
-            if !seen.insert(next.clone()) {
-                return Err(protocol_error("the MCP server repeated a page cursor"));
-            }
-            cursor = Some(next);
         }
     }
 
