@@ -87,6 +87,8 @@ A Bot on a Local Computer is no exception: when you share one, the panel says th
 
 Open Settings, then Account, to see every client signed in as you: its kind, its name, when it signed in, and when it last acted. The client you are using is marked.
 
+A client that goes thirty days without acting signs in again, and so does one that signed in a hundred and eighty days ago or more. Nothing else ends a session on its own.
+
 Sign out ends this client and removes its saved sign-in. Sign out everywhere ends every client of your account after a second press. A session's Sign out button ends that client at once, including one signed in on another machine.
 
 To change your password, enter the current password and the new one twice. The Space signs your other clients out and keeps this one signed in.

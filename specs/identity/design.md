@@ -25,6 +25,8 @@ Login and join name the client. A browser is named by its user agent's family, a
 
 `authenticate` reads the token's account and session and records the session's last activity at most once a minute, so reading does not write on every request.
 
+The session's times are read with it, and every reader of a session filters on them: authentication, a socket's check before each command, the push dispatch, the list of sessions, and the broadcast of live sessions. An expired client therefore never authenticates, receives, or lists, and no timer sweeps the table.
+
 The session commands are identity commands: `session_list`, `session_revoke`, `session_revoke_all`, and `password_change`. Each write records its redacted answer in the same immediate transaction as its effect, as invitation commands do, so a retry answers from the record.
 
 Revoke only matches a session of the caller (`WHERE id = ? AND account_id = ?`); another account's session is not found.

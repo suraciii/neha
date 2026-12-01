@@ -616,35 +616,63 @@ impl Identity {
         token: &str,
     ) -> Result<Option<Authenticated>, IdentityError> {
         let digest = digest(token);
+        let now = Timestamp::now().as_microseconds();
+        let (idle, aged) = liveness_cutoffs(now);
+        // The read states whether the session is live, so an unknown token
+        // costs a read and never a write.
         let row = sqlx::query(
             "SELECT a.id, a.display_name, a.is_admin, a.role, \
                     s.id AS session_id, s.kind, s.name, \
                     s.created_at AS session_created_at, \
-                    s.last_seen AS session_last_seen \
+                    s.last_seen AS session_last_seen, \
+                    (s.last_seen > ? AND s.created_at > ?) AS live \
              FROM sessions s JOIN accounts a ON a.id = s.account_id \
              WHERE s.token_hash = ?",
         )
+        .bind(idle)
+        .bind(aged)
         .bind(digest.as_slice())
         .fetch_optional(&self.pool)
         .await?;
         let Some(row) = row else {
             return Ok(None);
         };
+        let live: bool = row.try_get("live")?;
+        if !live {
+            // The row goes only while it is still expired, so a request that
+            // refreshed it meanwhile keeps it.
+            sqlx::query(
+                "DELETE FROM sessions \
+                 WHERE token_hash = ? AND (last_seen <= ? OR created_at <= ?)",
+            )
+            .bind(digest.as_slice())
+            .bind(idle)
+            .bind(aged)
+            .execute(&self.pool)
+            .await?;
+
+            return Ok(None);
+        }
         let account = account_from_row(&row)?;
         let session = session_from_row(&row)?;
 
         // A write on every request would make the database a bottleneck; one a
         // minute keeps a session's last activity honest enough.
-        touch_session(&self.pool, session.id, Timestamp::now().as_microseconds()).await?;
+        touch_session(&self.pool, session.id, now).await?;
 
         Ok(Some(Authenticated { account, session }))
     }
 
     /// Returns the ids of every live session, without marking any seen.
     pub async fn live_session_ids(&self) -> Result<std::collections::HashSet<Id>, IdentityError> {
-        let rows = sqlx::query_scalar::<_, String>("SELECT id FROM sessions")
-            .fetch_all(&self.pool)
-            .await?;
+        let (idle, aged) = liveness_cutoffs(Timestamp::now().as_microseconds());
+        let rows = sqlx::query_scalar::<_, String>(
+            "SELECT id FROM sessions WHERE sessions.last_seen > ? AND sessions.created_at > ?",
+        )
+        .bind(idle)
+        .bind(aged)
+        .fetch_all(&self.pool)
+        .await?;
         let mut ids = std::collections::HashSet::with_capacity(rows.len());
         for id in rows {
             ids.insert(id.parse().map_err(|_| IdentityError::Corrupt)?);
@@ -658,12 +686,17 @@ impl Identity {
     /// A server-initiated read (a push dispatch) must not look like activity
     /// from the browser the session belongs to.
     pub async fn session_exists(&self, account: Id, session: Id) -> Result<bool, IdentityError> {
-        let live: Option<i64> =
-            sqlx::query_scalar("SELECT 1 FROM sessions WHERE id = ? AND account_id = ?")
-                .bind(session.to_string())
-                .bind(account.to_string())
-                .fetch_optional(&self.pool)
-                .await?;
+        let (idle, aged) = liveness_cutoffs(Timestamp::now().as_microseconds());
+        let live: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM sessions \
+             WHERE id = ? AND account_id = ? AND sessions.last_seen > ? AND sessions.created_at > ?",
+        )
+        .bind(session.to_string())
+        .bind(account.to_string())
+        .bind(idle)
+        .bind(aged)
+        .fetch_optional(&self.pool)
+        .await?;
 
         Ok(live.is_some())
     }
@@ -676,38 +709,54 @@ impl Identity {
     /// a long-lived socket does not look idle.
     pub async fn session_is_live(&self, account: Id, session: Id) -> Result<bool, IdentityError> {
         let now = Timestamp::now().as_microseconds();
-        let updated = sqlx::query(
-            "UPDATE sessions SET last_seen = ? \
-             WHERE id = ? AND account_id = ? AND last_seen < ?",
+        let (idle, aged) = liveness_cutoffs(now);
+        let live: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM sessions \
+             WHERE id = ? AND account_id = ? AND sessions.last_seen > ? AND sessions.created_at > ?",
         )
-        .bind(now)
         .bind(session.to_string())
         .bind(account.to_string())
-        .bind(now - SESSION_SEEN_INTERVAL)
-        .execute(&self.pool)
+        .bind(idle)
+        .bind(aged)
+        .fetch_optional(&self.pool)
         .await?;
-        if updated.rows_affected() > 0 {
-            return Ok(true);
-        }
-        let live: Option<i64> =
-            sqlx::query_scalar("SELECT 1 FROM sessions WHERE id = ? AND account_id = ?")
-                .bind(session.to_string())
-                .bind(account.to_string())
-                .fetch_optional(&self.pool)
-                .await?;
+        if live.is_none() {
+            // A socket whose session ran out of time learns it before acting,
+            // and the dead row goes with the answer.
+            sqlx::query(
+                "DELETE FROM sessions \
+                 WHERE id = ? AND account_id = ? \
+                   AND (last_seen <= ? OR created_at <= ?)",
+            )
+            .bind(session.to_string())
+            .bind(account.to_string())
+            .bind(idle)
+            .bind(aged)
+            .execute(&self.pool)
+            .await?;
 
-        Ok(live.is_some())
+            return Ok(false);
+        }
+
+        touch_session(&self.pool, session, now).await?;
+
+        Ok(true)
     }
 
     /// Returns the sessions signed in as one account, newest first.
     pub async fn sessions(&self, account: Id) -> Result<Vec<Session>, IdentityError> {
+        let (idle, aged) = liveness_cutoffs(Timestamp::now().as_microseconds());
         let rows = sqlx::query(
             "SELECT id AS session_id, kind, name, \
                     created_at AS session_created_at, \
                     last_seen AS session_last_seen \
-             FROM sessions WHERE account_id = ? ORDER BY created_at DESC, id ASC",
+             FROM sessions WHERE account_id = ? \
+               AND sessions.last_seen > ? AND sessions.created_at > ? \
+             ORDER BY created_at DESC, id ASC",
         )
         .bind(account.to_string())
+        .bind(idle)
+        .bind(aged)
         .fetch_all(&self.pool)
         .await?;
 
@@ -2732,7 +2781,24 @@ async fn finish_immediate<T>(
 /// How stale a session's last activity may be before a read writes it.
 const SESSION_SEEN_INTERVAL: i64 = 60_000_000;
 
-/// Records a session's activity at most once a minute.
+/// A session that acts at least once in this window stays signed in.
+pub const SESSION_IDLE_TTL_SECS: i64 = 30 * 24 * 60 * 60;
+
+/// The cutoffs a live session is newer than: one for its last activity and
+/// one for the moment it signed in, both in microseconds.
+fn liveness_cutoffs(now: i64) -> (i64, i64) {
+    (
+        now.saturating_sub(SESSION_IDLE_TTL_SECS.saturating_mul(1_000_000)),
+        now.saturating_sub(SESSION_AGE_TTL_SECS.saturating_mul(1_000_000)),
+    )
+}
+
+/// A session signed in longer ago than this ends whatever it did since, so a
+/// stolen token cannot act forever.
+pub const SESSION_AGE_TTL_SECS: i64 = 180 * 24 * 60 * 60;
+
+/// Records a session's activity at most once a minute, so reading a token
+/// does not write on every request.
 async fn touch_session(
     pool: &sqlx::SqlitePool,
     session: Id,
