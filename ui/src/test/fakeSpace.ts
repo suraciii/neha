@@ -1740,7 +1740,7 @@ export class FakeCommands {
           throw refuseCommand("not_found", "no such Page");
         }
         space.pages = space.pages.filter((page) => page.id !== known.id);
-        emit("neha.page.deleted", { page: known.id });
+        emit("neha.page.deleted", { page: known.id, access: known.access });
         return { page: known.id } as T;
       }
       case "approval_list": {

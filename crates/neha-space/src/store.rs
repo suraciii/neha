@@ -1157,7 +1157,7 @@ mod tests {
             EventKind::PageDeleted => EventDraft::new(
                 kind,
                 Author::User(user),
-                serde_json::json!({"page": Id::new()}),
+                serde_json::json!({"page": Id::new(), "access": {"kind": "owner_only"}}),
             ),
             EventKind::RunQueued => EventDraft::new(
                 kind,

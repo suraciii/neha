@@ -3998,7 +3998,11 @@ impl EventKind {
                 data.validate()?;
                 EventData::PageAccessChanged(data)
             }
-            Self::PageDeleted => EventData::PageDeleted(decode(data)?),
+            Self::PageDeleted => {
+                let data: PageDeleted = decode(data)?;
+                data.validate()?;
+                EventData::PageDeleted(data)
+            }
             Self::RunQueued => EventData::RunQueued(decode(data)?),
             Self::RunStarted => EventData::RunStarted(decode(data)?),
             Self::RunContext => EventData::RunContext(decode(data)?),
@@ -5253,6 +5257,15 @@ impl PageAccessChanged {
 pub struct PageDeleted {
     /// The Page.
     pub page: Id,
+    /// The access the Page had when it was deleted.
+    pub access: PageAccess,
+}
+
+impl PageDeleted {
+    /// Checks the sharing list a deletion carries.
+    pub fn validate(&self) -> Result<(), PageError> {
+        self.access.validate()
+    }
 }
 
 /// The data of `neha.run.queued`.

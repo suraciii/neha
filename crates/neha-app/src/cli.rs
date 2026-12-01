@@ -675,6 +675,7 @@ enum PageCommand {
     /// List a Bot's Pages and the Files it delivered.
     List {
         /// The Bot.
+        #[arg(long)]
         bot: Id,
     },
     /// Rename a Page; only its owner may.

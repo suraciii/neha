@@ -340,7 +340,7 @@ A Local Bot's Computer tab shows the folders it can write and whether it has ful
 
 Turning full access on states the risk and asks the owner to confirm, as the CLI does at a terminal. [Computer](../computer/product.md#what-a-bot-can-do) owns the access model.
 
-| Rules & memory tab lists the Bot's Ask and Allow rules, and the owner removes them there. The panel adds rules for actions the Bot's Computer runs, and those rules belong to a Local Computer: a Hosted Computer takes none of them.
+Rules & memory tab lists the Bot's Ask and Allow rules, and the owner removes them there. The panel adds rules for actions the Bot's Computer runs, and those rules belong to a Local Computer: a Hosted Computer takes none of them.
 
 A Hosted Bot's Rules & memory tab still lists and removes the rules it holds for calls the Space answers — a skill's script or an MCP server's tool — which apply on either Computer. [Bot](../bot/product.md#asking-before-an-action) owns what a rule covers.
 

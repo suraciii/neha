@@ -3045,6 +3045,9 @@ impl Projection for State {
                 if page.view.owner != author {
                     return Err("only a Page's owner deletes it".to_owned());
                 }
+                if page.view.access != data.access {
+                    return Err("a Page deletion must carry its current access".to_owned());
+                }
                 self.pages.remove(&data.page);
             }
             EventData::MessageAdded(data) => {
@@ -6123,7 +6126,10 @@ mod tests {
             .apply(&event(
                 EventKind::PageDeleted,
                 Author::User(owner),
-                serde_json::json!({"page": page}),
+                serde_json::json!({
+                    "page": page,
+                    "access": {"kind": "people", "users": [member]},
+                }),
                 15,
             ))
             .unwrap();

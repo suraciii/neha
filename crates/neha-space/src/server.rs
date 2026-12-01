@@ -3700,17 +3700,18 @@ async fn page_content(
     let bytes = server.blobs.get(&current.0).await?;
     let mut response = bytes.into_response();
     let headers = response.headers_mut();
+    let media_type = format!("{}; charset=utf-8", current.1);
     headers.insert(
         CONTENT_TYPE,
-        HeaderValue::from_str(&current.1)
+        HeaderValue::from_str(&media_type)
             .map_err(|_| ApiError::internal("the Page has no usable media type"))?,
     );
     headers.insert(
         "content-security-policy",
         HeaderValue::from_static(
-            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; \
-             img-src data:; font-src data:; media-src data:; object-src 'none'; \
-             base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+            "default-src 'none'; sandbox allow-scripts; script-src 'unsafe-inline'; \
+             style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; \
+             object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
         ),
     );
     headers.insert("x-frame-options", HeaderValue::from_static("SAMEORIGIN"));
@@ -7306,10 +7307,19 @@ fn visible_to(account: Id, event: &neha::record::Event, view: &Visibility) -> bo
             || previous.is_some_and(|access| access.allows(owner, account))
             || access.is_some_and(|access| access.allows(owner, account));
     }
-    // A deletion carries only the Page identifier. Every client that reads
-    // Page events refreshes; the capability gate keeps older clients out.
+    // A deletion reaches the owner and the readers the Page had when it was
+    // deleted. A reader whose access ended earlier already dropped the Page
+    // when that change arrived.
     if event.kind == EventKind::PageDeleted {
-        return true;
+        let neha::record::Author::User(owner) = event.author else {
+            return false;
+        };
+        let access = event
+            .data
+            .get("access")
+            .cloned()
+            .and_then(|value| serde_json::from_value::<neha::record::PageAccess>(value).ok());
+        return owner == account || access.is_some_and(|access| access.allows(owner, account));
     }
     if matches!(event.author, neha::record::Author::User(author) if author == account) {
         return true;
@@ -8743,9 +8753,19 @@ mod tests {
             EventKind::PageDeleted,
             Author::User(owner),
             None,
-            serde_json::json!({"page": page}),
+            serde_json::json!({"page": page, "access": {"kind": "space"}}),
         );
         assert!(super::visible_to(member, &deleted, &member_view));
+        let private_deleted = event(
+            EventKind::PageDeleted,
+            Author::User(owner),
+            None,
+            serde_json::json!({"page": page, "access": {"kind": "owner_only"}}),
+        );
+        assert!(
+            !super::visible_to(member, &private_deleted, &member_view),
+            "a private Page's deletion stays with its owner"
+        );
     }
 
     /// A demotion between two catch-up pages hides the later invitation

@@ -964,7 +964,11 @@ export type PageDeleted = {
 /**
  * The Page.
  */
-page: string, };
+page: string, 
+/**
+ * The access the Page had when it was deleted.
+ */
+access: PageAccess, };
 
 /**
  * The data of `neha.page.renamed`.
