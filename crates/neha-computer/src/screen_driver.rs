@@ -909,6 +909,55 @@ pub async fn wait_for_window(_display: &str, _limit: Duration) -> Result<(), Dri
     ))
 }
 
+/// Waits until a window manager owns the display.
+///
+/// A browser that maps before the window manager has initialized can be left
+/// unmapped forever. Waiting for the manager's root property avoids that race.
+#[cfg(target_os = "linux")]
+pub async fn wait_for_window_manager(display: &str, limit: Duration) -> Result<(), DriverError> {
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+
+    let (connection, screen) = x11rb::connect(Some(display))
+        .map_err(|error| DriverError::Unavailable(format!("{display}: {error}")))?;
+    let root = connection
+        .setup()
+        .roots
+        .get(screen)
+        .map(|root| root.root)
+        .ok_or_else(|| DriverError::Unavailable(format!("{display} has no screen")))?;
+    let atom = connection
+        .intern_atom(false, b"_NET_SUPPORTING_WM_CHECK")
+        .map_err(|error| DriverError::Unavailable(format!("{display}: {error}")))?
+        .reply()
+        .map_err(|error| DriverError::Unavailable(format!("{display}: {error}")))?
+        .atom;
+    let deadline = Instant::now() + limit;
+    loop {
+        let owned = connection
+            .get_property(false, root, atom, AtomEnum::WINDOW, 0, 1)
+            .ok()
+            .and_then(|reply| reply.reply().ok())
+            .is_some_and(|reply| !reply.value.is_empty());
+        if owned {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(DriverError::Unavailable(
+                "the window manager did not appear".to_owned(),
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A machine without an X server has no window manager to wait for.
+#[cfg(not(target_os = "linux"))]
+pub async fn wait_for_window_manager(_display: &str, _limit: Duration) -> Result<(), DriverError> {
+    Err(DriverError::Unavailable(
+        "this platform has no X server".to_owned(),
+    ))
+}
+
 /// Captures the first frame that has both a mapped window and painted
 /// pixels.
 ///
