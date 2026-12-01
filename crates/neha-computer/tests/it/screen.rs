@@ -50,7 +50,11 @@ fn desktop_programs() -> Option<(String, String, String)> {
     present("xterm").then(|| {
         let wrapper =
             std::env::temp_dir().join(format!("neha-screen-browser-{}.sh", std::process::id()));
-        std::fs::write(&wrapper, "#!/bin/sh\nexec xterm -e sleep 600\n").expect("the wrapper");
+        std::fs::write(
+            &wrapper,
+            "#!/bin/sh\nexec xterm -bg white -fg black -e sleep 600\n",
+        )
+        .expect("the wrapper");
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))
             .expect("executable");
@@ -100,6 +104,59 @@ async fn a_desktop_serves_a_view_only_vnc_screen() {
     // keep its profile there too, which the unit test beside the command
     // asserts; a gate image's real browser may be confined away from the host
     // path, so this test does not read the directory.
+    assert!(root.path().join("bot-1").is_dir());
+
+    desktops.stop("bot-1").await;
+    assert!(desktops.address("bot-1").is_none());
+    assert!(
+        !std::path::Path::new(&format!("/tmp/.X{}-lock", address.display)).exists(),
+        "a stopped desktop leaves no display lock"
+    );
+    assert!(
+        !std::path::Path::new(&format!("/tmp/.X11-unix/X{}", address.display)).exists(),
+        "a stopped desktop leaves no display socket"
+    );
+    assert!(
+        tokio::net::TcpStream::connect(address.vnc).await.is_err(),
+        "a stopped desktop serves nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_screenshot_waits_for_its_browser_window() {
+    let Some(programs) = desktop_programs() else {
+        eprintln!("skipped: this machine has no Xvnc and window manager");
+        return;
+    };
+    // Chromium on a gate image may be a restricted snap that cannot open a
+    // window in this test; a real X client still proves the wait.
+    if !present("xterm") {
+        eprintln!("skipped: this machine has no X client to delay");
+        return;
+    }
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    let browser = root.path().join("delayed-browser.sh");
+    script(
+        &browser,
+        "#!/bin/sh\nsleep 2\nexec xterm -bg white -fg black -e sleep 600\n",
+    );
+    let mut settings = settings(92, &programs);
+    settings.browser = browser.to_string_lossy().into_owned();
+    let desktops = Desktops::new(root.path(), settings);
+
+    let address = desktops.ensure("bot-1").await.expect("the desktop starts");
+    let started = std::time::Instant::now();
+    let picture = neha_computer::screen_driver::picture_when_ready(
+        &format!(":{}", address.display),
+        Duration::from_secs(20),
+    )
+    .await
+    .expect("a painted browser frame appears");
+    assert!(
+        started.elapsed() >= Duration::from_secs(1),
+        "the screenshot waits for the browser window"
+    );
+    assert!(!picture.is_black(), "the screenshot is not the empty frame");
     assert!(root.path().join("bot-1").is_dir());
 
     desktops.stop("bot-1").await;

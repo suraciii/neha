@@ -231,7 +231,13 @@ impl Desktops {
             .await
             .map_err(|error| ScreenError::Starting(format!("{}: {error}", folder.display())))?;
         let address = ScreenAddress::of(display);
-        let (children, x_pid) = self.spawn(bot, &folder, address).await?;
+        let (children, x_pid) = match self.spawn(bot, &folder, address).await {
+            Ok(started) => started,
+            Err(error) => {
+                clean_display(display);
+                return Err(error);
+            }
+        };
         // A shutdown may have run while the desktop was starting: its display
         // must not enter the table after the drain, or it would outlive the
         // channel that owns it.
@@ -358,7 +364,9 @@ impl Desktops {
             .expect("the desktop table is not poisoned")
             .remove(bot);
         if let Some(desktop) = desktop {
+            let display = desktop.address.display;
             end(desktop.children).await;
+            clean_display(display);
         }
     }
 
@@ -384,7 +392,9 @@ impl Desktops {
             .map(|(_, desktop)| desktop)
             .collect();
         for desktop in desktops {
+            let display = desktop.address.display;
             end(desktop.children).await;
+            clean_display(display);
         }
     }
 
@@ -747,11 +757,42 @@ async fn end(mut children: Vec<Child>) {
                 libc::kill(-(pid as i32), libc::SIGTERM);
             }
         }
-        let _ = child.start_kill();
+    }
+    // Give the X server and its clients a moment to remove their sockets
+    // themselves before the process groups are killed.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        let mut running = false;
+        for child in &mut children {
+            if child.try_wait().ok().flatten().is_none() {
+                running = true;
+            }
+        }
+        if !running || tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    for child in &mut children {
+        if child.try_wait().ok().flatten().is_none() {
+            #[cfg(unix)]
+            if let Some(pid) = child.id() {
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGKILL);
+                }
+            }
+            let _ = child.start_kill();
+        }
     }
     for child in &mut children {
         let _ = child.wait().await;
     }
+}
+
+/// Removes the display files a stopped X server may leave behind.
+fn clean_display(display: u16) {
+    let _ = std::fs::remove_file(format!("/tmp/.X{display}-lock"));
+    let _ = std::fs::remove_file(format!("/tmp/.X11-unix/X{display}"));
 }
 
 /// Whether a name is one path component a directory can be made from.

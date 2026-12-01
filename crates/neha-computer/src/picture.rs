@@ -115,6 +115,21 @@ impl Picture {
         })
     }
 
+    /// Whether every pixel in the picture is black.
+    ///
+    /// A desktop that has not painted its first browser frame yet can answer
+    /// with an all-black picture; a caller uses this to wait for pixels that
+    /// carry the screen.
+    #[must_use]
+    pub fn is_black(&self) -> bool {
+        let Ok(picture) =
+            image::load_from_memory_with_format(&self.bytes, image::ImageFormat::Jpeg)
+        else {
+            return true;
+        };
+        picture.to_rgb8().pixels().all(|pixel| pixel.0 == [0, 0, 0])
+    }
+
     /// How many display pixels one picture pixel covers.
     #[must_use]
     pub fn scale(&self) -> f64 {
@@ -320,6 +335,15 @@ mod tests {
     fn pixels_that_do_not_match_their_size_are_refused() {
         let error = encode_picture(&[0, 0, 0], 2, 2).expect_err("a short frame");
         assert!(error.to_string().contains("not 12"), "{error}");
+    }
+
+    #[test]
+    fn an_all_black_frame_is_recognized() {
+        let black = encode_picture(&[0; 12], 2, 2).expect("a black frame");
+        assert!(black.is_black());
+
+        let painted = encode_picture(&with_red_pixel(2, 2, 1, 1), 2, 2).expect("a painted frame");
+        assert!(!painted.is_black());
     }
 
     #[test]
