@@ -3,7 +3,7 @@
 // this viewer's own pins and the Page viewer behind each Page row.
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { pinStorageKey } from "@/pages/chat/model/library";
 import type { PageView } from "@/shared/api";
 import { fileOf, pageOf, space } from "@/test/fakeSpace";
@@ -24,6 +24,11 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 }));
 
 useView();
+
+beforeEach(() => {
+  // A pin is a browser preference: each test starts with a fresh viewer.
+  localStorage.clear();
+});
 
 // One Page the Library lists, last changed now unless the test says otherwise.
 function page(overrides: Partial<PageView> = {}): PageView {
