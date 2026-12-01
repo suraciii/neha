@@ -8,7 +8,7 @@ use sqlx::{Connection, Row, SqliteConnection};
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 22;
+pub const SCHEMA_VERSION: i64 = 23;
 
 /// The statements that create the tables of schema version 1.
 ///
@@ -211,6 +211,9 @@ const VERSION_TWENTY_ONE_STATEMENTS: [&str; 0] = [];
 /// Version 22 carries the Bot Message handoff projection in the record vocabulary.
 const VERSION_TWENTY_TWO_STATEMENTS: [&str; 0] = [];
 
+/// Version 23 carries Bot deletion and Group tombstones in the record vocabulary.
+const VERSION_TWENTY_THREE_STATEMENTS: [&str; 0] = [];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -241,6 +244,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_TWENTY_STATEMENTS,
     &VERSION_TWENTY_ONE_STATEMENTS,
     &VERSION_TWENTY_TWO_STATEMENTS,
+    &VERSION_TWENTY_THREE_STATEMENTS,
 ];
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {

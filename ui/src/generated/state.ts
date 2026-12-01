@@ -213,6 +213,19 @@ decided: boolean | null,
 seq: string, };
 
 /**
+ * A deleted Bot whose Group Messages remain readable.
+ */
+export type BotTombstone = { 
+/**
+ * The deleted Bot.
+ */
+bot: string, 
+/**
+ * The name the Bot had when it was deleted.
+ */
+name: string, };
+
+/**
  * A Bot.
  */
 export type BotView = { 
@@ -496,7 +509,11 @@ status: ChatStatus,
 /**
  * The Runs the Group currently follows.
  */
-active_runs: Array<GroupRunSummary>, };
+active_runs: Array<GroupRunSummary>, 
+/**
+ * Bots that were deleted after writing in this Group.
+ */
+deleted_bots: Array<BotTombstone>, };
 
 /**
  * An invitation that still admits one User.

@@ -20,6 +20,7 @@ import {
   openBotPanel,
   openChat,
   openSettingsSurface,
+  renderApp,
   useView,
   type View,
 } from "@/test/view";
@@ -209,6 +210,46 @@ describe("the search surface", () => {
     if (!narrowed) throw new Error("no Group narrowing after reopen");
     flush(() => fireEvent.change(narrowed, { target: { value: "g1" } }));
     await waitFor(() => expect(lastSearch().chat).toBe("g1"));
+  });
+
+  it("names a deleted Bot author from a Group tombstone", async () => {
+    space.chats = [space.otherChat];
+    space.groups = [
+      {
+        id: "g1",
+        owner: "u1",
+        name: "Launch",
+        created: "2026-11-01T09:00:00.000Z",
+        members: [{ member: { kind: "user", id: "u1" } }],
+        status: "idle",
+        active_runs: [],
+        deleted_bots: [{ bot: "b1", name: "Scout" }],
+      },
+    ];
+    space.searchAnswers.deleted = {
+      groups: [
+        {
+          kind: "message",
+          more: false,
+          results: [
+            {
+              id: "m-deleted",
+              place: "g1",
+              message: "m-deleted",
+              snippet: "an earlier answer",
+              author: { kind: "bot", id: "b1" },
+              at: "2026-11-02T09:00:00.000Z",
+            },
+          ],
+        },
+      ],
+    };
+    const view = renderApp();
+    await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
+    await openSearch(view);
+    type(view, "deleted");
+    await waitFor(() => expect(rows(view)).toHaveLength(1));
+    expect(rows(view)[0]?.textContent).toContain("Scout (deleted)");
   });
 
   it("keeps the query field at 16px on a narrow viewport, so iOS does not zoom", () => {

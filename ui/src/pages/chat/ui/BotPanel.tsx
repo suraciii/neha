@@ -27,6 +27,7 @@ import Icon from "@/shared/ui/Icon";
 import { computerKind, computerSharing } from "../model/computer";
 import BotLibrary from "./BotLibrary";
 import BotModelPicker from "./BotModelPicker";
+import DeleteBotDialog from "./DeleteBotDialog";
 import PageViewer from "./PageViewer";
 
 // The five sections of the Bot's details, in the order the tabs show them.
@@ -224,6 +225,7 @@ interface BotPanelProps {
   // Changes who else may use the Bot. Only the owner's page offers it.
   onAccess: (access: BotAccess) => void | Promise<unknown>;
   onResponseMode: (mode: ResponseMode) => Promise<boolean>;
+  onDelete: () => Promise<string | null>;
   onModel: (model: string | null, thinking: ThinkingLevel | null) => Promise<boolean>;
   onGrantAdd: (path: string) => void | Promise<void>;
   onGrantRemove: (path: string) => void | Promise<void>;
@@ -248,6 +250,7 @@ export default function BotPanel(props: BotPanelProps) {
   // The Page the Library opened, shown full screen over the panel. Closing the
   // viewer returns to the Library it came from; the tab and its pins stay.
   const [openPage, setOpenPage] = createSignal<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = createSignal(false);
   // The Library row that opened the Page, so closing the viewer gives the
   // keyboard back to it.
   let pageTrigger: HTMLElement | null = null;
@@ -1300,6 +1303,23 @@ export default function BotPanel(props: BotPanelProps) {
                     </Show>
                   </div>
                 </section>
+                <Show when={isOwner()}>
+                  <section
+                    class="bot-section bot-section--danger"
+                    aria-label={t("bot.delete.section")}
+                  >
+                    <h2 class="bot-section__title">{t("bot.delete.section")}</h2>
+                    <p class="bot-section__note">{t("bot.delete.note")}</p>
+                    <button
+                      class="btn btn--danger"
+                      type="button"
+                      disabled={props.busy}
+                      onClick={() => setConfirmDelete(true)}
+                    >
+                      {t("bot.delete.action")}
+                    </button>
+                  </section>
+                </Show>
               </div>
 
               <div
@@ -1540,6 +1560,15 @@ export default function BotPanel(props: BotPanelProps) {
             users={props.users}
             pageEvents={props.pageEvents}
             onClose={closeLibraryPage}
+          />
+        )}
+      </Show>
+      <Show when={confirmDelete() && props.bot}>
+        {(known) => (
+          <DeleteBotDialog
+            botName={known().name}
+            onConfirm={props.onDelete}
+            onClose={() => setConfirmDelete(false)}
           />
         )}
       </Show>

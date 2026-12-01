@@ -859,6 +859,7 @@ export const space = {
   groupMemberRemoves: [] as { group: string; member: Group["members"][number]["member"] }[],
   groupLeaves: [] as string[],
   groupDeletes: [] as string[],
+  botDeletes: [] as string[],
   runConversations: {} as Record<string, string>,
   runBots: {} as Record<string, string>,
   otherChat,
@@ -1210,6 +1211,7 @@ export const space = {
     space.groupMemberRemoves = [];
     space.groupLeaves = [];
     space.groupDeletes = [];
+    space.botDeletes = [];
     space.runConversations = {};
     space.runBots = {};
     space.extraBots = [];
@@ -2329,6 +2331,39 @@ export class FakeCommands {
           emit("neha.bot.updated", { bot: known.id, ...changed });
         }
         return { ...known, user: "u1" } as T;
+      }
+      case "bot_delete": {
+        const asked = args as { bot: string };
+        const known = botFor(asked.bot);
+        space.botDeletes.push(asked.bot);
+        space.chats = space.chats.filter((chat) => chat.bot !== asked.bot);
+        space.extraBots = space.extraBots.filter((bot) => bot.id !== asked.bot);
+        space.pages = space.pages.filter((page) => page.bot !== asked.bot);
+        const groups = space.groups.filter((group) =>
+          group.members.some(
+            (member) => member.member.kind === "bot" && member.member.id === asked.bot,
+          ),
+        );
+        for (const group of groups) {
+          group.members = group.members.filter(
+            (member) => member.member.kind !== "bot" || member.member.id !== asked.bot,
+          );
+          group.deleted_bots = [
+            ...(group.deleted_bots ?? []),
+            { bot: asked.bot, name: known.name },
+          ];
+          emit("neha.group.member_removed", {
+            group: group.id,
+            member: { kind: "bot", id: asked.bot },
+            removed_by: account.id,
+          });
+        }
+        emit("neha.bot.deleted", {
+          bot: asked.bot,
+          deleted_by: account.id,
+          groups: groups.map((group) => group.id),
+        });
+        return { bot: asked.bot, deleted: true, user: account.id } as T;
       }
       case "bot_move": {
         const asked = args as { bot: string; computer: string };

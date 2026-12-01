@@ -79,6 +79,9 @@ pub enum EventKind {
     /// A Bot's owner changed who else may use it.
     #[serde(rename = "neha.bot.access.changed")]
     BotAccessChanged,
+    /// A Bot was deleted.
+    #[serde(rename = "neha.bot.deleted")]
+    BotDeleted,
     /// A Computer was created.
     #[serde(rename = "neha.computer.created")]
     ComputerCreated,
@@ -278,6 +281,7 @@ impl EventKind {
             Self::BotUpdated => "neha.bot.updated",
             Self::BotRenamed => "neha.bot.renamed",
             Self::BotAccessChanged => "neha.bot.access.changed",
+            Self::BotDeleted => "neha.bot.deleted",
             Self::ComputerCreated => "neha.computer.created",
             Self::ComputerUpdated => "neha.computer.updated",
             Self::ComputerRenamed => "neha.computer.renamed",
@@ -359,7 +363,7 @@ impl EventKind {
             Self::BotRenamed => EventClass::Presentation,
             // Who may use a Bot decides what work a reader may do, so a
             // reader that does not know it must stop.
-            Self::BotAccessChanged => EventClass::Authority,
+            Self::BotAccessChanged | Self::BotDeleted => EventClass::Authority,
             // Memory decides nothing about access or work either: a reader
             // that does not know an entry or an answer skips it and reads on.
             Self::MemoryAdded | Self::MemoryRemoved | Self::MemoryAnswered => {
@@ -466,6 +470,7 @@ impl FromStr for EventKind {
             "neha.bot.updated" => Ok(Self::BotUpdated),
             "neha.bot.renamed" => Ok(Self::BotRenamed),
             "neha.bot.access.changed" => Ok(Self::BotAccessChanged),
+            "neha.bot.deleted" => Ok(Self::BotDeleted),
             "neha.computer.created" => Ok(Self::ComputerCreated),
             "neha.computer.updated" => Ok(Self::ComputerUpdated),
             "neha.computer.renamed" => Ok(Self::ComputerRenamed),
@@ -3954,6 +3959,8 @@ pub enum EventData {
     BotRenamed(BotRenamed),
     /// A Bot's owner changed who else may use it.
     BotAccessChanged(BotAccessChanged),
+    /// A Bot was deleted.
+    BotDeleted(BotDeleted),
     /// A Computer was created.
     ComputerCreated(ComputerCreated),
     /// A Computer's owner changed its sharing.
@@ -4113,6 +4120,7 @@ impl EventKind {
                 data.validate()?;
                 EventData::BotAccessChanged(data)
             }
+            Self::BotDeleted => EventData::BotDeleted(decode(data)?),
             Self::ComputerCreated => EventData::ComputerCreated(decode(data)?),
             Self::ComputerUpdated => EventData::ComputerUpdated(decode(data)?),
             Self::ComputerRenamed => EventData::ComputerRenamed(decode(data)?),
@@ -4308,6 +4316,7 @@ impl EventKind {
             | Self::BotUpdated
             | Self::BotRenamed
             | Self::BotAccessChanged
+            | Self::BotDeleted
             | Self::ComputerCreated
             | Self::ComputerUpdated
             | Self::ComputerRenamed
@@ -4858,6 +4867,19 @@ impl BotAccessChanged {
 
         Ok(())
     }
+}
+
+/// The data of `neha.bot.deleted`.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct BotDeleted {
+    /// The deleted Bot.
+    pub bot: Id,
+    /// The owner who deleted it.
+    pub deleted_by: Id,
+    /// The Groups that held the Bot before deletion.
+    pub groups: Vec<Id>,
 }
 
 /// What a Computer is: the machine Neha runs on, or the Space itself.

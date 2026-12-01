@@ -339,6 +339,33 @@ describe("App management", () => {
     await waitFor(() => expect(select.value).toBe("all"));
   });
 
+  it("confirms before the owner deletes a Bot and closes its details and Chat", async () => {
+    const view = await openChat();
+    await openBotPanel(view);
+    await openBotTab(view, "info");
+    const danger = [...view.container.querySelectorAll<HTMLElement>(".bot-section")].find(
+      (section) => section.querySelector("h2")?.textContent === "Danger",
+    );
+    if (!danger) throw new Error("no Danger section");
+    const deleteButton = [...danger.querySelectorAll<HTMLButtonElement>("button")].find(
+      (known) => known.textContent === "Delete Bot",
+    );
+    if (!deleteButton) throw new Error("no Delete Bot control");
+    flush(() => fireEvent.click(deleteButton));
+    const dialog = element<HTMLElement>(view, ".confirm-dialog");
+    expect(dialog.textContent).toContain("Delete Scout?");
+    expect(space.botDeletes).toEqual([]);
+    flush(() => fireEvent.click(dialog.querySelector<HTMLButtonElement>(".btn--danger")!));
+    await waitFor(() => expect(space.botDeletes).toEqual(["b1"]));
+    await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeNull());
+    expect(view.container.querySelector(".chat")).toBeNull();
+    expect(
+      [...view.container.querySelectorAll<HTMLElement>(".roster__row")].some(
+        (row) => row.querySelector(".roster__name")?.textContent === "Scout",
+      ),
+    ).toBe(false);
+  });
+
   useView();
 
   it("names a Bot again", async () => {

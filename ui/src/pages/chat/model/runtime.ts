@@ -1578,6 +1578,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       }
       return;
     }
+    if (event.kind === "neha.bot.deleted") {
+      const bot = typeof data.bot === "string" ? data.bot : null;
+      if (bot) void applyBotDeleted(bot);
+      return;
+    }
     if (event.kind === "neha.rule.added" || event.kind === "neha.rule.removed") {
       void refreshRules();
       return;
@@ -3150,6 +3155,42 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
+  // A deleted Bot leaves no details or private Chat. Its Group Messages stay;
+  // the refreshed Group projection carries the name tombstone that renders them.
+  async function applyBotDeleted(bot: string) {
+    const chats = chatState.chats.filter((chat) => chat.bot === bot).map((chat) => chat.id);
+    updateChat({
+      bots: chatState.bots.filter((known) => known.id !== bot),
+      chats: chatState.chats.filter((chat) => chat.bot !== bot),
+      ...(chatState.activeBot?.id === bot ? { activeBot: null, activeComputer: null } : {}),
+    });
+    setChatState((draft) => {
+      for (const id of chats) {
+        delete draft.previews[id];
+        delete draft.unread[id];
+        delete draft.drafts[id];
+        delete draft.draftEdits[id];
+      }
+      for (const [id, approval] of Object.entries(draft.pending)) {
+        if (approval.bot === bot) delete draft.pending[id];
+      }
+      for (const [conversation, cards] of Object.entries(draft.groupApprovals)) {
+        draft.groupApprovals[conversation] = cards.filter(
+          (card) => card.bot !== bot || !isWaitingApproval(card),
+        );
+      }
+    });
+    if (pageBotId() === bot || chatState.pageBot?.id === bot) {
+      setView("chats");
+      closeBotPage();
+    }
+    if (chatState.activeChat?.bot === bot) backToList();
+    // Pages authored by the Bot are gone. Every open Card and viewer re-reads
+    // through its access-checked route and settles on the private/closed state.
+    setPageEvents((count) => count + 1);
+    await Promise.all([refreshBots(), refreshGroups()]);
+  }
+
   // Opens one Bot's page: the Bot, its Computer, the Computers it may move to,
   // its Models, and its rules.
   async function selectPageBot(bot: Bot) {
@@ -3264,6 +3305,19 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   async function renameBot(name: string) {
     await updateBot({ name });
+  }
+
+  async function deleteBot(): Promise<string | null> {
+    const bot = chatState.pageBot;
+    if (!bot || bot.owner !== account()?.id) return t("error.generic");
+    updateShell({ error: null });
+    try {
+      await commands.command("bot_delete", { bot: bot.id });
+      await applyBotDeleted(bot.id);
+      return null;
+    } catch (reason) {
+      return messageFor(reason);
+    }
   }
 
   async function setResponseMode(mode: ResponseMode): Promise<boolean> {
@@ -3820,6 +3874,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     connectVendor,
     connectProvider,
     createBot,
+    deleteBot,
     createGroup,
     changeGroupMember,
     deleteGroup,

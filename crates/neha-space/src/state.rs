@@ -595,6 +595,19 @@ pub struct GroupView {
     /// The Runs the Group currently follows.
     #[serde(default)]
     pub active_runs: Vec<GroupRunSummary>,
+    /// Bots that were deleted after writing in this Group.
+    #[serde(default)]
+    pub deleted_bots: Vec<BotTombstone>,
+}
+
+/// A deleted Bot whose Group Messages remain readable.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct BotTombstone {
+    /// The deleted Bot.
+    pub bot: Id,
+    /// The name the Bot had when it was deleted.
+    pub name: String,
 }
 
 /// A Conversation a client can open.
@@ -2473,6 +2486,7 @@ impl Projection for State {
             EventData::BotUpdated(data) => bots::apply_updated(self, data)?,
             EventData::BotRenamed(data) => bots::apply_renamed(self, data)?,
             EventData::BotAccessChanged(data) => bots::apply_access_changed(self, event, data)?,
+            EventData::BotDeleted(data) => bots::apply_deleted(self, event, data)?,
             EventData::ProviderModelsUpdated(data) => providers::apply_models_updated(self, data)?,
             EventData::ProviderRemoved(data) => providers::apply_removed(self, data)?,
             EventData::ComputerCreated(data) => computers::apply_created(self, data)?,
@@ -2511,6 +2525,7 @@ impl Projection for State {
                         }],
                         status: ChatStatus::Idle,
                         active_runs: Vec::new(),
+                        deleted_bots: Vec::new(),
                     },
                 );
                 self.group_order.push(data.group);

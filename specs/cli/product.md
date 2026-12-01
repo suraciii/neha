@@ -224,6 +224,8 @@ Each entry prints its state in brackets before its title, and a line break or a 
 
 `neha bot response <bot> mentions|all` sets the Bot owner's Group response mode.
 
+`neha bot delete <bot>` deletes a Bot after confirmation. It stops the Bot's Runs, removes its private Chats and details, deletes its Pages, and leaves deleted-name tombstones in Groups.
+
 `neha chat send --bot <bot>` sends to that Bot, and it opens the caller's Chat with the Bot when the caller has none. `neha chat files --bot <bot>` reads the Files of that same Chat. [Chat](../messaging/chat/product.md#opening-a-chat) owns when a Chat is created.
 
 | Command | What it does |

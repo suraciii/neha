@@ -62,4 +62,4 @@ A Bot's question or approval is answered only by the User it acts for.
 
 ## End
 
-A Chat ends when its Bot is deleted, and its Messages go with it.
+A Chat ends when its Bot is deleted, and its Messages and Files go with it.
