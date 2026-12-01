@@ -1,0 +1,1561 @@
+//! The commands that pair, create, configure, and retire Computers.
+//!
+//! This family owns the Computer views clients read, the Workspace and
+//! Desktop lifecycle, pairing and device admission, and the quota that
+//! keeps a worker-backed Space within its Desktop limits. Bot creation and
+//! movement call the same helpers so a Computer is never assembled under
+//! two different rule sets.
+
+use crate::identity::PairingRequest;
+use crate::workers::WorkerPhase;
+
+use super::*;
+
+/// Adds a real Computer a User paired, and returns it as a client sees it.
+pub(super) async fn computer_add(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    code: String,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    // Take the attempt's place before any lookup: two connections cannot both
+    // read a count below the limit and then both proceed.
+    if !context.pairings.lock().await.reserve(account.id) {
+        return Err(rate_limited(
+            "too many pairing attempts; wait a minute and try again",
+        ));
+    }
+    // Only a refused code stays counted as a failure; a successful approval,
+    // or a lookup that failed for a reason the User did not cause, frees the
+    // place at once.
+    let (machine, workspace, computer) = match approve_pairing(context, account, &code).await {
+        Ok(approved) => {
+            context.pairings.lock().await.settle(account.id, false);
+            approved
+        }
+        Err(error) => {
+            let failed = error.code() == ErrorCode::InvalidArgument;
+            context.pairings.lock().await.settle(account.id, failed);
+            return Err(error);
+        }
+    };
+
+    // The reserve wrote this machine's token row, unfinalized. Finalize it
+    // before the record: only when the token is final may the Space publish a
+    // Computer, so a success result is only ever recorded with a token the
+    // machine can authenticate with. A failure here leaves no record and the
+    // claim is given back.
+    match context
+        .identity
+        .finalize_pairing(account.id, computer)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            tracing::warn!(
+                target: "neha::computer",
+                event = "computer.pairing.finish.failed",
+                computer_id = %computer,
+                reason = "claim_vanished",
+                "a pairing claim vanished before it was finished"
+            );
+            let _ = context.identity.release_pairing(account.id, computer).await;
+            return Err(ApiError::internal(
+                "the pairing claim could not be finished",
+            ));
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::computer",
+                event = "computer.pairing.finish.failed",
+                computer_id = %computer,
+                reason = "identity",
+                error_message = scrub_error(&error.to_string()).as_str(),
+                "cannot finish a pairing claim"
+            );
+            let _ = context.identity.release_pairing(account.id, computer).await;
+            return Err(identity_error(error));
+        }
+    }
+
+    let draft = EventDraft::new(
+        EventKind::ComputerCreated,
+        Author::User(account.id),
+        json!({
+            "computer": computer,
+            "owner": account.id,
+            "kind": "local",
+            "workspace": workspace,
+            "name": machine,
+            "sharing": "shared",
+            "space": false,
+        }),
+    );
+    // The pairing answer is the same view a listing shows: a machine that has
+    // not greeted this Space process yet serves no access, so it must not
+    // promise capabilities its first handshake may refuse.
+    let added = ComputerView {
+        id: computer,
+        owner: account.id,
+        kind: "local".to_owned(),
+        online: false,
+        workspace,
+        name: machine,
+        sharing: ComputerSharing::Shared,
+        space: false,
+        // A Local Computer's screen is the machine's own desktop, not a
+        // screen the Space can stream.
+        screen: false,
+        asleep: false,
+        starting: false,
+        supports_grants: true,
+        supports_full_access: true,
+        sandboxed: None,
+    };
+    let result = json!(viewed_computer(&added, context.links, context.worker));
+    let appended = match append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint.clone(),
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await
+    {
+        Ok(appended) => appended,
+        Err(error) => {
+            // The record did not take the Computer, so the claim and its token
+            // must not stay: the machine keeps polling pending and the User may
+            // enter the code again. A release that also fails is healed by the
+            // next start's reconciliation, which rolls back claims with no
+            // record.
+            if let Err(release) = context.identity.release_pairing(account.id, computer).await {
+                tracing::error!(
+                    target: "neha::computer",
+                    event = "computer.pairing.release.failed",
+                    computer_id = %computer,
+                    error_message = scrub_error(&release.to_string()).as_str(),
+                    "cannot release a pairing claim"
+                );
+            }
+            return Err(error);
+        }
+    };
+    if appended.existing {
+        // A replayed command already recorded its Computer; this claim cannot
+        // be the one the record names, so give it back.
+        let _ = context.identity.release_pairing(account.id, computer).await;
+        return replay_owned_computer(context.store, command_id, &fingerprint, account)
+            .await?
+            .ok_or_else(|| ApiError::internal("the recorded Computer add vanished"));
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Looks a pairing code up and claims it for this User.
+///
+/// Returns the machine's name and workspace and the Computer identifier the
+/// command will record. A code that is unknown, expired, used, or out of tries
+/// is refused with the same message so the caller learns nothing about it.
+async fn approve_pairing(
+    context: &CommandContext<'_>,
+    account: &Account,
+    code: &str,
+) -> Result<(String, String, Id), ApiError> {
+    let Some(PairingRequest {
+        machine, workspace, ..
+    }) = context
+        .identity
+        .pairing_request(code)
+        .await
+        .map_err(identity_error)?
+    else {
+        return Err(invalid_pairing_code());
+    };
+    let computer = Id::new();
+    if !context
+        .identity
+        .reserve_pairing(code, account.id, computer)
+        .await
+        .map_err(identity_error)?
+    {
+        return Err(invalid_pairing_code());
+    }
+
+    Ok((machine, workspace, computer))
+}
+
+/// Returns the Computers a User owns, in creation order.
+pub(super) fn list_computers(
+    state: &State,
+    links: &ComputerLinks,
+    worker: Option<&WorkerRuntime>,
+    owner: Id,
+) -> Result<Value, ApiError> {
+    let computers: Vec<ComputerView> = state
+        .computer_order
+        .iter()
+        .filter_map(|computer| state.computers.get(computer))
+        .filter(|computer| computer.owner == owner)
+        .map(|computer| viewed_computer(computer, links, worker))
+        .collect();
+    serde_json::to_value(computers).map_err(json_error)
+}
+
+/// Returns the caller's paired Local Computer, earliest first.
+pub(super) fn local_computer(
+    state: &Mutex<State>,
+    owner: Id,
+) -> Result<Option<ComputerView>, ApiError> {
+    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+    let local = state
+        .computer_order
+        .iter()
+        .filter_map(|computer| state.computers.get(computer))
+        .find(|view| view.owner == owner && view.kind == "local")
+        .cloned();
+
+    Ok(local)
+}
+
+/// Returns how many Bots use a Computer.
+pub(super) fn bots_on(state: &State, computer: Id) -> usize {
+    state
+        .bots
+        .values()
+        .filter(|bot| bot.computer == computer)
+        .count()
+}
+
+/// Creates a Hosted Computer and its Workspace root.
+///
+/// A Hosted Computer is the Space's isolated environment. Do not record one
+/// on a machine where that environment cannot start: the User would get a Bot
+/// that cannot work, and the record would outlive the failure.
+fn new_hosted(
+    context: &CommandContext<'_>,
+    account: &Account,
+    name: String,
+    sharing: ComputerSharing,
+    space: bool,
+) -> Result<ComputerView, ApiError> {
+    let computer = Id::new();
+    let workspace = context.home.workspace_dir(computer);
+    if let Err(error) = std::fs::create_dir_all(&workspace) {
+        return Err(ApiError::internal(format!(
+            "cannot create the Computer workspace: {error}"
+        )));
+    }
+    // A containerized Space uses a worker container as the isolation
+    // boundary; it must not need bubblewrap in the Space image. The manager
+    // creates the worker after the record commits.
+    if !context.workers {
+        // Probe the sandbox in a directory of its own: the Workspace root may
+        // already hold another Bot's links, which are not this Computer's test.
+        let probe = workspace.join(".probe");
+        let probed = std::fs::create_dir_all(&probe).and_then(|()| {
+            LocalRuntime::hosted_with_hidden(&probe, vec![context.home.root().to_path_buf()])
+                .map(|_| ())
+                .map_err(|error| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!("this machine cannot provide an isolated Hosted Computer: {error}"),
+                    )
+                })
+        });
+        let _ = std::fs::remove_dir_all(&probe);
+        if let Err(error) = probed {
+            let _ = std::fs::remove_dir_all(&workspace);
+            return Err(ApiError::invalid_argument(format!(
+                "{error}; pair a Local Computer and use `--computer local` instead"
+            )));
+        }
+    }
+
+    Ok(ComputerView {
+        id: computer,
+        owner: account.id,
+        kind: "hosted".to_owned(),
+        online: !context.workers,
+        workspace: workspace.to_string_lossy().into_owned(),
+        name,
+        sharing,
+        space,
+        // A record does not know how this Space runs Hosted Computers; the
+        // view projection sets the Chat's screen capability.
+        screen: false,
+        // The projection does not know a worker's phase; the view overlays it.
+        asleep: false,
+        starting: false,
+        // A Hosted Computer serves neither granted folders nor full access.
+        supports_grants: false,
+        supports_full_access: false,
+        // A Hosted Computer always runs in the Space's own sandbox.
+        sandboxed: Some(true),
+    })
+}
+
+/// Returns the event that records a new Hosted Computer.
+fn computer_created(owner: Id, view: &ComputerView) -> EventDraft {
+    EventDraft::new(
+        EventKind::ComputerCreated,
+        Author::User(owner),
+        json!({
+            "computer": view.id,
+            "owner": view.owner,
+            "kind": view.kind,
+            "workspace": view.workspace,
+            "name": view.name,
+            "sharing": view.sharing,
+            "space": view.space,
+        }),
+    )
+}
+
+/// Creates a fresh exclusive Hosted Computer for one Bot.
+pub(super) fn fresh_hosted(
+    context: &CommandContext<'_>,
+    account: &Account,
+) -> Result<(ComputerView, EventDraft), ApiError> {
+    check_desktop_quota(context, account)?;
+    let view = new_hosted(
+        context,
+        account,
+        "Computer".to_owned(),
+        ComputerSharing::Exclusive,
+        false,
+    )?;
+    let draft = computer_created(account.id, &view);
+    Ok((view, draft))
+}
+
+/// How many Desktops a worker's limits allow, and how many are taken.
+pub(super) struct DesktopUsage {
+    pub(super) user_limit: u32,
+    pub(super) space_limit: u32,
+    pub(super) user_used: u32,
+    pub(super) space_used: u32,
+}
+
+/// Counts the Desktops one User and the whole Space hold against a worker's
+/// limits.
+///
+/// A Desktop is a Hosted Computer the Space provides rather than the Space
+/// Computer every User receives; one rule decides what counts against the
+/// quota for the capabilities a client reads and for the refusal that stops
+/// a creation.
+pub(super) fn desktop_usage(state: &State, defaults: (u32, u32), owner: Id) -> DesktopUsage {
+    let (user_limit, space_limit) = state.desktop_limits(defaults);
+    let mut user_used = 0;
+    let mut space_used = 0;
+    for computer in state.computers.values() {
+        if computer.kind == "hosted" && !computer.space {
+            space_used += 1;
+            if computer.owner == owner {
+                user_used += 1;
+            }
+        }
+    }
+    DesktopUsage {
+        user_limit,
+        space_limit,
+        user_used,
+        space_used,
+    }
+}
+
+/// Checks the Space's Desktop quota before a non-space Hosted Computer is made.
+///
+/// Only a worker-backed Space creates Desktops; a process-local Hosted
+/// Computer is not listed as one and its creation keeps no quota.
+fn check_desktop_quota(context: &CommandContext<'_>, account: &Account) -> Result<(), ApiError> {
+    let Some(worker) = context.worker else {
+        return Ok(());
+    };
+    let usage = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        desktop_usage(&state, worker.limits(), account.id)
+    };
+    if usage.user_used >= usage.user_limit {
+        return Err(ApiError::quota(format!(
+            "this User may have {} Desktops",
+            usage.user_limit
+        )));
+    }
+    if usage.space_used >= usage.space_limit {
+        return Err(ApiError::quota(format!(
+            "this Space may have {} Desktops",
+            usage.space_limit
+        )));
+    }
+    Ok(())
+}
+
+/// Returns a User's Space Computer, creating it on first use.
+pub(super) fn ensure_space_computer(
+    context: &CommandContext<'_>,
+    account: &Account,
+) -> Result<(ComputerView, Option<EventDraft>), ApiError> {
+    {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if let Some(view) = state
+            .computers
+            .values()
+            .find(|view| view.owner == account.id && view.space)
+        {
+            return Ok((view.clone(), None));
+        }
+    }
+    let view = new_hosted(
+        context,
+        account,
+        "Space Computer".to_owned(),
+        ComputerSharing::Shared,
+        true,
+    )?;
+    let draft = computer_created(account.id, &view);
+    Ok((view, Some(draft)))
+}
+
+/// Creates a Hosted Computer the owner names.
+pub(super) async fn computer_create(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: ComputerCreate,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    // Serialize with Bot creation and moves, so the quota count and the new
+    // Computer cannot race another one.
+    let _assignment = context.computer_assignments.lock().await;
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let name = arguments.name.trim().to_owned();
+    if name.is_empty() {
+        return Err(ApiError::invalid_argument("a Computer needs a name"));
+    }
+    if name.chars().count() > 64 {
+        return Err(ApiError::invalid_argument(
+            "a Computer name is at most 64 characters",
+        ));
+    }
+    check_desktop_quota(context, account)?;
+    let view = new_hosted(context, account, name, arguments.sharing, false)?;
+    let workspace = std::path::PathBuf::from(&view.workspace);
+    let result = json!(viewed_computer(&view, context.links, context.worker));
+    let draft = computer_created(account.id, &view);
+    let appended = match append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint.clone(),
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await
+    {
+        Ok(appended) => appended,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&workspace);
+            return Err(error);
+        }
+    };
+    if appended.existing {
+        let _ = std::fs::remove_dir_all(&workspace);
+        return replay_owned_computer(context.store, command_id, &fingerprint, account)
+            .await?
+            .ok_or_else(|| ApiError::not_found("no such Computer"));
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Changes who may use one of the caller's Hosted Computers.
+pub(super) async fn computer_update(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: ComputerUpdate,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let _assignment = context.computer_assignments.lock().await;
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let current = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .computers
+            .get(&arguments.computer)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+        if view.owner != account.id {
+            return Err(ApiError::not_found("no such Computer"));
+        }
+        if view.kind != "hosted" {
+            return Err(ApiError::invalid_argument(
+                "only a Hosted Computer can change its sharing",
+            ));
+        }
+        if view.space && arguments.sharing == ComputerSharing::Exclusive {
+            return Err(ApiError::invalid_argument(
+                "the Space Computer is shared and stays shared",
+            ));
+        }
+        if view.sharing == arguments.sharing {
+            return Err(ApiError::invalid_argument(
+                "the Computer already has that sharing",
+            ));
+        }
+        if arguments.sharing == ComputerSharing::Exclusive && bots_on(&state, view.id) > 1 {
+            return Err(ApiError::invalid_argument(
+                "a shared Computer with more than one Bot cannot become exclusive",
+            ));
+        }
+        view
+    };
+    let mut updated = current.clone();
+    updated.sharing = arguments.sharing;
+    let result = json!(viewed_computer(&updated, context.links, context.worker));
+    let draft = EventDraft::new(
+        EventKind::ComputerUpdated,
+        Author::User(account.id),
+        json!({"computer": arguments.computer, "sharing": arguments.sharing}),
+    );
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Renames one of the caller's Desktops.
+pub(super) async fn computer_rename(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    computer: Id,
+    name: String,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let name = name.trim().to_owned();
+    if name.is_empty() {
+        return Err(ApiError::invalid_argument("a Desktop needs a name"));
+    }
+    if name.chars().count() > 64 {
+        return Err(ApiError::invalid_argument(
+            "a Desktop name is at most 64 characters",
+        ));
+    }
+    let current = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .computers
+            .get(&computer)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+        if view.owner != account.id {
+            return Err(ApiError::not_found("no such Computer"));
+        }
+        if view.kind != "hosted" {
+            return Err(ApiError::invalid_argument(
+                "only a Hosted Computer can be renamed",
+            ));
+        }
+        if view.space {
+            return Err(ApiError::invalid_argument(
+                "the Space Computer cannot be renamed",
+            ));
+        }
+        view
+    };
+    let mut updated = current.clone();
+    updated.name = name.clone();
+    let result = json!(viewed_computer(&updated, context.links, context.worker));
+    let draft = EventDraft::new(
+        EventKind::ComputerRenamed,
+        Author::User(account.id),
+        json!({"computer": computer, "name": name}),
+    );
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Clears a Hosted Computer's Workspace.
+///
+/// The reset only changes files on the Space's disk; it writes no event. The
+/// command identifier is claimed in the record before the clear, so a retry
+/// returns the first result and two retries cannot both clear the folder.
+pub(super) async fn computer_reset(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    computer: Id,
+) -> Result<Outcome, ApiError> {
+    // Answer a recorded reset before the busy check: a client that lost the
+    // first answer must get it even when the Bot has since started new work.
+    {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .computers
+            .get(&computer)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+        if view.owner != account.id {
+            return Err(ApiError::not_found("no such Computer"));
+        }
+        if view.kind != "hosted" {
+            return Err(ApiError::invalid_argument(
+                "only a Hosted Computer can be reset; a Local Computer belongs to its machine",
+            ));
+        }
+    }
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        return reset_replayed(record, account, computer);
+    }
+    let (workspace, bots) = {
+        let mut state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .computers
+            .get(&computer)
+            .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+        if view.owner != account.id {
+            return Err(ApiError::not_found("no such Computer"));
+        }
+        if view.kind != "hosted" {
+            return Err(ApiError::invalid_argument(
+                "only a Hosted Computer can be reset; a Local Computer belongs to its machine",
+            ));
+        }
+        if state.is_resetting(computer) {
+            return Err(ApiError::conflict("this Computer is already being reset"));
+        }
+        // A started run stays on the Computer it started on, even after its
+        // Bot moved. A queued run has no Computer yet, so its Bot's current
+        // Computer decides. Both cases must block the reset.
+        let busy = state.runs.values().any(|run| {
+            matches!(
+                run.status,
+                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+            ) && (run.computer == Some(computer)
+                || (run.computer.is_none()
+                    && state
+                        .bots
+                        .get(&run.bot)
+                        .is_some_and(|bot| bot.computer == computer)))
+        });
+        if busy {
+            return Err(ApiError::conflict(
+                "this Computer has a run in progress; wait for it to finish and reset again",
+            ));
+        }
+        let bots: Vec<Id> = state
+            .bots
+            .values()
+            .filter(|bot| bot.computer == computer)
+            .map(|bot| bot.id)
+            .collect();
+        // From here the pump must not start a run on this Computer: the clear
+        // would race the run's first write. The mark is dropped before return.
+        state.begin_reset(computer);
+        // The runtime and the reset both derive the folder from the Computer,
+        // not from a recorded path a stale or edited record could redirect at
+        // the Space's own data.
+        (context.home.workspace_dir(computer), bots)
+    };
+    let claimed = context.store.claim_command(command_id, &fingerprint).await;
+    let claimed = match claimed {
+        Ok(claimed) => claimed,
+        Err(error) => {
+            end_reset(context, computer)?;
+            return Err(store_error(error));
+        }
+    };
+    if let Some(record) = claimed {
+        end_reset(context, computer)?;
+        return reset_replayed(record, account, computer);
+    }
+
+    let root = context.home.root().to_path_buf();
+    let expected = Path::new("workspaces").join(computer.to_string());
+    let requested = workspace.clone();
+    let cleared = tokio::task::spawn_blocking(move || {
+        let workspace = std::fs::canonicalize(&requested)?;
+        if workspace != requested
+            || workspace == root
+            || !workspace.starts_with(&root)
+            || !workspace.ends_with(&expected)
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "the Workspace is not this Computer's folder under the Space home",
+            ));
+        }
+        clear_workspace(&workspace)?;
+        Ok::<_, std::io::Error>(workspace)
+    })
+    .await;
+    let cleared = match cleared {
+        Ok(Ok(workspace)) => workspace,
+        Ok(Err(error)) => {
+            let _ = end_reset(context, computer);
+            return Err(ApiError::internal(format!(
+                "cannot reset the Computer workspace: {error}"
+            )));
+        }
+        Err(error) => {
+            let _ = end_reset(context, computer);
+            return Err(ApiError::internal(format!(
+                "cannot reset the Computer workspace: {error}"
+            )));
+        }
+    };
+    let _ = cleared;
+    let result = json!({
+        "computer": computer,
+        "bots": bots,
+        "kind": "hosted",
+        "user": account.id,
+    });
+    let settled = context
+        .store
+        .settle_command(command_id, result.clone())
+        .await;
+    end_reset(context, computer)?;
+    match settled {
+        Ok(()) => Ok(Outcome {
+            committed: None,
+            result,
+            queued: Vec::new(),
+            events: Vec::new(),
+        }),
+        Err(error) => Err(store_error(error)),
+    }
+}
+
+/// Approves a CLI's device code and binds the CLI's token to this account.
+///
+/// The approval is one identity transaction: a code is claimed once, its
+/// token hash is inserted once, and a retry of the same command id answers the
+/// account already bound instead of approving a second device.
+pub(super) async fn device_approve(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    code: String,
+) -> Result<Outcome, ApiError> {
+    // A replay answers before taking a rate-limit place: the command already
+    // succeeded once, and a later throttle must not hide its answer.
+    if let Some(record) = context
+        .store
+        .command(command_id)
+        .await
+        .map_err(store_error)?
+    {
+        if record.fingerprint != fingerprint {
+            return Err(ApiError::idempotency_conflict(format!(
+                "command {command_id} was reused with different parameters"
+            )));
+        }
+        if let Some(result) = record.result {
+            // The stored result alone does not say who asked or which code it
+            // approved; the login row does, and it must match this request.
+            if context
+                .identity
+                .device_approval_for_command(command_id, &code, account.id)
+                .await
+                .map_err(identity_error)?
+                .is_none()
+            {
+                return Err(ApiError::forbidden(
+                    "a recorded device approval belongs to another User or code",
+                ));
+            }
+            return Ok(Outcome {
+                committed: None,
+                result,
+                queued: Vec::new(),
+                events: Vec::new(),
+            });
+        }
+        if let Some(bound) = context
+            .identity
+            .device_approval_for_command(command_id, &code, account.id)
+            .await
+            .map_err(identity_error)?
+        {
+            return recorded_device_approval(context, command_id, fingerprint, bound).await;
+        }
+        return Err(ApiError::conflict(
+            "a previous device approval with this command id did not finish; use a new command id",
+        ));
+    }
+    // The approval transaction can commit before the command result does. Its
+    // row already names the account, so a retry records that result instead of
+    // approving the code again.
+    if let Some(bound) = context
+        .identity
+        .device_approval_for_command(command_id, &code, account.id)
+        .await
+        .map_err(identity_error)?
+    {
+        return recorded_device_approval(context, command_id, fingerprint, bound).await;
+    }
+    if !context.pairings.lock().await.reserve(account.id) {
+        return Err(rate_limited(
+            "too many pairing attempts; wait a minute and try again",
+        ));
+    }
+    let claimed = match context.store.claim_command(command_id, &fingerprint).await {
+        Ok(claimed) => claimed,
+        Err(error) => {
+            // No effect ran, so the attempt's place must not stay taken.
+            context.pairings.lock().await.settle(account.id, false);
+            return Err(store_error(error));
+        }
+    };
+    if let Some(record) = claimed {
+        context.pairings.lock().await.settle(account.id, false);
+        if let Some(result) = record.result {
+            if context
+                .identity
+                .device_approval_for_command(command_id, &code, account.id)
+                .await
+                .map_err(identity_error)?
+                .is_none()
+            {
+                return Err(ApiError::forbidden(
+                    "a recorded device approval belongs to another User or code",
+                ));
+            }
+            return Ok(Outcome {
+                committed: None,
+                result,
+                queued: Vec::new(),
+                events: Vec::new(),
+            });
+        }
+        if let Some(bound) = context
+            .identity
+            .device_approval_for_command(command_id, &code, account.id)
+            .await
+            .map_err(identity_error)?
+        {
+            return recorded_device_approval(context, command_id, fingerprint, bound).await;
+        }
+        return Err(ApiError::conflict(
+            "a previous device approval with this command id did not finish; use a new command id",
+        ));
+    }
+    let approved = context
+        .identity
+        .approve_device_login(&code, account.id, command_id)
+        .await;
+    match approved {
+        Ok(bound) => {
+            context.pairings.lock().await.settle(account.id, false);
+            let result = json!({"account": bound});
+            context
+                .store
+                .settle_command(command_id, result.clone())
+                .await
+                .map_err(store_error)?;
+            Ok(Outcome {
+                committed: None,
+                result,
+                queued: Vec::new(),
+                events: Vec::new(),
+            })
+        }
+        Err(error) => {
+            let failed = matches!(error, crate::identity::IdentityError::InvalidDeviceCode);
+            context.pairings.lock().await.settle(account.id, failed);
+            Err(match error {
+                crate::identity::IdentityError::InvalidDeviceCode => {
+                    ApiError::invalid_argument("the device code is not usable")
+                }
+                crate::identity::IdentityError::TokenTaken => {
+                    ApiError::conflict("that login token is already in use")
+                }
+                other => identity_error(other),
+            })
+        }
+    }
+}
+
+/// Records and answers a device approval that committed without a result.
+async fn recorded_device_approval(
+    context: &CommandContext<'_>,
+    command_id: Id,
+    fingerprint: String,
+    account: Account,
+) -> Result<Outcome, ApiError> {
+    let result = json!({"account": account});
+    // The row may exist with no result (the usual crash window), or it may be
+    // missing entirely when the identity transaction was the first write.
+    match context
+        .store
+        .settle_command(command_id, result.clone())
+        .await
+    {
+        Ok(()) => {}
+        Err(crate::store::StoreError::UnclaimedCommand(_)) => {
+            context
+                .store
+                .record_command_result(command_id, fingerprint, result.clone())
+                .await
+                .map_err(store_error)?;
+        }
+        Err(error) => return Err(store_error(error)),
+    }
+
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Revokes a Local Computer's credential and disconnects its daemon.
+///
+/// The Computer record stays: its Bots wait for it like any offline Computer.
+/// Only the owner may revoke, and only a Local Computer; a Hosted worker's
+/// credential is provisioned and withdrawn by the worker manager.
+pub(super) async fn computer_revoke(
+    context: &CommandContext<'_>,
+    account: &Account,
+    computer: Id,
+) -> Result<Outcome, ApiError> {
+    let view = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .computers
+            .get(&computer)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+        if view.owner != account.id {
+            return Err(ApiError::not_found("no such Computer"));
+        }
+        if view.kind != "local" {
+            return Err(ApiError::invalid_argument(
+                "only a Local Computer can be revoked; a Hosted Computer is withdrawn by its worker",
+            ));
+        }
+        view
+    };
+    // A Hello that passed authentication may still be about to publish its
+    // link. The same gate orders that handshake's final check with this
+    // revocation, so no channel survives behind the answer.
+    let _revoking = context.links.lock_revocations().await;
+    context
+        .identity
+        .revoke_computer(computer)
+        .await
+        .map_err(identity_error)?;
+    if !context.links.forget(computer).await {
+        return Err(ApiError::internal(
+            "the Computer's channel did not stop; try revoking it again",
+        ));
+    }
+
+    Ok(Outcome {
+        committed: None,
+        result: json!(viewed_computer(&view, context.links, context.worker)),
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Returns one of the caller's Hosted Computers, or the refusal every Desktop
+/// action shares.
+fn owned_hosted_computer(
+    context: &CommandContext<'_>,
+    account: &Account,
+    computer: Id,
+) -> Result<ComputerView, ApiError> {
+    let state = context
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let view = state
+        .computers
+        .get(&computer)
+        .cloned()
+        .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+    if view.owner != account.id {
+        return Err(ApiError::not_found("no such Computer"));
+    }
+    if view.kind != "hosted" {
+        return Err(ApiError::invalid_argument(
+            "only a Hosted Computer has a Desktop",
+        ));
+    }
+    Ok(view)
+}
+
+/// Wakes a worker-backed Desktop.
+pub(super) async fn computer_wake(
+    context: &CommandContext<'_>,
+    account: &Account,
+    computer: Id,
+) -> Result<Outcome, ApiError> {
+    let view = owned_hosted_computer(context, account, computer)?;
+    let worker = context
+        .worker
+        .ok_or_else(|| ApiError::invalid_argument("this Space does not run managed Desktops"))?;
+    worker
+        .wake(computer)
+        .await
+        .map_err(|error| ApiError::unavailable(format!("the Desktop could not start: {error}")))?;
+
+    Ok(Outcome {
+        committed: None,
+        result: json!({"computer": viewed_computer(&view, context.links, context.worker)}),
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Stops a worker-backed Desktop that has no work or watcher.
+pub(super) async fn computer_stop(
+    context: &CommandContext<'_>,
+    account: &Account,
+    computer: Id,
+) -> Result<Outcome, ApiError> {
+    let view = owned_hosted_computer(context, account, computer)?;
+    let worker = context
+        .worker
+        .ok_or_else(|| ApiError::invalid_argument("this Space does not run managed Desktops"))?;
+    if worker.always_on() {
+        return Err(ApiError::invalid_argument(
+            "this Space keeps Desktops awake",
+        ));
+    }
+    {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let busy = state.runs.values().any(|run| {
+            matches!(
+                run.status,
+                crate::state::RunStatus::Queued
+                    | crate::state::RunStatus::Running
+                    | crate::state::RunStatus::Waiting
+            ) && run
+                .computer
+                .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer))
+                == Some(computer)
+        });
+        if busy {
+            return Err(ApiError::invalid_argument(
+                "a Desktop with work or a watcher cannot sleep",
+            ));
+        }
+    }
+    let watched = context
+        .screens
+        .watched_bots()
+        .iter()
+        .any(|(known, _)| *known == computer)
+        || context
+            .screens
+            .held()
+            .iter()
+            .any(|(known, _)| *known == computer);
+    if watched {
+        return Err(ApiError::invalid_argument(
+            "a Desktop with work or a watcher cannot sleep",
+        ));
+    }
+    worker
+        .stop(computer)
+        .await
+        .map_err(|error| ApiError::unavailable(format!("the Desktop could not stop: {error}")))?;
+
+    Ok(Outcome {
+        committed: None,
+        result: json!({"computer": viewed_computer(&view, context.links, context.worker)}),
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Lists every Hosted Computer for a Space Owner or Admin.
+///
+/// The answer is read-only and carries no Workspace path, Chat, or file
+/// content: it supports oversight, not operation of another User's Desktop.
+pub(super) fn computer_admin_inventory(
+    context: &CommandContext<'_>,
+    account: &Account,
+) -> Result<Outcome, ApiError> {
+    if !account.administers() {
+        return Err(ApiError::forbidden(
+            "only the Space Owner or an Admin lists managed Computers",
+        ));
+    }
+    let Some(_worker) = context.worker else {
+        return Ok(Outcome {
+            committed: None,
+            result: json!({"computers": []}),
+            queued: Vec::new(),
+            events: Vec::new(),
+        });
+    };
+    let state = context
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let owner_name = |owner: Id| {
+        state
+            .users
+            .get(&owner)
+            .map_or_else(String::new, |user| user.display_name.clone())
+    };
+    let mut computers: Vec<&ComputerView> = state
+        .computers
+        .values()
+        .filter(|computer| computer.kind == "hosted")
+        .collect();
+    computers.sort_by(|left, right| {
+        owner_name(left.owner)
+            .cmp(&owner_name(right.owner))
+            .then_with(|| left.name.cmp(&right.name))
+            .then_with(|| left.id.to_string().cmp(&right.id.to_string()))
+    });
+    let rows = computers
+        .into_iter()
+        .map(|computer| {
+            let viewed = viewed_computer(computer, context.links, context.worker);
+            let mut bots: Vec<&BotView> = state
+                .bots
+                .values()
+                .filter(|bot| bot.computer == computer.id)
+                .collect();
+            bots.sort_by(|left, right| {
+                left.name
+                    .cmp(&right.name)
+                    .then_with(|| left.id.to_string().cmp(&right.id.to_string()))
+            });
+            json!({
+                "id": computer.id,
+                "owner": computer.owner,
+                "owner_name": owner_name(computer.owner),
+                "name": computer.name,
+                "space": computer.space,
+                "online": viewed.online,
+                "screen": viewed.screen,
+                "asleep": viewed.asleep,
+                "starting": viewed.starting,
+                "bots": bots
+                    .into_iter()
+                    .map(|bot| json!({"id": bot.id, "name": bot.name}))
+                    .collect::<Vec<Value>>(),
+            })
+        })
+        .collect::<Vec<Value>>();
+
+    Ok(Outcome {
+        committed: None,
+        result: json!({"computers": rows}),
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Stops any Hosted Computer's worker for a Space Owner or Admin.
+///
+/// This is the escape hatch for a worker that must go down even while a run or
+/// a watcher still holds it. It records nothing: the lifecycle manager owns
+/// the worker's later state, and a force stop is not a fact the record keeps.
+pub(super) async fn computer_admin_stop(
+    context: &CommandContext<'_>,
+    account: &Account,
+    computer: Id,
+) -> Result<Outcome, ApiError> {
+    if !account.administers() {
+        return Err(ApiError::forbidden(
+            "only the Space Owner or an Admin stops managed Computers",
+        ));
+    }
+    let view = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .computers
+            .get(&computer)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Computer"))?
+    };
+    if view.kind != "hosted" {
+        return Err(ApiError::invalid_argument(
+            "only a Hosted Computer runs a worker",
+        ));
+    }
+    let worker = context
+        .worker
+        .ok_or_else(|| ApiError::invalid_argument("this Space does not run managed Computers"))?;
+    if worker.always_on() {
+        return Err(ApiError::invalid_argument(
+            "this Space keeps Desktops awake",
+        ));
+    }
+    worker
+        .stop(computer)
+        .await
+        .map_err(|error| ApiError::unavailable(format!("the Desktop could not stop: {error}")))?;
+
+    Ok(Outcome {
+        committed: None,
+        result: json!({"computer": viewed_computer(&view, context.links, context.worker)}),
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Deletes an empty Desktop and its Workspace.
+pub(super) async fn computer_delete(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    computer: Id,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    // A Bot create or move takes this lock too, so a Bot cannot join the
+    // Desktop between the emptiness check and the deletion.
+    let _assignment = context.computer_assignments.lock().await;
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let view = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .computers
+            .get(&computer)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+        if view.owner != account.id {
+            return Err(ApiError::not_found("no such Computer"));
+        }
+        if view.kind != "hosted" {
+            return Err(ApiError::invalid_argument(
+                "only a Hosted Computer can be deleted",
+            ));
+        }
+        if view.space {
+            return Err(ApiError::invalid_argument(
+                "the Space Computer cannot be deleted",
+            ));
+        }
+        if bots_on(&state, computer) > 0 {
+            return Err(ApiError::invalid_argument(
+                "move its Bots off the Desktop before deleting it",
+            ));
+        }
+        view
+    };
+    if let Some(worker) = context.worker {
+        worker.delete(computer).await.map_err(|error| {
+            ApiError::unavailable(format!("the Desktop could not be deleted: {error}"))
+        })?;
+    }
+    let draft = EventDraft::new(
+        EventKind::ComputerDeleted,
+        Author::User(account.id),
+        json!({"computer": computer}),
+    );
+    let result = json!({"computer": computer, "owner": account.id});
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    // The worker is gone and the record no longer names the Desktop, so its
+    // Workspace is a leftover. A failure to remove it leaves a directory but
+    // must not undo the deletion.
+    let _ = std::fs::remove_dir_all(&view.workspace);
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Drops the in-memory reset mark after a command's effect finished or failed.
+fn end_reset(context: &CommandContext<'_>, computer: Id) -> Result<(), ApiError> {
+    let mut state = context
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    state.end_reset(computer);
+
+    Ok(())
+}
+
+/// Returns the result of a reset this command id already recorded.
+fn reset_replayed(
+    record: crate::store::CommandRecord,
+    account: &Account,
+    computer: Id,
+) -> Result<Outcome, ApiError> {
+    let Some(recorded) = record.result else {
+        return Err(ApiError::conflict(
+            "a previous reset with this command id did not finish; use a new command id",
+        ));
+    };
+    if recorded.get("user") != Some(&json!(account.id))
+        || recorded.get("computer") != Some(&json!(computer))
+    {
+        return Err(ApiError::forbidden(
+            "a recorded reset belongs to another User or Computer",
+        ));
+    }
+    Ok(Outcome {
+        committed: None,
+        result: recorded,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Removes every entry of a Workspace without following a symlink.
+fn clear_workspace(path: &std::path::Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(path)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let target = entry.path();
+        if file_type.is_dir() {
+            std::fs::remove_dir_all(target)?;
+        } else {
+            std::fs::remove_file(target)?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Returns a Computer as one User reads it through a Bot.
+///
+/// The owner's Workspace is where their machine keeps the Bot's files; a User
+/// who does not own the Computer learns that it runs there, not the path.
+pub(super) fn viewed_computer_for(
+    computer: &ComputerView,
+    links: &ComputerLinks,
+    worker: Option<&WorkerRuntime>,
+    owner: Id,
+    viewer: Id,
+) -> ComputerView {
+    let mut view = viewed_computer(computer, links, worker);
+    if viewer != owner {
+        view.workspace = String::new();
+    }
+
+    view
+}
+
+/// Returns a Computer as a client sees it.
+///
+/// A real Computer is online only while its channel is up; the projection
+/// cannot know that, so the runtime links answer for it. A managed Computer
+/// runs inside the Space and is always online.
+pub(super) fn viewed_computer(
+    computer: &ComputerView,
+    links: &ComputerLinks,
+    worker: Option<&WorkerRuntime>,
+) -> ComputerView {
+    let mut computer = computer.clone();
+    // A process-local Hosted Computer is online whenever the Space is; a
+    // worker-backed one is online only while its channel is up.
+    let remote = computer.kind == "local" || (computer.kind == "hosted" && links.hosted_workers());
+    computer.online = !remote || links.online(computer.id);
+    // Whether the Chat offers a Screen is a user-visible capability: only a
+    // worker-backed Hosted Computer has a desktop to show. A process-local
+    // Hosted Computer runs no display, and a Local Computer has no screen yet.
+    computer.screen = links.offers_screen(&computer.kind);
+    // A worker-backed Desktop's list entry says what its runtime is doing:
+    // asleep until a start is asked for, starting while the channel is on its
+    // way, and awake once the channel is up. A process-local Hosted Computer
+    // and a Local Computer have no worker phase and keep both flags false.
+    if computer.kind == "hosted" && links.hosted_workers() {
+        let phase = worker
+            .map(|worker| worker.phase(computer.id))
+            .unwrap_or(WorkerPhase::Asleep);
+        computer.starting = !computer.online && phase == WorkerPhase::Starting;
+        computer.asleep = !computer.online && phase != WorkerPhase::Starting;
+    }
+    // A real Computer declares which access its machine can serve. The links
+    // keep the last declaration after it disconnects, so an offline machine
+    // does not show a control its runtime refuses. Before the first handshake
+    // of this Space process nothing is known, and unknown is shown as no
+    // access: a control must not be offered until the machine says it works.
+    if computer.kind == "local" {
+        let known = links.access_capabilities(computer.id);
+        let access = known.unwrap_or(AccessCapabilities::UNSUPPORTED);
+        computer.supports_grants = access.grants;
+        computer.supports_full_access = access.full_access;
+        // Unknown is not the same as an unsandboxed machine: a client shows
+        // that it waits for the Computer instead of explaining user rights.
+        computer.sandboxed = known.map(|access| access.sandboxed);
+    }
+
+    computer
+}
+
+fn invalid_pairing_code() -> ApiError {
+    ApiError::invalid_argument("the pairing code is not valid or has expired")
+}
+
+fn rate_limited(message: &str) -> ApiError {
+    ApiError::new(
+        axum::http::StatusCode::TOO_MANY_REQUESTS,
+        neha::error::ErrorCode::RateLimited,
+        message,
+    )
+}
+
+/// Returns a recorded Computer add's outcome, but only to the account that
+/// paired the Computer the answer names.
+///
+/// The answer is a `ComputerView`, whose `owner` is the account that paired
+/// it; a result written before that check answered any caller, so it is
+/// refused rather than replayed.
+async fn replay_owned_computer(
+    store: &Store,
+    command_id: Id,
+    fingerprint: &str,
+    account: &Account,
+) -> Result<Option<Outcome>, ApiError> {
+    let Some(record) = existing(store, command_id, fingerprint).await? else {
+        return Ok(None);
+    };
+    let owner = record
+        .result
+        .as_ref()
+        .and_then(|result| result.get("owner"))
+        .and_then(Value::as_str)
+        .and_then(|owner| owner.parse::<Id>().ok());
+    if owner != Some(account.id) {
+        return Err(ApiError::not_found("no such Computer"));
+    }
+
+    Ok(Some(existing_outcome(store, command_id, record).await?))
+}
