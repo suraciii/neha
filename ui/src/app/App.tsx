@@ -343,7 +343,7 @@ export default function App() {
                 libraryOpen={libraryView()}
                 computers={chatState.computers}
                 canCreateBot={canCreateBot()}
-                onCreateBot={(name, computer) => createBot(name, computer)}
+                onCreateBot={(name, computer, picture) => createBot(name, computer, picture)}
                 onChat={(chat) => {
                   setView("chats");
                   // Choosing a Chat is a step of its own: the phone's history gets

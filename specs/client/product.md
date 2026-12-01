@@ -148,7 +148,7 @@ The Chat list is the roster of Bots: one row for each Bot the User owns or can u
 
 A row shows the Bot's picture and name, the time of the latest Message, and one line under the name. That line is the Chat's state when one applies, and otherwise the latest Message's preview.
 
-The Bot's picture carries the state, and the row states it in words. A row never stacks a state line and a preview line, so it keeps two lines.
+The row states the state in words; a corner dot marks a wait, an unread answer, or a block. The picture itself is the still chosen for the Bot, not a state animation. A row never stacks a state line and a preview line, so it keeps two lines.
 
 The row of the Chat on screen is a filled pill. The roster draws no rule between rows.
 
@@ -291,9 +291,11 @@ The client has no Needs attention view. A waiting Approval or Credential request
 
 The roster lists the Bots the User owns or can use, and a row opens the User's Chat with that Bot. [Bot](../bot/product.md#access) owns who MAY use a Bot. The row of a Bot the User does not own names its owner.
 
-The roster offers **New Bot**: the User names the Bot and picks its Computer. The choice lists the Local Computers the User owns, and one that is offline cannot be picked. Without a choice the Bot starts on the User's Space Computer.
+The roster offers **New Bot**: the User names the Bot, picks its shape and colour on the create page, and picks its Computer.
 
-The form opens as a compact raised sheet in the roster's list area, below the search field, with the name field, the Computer choice, and the ink primary action.
+An untouched picture follows the name. The choice lists the Local Computers the User owns, and one that is offline cannot be picked. Without a choice the Bot starts on the User's Space Computer.
+
+The form opens as a compact raised sheet in the roster's list area, below the search field, with the large front picture preview, the name field, the thirteen shapes, eleven colours, the Computer choice, Cancel, and the ink primary action.
 
 The client opens the new Bot's Chat. [Bot](../bot/product.md#creating-a-bot) owns what a new Bot starts with, and [Computer](../computer/product.md#adding-a-local-computer) owns when a paired Computer is online.
 

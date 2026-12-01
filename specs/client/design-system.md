@@ -62,14 +62,15 @@ The floors hold in both themes:
 | --- | --- |
 | Body, secondary, and placeholder text | 4.5:1 |
 | A form-field boundary on its surface | 3:1 |
-| A picture color on the ground | 3:1 |
-| The eyes on every picture color | 3.2:1 |
+| A picture color on the ground | Artwork, not a text or control floor |
 
 Components use semantic tokens, not raw colors, and carry no theme-specific rule: one token list decides both themes. The client names the resolved theme on the document root as `data-theme`, and the stylesheet sets `color-scheme` from it, so native controls, scrollbars, and the caret draw in the same theme.
 
 Body text and placeholders keep at least 4.5:1 contrast in both themes, and the boundary of a form field keeps at least 3:1 against its surface. Each text role keeps the floor on every surface it appears on. A boundary that indicates focus keeps at least 3:1 against the surface behind it.
 
-A Bot's picture carries its color; the eleven picture colors each keep 3:1 against the ground of the theme they stand on. That promise is measured on the ground: a selected row's fill is a text surface, so the picture on that fill is outside it.
+A Bot's picture is decorative and exact. Its eleven colours are the desktop app's measured palette, so the bright steps can sit below a 3:1 graphic floor on the light ground. The picture is always named beside itself; the name and state keep the text floors.
+
+A selected row's fill is a text surface, so the picture on that fill is not measured.
 
 #### Typography
 
@@ -136,7 +137,7 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Chat header | One quiet line: Bot picture and name, state marks, Stop, the screen toggle as an icon control | Working, waiting, failed, screen open | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Attention pill | Button, waiting label, compact icon | Waiting | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Chat empty | Bot picture, heading, body, prompt chips | No Messages | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
-| Bot picture | Solid product shape (one of twenty-six), the same pair of eyes — two thick rounded capsules, the left leaning `/` and the right `\` — and a state mark | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/shared/ui/BotAvatar/BotAvatar.tsx) |
+| Bot picture | The exact Grok Bot desktop still: one of twenty-six bodies, its own eye holes, and one of eleven measured colours. The create page chooses the picture; an untouched picture follows the name. This first version is static; a corner dot marks a wait, an unread answer, or a block | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/shared/ui/BotAvatar/BotAvatar.tsx) |
 | Message | Grey Bot bubble at the start, ink User bubble at the end, File card, hidden author label | Text, File, failed | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Time group | Centred time above a span of Messages; a five-minute lull or the day's first span opens one, and the day's label carries that span's time | First span of a day, later span | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Activity | Card shell, Bot picture, 14px medium title, state, plan progress or step, tools | Working, failed, stopped, expanded | [ActivityCard.tsx](../../ui/src/pages/chat/ui/ActivityCard.tsx) |
@@ -203,7 +204,7 @@ The reference's panel, dialog, and card values the client applies:
 | Settings list | 224px wide on the sheet's white surface; 14px rows with 8px corners; the chosen row is `--accent-soft` |
 | Settings section title | 16px semibold |
 | Search row | A hairline rule between rows; 10px 8px padding; 14px medium title, 13px secondary snippet, 13px `--ink-4` meta |
-| New Bot sheet | Raised white sheet, 10px corner, the soft shadow alone; ink primary action |
+| New Bot sheet | Raised white sheet, 10px corner, the soft shadow alone; the create page's large front preview, name field, the desktop's thirteen shapes, eleven colours, Computer, Cancel, and ink primary action |
 | Account menu | Raised popover, 8px corner, the soft shadow alone, 13px rows |
 | App Card | Raised, 1px `--line`, 14px corner |
 
@@ -212,7 +213,7 @@ The reference's roster values the client applies:
 | Part | Value |
 | --- | --- |
 | Roster row | 48px tall, 6px 10px padding, 10px corner, 10px between the picture and the text; a soft filled pill when selected; no rules between rows; 44px minimum touch height at 900px and narrower (45–47px measured) |
-| Roster picture | A solid saturated product shape carrying the same pair of eyes: 32px in a row, 26px in a Chat header, 42px in the Bot details panel |
+| Roster picture | The exact Grok Bot desktop still, with its eyes as holes into the row ground: 32px in a row, 26px in a Chat header, 42px in the Bot details panel |
 | Roster type | A 14px medium name over one 13px line: the state at medium, or the preview in tertiary grey; the time in quaternary grey |
 | Search entry | A field-shaped pill, 34px tall (44px at 900px and narrower), 8px corner, `--sunken` fill, magnifier and placeholder in quaternary grey |
 | Roster top | One line with the `+` New Bot action at the right (44px at 900px and narrower); New Bot keeps the name for a reader. The brand mark belongs to the sign-in page, not the roster |
@@ -283,7 +284,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 | Space | 4px scale; the shared steps are tokens. | `--sp-*` in [styles.css](../../ui/src/app/styles.css) |
 | Radius | Chat bubbles 18px, and 24px on a phone; the composer is a full-round pill; raised cards and panels 12–14px, and 16px for phone inline cards; fields and File cards 10px; controls 8–10px; pills for small controls. | `--r-*` in [styles.css](../../ui/src/app/styles.css) |
 | Elevation | Border or shadow, not both; no default card shadow. | `--line`, `--line-strong`, `--control-line` in [styles.css](../../ui/src/app/styles.css) |
-| Picture | The product's twenty-six shapes and eleven colors, each color 3:1 on the ground (not on a selected fill); the shape and the color come from the name and every picture carries the same eyes. The eyes take `--raised` — the light theme's white or the dark theme's raised near-black — so they keep the 3.2:1 eye floor on every picture color in both themes. | `--bav-c-*` in [styles.css](../../ui/src/app/styles.css) |
+| Picture | The exact stills from the Grok Bot 1.4.0 desktop renderer: twenty-six bodies, each with its own eye holes, and eleven measured colours. The create page chooses the shape and colour; an untouched picture follows the name. The body is one path (or a masked body, with the pumpkin's fixed two-tone stem) and the eyes are cut out of it, so they take the ground behind the picture. Identity stills stay static; the create page's large preview runs the desktop's 3D body geometry with a centred front eye pair, sampling the Idle_B, Working_B, Blocked_A, Done_A, and Done_B clips and adding blink and pointer gaze. The blob and pumpkin keep their exact still bodies because the desktop renders those with a sphere/painted-stem path this layer does not yet project. The create page stays idle, so only the idle clip is visible there; the other state clips exist in the engine but have no production surface yet. Body morphs are not ported. Reduced motion stills it. The geometry asset and its provenance are in [geometry/README.md](../../ui/public/geometry/README.md). A corner dot (5px sm, 6px md, 7px lg) marks a wait, an unread answer, or a block; no ring or halo is drawn around the body. | `--bav-c-*` in [styles.css](../../ui/src/app/styles.css); the art in [BotAvatar/art](../../ui/src/shared/ui/BotAvatar/art); the engine in [BotAvatar/LiveAvatar.tsx](../../ui/src/shared/ui/BotAvatar/LiveAvatar.tsx) |
 | Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [styles.css](../../ui/src/app/styles.css) |
 | Touch | 40px primary controls; 44px navigation and attachment circles on a phone; 36px compact language switch. | [styles.css](../../ui/src/app/styles.css) |
 | Breakpoints | 900px product boundary; 1280px Computer panel boundary; 1080, 560, and 360px visual breakpoints. | [product.md](product.md), [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx), [styles.css](../../ui/src/app/styles.css) |

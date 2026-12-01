@@ -1,7 +1,7 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { Approval, ApprovalScope, Caution } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import BotAvatar from "@/shared/ui/BotAvatar";
+import BotAvatar, { type BotColour, type BotShape } from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import {
   cautionsOf,
@@ -15,6 +15,7 @@ import "./ApprovalCard.css";
 interface ApprovalCardProps {
   approval: Approval;
   botName: string;
+  botPicture?: { shape: BotShape; colour: BotColour };
   // The answer for this approval is on its way to the Space.
   pending: boolean;
   // The offer ended without an answer, so the card shows that outcome and takes
@@ -219,7 +220,12 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   return (
     <article class="approval" aria-live="polite" data-approval={props.approval.approval}>
       <header class="approval__head">
-        <BotAvatar name={props.botName} size="sm" />
+        <BotAvatar
+          name={props.botName}
+          shape={props.botPicture?.shape}
+          colour={props.botPicture?.colour}
+          size="sm"
+        />
         <div class="approval__head-text">
           <h3>{headline()}</h3>
           <Show when={server()}>

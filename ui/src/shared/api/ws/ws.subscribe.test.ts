@@ -121,7 +121,15 @@ describe("record subscription", () => {
     expect(socket.sent.find((frame) => frame.type === "hello")).toEqual({
       type: "hello",
       version: SERVER_PROTOCOL_VERSION,
-      capabilities: ["memory", "compaction", "plan", "thinking", "vault", "vault_update"],
+      capabilities: [
+        "memory",
+        "compaction",
+        "plan",
+        "thinking",
+        "bot_picture",
+        "vault",
+        "vault_update",
+      ],
     });
     await commands.close();
   });
@@ -180,7 +188,15 @@ describe("record subscription", () => {
     // receives the shape written before the mapping existed.
     expect(socket.sent.find((frame) => frame.type === "hello")).toMatchObject({
       version: SERVER_PROTOCOL_VERSION,
-      capabilities: ["memory", "compaction", "plan", "thinking", "vault", "vault_update"],
+      capabilities: [
+        "memory",
+        "compaction",
+        "plan",
+        "thinking",
+        "bot_picture",
+        "vault",
+        "vault_update",
+      ],
     });
     expect(socket.sent.find((frame) => frame.type === "subscribe")).toMatchObject({
       cursor: "4",

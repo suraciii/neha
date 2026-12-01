@@ -2662,6 +2662,7 @@ async fn bot(command: BotCommand) -> Result<()> {
                     computer,
                     thinking,
                     model,
+                    picture: None,
                 }),
             )
             .await?;

@@ -5,7 +5,7 @@
   "files": {
     // Generated wire types are written by `just wire-types`; formatting them
     // would break the drift check that compares them byte for byte.
-    "includes": ["**", "!**/dist", "!src/generated", "!**/*.svg"]
+    "includes": ["**", "!**/dist", "!src/generated", "!**/*.svg", "!public/geometry"]
   },
   "formatter": {
     "enabled": true,

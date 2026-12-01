@@ -11102,7 +11102,7 @@ async fn bot_create(
     drafts.push(EventDraft::new(
         EventKind::BotCreated,
         Author::User(account.id),
-        json!({"bot": bot, "owner": account.id, "name": name, "computer": computer, "chat": chat, "thinking": arguments.thinking, "model": arguments.model}),
+        json!({"bot": bot, "owner": account.id, "name": name, "computer": computer, "chat": chat, "thinking": arguments.thinking, "model": arguments.model, "picture": arguments.picture}),
     ));
     drafts.push(EventDraft::new(
         EventKind::ChatCreated,
@@ -11122,6 +11122,7 @@ async fn bot_create(
             "grants": Vec::<String>::new(),
             "thinking": arguments.thinking,
             "model": arguments.model,
+            "picture": arguments.picture,
         },
         "computer": computer_view,
         "chat": {"id": chat, "owner": account.id, "bot": bot},
@@ -22160,6 +22161,7 @@ mod tests {
             model: None,
             skills: Vec::new(),
             mcps: Vec::new(),
+            picture: None,
         }
     }
 
@@ -38761,6 +38763,7 @@ mod search_tests {
             model: None,
             skills: Vec::new(),
             mcps: Vec::new(),
+            picture: None,
         }
     }
 

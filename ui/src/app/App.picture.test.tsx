@@ -32,6 +32,16 @@ describe("Bot pictures", () => {
     expect(pictureOf(empty)).toEqual(picture);
   });
 
+  it("keeps a chosen picture in the header, row, and empty state", async () => {
+    space.bot.picture = { shape: "star", colour: "green" };
+    const view = await openChat();
+
+    const expected = { shape: "bav-shape--star", colour: "bav-c--green" };
+    expect(pictureOf(element(view, ".chat__head .bav"))).toEqual(expected);
+    expect(pictureOf(element(view, ".roster__row.is-active .bav"))).toEqual(expected);
+    expect(pictureOf(element(view, ".chat__empty-avatar .bav"))).toEqual(expected);
+  });
+
   it("keeps the picture in the header and the author in a hidden label", async () => {
     space.messages.push({
       id: "m1",

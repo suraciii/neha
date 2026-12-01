@@ -14,7 +14,7 @@ Owned by bot. A Bot depends on [Computer](../computer/product.md) for where it l
 
 A Space with a Provider offers New Bot in its roster.
 
-A User creates a Bot with a name, and its picture is drawn from that name. The Bot starts on its owner's Space Computer unless the owner names another Computer they own, and its Chat with the owner opens.
+A User creates a Bot with a name and, when they choose, a picture; without a chosen picture it is drawn from the name. The Bot starts on its owner's Space Computer unless the owner names another Computer they own, and its Chat with the owner opens.
 
 A User who joins a Space that has a default Model receives a Bot named My Bot on their Space Computer, with its own Chat. A Space without a default Model can run no Bot yet, so its first-run setup asks for a Provider first.
 
@@ -24,20 +24,22 @@ A Bot works once the Space has a Provider.
 
 ## The Bot's picture
 
-A Bot's picture is drawn from its name: one of the product's twenty-six shapes and one of its eleven named colors. Every picture carries the same pair of eyes, so the Bots read as one family while the shape and the color tell them apart. The same name always draws the same picture.
+A Bot's picture is chosen when the User creates it: one of the product's twenty-six shapes and one of its eleven named colors. The create page offers the desktop app's curated thirteen shapes and eleven colours.
 
-A User cannot replace the picture. [Client](../client/design-system.md) owns the shapes, the colors, and how the client draws them.
+The full twenty-six stay available to the name-derived default. A User who keeps the default leaves the picture to the name, so the same name always draws the same picture.
+
+A User cannot replace the picture after creation in this version. [Client](../client/design-system.md) owns the shapes, the colors, and how the client draws them.
 
 ## The Bot's details panel
 
 A Bot has a details panel that the Chat header opens. The panel has four tabs: Activity, Computer, Info, and Library. The panel shows the Bot's name, picture, Computer, access, Model, skills, MCP servers, rules, memory, and current work, and [Client](../client/product.md#bots) owns how the panel shows them.
 
-The owner edits the Bot's name, Computer, access, and Model; its picture follows its name, and other Users read them. The owner views the memory entries and deletes any of them there; [Client](../client/product.md#memory) owns the panel.
+The owner edits the Bot's name, Computer, access, and Model; its picture stays as chosen at creation, and other Users read it. The owner views the memory entries and deletes any of them there; [Client](../client/product.md#memory) owns the panel.
 
 | Field | What it holds | Who changes it |
 | --- | --- | --- |
 | Name | The Bot's name | The owner, on the panel or with `neha bot rename` |
-| Picture | The Bot's picture, which the client draws from its name | No one |
+| Picture | The Bot's picture: the shape and colour chosen at creation, or the name-derived default | No one |
 | Computer | The Hosted or Local Computer it lives on | The owner, on the panel or with `neha bot move` |
 | Access | Who MAY use the Bot: the owner alone, every User of the Space, or named Users | The owner |
 | Model | The Model it thinks with and its thinking level; the Space's default unless the owner chooses | The owner; an Admin sets the Space's default |

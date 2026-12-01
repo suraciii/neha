@@ -271,6 +271,7 @@ async fn a_worker_is_created_and_started_on_demand() {
             computer: None,
             thinking: None,
             model: None,
+            picture: None,
         }),
     )
     .await;

@@ -352,7 +352,15 @@ export class Commands {
           JSON.stringify({
             type: "hello",
             version: PROTOCOL_VERSION,
-            capabilities: ["memory", "compaction", "plan", "thinking", "vault", "vault_update"],
+            capabilities: [
+              "memory",
+              "compaction",
+              "plan",
+              "thinking",
+              "bot_picture",
+              "vault",
+              "vault_update",
+            ],
           }),
         );
         this.hello = new Promise<void>((helloResolve, helloReject) => {

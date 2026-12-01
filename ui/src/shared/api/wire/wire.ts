@@ -53,6 +53,7 @@ import type {
   CreatedInvitation as WireCreatedInvitation,
 } from "@/generated/state";
 import type {
+  BotPicture,
   ClientFrame,
   CommandCall,
   FileSummary,
@@ -77,6 +78,7 @@ export type {
   ApprovalScope,
   Author,
   BotAccess,
+  BotPicture,
   CatalogRefresh as CatalogRefreshResult,
   CatalogStatus,
   Caution,

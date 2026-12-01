@@ -1,23 +1,24 @@
 /* The Bot's picture.
  *
- * One solid saturated shape carrying the same pair of white eyes, drawn at
- * 32 units and scaled to the size the place asks for. The shape is one of the
- * product's twenty-six and the colour one of its eleven; both come from the
- * name, and the eyes are the family signature and do not vary. The state is
- * carried on the picture itself: a dot for a wait the User has to answer, a
- * breathing shape while the Bot works, a ring around the finished or blocked
- * picture.
+ * The body and eye holes are the exact stills from the Grok Bot 1.4.0 desktop
+ * renderer, extracted from its packaged assets. One of twenty-six silhouettes
+ * and one of eleven colours come from the name; the wrapper only supplies the
+ * fill and the roster size. Identity stills are static; the create page's
+ * front pose runs the live 2D motion layer.
  *
- * The palette values live in the `--bav-c-*` tokens in styles.css, so this file
- * names no palette colour of its own. The eye takes the raised surface token:
- * white on the light theme's ground, and the dark theme's raised near-black so
- * the eyes keep their contrast when the ground turns over.
+ * The eye holes are part of the artwork, so they take the colour behind the
+ * picture (the roster row or the panel), exactly as the desktop app's mask
+ * does. No halo, ring, or breathing outline is drawn around the body.
+ *
+ * The colour tokens in styles.css carry the desktop's measured palette,
+ * including its dark variants; they are hex because they are the artwork's own
+ * colours, not a derived theme role.
  */
 
 .bav {
   --bav-size: 32px;
-  --bav-eye: var(--raised);
-  /* The ground the picture stands on, so a state mark reads as a badge on it
+  --bav-dot: 7px;
+  /* The ground the picture stands on, so the state dot reads as a badge on it
    * rather than as part of the shape. The roster sets it per row. */
   --bav-ground: var(--raised);
   position: relative;
@@ -31,100 +32,93 @@
 
 .bav--sm {
   --bav-size: 26px;
+  --bav-dot: 5px;
 }
 
 .bav--md {
   --bav-size: 32px;
+  --bav-dot: 6px;
 }
 
 .bav--lg {
   --bav-size: 42px;
+  --bav-dot: 7px;
+}
+
+.bav--xl {
+  --bav-size: 96px;
+  --bav-dot: 7px;
 }
 
 .bav__art {
   display: block;
   width: 100%;
   height: 100%;
-  overflow: visible;
 }
 
-/* The shape's fill. Every shape is one path in the 32-unit box, so one rule
- * paints every one of them. */
-.bav__shape {
-  fill: var(--bav-fill, var(--ink-4));
+/* The outer SVG fills the slot. Each nested SVG keeps its own inner
+ * coordinate system; do not size nested SVGs or the body crop changes. */
+.bav__art > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
-/* The product's eleven colours. */
+/* The eleven colour names resolve to the desktop's measured palette in
+ * styles.css; this list only gives the wrapper's fill one name. */
 .bav-c--black {
-  --bav-fill: var(--bav-c-black, var(--ink));
+  --bav-fill: var(--bav-c-black);
 }
 
 .bav-c--blue {
-  --bav-fill: var(--bav-c-blue, var(--accent-2));
+  --bav-fill: var(--bav-c-blue);
 }
 
 .bav-c--brown {
-  --bav-fill: var(--bav-c-brown, var(--attention));
+  --bav-fill: var(--bav-c-brown);
 }
 
 .bav-c--cyan {
-  --bav-fill: var(--bav-c-cyan, var(--accent-2));
+  --bav-fill: var(--bav-c-cyan);
 }
 
 .bav-c--gray {
-  --bav-fill: var(--bav-c-gray, var(--ink-3));
+  --bav-fill: var(--bav-c-gray);
 }
 
 .bav-c--green {
-  --bav-fill: var(--bav-c-green, var(--accent));
+  --bav-fill: var(--bav-c-green);
 }
 
 .bav-c--magenta {
-  --bav-fill: var(--bav-c-magenta, var(--danger));
+  --bav-fill: var(--bav-c-magenta);
 }
 
 .bav-c--orange {
-  --bav-fill: var(--bav-c-orange, var(--attention));
+  --bav-fill: var(--bav-c-orange);
 }
 
 .bav-c--red {
-  --bav-fill: var(--bav-c-red, var(--danger));
+  --bav-fill: var(--bav-c-red);
 }
 
 .bav-c--violet {
-  --bav-fill: var(--bav-c-violet, var(--accent));
+  --bav-fill: var(--bav-c-violet);
 }
 
 .bav-c--yellow {
-  --bav-fill: var(--bav-c-yellow, var(--attention));
+  --bav-fill: var(--bav-c-yellow);
 }
 
-/* The eyes sit above the shape in their own layer, so a clipping or rounded
- * shape never cuts them. */
-.bav__eyes {
-  fill: var(--bav-eye);
-  pointer-events: none;
-}
-
-/* Thinking moves the eyes, not the colour, so the picture keeps its contrast. */
-.bav--thinking .bav__eyes {
-  animation: bav-think 2.4s ease-in-out infinite;
-}
-
-/* Working breathes. */
-.bav--working .bav__art {
-  animation: bav-breathe 1.8s ease-in-out infinite;
-}
-
-/* The state dot. It says that the Bot is waiting for the User or that it
- * finished something the User has not read. It sits at the picture's top
- * corner, ringed by the ground it stands on, so it reads on every shape. */
+/* The state dot. A wait, an unread answer, or a block adds it at the
+ * picture's top-right corner. The one-pixel lift and the size step keep its
+ * ring clear of the artwork at every roster size. */
 .bav__dot {
   position: absolute;
-  top: 0;
+  top: -1px;
   right: 0;
-  width: 7px;
-  height: 7px;
+  width: var(--bav-dot);
+  height: var(--bav-dot);
   border-radius: 50%;
   background: var(--attention);
   box-shadow: 0 0 0 1.5px var(--bav-ground);
@@ -134,53 +128,6 @@
   background: var(--accent);
 }
 
-/* Blocked is marked around the picture rather than in it, so the colour keeps
- * the contrast the palette promises. The ring sits on the box, where a clipping
- * shape cannot cut it. */
-.bav--blocked::after {
-  content: "";
-  position: absolute;
-  inset: -1px;
-  border: 2px dashed var(--control-line);
-  border-radius: 50%;
-  pointer-events: none;
-}
-
-/* Done settles with a thin ring. */
-.bav--done::after {
-  content: "";
-  position: absolute;
-  inset: -1px;
-  border: 2px solid var(--control-line);
-  border-radius: 50%;
-  pointer-events: none;
-}
-
-@keyframes bav-breathe {
-  0%,
-  100% {
-    transform: scale(1);
-  }
-
-  50% {
-    transform: scale(0.94);
-  }
-}
-
-@keyframes bav-think {
-  0%,
-  100% {
-    opacity: 1;
-  }
-
-  50% {
-    opacity: 0.35;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .bav--working .bav__art,
-  .bav--thinking .bav__eyes {
-    animation: none;
-  }
+.bav--blocked .bav__dot {
+  background: var(--danger);
 }

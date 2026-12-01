@@ -86,20 +86,19 @@
   --shadow-pop: 0 8px 24px rgb(0 0 0 / 8%);
   --dialog-shadow: 0 24px 64px rgb(0 0 0 / 16%);
 
-  /* A Bot's picture: the product's eleven colour names, sampled from the
-     reference and darkened where the light ground needs it to keep 3:1 (the
-     eyes are white, so they keep 3:1 on every one of them too). */
-  --bav-c-black: #0a0a0a;
-  --bav-c-blue: #1080f8;
-  --bav-c-brown: #906838;
-  --bav-c-cyan: #009d8a;
-  --bav-c-gray: #8b8b90;
-  --bav-c-green: #009552;
-  --bav-c-magenta: #f83098;
-  --bav-c-orange: #e85800;
-  --bav-c-red: #f82038;
-  --bav-c-violet: #9058f8;
-  --bav-c-yellow: #b08000;
+  /* A Bot's picture: the Grok Bot desktop's measured palette. The picture's
+     eyes are holes, so they take the ground behind the body. */
+  --bav-c-black: #000000;
+  --bav-c-blue: #1e86fc;
+  --bav-c-brown: #a06b39;
+  --bav-c-cyan: #13b7a2;
+  --bav-c-gray: #959595;
+  --bav-c-green: #14c16f;
+  --bav-c-magenta: #f93498;
+  --bav-c-orange: #fd690f;
+  --bav-c-red: #fb2b3e;
+  --bav-c-violet: #8f59f9;
+  --bav-c-yellow: #f59312;
 
   --text-sm: 13px;
   --text-md: 14px;
@@ -187,19 +186,18 @@
   --danger-line: #5b2a24;
   --success: #3fb950;
 
-  /* The product's eleven picture colours, each at least 3:1 on the dark ground;
-     the light theme's darker steps lift here instead. */
-  --bav-c-black: #c7c7c7;
-  --bav-c-blue: #1080f8;
-  --bav-c-brown: #906838;
-  --bav-c-cyan: #00b8a0;
-  --bav-c-gray: #8e8e93;
-  --bav-c-green: #00c870;
-  --bav-c-magenta: #f83098;
-  --bav-c-orange: #f86000;
-  --bav-c-red: #f82038;
-  --bav-c-violet: #9058f8;
-  --bav-c-yellow: #f89800;
+  /* The desktop's dark-theme steps for the same eleven picture colours. */
+  --bav-c-black: #ffffff;
+  --bav-c-blue: #1884fc;
+  --bav-c-brown: #a16b39;
+  --bav-c-cyan: #13b8a3;
+  --bav-c-gray: #777777;
+  --bav-c-green: #14c370;
+  --bav-c-magenta: #fb3499;
+  --bav-c-orange: #f9670e;
+  --bav-c-red: #fc2c3e;
+  --bav-c-violet: #905afb;
+  --bav-c-yellow: #f69412;
 
   --scrim: rgba(0, 0, 0, 0.6);
   --shadow-pop: 0 8px 24px rgb(0 0 0 / 40%);
@@ -1268,6 +1266,103 @@ code,
   color: var(--danger);
   font-size: var(--text-sm);
   line-height: 1.5;
+}
+
+.roster__form--create {
+  gap: 8px;
+}
+
+.roster__form--create .roster__form-actions {
+  justify-content: flex-end;
+}
+
+.create-bot__title {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--text-md);
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.create-bot__preview {
+  display: grid;
+  place-items: center;
+  padding: 4px 0 2px;
+}
+
+.create-bot__shapes {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.create-bot__shape {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 36px;
+  padding: 3px;
+  border: 0;
+  border-radius: var(--r-md);
+  background: var(--sunken);
+  cursor: pointer;
+}
+
+.create-bot__shape:hover:not(:disabled) {
+  background: var(--ink-hover-soft);
+}
+
+.create-bot__shape.is-selected {
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+}
+
+.create-bot__shape:disabled,
+.create-bot__colour:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+
+.create-bot__colours {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 2px 1px;
+  border: 0;
+  min-width: 0;
+}
+
+.create-bot__legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.create-bot__colour {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--swatch);
+  cursor: pointer;
+}
+
+.create-bot__colour.is-selected {
+  box-shadow:
+    0 0 0 2px var(--raised),
+    0 0 0 3.5px var(--ink);
 }
 .side-empty {
   padding: 22px 18px;
@@ -3566,6 +3661,13 @@ textarea.library__script__content {
     margin: 0 2px var(--sp-3);
     padding: var(--sp-4);
     border-radius: 20px;
+  }
+  .create-bot__shape {
+    min-height: 44px;
+  }
+  .create-bot__colour {
+    width: 28px;
+    height: 28px;
   }
   .bot-panel__tabs-wrap {
     width: 100%;

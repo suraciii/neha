@@ -36,8 +36,8 @@ use neha::file::MAX_FILE_BYTES;
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, McpScope};
 use neha::surface::{
-    ClientFrame, CommandCall, MAX_FRAME_BYTES, PROTOCOL_VERSION, ServerFrame, THINKING_CAPABILITY,
-    VAULT_UPDATE_CAPABILITY,
+    BOT_PICTURE_CAPABILITY, ClientFrame, CommandCall, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+    ServerFrame, THINKING_CAPABILITY, VAULT_UPDATE_CAPABILITY,
 };
 use neha_computer::channel::{
     CHANNEL_VERSION, DeviceFrame, HostFrame, MAX_CHANNEL_FRAME_BYTES, MAX_SCREEN_FRAME_BYTES,
@@ -6798,6 +6798,12 @@ fn project_event(
     // it either way.
     if kind == EventKind::VaultSaved && !capabilities.contains(VAULT_UPDATE_CAPABILITY) {
         data.remove("sealed");
+    }
+    // The picture was added to the create event after the base vocabulary. A
+    // reader that did not name the capability still decodes the shape it
+    // published; the current client reads the field.
+    if kind == EventKind::BotCreated && !capabilities.contains(BOT_PICTURE_CAPABILITY) {
+        data.remove("picture");
     }
     if capabilities.contains(THINKING_CAPABILITY) {
         return event;

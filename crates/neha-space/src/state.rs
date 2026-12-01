@@ -302,6 +302,9 @@ pub struct BotView {
     /// The MCP servers its owner enabled for it.
     #[serde(default)]
     pub mcps: Vec<Id>,
+    /// The picture the User chose, if any; absent leaves it to the client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<neha::surface::BotPicture>,
 }
 
 /// An MCP server a Space or a User connected.
@@ -2462,6 +2465,7 @@ impl Projection for State {
                         model: data.model,
                         skills: Vec::new(),
                         mcps: Vec::new(),
+                        picture: data.picture,
                     },
                 );
                 self.screen_moved_from.remove(&data.bot);
@@ -7807,6 +7811,52 @@ mod tests {
         assert_eq!(error, "a move goes to an existing Computer");
         assert_eq!(state.bots[&bot].computer, computer);
     }
+
+    #[test]
+    fn a_created_bot_keeps_its_chosen_picture() {
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let mut state = State::default();
+        state
+            .apply(&event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/workspace",
+                }),
+                1,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::BotCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": chat,
+                    "picture": {"shape": "sparkle", "colour": "violet"},
+                }),
+                2,
+            ))
+            .unwrap();
+
+        assert_eq!(
+            state.bots[&bot].picture,
+            Some(neha::surface::BotPicture {
+                shape: neha::surface::BotPictureShape::Sparkle,
+                colour: neha::surface::BotPictureColour::Violet,
+            })
+        );
+    }
+
     #[test]
     fn a_bot_rename_changes_only_its_name() {
         let owner = Id::new();

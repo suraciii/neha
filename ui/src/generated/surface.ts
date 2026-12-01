@@ -24,7 +24,38 @@ thinking?: ThinkingLevel | null,
 /**
  * The Bot's Model; absent uses the Space's default.
  */
-model?: string | null, };
+model?: string | null, 
+/**
+ * The picture the User chose, if any.
+ *
+ * An absent value leaves the picture to the client, which derives it from
+ * the Bot's name. A picture set here is kept with the Bot and wins over
+ * that derivation.
+ */
+picture?: BotPicture | null, };
+
+/**
+ * A Bot's picture: one of the product's shapes and colours.
+ */
+export type BotPicture = { 
+/**
+ * The body shape.
+ */
+shape: BotPictureShape, 
+/**
+ * The body colour.
+ */
+colour: BotPictureColour, };
+
+/**
+ * The colours a Bot's picture may use.
+ */
+export type BotPictureColour = "black" | "blue" | "brown" | "cyan" | "gray" | "green" | "magenta" | "orange" | "red" | "violet" | "yellow";
+
+/**
+ * The body shapes a Bot's picture may use.
+ */
+export type BotPictureShape = "arch" | "bean" | "blob" | "capsule" | "cloud" | "clover" | "crystal" | "cylinder" | "dome" | "egg" | "flower" | "gem" | "heart" | "hex" | "house" | "leaf" | "pebble" | "pumpkin" | "shield" | "sparkle" | "square" | "squircle" | "star" | "tablet" | "teardrop" | "wedge";
 
 /**
  * The parameters of `bot_sharing`.

@@ -1,12 +1,13 @@
 import { createSignal, Show } from "solid-js";
 import type { VaultRequest } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import BotAvatar from "@/shared/ui/BotAvatar";
+import BotAvatar, { type BotColour, type BotShape } from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 
 interface CredentialCardProps {
   request: VaultRequest;
   botName: string;
+  botPicture?: { shape: BotShape; colour: BotColour };
   // The answer for this request is on its way to the Space.
   pending: boolean;
   // Saves the typed value: it leaves with the command and is never kept on this
@@ -48,7 +49,12 @@ export default function CredentialCard(props: CredentialCardProps) {
           wanted. The Chat header already names the Bot, so the card only
           states what it asks. */}
       <header class="approval__head">
-        <BotAvatar name={props.botName} size="sm" />
+        <BotAvatar
+          name={props.botName}
+          shape={props.botPicture?.shape}
+          colour={props.botPicture?.colour}
+          size="sm"
+        />
         <div class="approval__head-text">
           <h3>{props.request.label}</h3>
           <p class="approval__source">

@@ -1622,13 +1622,14 @@ export class FakeCommands {
         // A Bot answers with itself, its Computer, and its Chat, and the Space
         // records the create as its own two events, so the client hears about
         // its own write and reads the workspace again.
-        const asked = args as { name?: string; computer?: string };
+        const asked = args as { name?: string; computer?: string; picture?: Bot["picture"] };
         const name = (asked.name ?? "").trim();
         if (name === "") throw new Error("a Bot needs a name");
         if (createGate) await createGate;
         space.creates.push({
           name,
           ...(asked.computer === undefined ? {} : { computer: asked.computer }),
+          ...(asked.picture === undefined ? {} : { picture: asked.picture }),
         });
         madeBots += 1;
         const id = `b-made-${madeBots}`;
@@ -1649,6 +1650,7 @@ export class FakeCommands {
           access: { kind: "owner_only" },
           full_access: false,
           grants: [],
+          picture: asked.picture ?? null,
           thinking: null,
           model: null,
           skills: [],
@@ -1666,6 +1668,7 @@ export class FakeCommands {
           name,
           computer: target.id,
           chat: chatId,
+          picture: asked.picture,
         });
         emit("neha.chat.created", { chat: chatId, owner: "u1", bot: id });
         return {
