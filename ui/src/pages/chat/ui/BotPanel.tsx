@@ -599,8 +599,10 @@ export default function BotPanel(props: BotPanelProps) {
     root?.querySelector<HTMLButtonElement>(`[data-bot-tab="${chosen}"]`)?.focus();
   }
 
-  function openLibraryPage(page: string) {
-    pageTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  function openLibraryPage(page: string, trigger: HTMLElement) {
+    // Safari does not focus a button on click, so the row passes its own node
+    // rather than the browser's active element.
+    pageTrigger = trigger;
     setOpenPage(page);
   }
 

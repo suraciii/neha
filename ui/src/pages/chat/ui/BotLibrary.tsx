@@ -40,7 +40,7 @@ interface BotLibraryProps {
   pageEvents: number;
   fileEvents: number;
   // Opens the Page's current version in the panel's own viewer.
-  onOpenPage: (page: string) => void;
+  onOpenPage: (page: string, trigger: HTMLElement) => void;
 }
 
 type LibraryStatus = "loading" | "ready" | "failed";
@@ -57,6 +57,9 @@ export default function BotLibrary(props: BotLibraryProps) {
   // The Bot the Library currently shows, so opening another Bot starts from its
   // own pins and its own rows. The first effect run is what reads the pins.
   let shownBot: string | null = null;
+  // Where the row's pin control lives after a pin moves its row to another
+  // group, so a keyboard's focus follows the same item.
+  let root: HTMLDivElement | undefined;
 
   createEffect(
     () => ({
@@ -104,13 +107,19 @@ export default function BotLibrary(props: BotLibraryProps) {
 
   const groups = createMemo(() => groupLibrary(items(), pins()));
 
-  function togglePin(item: LibraryItem) {
+  function togglePin(item: LibraryItem, target: HTMLElement) {
     const key = itemKey(item);
+    const hadFocus = document.activeElement === target;
     const next = new Set(pins());
     if (next.has(key)) next.delete(key);
     else next.add(key);
     setPins(next);
     writePins(pinStorageKey(props.account.id, props.bot.id), next);
+    if (hadFocus) {
+      queueMicrotask(() => {
+        root?.querySelector<HTMLElement>(`[data-pin-key="${key}"]`)?.focus();
+      });
+    }
   }
 
   function pinned(item: LibraryItem): boolean {
@@ -125,7 +134,7 @@ export default function BotLibrary(props: BotLibraryProps) {
         type="button"
         data-library-page={page.id}
         aria-label={t("page.card.open", { title: page.title })}
-        onClick={() => props.onOpenPage(page.id)}
+        onClick={(event) => props.onOpenPage(page.id, event.currentTarget)}
       >
         <span class="bot-library__glyph">
           <Icon name="presentation" size="sm" />
@@ -190,7 +199,8 @@ export default function BotLibrary(props: BotLibraryProps) {
           aria-label={t(isPinned() ? "bot.library.unpin" : "bot.library.pin", {
             name: itemName(item),
           })}
-          onClick={() => togglePin(item)}
+          data-pin-key={itemKey(item)}
+          onClick={(event) => togglePin(item, event.currentTarget)}
         >
           <Icon name="pin" size="sm" />
         </button>
@@ -199,7 +209,7 @@ export default function BotLibrary(props: BotLibraryProps) {
   }
 
   return (
-    <div class="bot-library">
+    <div class="bot-library" ref={root}>
       <fieldset class="bot-library__filters" aria-label={t("bot.library.filters")}>
         <For each={LIBRARY_FILTERS}>
           {(value) => (
@@ -226,7 +236,7 @@ export default function BotLibrary(props: BotLibraryProps) {
               </p>
             }
           >
-            <div class="bot-library__state" role="status">
+            <div class="bot-library__state" role="alert">
               <p>{error() ?? t("bot.library.failed")}</p>
               <button class="btn btn--quiet" type="button" onClick={() => void load()}>
                 {t("bot.library.retry")}
@@ -256,7 +266,7 @@ export default function BotLibrary(props: BotLibraryProps) {
           <For each={groups()}>
             {(group) => (
               <section class="bot-library__group" aria-label={t(`bot.library.group.${group.id}`)}>
-                <h3 class="bot-library__group-title">{t(`bot.library.group.${group.id}`)}</h3>
+                <h2 class="bot-library__group-title">{t(`bot.library.group.${group.id}`)}</h2>
                 <ul class="bot-library__rows">
                   <For each={group.items}>{(item) => row(item)}</For>
                 </ul>

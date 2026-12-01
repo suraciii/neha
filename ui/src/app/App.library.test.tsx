@@ -129,9 +129,14 @@ describe("the Bot's Library tab", () => {
 
     const pin = element<HTMLButtonElement>(view, 'button[aria-label="Pin Q3 report"]');
     expect(pin.getAttribute("aria-pressed")).toBe("false");
+    pin.focus();
     flush(() => fireEvent.click(pin));
 
     await waitFor(() => expect(groupTitles(view)[0]).toBe("Pinned"));
+    // The row moves to another group; the keyboard follows the same pin.
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Unpin Q3 report"),
+    );
     expect(groupKeys(view, "Pinned")).toEqual(["page:pg1"]);
     expect(groupKeys(view, "Today")).not.toContain("page:pg1");
     // The pinned row appears once, not again under Today.
@@ -230,8 +235,8 @@ describe("the Bot's Library tab", () => {
     space.pagePrivate.pg1 = true;
     record("neha.page.access.changed", {
       page: "pg1",
-      previous: { kind: "owner_only" },
-      access: { kind: "space" },
+      previous: { kind: "space" },
+      access: { kind: "owner_only" },
     });
     await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
     await waitFor(() =>
