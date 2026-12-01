@@ -3,7 +3,8 @@
 
 Errors reject broken links or anchors, malformed headings, and modal case
 (specs uppercase, other durable docs lowercase). Presentation warnings report violations of the limits in
-`specs/AGENTS.md`; `--strict` turns those warnings into errors.
+`specs/AGENTS.md`; `--strict` turns those warnings into errors. Transient warnings report release-relative
+language in `specs/` and `CONTEXT.md`; a `## Gaps` section states what the target lacks today and is exempt.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ LOWER_MODAL = re.compile(r"\b(?:must not|must|may|should not|should)\b")
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*$")
 FENCE = "```"
+FENCE_RUN = re.compile(r"^(`{3,}|~{3,})")
 PARAGRAPH_SENTENCES = 3
 PARAGRAPH_WORDS = 60
 BULLET_SENTENCES = 2
@@ -29,11 +31,18 @@ BULLET_WORDS = 60
 SENTENCE_WORDS = 40
 
 GOVERNED_ROOTS = {"specs", "docs", "eng"}
-GOVERNED_FILES = {"CONTEXT.md", "CONTEXT-MAP.md", "CODING_STANDARDS.md"}
+GOVERNED_FILES = {
+    "AGENTS.md", "CONTEXT.md", "CONTEXT-MAP.md", "CODING_STANDARDS.md",
+    "CONTRIBUTING.md", "README.md",
+}
 
 TRANSIENT = (
     ("date", re.compile(r"\b20\d{2}-\d{2}-\d{2}\b")),
     ("count", re.compile(r"\b\d{2,4}\s+(?:sites|call sites|lines|occurrences)\b")),
+    ("release", re.compile(
+        r"\b(?:in this release|this milestone|first release)\b", re.IGNORECASE,
+    )),
+    ("milestone", re.compile(r"\bM\d+\b")),
     ("state", re.compile(
         r"\b(?:currently|for now|as of|right now|temporarily|"
         r"not yet implemented|to be implemented|future work|WIP|TBD|TODO)\b",
@@ -268,17 +277,64 @@ def check_presentation(root: Path, files: list[Path]) -> list[tuple[str, int, st
     return problems
 
 
+def transient_exempt_lines(text: str) -> set[int]:
+    """Line numbers that name what is absent or banned by design.
+
+    A level-2 `## Gaps` heading starts a section that lasts until the next
+    heading of its level or higher; an `_Avoid_:` line lists banned words. A
+    fence opens with three or more backticks or tildes and closes with a run
+    of the same character at least as long, so a heading inside it is prose.
+    """
+    exempt: set[int] = set()
+    fence = ""
+    gaps_level = 0
+    for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        run = FENCE_RUN.match(stripped)
+        if not fence:
+            if run:
+                fence = run.group(1)
+                if gaps_level:
+                    exempt.add(number)
+                continue
+        else:
+            if (run and run.group(1)[0] == fence[0]
+                    and len(run.group(1)) >= len(fence) and len(stripped) == len(run.group(1))):
+                fence = ""
+            if gaps_level:
+                exempt.add(number)
+            continue
+        heading = HEADING.match(line)
+        if heading:
+            level = len(heading.group(1))
+            is_gaps = level == 2 and heading.group(2) == "Gaps"
+            if gaps_level and level > gaps_level:
+                exempt.add(number)
+            else:
+                gaps_level = 2 if is_gaps else 0
+                if is_gaps:
+                    exempt.add(number)
+            continue
+        if gaps_level or stripped.startswith("_Avoid_:"):
+            exempt.add(number)
+    return exempt
+
+
 def check_transient(root: Path, files: list[Path]) -> list[tuple[str, int, str]]:
     problems = []
     for path in files:
-        if path.relative_to(root).parts[0] != "specs":
+        relative = path.relative_to(root)
+        if relative.parts[0] != "specs" and relative.name != "CONTEXT.md":
             continue
         text = path.read_text(encoding="utf-8")
+        exempt = transient_exempt_lines(text)
         for name, pattern in TRANSIENT:
             for match in pattern.finditer(text):
                 line = text.count("\n", 0, match.start()) + 1
+                if line in exempt:
+                    continue
                 problems.append((
-                    str(path.relative_to(root)), line,
+                    str(relative), line,
                     f"transient {name} marker: {match.group(0)}",
                 ))
     return problems
