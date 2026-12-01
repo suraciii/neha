@@ -24,14 +24,14 @@ useView();
 async function openPlugins(view: View) {
   await waitFor(() => expect(element(view, ".roster__plugins")).toBeTruthy());
   flush(() => fireEvent.click(element(view, ".roster__plugins")));
-  await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Integrations"));
+  await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Integrations"));
 }
 
 // Opens the Skills library from the Integrations library beside it.
 async function openSkills(view: View) {
   await openPlugins(view);
   flush(() => fireEvent.click(button(view, "Skills")));
-  await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Skills"));
+  await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Skills"));
 }
 
 function press(scope: ParentNode, selector: string, text: string) {
@@ -127,15 +127,17 @@ describe("App library views", () => {
     await waitFor(() => expect(serverRow(view, "s1")).toBeTruthy());
 
     flush(() => fireEvent.click(button(view, "Skills")));
-    await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Skills"));
+    await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Skills"));
     await waitFor(() => expect(skillRow(view, "k1")).toBeTruthy());
 
     // The Skills library reaches the Integrations one back.
     flush(() => fireEvent.click(button(view, "Integrations")));
-    await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Integrations"));
+    await waitFor(() =>
+      expect(element(view, ".library__head h1").textContent).toBe("Integrations"),
+    );
 
     // A Chat is what the roster opens again.
-    flush(() => fireEvent.click(element(view, ".library__back button")));
+    flush(() => fireEvent.click(element(view, ".library__head button")));
     await waitFor(() => expect(element(view, ".chat")).toBeTruthy());
   });
 
@@ -193,8 +195,8 @@ describe("App library views", () => {
       const view = await boot();
       await openPlugins(view);
       // The roster gives way, so the view carries the way back to it.
-      await waitFor(() => expect(element(view, ".library__back")).toBeTruthy());
-      flush(() => fireEvent.click(element(view, ".library__back button")));
+      await waitFor(() => expect(element(view, ".library__head")).toBeTruthy());
+      flush(() => fireEvent.click(element(view, ".library__head button")));
       await waitFor(() => expect(view.container.querySelector(".library")).toBeNull());
       expect(view.container.querySelector(".roster")).toBeTruthy();
     } finally {
@@ -565,7 +567,7 @@ describe("App library views", () => {
       // The member opens the Skills view too, so both lists are loaded. A
       // member never reads the packages themselves.
       flush(() => fireEvent.click(button(view, "Skills")));
-      await waitFor(() => expect(element(view, ".library > h1").textContent).toBe("Skills"));
+      await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Skills"));
       await waitFor(() => expect(skillRow(view, "k1")).toBeTruthy());
       flush(() => fireEvent.click(button(view, "Integrations")));
       await waitFor(() => expect(serverRow(view, "s2")).toBeTruthy());

@@ -234,9 +234,7 @@ describe("the search surface", () => {
     const first = items[0]!;
     const last = items[items.length - 1]!;
 
-    // A click on the dialog's words leaves the focus on the page body; the
-    // next Tab still belongs to the dialog.
-    flush(() => fireEvent.click(element(view, ".dialog__title")));
+    // When the field loses focus, the next Tab still belongs to the dialog.
     (document.activeElement as HTMLElement | null)?.blur();
     flush(() => fireEvent.keyDown(document.body, { key: "Tab" }));
     expect(document.activeElement).toBe(first);
@@ -346,7 +344,7 @@ describe("the search surface", () => {
       // A Message opens its Chat at that Message.
       flush(() => fireEvent.click(rows(view)[1]!));
       await waitFor(() =>
-        expect(element(view, ".chat__titles h1").textContent).toBe(space.otherBot.name),
+        expect(element(view, ".chat__name-text").textContent).toBe(space.otherBot.name),
       );
       await waitFor(() => expect(scrolled).toContain("m2"));
       expect(view.container.querySelector(".search")).toBeNull();
@@ -357,7 +355,7 @@ describe("the search surface", () => {
       await waitFor(() => expect(rows(view)).toHaveLength(4));
       flush(() => fireEvent.click(rows(view)[2]!));
       await waitFor(() =>
-        expect(element(view, ".chat__titles h1").textContent).toBe(space.bot.name),
+        expect(element(view, ".chat__name-text").textContent).toBe(space.bot.name),
       );
       await waitFor(() => expect(scrolled).toContain("m3"));
 
@@ -367,7 +365,7 @@ describe("the search surface", () => {
       await waitFor(() => expect(rows(view)).toHaveLength(4));
       flush(() => fireEvent.click(rows(view)[3]!));
       await waitFor(() =>
-        expect(element(view, ".chat__titles h1").textContent).toBe(space.thirdBot.name),
+        expect(element(view, ".chat__name-text").textContent).toBe(space.thirdBot.name),
       );
     } finally {
       Element.prototype.scrollIntoView = hadScroll;
@@ -402,17 +400,17 @@ describe("the keyboard layer", () => {
     // Cmd/Ctrl+1–9 opens the row at that place in the roster.
     press("3", { metaKey: true });
     await waitFor(() =>
-      expect(element(view, ".chat__titles h1").textContent).toBe(space.thirdBot.name),
+      expect(element(view, ".chat__name-text").textContent).toBe(space.thirdBot.name),
     );
 
     // Alt+↑ and Alt+↓ walk the roster's order.
     press("ArrowUp", { altKey: true });
     await waitFor(() =>
-      expect(element(view, ".chat__titles h1").textContent).toBe(space.otherBot.name),
+      expect(element(view, ".chat__name-text").textContent).toBe(space.otherBot.name),
     );
     press("ArrowDown", { altKey: true });
     await waitFor(() =>
-      expect(element(view, ".chat__titles h1").textContent).toBe(space.thirdBot.name),
+      expect(element(view, ".chat__name-text").textContent).toBe(space.thirdBot.name),
     );
   });
 
@@ -421,14 +419,14 @@ describe("the keyboard layer", () => {
     const view = await openChat();
     const composer = element<HTMLTextAreaElement>(view, "textarea");
     composer.focus();
-    const opened = element(view, ".chat__titles h1").textContent;
+    const opened = element(view, ".chat__name-text").textContent;
 
     // A numbered row, a new Bot, and a walk all wait for the field to be left.
     pressOn(composer, "1", { metaKey: true });
     pressOn(composer, "n", { metaKey: true, altKey: true });
     pressOn(composer, "ArrowDown", { altKey: true });
     await drain();
-    expect(element(view, ".chat__titles h1").textContent).toBe(opened);
+    expect(element(view, ".chat__name-text").textContent).toBe(opened);
     expect(view.container.querySelector(".roster__form")).toBeNull();
 
     // The search shortcut is the browser convention: it fires from the field.
@@ -448,6 +446,6 @@ describe("the keyboard layer", () => {
 
     press("Escape");
     await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeNull());
-    expect(element(view, ".chat__titles h1").textContent).toBe(space.bot.name);
+    expect(element(view, ".chat__name-text").textContent).toBe(space.bot.name);
   });
 });

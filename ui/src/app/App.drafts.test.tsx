@@ -68,7 +68,7 @@ function queueText(view: View): string | undefined {
 
 // The title of the Chat on screen: the pane that is not leaving.
 function shownTitle(view: View): string {
-  return element(view, `${onScreen} .chat__titles h1`).textContent ?? "";
+  return element(view, `${onScreen} .chat__name-text`).textContent ?? "";
 }
 
 // Opens the sidebar's second Chat, the way a reader switches Chats.

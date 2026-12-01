@@ -186,10 +186,10 @@ describe("App with credential requests", () => {
 
     // Another Chat takes the screen, and then this one comes back.
     flush(() => fireEvent.click(element(view, ".roster__row:nth-of-type(2)")));
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Quill"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
     expect(view.container.querySelector(".credential")).toBeNull();
     flush(() => fireEvent.click(element(view, ".roster__row:nth-of-type(1)")));
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Scout"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
 
     // The verdict is still in the stream, and the value is still nowhere.
     await waitFor(() => expect(view.container.querySelector('[data-request="v1"]')).toBeTruthy());
@@ -214,9 +214,9 @@ describe("App with credential requests", () => {
     expect(space.vaultRequests[0]?.declined).toBe(true);
 
     flush(() => fireEvent.click(element(view, ".roster__row:nth-of-type(2)")));
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Quill"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
     flush(() => fireEvent.click(element(view, ".roster__row:nth-of-type(1)")));
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Scout"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
 
     await waitFor(() => expect(view.container.querySelector('[data-request="v1"]')).toBeTruthy());
     expect(card(view)).toContain("Declined");
@@ -274,7 +274,7 @@ describe("App with credential requests", () => {
       const view = await openChat();
       // The Chat opens on the request it holds, and the stale id focuses
       // nothing instead of breaking the open.
-      expect(element(view, ".chat__titles h1").textContent).toBe("Scout");
+      expect(element(view, ".chat__name-text").textContent).toBe("Scout");
       await waitFor(() => expect(view.container.querySelector('[data-request="v1"]')).toBeTruthy());
       expect(document.activeElement).not.toBe(view.container.querySelector('[data-request="v1"]'));
       expect(location.search).toBe("");

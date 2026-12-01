@@ -4,6 +4,7 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
+import { space } from "@/test/fakeSpace";
 import {
   button,
   element,
@@ -150,21 +151,32 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(document.activeElement).toBe(element(view, ".roster__account")));
   });
 
-  it("moves the keyboard back to the list when a phone pane's Back is chosen", async () => {
+  it("keeps a phone pane's Back in the fixed head and returns focus to its row", async () => {
     mobile();
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
+    // The list's head names the surface itself, and no Back leads out of it.
+    expect(element(view, ".dialog__title").textContent).toBe("Settings");
+    expect(view.container.querySelector(".dialog__head .settings__back")).toBeNull();
+
     flush(() => fireEvent.click(settingsSection(view, "Members")));
     await waitFor(() => expect(panelText(view, "Members")).toContain("Ada"));
+    // The head stays above the scrolling body and names the section, so the
+    // pane keeps no Back of its own and repeats no title.
+    const head = element<HTMLElement>(view, ".settings .dialog__head");
+    expect(head.contains(element(view, ".settings__back"))).toBe(true);
+    expect(element(view, ".settings__body").contains(element(view, ".settings__back"))).toBe(false);
+    expect(element(view, ".dialog__title").textContent).toBe("Members");
+    // Back holds the keyboard as the pane opens.
+    await waitFor(() => expect(document.activeElement).toBe(element(view, ".settings__back")));
 
     flush(() => fireEvent.click(element(view, ".settings__back")));
     await waitFor(() => expect(view.container.querySelector(".settings__back")).toBeNull());
-    // The list takes the keyboard back on its first section button, so a
+    expect(element(view, ".dialog__title").textContent).toBe("Settings");
+    // The list takes the keyboard back on the row that opened the pane, so a
     // keyboard reader is not left on a control that left the screen.
-    await waitFor(() =>
-      expect(document.activeElement).toBe(view.container.querySelector(".settings__item")),
-    );
+    await waitFor(() => expect(document.activeElement).toBe(settingsSection(view, "Members")));
   });
 
   it("opens the sheet on its list after a section was chosen", async () => {
@@ -208,5 +220,49 @@ describe("the Settings dialog", () => {
     }
     // Every section stays on the list, including the last one chosen.
     expect(view.container.querySelectorAll(".settings__item")).toHaveLength(names.length);
+  });
+
+  it("groups the section list by the context each section serves", async () => {
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSurface(view);
+    const listed = Array.from(view.container.querySelectorAll<HTMLElement>(".settings__group")).map(
+      (group) => ({
+        title: group.querySelector(".settings__group-title")?.textContent,
+        sections: Array.from(group.querySelectorAll(".settings__item")).map((item) =>
+          item.textContent?.trim(),
+        ),
+      }),
+    );
+    expect(listed).toEqual([
+      { title: "Space", sections: ["Models", "Computers", "Catalog"] },
+      { title: "Team", sections: ["Members", "Invitations"] },
+      { title: "Personal", sections: ["Vault", "Devices", "Account", "Appearance"] },
+    ]);
+    // The first group is the one the wide pane opens on.
+    expect(element(view, ".settings__item").textContent?.trim()).toBe("Models");
+  });
+
+  it("leaves Invitations out of a Member's Team group", async () => {
+    space.account.is_admin = false;
+    space.account.role = "member";
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSurface(view);
+    const groups = Array.from(view.container.querySelectorAll<HTMLElement>(".settings__group"));
+    expect(groups).toHaveLength(3);
+    const team = groups.find(
+      (group) => group.querySelector(".settings__group-title")?.textContent === "Team",
+    );
+    expect(
+      Array.from(team?.querySelectorAll(".settings__item") ?? []).map((item) =>
+        item.textContent?.trim(),
+      ),
+    ).toEqual(["Members"]);
+    expect(
+      Array.from(view.container.querySelectorAll(".settings__item")).some(
+        (item) => item.textContent?.trim() === "Invitations",
+      ),
+    ).toBe(false);
   });
 });

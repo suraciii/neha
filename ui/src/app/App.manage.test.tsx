@@ -203,7 +203,7 @@ function occurrences(text: string, phrase: string): number {
 // Opens the roster row the test names, which opens that Bot's Chat.
 async function openBotChat(view: View, name: string) {
   flush(() => fireEvent.click(rosterRow(view, name)));
-  await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe(name));
+  await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe(name));
 }
 
 // Opens one Bot's page from the Chat header, which is the page's only entry.
@@ -216,7 +216,7 @@ async function openBots(which = 0): Promise<View> {
   const name = rows()[which]?.querySelector(".roster__name")?.textContent ?? space.bot.name;
   if (which > 0) flush(() => fireEvent.click(rows()[which]!));
   // The header's name is the entry once the Chat's reads name the Bot.
-  await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe(name));
+  await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe(name));
   flush(() => fireEvent.click(element(view, ".chat__name")));
   // The panel mounts while its read is in flight; its content is there once
   // the Space answers.
@@ -1180,7 +1180,7 @@ describe("App management", () => {
     space.bot.name = "Renamed";
     record("neha.bot.renamed", { bot: "b1", name: "Renamed" });
     // The Chat on screen names the Bot, so it shows the new name at once.
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Renamed"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Renamed"));
 
     // The roster reads the record too, so its row names the new Bot, and the
     // page the header opens does the same.
@@ -1372,7 +1372,9 @@ describe("App management", () => {
     expect(rows[0]?.textContent).toContain("Only its Workspace");
     expect(rows[1]?.textContent).toContain("No Bot works here");
     // The Space Computer is explained, and the create form still stands.
-    expect(view.container.textContent).toContain("Every User has a built-in Space Computer");
+    expect(view.container.textContent).toContain(
+      "Bots use the built-in Space Computer by default.",
+    );
     expect(field<HTMLInputElement>(view, "computer_name")).toBeTruthy();
 
     // A Computer names its Bots and what each may write. The dialog is not a
@@ -1391,7 +1393,9 @@ describe("App management", () => {
     expect(view.container.querySelector(".side-empty__title")?.textContent).toBe(
       "No Computer added yet",
     );
-    expect(view.container.textContent).toContain("Every User has a built-in Space Computer");
+    expect(view.container.textContent).toContain(
+      "Bots use the built-in Space Computer by default.",
+    );
     expect(field<HTMLInputElement>(view, "computer_name")).toBeTruthy();
   });
 
@@ -2030,7 +2034,7 @@ describe("App management", () => {
     fireEvent.click(chip);
 
     await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
-    await waitFor(() => expect(element(view, ".chat__name").textContent).toBe("Scout"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
     await waitFor(() => expect(view.container.querySelector(".chat__screen--open")).toBeTruthy());
   });
 
@@ -2685,10 +2689,8 @@ describe("App management", () => {
     // The page says which rules a Hosted Computer takes, and offers no form
     // for the Computer-action rules it would refuse.
     const rules = anyPanelText(view, "Ask and Allow rules");
-    expect(rules).toContain("applies only to a Local Computer");
-    expect(rules).toContain("a Hosted Computer takes none of those");
-    expect(rules).toContain("a skill's script or an MCP server's tool");
-    expect(rules).toContain("applies on either Computer");
+    expect(rules).toContain("takes only rules for actions the Space answers");
+    expect(rules).toContain("skills and MCP tools");
     expect(rules).not.toContain("applies no Ask or Allow rule");
     expect(view.container.querySelector('[name="rule_effect"]')).toBeNull();
     expect(view.container.querySelector('[name="rule_tool"]')).toBeNull();
@@ -2717,15 +2719,15 @@ describe("App management", () => {
     const view = await openBots();
     const rules = () => anyPanelText(view, t("bot.section.rules"));
 
-    await waitFor(() => expect(rules()).toContain("a Hosted Computer takes none of those"));
-    expect(rules()).toContain("a skill's script or an MCP server's tool");
-    expect(occurrences(rules(), "a Hosted Computer takes none of those")).toBe(1);
+    await waitFor(() =>
+      expect(rules()).toContain("takes only rules for actions the Space answers"),
+    );
+    expect(rules()).toContain("skills and MCP tools");
+    expect(occurrences(rules(), "takes only rules for actions the Space answers")).toBe(1);
 
     flush(() => setLocale("zh-CN"));
-    await waitFor(() => expect(rules()).toContain("Hosted Computer 不接受这类规则"));
-    expect(rules()).toContain("技能的脚本或 MCP 服务器的工具");
-    expect(rules()).toContain("两类 Computer 上都适用");
-    expect(occurrences(rules(), "Hosted Computer 不接受这类规则")).toBe(1);
+    await waitFor(() => expect(rules()).toContain("只接受 Skill 和 MCP 工具"));
+    expect(occurrences(rules(), "只接受 Skill 和 MCP 工具")).toBe(1);
     expect(rules()).not.toContain("暂不支持 Ask/Allow 规则");
   });
 

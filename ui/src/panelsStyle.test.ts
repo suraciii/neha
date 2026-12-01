@@ -109,7 +109,7 @@ describe("the Chat's Computer panel", () => {
     }
     // The honest note stays, and the live frame stays a frame.
     expect(computer).toContain('t("computer.panel.live")');
-    expect(computer).toContain('t("computer.panel.arrive")');
+    expect(computer).toContain('t("computer.panel.noScreenNote")');
     expect(declaration(rule(computerCss, ".computer"), "border-left")).toBe(
       "1px solid var(--line)",
     );

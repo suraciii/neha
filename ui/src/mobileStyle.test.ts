@@ -102,24 +102,31 @@ describe("the phone Chat header", () => {
 
     const identity = media(chat, PHONE, ".chat__identity");
     expect(declaration(identity, "display")).toBe("flex");
-    expect(declaration(identity, "position")).toBe("relative");
     expect(declaration(identity, "height")).toBe("44px");
     expect(declaration(identity, "border-radius")).toBe("999px");
     expect(declaration(identity, "border")).toBe("1px solid var(--line)");
     expect(declaration(identity, "background")).toBe("var(--raised)");
-    // Navigation keeps its target geometry: Back cannot shrink when the
-    // name is long, and the name's button covers the whole visible pill as
-    // one 44px-tall target.
+    // Navigation keeps its target geometry: Back cannot shrink when the name
+    // is long.
     expect(declaration(back, "flex")).toBe("none");
     expect(declaration(back, "min-width")).toBe("44px");
     expect(declaration(back, "min-height")).toBe("44px");
-    const nameHit = media(chat, PHONE, ".chat__name::before");
-    expect(declaration(nameHit, "content")).toBe('""');
-    expect(declaration(nameHit, "position")).toBe("absolute");
-    expect(declaration(nameHit, "inset")).toBe("0");
-    expect(declaration(media(chat, PHONE, ".chat__titles"), "min-width")).toBe("0");
+    // The picture, name, and chevron are one button that covers the whole inner
+    // pill, so the pill is one target between Back and the controls.
+    const name = media(chat, PHONE, ".chat__name");
+    expect(declaration(name, "display")).toBe("flex");
+    expect(declaration(name, "flex")).toBe("1");
+    expect(declaration(name, "min-width")).toBe("0");
+    expect(declaration(name, "min-height")).toBe("0");
+    expect(declaration(name, "padding")).toBe("0 14px 0 6px");
+    expect(declaration(name, "border-radius")).toBe("999px");
+    const titles = media(chat, PHONE, ".chat__titles");
+    expect(declaration(titles, "display")).toBe("flex");
+    expect(declaration(titles, "align-self")).toBe("stretch");
+    expect(declaration(titles, "min-width")).toBe("0");
     // The words truncate inside the pill instead of pushing the controls.
-    expect(declaration(media(chat, PHONE, ".chat__name-text"), "text-overflow")).toBe("ellipsis");
+    expect(declaration(rule(chat, ".chat__name-text"), "text-overflow")).toBe("ellipsis");
+    expect(declaration(rule(chat, ".chat__name-chev"), "flex")).toBe("none");
     for (const control of [".chat__attention", ".chat__state", ".chat__stop"]) {
       expect(declaration(sharedRule(chat, control), "flex")).toBe("none");
     }
@@ -573,13 +580,14 @@ describe("the phone sheets", () => {
     expect(declaration(title, "border")).toBe("1px solid var(--line)");
     expect(declaration(title, "background")).toBe("var(--raised)");
     expect(declaration(title, "font-size")).toBe("var(--text-title)");
-    const close = media(styles, PHONE, ".dialog__close");
-    expect(declaration(close, "width")).toBe("44px");
-    expect(declaration(close, "border-radius")).toBe("50%");
-    expect(declaration(close, "border")).toBe("1px solid var(--line)");
-    expect(declaration(close, "background")).toBe("var(--raised)");
-    // The Settings and Search panes keep one step at a time.
-    expect(declaration(media(styles, PHONE, ".settings__back"), "min-height")).toBe("44px");
+    // The sheet's Close and the Settings pane's Back share the floating 44px
+    // circle, so the pane keeps one step at a time with a finger's target.
+    const circle = media(styles, PHONE, ".settings__back", true);
+    expect(declaration(circle, "width")).toBe("44px");
+    expect(declaration(circle, "height")).toBe("44px");
+    expect(declaration(circle, "border-radius")).toBe("50%");
+    expect(declaration(circle, "border")).toBe("1px solid var(--line)");
+    expect(declaration(circle, "background")).toBe("var(--raised)");
   });
 
   it("gives the Bot details pane the same white sheet and floating head", () => {

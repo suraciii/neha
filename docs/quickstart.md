@@ -222,7 +222,7 @@ The Bot works in its own directory on the machine, `~/.neha/workspaces/<bot-id>`
 
 ## Manage a Bot in the browser
 
-The signed-in client shows your Bots in one roster. The field at the top of the roster opens search, and the `+` at the roster's top makes a Bot. Choose a Bot to open its Chat, then choose the Bot's name or picture in the Chat header to open its details panel. Settings is in the account menu at the foot of the roster.
+The signed-in client lists your Bots below **Search**. Choose the **+** at the top right of the roster to create a Bot. Choose a Bot to open its Chat, then select its picture or name to open its details. Your avatar at the top left opens the account menu and **Settings**.
 
 Settings → Appearance offers System, Light, and Dark for this browser. System follows the device's light or dark setting and follows it when it changes; Light and Dark pin the client. The choice applies at once, applies before the client paints when it opens again, and stays in the browser without changing the record.
 

@@ -132,7 +132,7 @@ describe("App with a Chat the Space already knows", () => {
 
     // The page opens h2 and asks about r1, never about the running r2.
     fireEvent.click(element(view, ".roster__row:nth-of-type(2)"));
-    await waitFor(() => expect(element(view, ".chat__titles h1").textContent).toBe("Quill"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
     await waitFor(() => expect(space.runShows).toContain("r1"));
     expect(space.runShows).not.toContain("r2");
     // The header marks the wait, not the later Run's work.

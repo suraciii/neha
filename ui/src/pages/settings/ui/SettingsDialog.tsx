@@ -30,25 +30,43 @@ import type { SettingsSection } from "../model/settings";
 import type { AdminComputer, DesktopCapability } from "../model/store";
 import { sameVaultBots } from "../model/vault";
 import ModelSection from "./ModelSection";
-// What each section is called in the User's words, and the glyph its row shows.
-export const SETTINGS_SECTIONS: { section: SettingsSection; icon: string }[] = [
-  { section: "models", icon: "cpu" },
-  { section: "computers", icon: "monitor" },
-  { section: "vault", icon: "lock" },
-  { section: "members", icon: "users" },
-  { section: "invitations", icon: "message" },
-  { section: "devices", icon: "key" },
-  { section: "catalog", icon: "book" },
-  { section: "account", icon: "shield" },
-  { section: "appearance", icon: "contrast" },
+
+// The glyph each section's row shows.
+const SECTION_ICON: Record<SettingsSection, string> = {
+  models: "cpu",
+  computers: "monitor",
+  vault: "lock",
+  members: "users",
+  invitations: "message",
+  devices: "key",
+  catalog: "book",
+  account: "shield",
+  appearance: "contrast",
+};
+
+// The context each group of sections serves: the Space's runtime, the Space's
+// people, and the signed-in User's own settings.
+type SettingsGroup = "space" | "team" | "personal";
+
+const SETTINGS_GROUPS: { group: SettingsGroup; sections: SettingsSection[] }[] = [
+  { group: "space", sections: ["models", "computers", "catalog"] },
+  { group: "team", sections: ["members", "invitations"] },
+  { group: "personal", sections: ["vault", "devices", "account", "appearance"] },
 ];
+
+// What each group is called in the User's words.
+const GROUP_LABEL: Record<SettingsGroup, MessageKey> = {
+  space: "settings.group.space",
+  team: "settings.group.team",
+  personal: "settings.group.personal",
+};
 
 // The three theme choices the Appearance section offers, in the order it offers
 // them: the default first, then the two pinned themes.
 const THEME_CHOICES: {
   value: ThemePreference;
   label: MessageKey;
-  hint: MessageKey;
+  hint?: MessageKey;
   icon: string;
 }[] = [
   {
@@ -60,13 +78,11 @@ const THEME_CHOICES: {
   {
     value: "light",
     label: "settings.appearance.light",
-    hint: "settings.appearance.light.hint",
     icon: "sun",
   },
   {
     value: "dark",
     label: "settings.appearance.dark",
-    hint: "settings.appearance.dark.hint",
     icon: "moon",
   },
 ];
@@ -783,11 +799,22 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     return t(`settings.section.${section}`);
   }
 
-  // The sections this User may open. A User who is neither the Space Owner nor
-  // an Admin sees no Invitations section: that list belongs to the accounts
-  // that manage invitations.
-  const sections = () =>
-    SETTINGS_SECTIONS.filter((entry) => entry.section !== "invitations" || administers());
+  // Whether this User may read one section. A section this build does not know
+  // is never readable, so a step an older client wrote falls back to the first
+  // section. A User who is neither the Space Owner nor an Admin sees no
+  // Invitations section: that list belongs to the accounts that manage
+  // invitations.
+  const reads = (section: SettingsSection) =>
+    SETTINGS_GROUPS.some(({ sections }) => sections.includes(section)) &&
+    (section !== "invitations" || administers());
+
+  // The same sections under the group that names their context. A group whose
+  // only rows this User may not read draws no heading.
+  const groups = () =>
+    SETTINGS_GROUPS.map(({ group, sections: ids }) => ({
+      group,
+      entries: ids.filter(reads).map((section) => ({ section, icon: SECTION_ICON[section] })),
+    })).filter(({ entries }) => entries.length > 0);
 
   // The section the pane shows. A page that has not chosen one yet shows the
   // first section, which is where its list starts. A section this User may not
@@ -796,10 +823,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // the pane empty.
   const shown = (): SettingsSection => {
     const chosen = props.section;
-    if (chosen !== null && sections().some((entry) => entry.section === chosen)) {
-      return chosen;
-    }
-    return "models";
+    return chosen !== null && reads(chosen) ? chosen : "models";
   };
   // The section the list marks as the one open. A narrow viewport starts on the
   // list, where no section is open yet.
@@ -816,6 +840,24 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   let closeButton: HTMLButtonElement | undefined;
   onCleanup(holdFocusIn({ panel: () => panel, fallback: () => closeButton }));
   onSettled(() => closeButton?.focus());
+
+  // A narrow viewport replaces the list with the section the User chose. Back
+  // sits in the fixed head, so it stays in place while the section scrolls; it
+  // returns the keyboard to the row that opened the section.
+  function openSection(section: SettingsSection) {
+    props.onSection(section);
+    if (props.mobile) {
+      queueMicrotask(() => panel?.querySelector<HTMLElement>(".settings__back")?.focus());
+    }
+  }
+
+  function backToSections() {
+    const section = shown();
+    props.onSection(null);
+    queueMicrotask(() =>
+      panel?.querySelector<HTMLElement>(`.settings__item[data-section="${section}"]`)?.focus(),
+    );
+  }
 
   // The Bots that work on one Computer, and what each of them may write. A
   // Local Computer's access belongs to its Bots, so this is where the summary
@@ -1084,8 +1126,22 @@ export default function SettingsDialog(props: SettingsDialogProps) {
         ref={panel}
       >
         <header class="dialog__head">
+          {/* On a narrow viewport the pane replaces the list, so Back lives in
+              the head that stays fixed above the scrolling section. Opening
+              the pane puts the keyboard on it first, and the title names the
+              section the head now carries. */}
+          <Show when={props.mobile && props.section !== null}>
+            <button
+              class="settings__back"
+              type="button"
+              aria-label={t("settings.back")}
+              onClick={backToSections}
+            >
+              <Icon name="chevron-left" size="sm" />
+            </button>
+          </Show>
           <h1 class="dialog__title" id="settings-title">
-            {t("settings.title")}
+            {props.mobile && props.section !== null ? titleOf(shown()) : t("settings.title")}
           </h1>
           <button
             class="dialog__close"
@@ -1113,26 +1169,27 @@ export default function SettingsDialog(props: SettingsDialogProps) {
         <div class="settings__body">
           <Show when={!props.mobile || props.section === null}>
             <nav class="settings__nav" aria-label={t("settings.sections")}>
-              <For each={sections()}>
-                {(entry) => (
-                  <button
-                    class={`settings__item${active() === entry.section ? " is-active" : ""}`}
-                    type="button"
-                    aria-current={active() === entry.section ? "page" : undefined}
-                    onClick={() => {
-                      props.onSection(entry.section);
-                      if (props.mobile) {
-                        queueMicrotask(() =>
-                          panel?.querySelector<HTMLElement>(".settings__back")?.focus(),
-                        );
-                      }
-                    }}
-                  >
-                    <Icon name={entry.icon} size="sm" />
-                    <span class="settings__item-name">
-                      {t(`settings.section.${entry.section}`)}
-                    </span>
-                  </button>
+              <For each={groups()}>
+                {(group) => (
+                  <div class="settings__group">
+                    <h2 class="settings__group-title">{t(GROUP_LABEL[group.group])}</h2>
+                    <For each={group.entries}>
+                      {(entry) => (
+                        <button
+                          class={`settings__item${active() === entry.section ? " is-active" : ""}`}
+                          type="button"
+                          data-section={entry.section}
+                          aria-current={active() === entry.section ? "page" : undefined}
+                          onClick={() => openSection(entry.section)}
+                        >
+                          <Icon name={entry.icon} size="sm" />
+                          <span class="settings__item-name">
+                            {t(`settings.section.${entry.section}`)}
+                          </span>
+                        </button>
+                      )}
+                    </For>
+                  </div>
                 )}
               </For>
             </nav>
@@ -1140,22 +1197,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
 
           <Show when={!props.mobile || props.section !== null}>
             <section class="settings__pane" aria-label={titleOf(shown())}>
-              <Show when={props.mobile}>
-                <button
-                  class="settings__back"
-                  type="button"
-                  aria-label={t("settings.back")}
-                  onClick={() => {
-                    props.onSection(null);
-                    queueMicrotask(() =>
-                      panel?.querySelector<HTMLElement>(".settings__item")?.focus(),
-                    );
-                  }}
-                >
-                  <Icon name="chevron-left" size="sm" />
-                  {t("common.back")}
-                </button>
-              </Show>
               <Show when={shown() === "models"}>
                 <ModelSection
                   providers={props.providers}
@@ -1175,7 +1216,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               <Show when={shown() === "catalog"}>
                 <section class="settings-section">
                   <h2 class="settings-section__title">{t("settings.section.catalog")}</h2>
-                  <p class="panel__note">{t("settings.catalog.hint")}</p>
                   <Show
                     when={props.catalog}
                     fallback={<p class="rows__empty">{t("common.loading")}</p>}
@@ -1255,7 +1295,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               <Show when={shown() === "computers"}>
                 <section class="settings-section">
                   <h2 class="settings-section__title">{t("settings.section.computers")}</h2>
-                  <p class="panel__note">{t("settings.computers.hint")}</p>
                   {/* Every User has a built-in Space Computer, so the list says
                       why it is absent rather than leaving a reader to wonder. */}
                   <p class="panel__note">{t("settings.computers.space")}</p>
@@ -1847,7 +1886,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                       <p class="panel__note">{t("settings.people.firstBot.hint")}</p>
                     </div>
                   </Show>
-                  <p class="panel__note">{t("settings.people.hint")}</p>
                   <Show
                     when={props.users.length > 0}
                     fallback={<p class="rows__empty">{t("common.loading")}</p>}
@@ -2000,9 +2038,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   <p class="settings-section__meta">
                     {props.account.display_name} · {roleLabel(props.account.role)}
                   </p>
-                  <p class="panel__note">{t("settings.account.hint")}</p>
 
                   <h3 class="panel__subtitle">{t("settings.account.sessions")}</h3>
+                  <p class="panel__note">{t("settings.account.sessions.note")}</p>
                   <Show
                     when={props.sessions.length > 0}
                     fallback={<p class="rows__empty">{t("common.loading")}</p>}
@@ -2023,11 +2061,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                                   time: sessionStamp(session.last_seen),
                                 })}
                               </span>
-                              <Show when={!session.current}>
-                                <span class="row__meta">
-                                  {t("settings.account.session.immediate")}
-                                </span>
-                              </Show>
                             </span>
                             <Show
                               when={session.current}
@@ -2052,8 +2085,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                     </div>
                   </Show>
 
-                  <p class="panel__note">{t("settings.account.signOut.client.hint")}</p>
-                  <p class="panel__note">{t("settings.account.signOut.everywhere.hint")}</p>
                   <div class="panel__foot panel__foot--end">
                     <button
                       class="btn btn--quiet"
@@ -2145,7 +2176,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               <Show when={shown() === "appearance"}>
                 <section class="settings-section">
                   <h2 class="settings-section__title">{t("settings.section.appearance")}</h2>
-                  <p class="panel__note">{t("settings.appearance.hint")}</p>
                   <div class="rows" role="radiogroup" aria-label={t("settings.appearance.choices")}>
                     <For each={THEME_CHOICES}>
                       {(choice) => (
@@ -2155,7 +2185,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                           </span>
                           <span class="row__text">
                             <span class="row__name">{t(choice.label)}</span>
-                            <span class="row__meta">{t(choice.hint)}</span>
+                            <Show when={choice.hint}>
+                              {(hint) => <span class="row__meta">{t(hint())}</span>}
+                            </Show>
                           </span>
                           <input
                             class="settings-choice__input"

@@ -95,9 +95,7 @@ describe("the Chat's Computer panel", () => {
     // The screen frame is a placeholder and says what is not here.
     const screen = element(view, ".computer__screen");
     expect(screen.textContent).toContain("The live screen is not available yet.");
-    expect(element(view, ".computer__note").textContent).toBe(
-      "Watch, Take control, and I'm done arrive with screen streaming.",
-    );
+    expect(view.container.querySelector(".computer__note")).toBeNull();
     // No control stands in the panel, and nothing pretends to show a screen. A
     // fake control or preview would have to carry a role or a tab stop to be
     // reachable, so those count too.
@@ -261,7 +259,7 @@ describe("the Chat's Computer panel", () => {
     const view = await openChat();
     expect(view.container.querySelector(".computer")).toBeNull();
     // The conversation keeps the main area, its header, and its composer.
-    expect(element(view, ".chat__titles h1").textContent).toBe("Scout");
+    expect(element(view, ".chat__name-text").textContent).toBe("Scout");
     expect(element(view, "form.composer")).toBeTruthy();
     expect(element(view, ".chat__stream")).toBeTruthy();
     // The shell still calls the surface the Chat.
@@ -312,9 +310,7 @@ describe("the Chat's Computer panel", () => {
     const view = await openChat();
     expect(element(view, "#computer-panel-title").textContent).toBe("Computer");
     expect(element(view, ".computer__screen").textContent).toContain("屏幕预览还不可用。");
-    expect(element(view, ".computer__note").textContent).toBe(
-      "屏幕显示可用后，Watch、Take control 和 I'm done 才能使用。",
-    );
+    expect(view.container.querySelector(".computer__note")).toBeNull();
     expect(fact(view, "名称")).toBe("Workstation");
     expect(fact(view, "类型")).toBe("Local Computer");
     expect(fact(view, "共享方式")).toBe("共享");

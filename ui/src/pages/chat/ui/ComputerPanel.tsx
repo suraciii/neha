@@ -89,9 +89,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
         </Show>
       </div>
 
-      {/* The frame fixes the shape the live screen takes. Until then it states
-          plainly what it does not show. */}
-      <div class="computer__screen">
+      <div class={["computer__screen", { "computer__screen--compact": !props.computer?.screen }]}>
         <Icon name="monitor" size="lg" />
         <p class="computer__screen-text">
           {props.computer?.screen === true
@@ -105,13 +103,13 @@ export default function ComputerPanel(props: ComputerPanelProps) {
               : t("computer.panel.live")}
         </p>
       </div>
-      <p class="computer__note">
-        {props.computer?.screen === true
-          ? t("computer.panel.screenNote")
-          : props.computer?.kind === "hosted"
-            ? t("computer.panel.noScreenNote")
-            : t("computer.panel.arrive")}
-      </p>
+      <Show when={props.computer?.screen === true || props.computer?.kind === "hosted"}>
+        <p class="computer__note">
+          {props.computer?.screen === true
+            ? t("computer.panel.screenNote")
+            : t("computer.panel.noScreenNote")}
+        </p>
+      </Show>
 
       <Show
         when={props.computer}

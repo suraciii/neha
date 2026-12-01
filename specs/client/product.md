@@ -89,9 +89,9 @@ account in.
 
 The client has one roster and one main area.
 
-The roster is the client's only navigation. It lists the Bots the User owns or can use, in record order, and it holds the account menu at its foot.
+The avatar at the top left of the roster opens the account menu, and the plus at the top right opens **New Bot**. In the desktop app the Space chip shares this row.
 
-The roster's top line holds the Space chip in the desktop app, beside the `+ New Bot` action at the right. Below it, a search field opens Search. The list scrolls between the field and the roster's foot; no rule divides the roster's parts.
+The search field sits directly below the header. The list scrolls between the field and the roster's foot and shows the Bots the User owns or can use in record order.
 
 A Space with no Provider creates no Bot, so the roster offers no `+ New Bot` action.
 
@@ -260,7 +260,7 @@ On a viewport 1280 CSS pixels or wider, a Chat shows its Bot's Computer in a thi
 
 The panel states the Chat's current work: its state, the Run's step and tool or the Plan's progress, and the Bot the work belongs to.
 
-The panel is the reference's right column: one compact head line, the screen placed in a rounded frame, a centred caption under it, and then quiet section labels over hairline rows. It states the Computer's record on the functional step, and no row is a card.
+The panel places the screen status beneath its header and the Computer's details below it. The panel reserves a preview frame for a Computer that offers a screen.
 
 ### The screen
 
@@ -315,7 +315,7 @@ The roster offers **New Bot**: the User names the Bot, picks its colour on the c
 
 The Space keeps the rolled picture with the Bot, so a later name change does not change it. The choice lists the Local Computers the User owns, and one that is offline cannot be picked. Without a choice the Bot starts on the User's Space Computer.
 
-The form opens as a compact raised sheet in the roster's list area, below the search field. It holds the large front d20 preview, Roll again, the name field, eleven die colours, and the Computer choice; Cancel and the ink primary action close the row.
+The form opens in the roster below Search, with focus on the name beside the large front d20 preview. It holds Roll again, eleven die colours, and the Computer choice; Cancel returns focus to **New Bot**.
 
 A new form opens on a fresh roll, and the roll is kept when the name or colour changes.
 
@@ -403,13 +403,13 @@ The Skills view lists the skills the Space holds and the skills of the User's Bo
 
 The account menu opens the Space's settings in a dialog over the client. Each section states who reads it and who changes it.
 
-The dialog is a white sheet. It shows one quiet list of sections, each with its icon, on the left and the chosen section on the right: Model, Computers, Vault, Members, Invitations, Devices, Catalog, Account, and Appearance. The chosen list row is a soft filled pill, and the chosen section's title is a small semibold line over hairline rows.
+The dialog groups its sections under Space, Team, and Personal. On a wide viewport its list marks the selected section and shows that section on the right.
 
 On a wide viewport it shows the section the User chose last while the page lives, and the first section when the page has none; the narrow sheet opens on its list.
 
 The dialog is modal. It states its role as `dialog`, marks itself `aria-modal`, and holds the keyboard while it is open: Tab and Shift and Tab stay on its own controls, and Escape closes it. It opens on its Close control, and the account menu that opened it takes the focus back when it closes.
 
-On a viewport 900 CSS pixels or narrower, the dialog is a full-screen sheet with rounded top corners and one pane at a time: the list of sections, then the chosen section with Back returning to the list.
+On a viewport 900 CSS pixels or narrower, the full-screen sheet opens a section in place of the list. The header names the selected section. Back returns focus to its row in the list.
 
 The Model section states the Space's default Model and lists the Providers the Space connected. A Provider's row opens in place into its editor: the stored API key, the Models it offers, and the action that asks it for them again. [Model](../model/product.md#providers) covers connecting one.
 

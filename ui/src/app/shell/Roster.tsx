@@ -136,8 +136,11 @@ function NewBotForm(props: {
     picture?: { shape: BotShape; colour: BotColour; value: number },
   ) => Promise<string | null>;
   onCancel: () => void;
+  onCreated: () => void;
 }) {
   const [name, setName] = createSignal("");
+  let nameInput: HTMLInputElement | undefined;
+  onSettled(() => nameInput?.focus());
   const [chosenColour, setChosenColour] = createSignal<BotColour | null>(null);
   const [roll, setRoll] = createSignal(rollD20());
   // A new Bot works on the owner's Space Computer unless the User gives it one
@@ -186,7 +189,7 @@ function NewBotForm(props: {
       setComputer("");
       setChosenColour(null);
       setRoll(rollD20());
-      props.onCancel();
+      props.onCreated();
       return;
     }
     // A refusal keeps the name the User typed, and says what the Space said, so
@@ -197,15 +200,29 @@ function NewBotForm(props: {
   return (
     <form class="roster__form roster__form--create" onSubmit={submit}>
       <h2 class="create-bot__title">{t("bots.new.title")}</h2>
-      <div class="create-bot__preview">
-        <BotAvatar
-          name={name()}
-          shape={previewShape()}
-          colour={previewColour()}
-          value={previewValue()}
-          size="xl"
-          pose="front"
-        />
+      <div class="create-bot__identity">
+        <div class="create-bot__preview">
+          <BotAvatar
+            name={name()}
+            shape={previewShape()}
+            colour={previewColour()}
+            value={previewValue()}
+            size="xl"
+            pose="front"
+          />
+        </div>
+        <label class="field">
+          <span class="field__label">{t("setup.bot.name")}</span>
+          <input
+            class="input"
+            ref={nameInput}
+            name="bot_name"
+            type="text"
+            value={name()}
+            placeholder={t("bots.new.nameHint")}
+            onInput={(event) => setName(event.currentTarget.value)}
+          />
+        </label>
       </div>
       <div class="create-bot__roll">
         <span class="create-bot__legend" role="status" aria-live="polite">
@@ -220,17 +237,6 @@ function NewBotForm(props: {
           {t("bots.new.roll")}
         </button>
       </div>
-      <label class="field">
-        <span class="field__label">{t("setup.bot.name")}</span>
-        <input
-          class="input"
-          name="bot_name"
-          type="text"
-          value={name()}
-          placeholder={t("bots.new.nameHint")}
-          onInput={(event) => setName(event.currentTarget.value)}
-        />
-      </label>
       <fieldset class="create-bot__colours">
         <legend class="create-bot__legend">{t("bots.new.colour")}</legend>
         <For each={CREATE_COLOURS}>
@@ -297,12 +303,12 @@ export default function Roster(props: RosterProps) {
   // replaces the list rather than sitting under it: a list that long scrolls
   // away from the name being typed.
   const [naming, setNaming] = createSignal(false);
+  let newButton: HTMLButtonElement | undefined;
   const [menuOpen, setMenuOpen] = createSignal(false);
 
   // The desktop shell gives a Space page its own name and a count of the waits
-  // in the other Spaces, never the list itself. When that bridge is there the
-  // chip takes the top line's leading position; the browser client's roster
-  // draws no brand, since the Neha mark belongs to the sign-in page.
+  // in the other Spaces, never the list itself. Its chip shares the identity
+  // row with the account. The browser client reaches only one Space.
   const spaces = spacePageBridge();
   const [spaceLabel, setSpaceLabel] = createSignal<string | null>(null);
   const [otherWaiting, setOtherWaiting] = createSignal(0);
@@ -516,6 +522,59 @@ export default function Roster(props: RosterProps) {
   return (
     <aside class="roster" aria-label={t("roster.list")}>
       <header class="roster__head">
+        <div
+          class="roster__account-wrap"
+          ref={account}
+          onFocusOut={(event) => {
+            const next = event.relatedTarget;
+            if (!(next instanceof Node) || !event.currentTarget.contains(next)) setMenuOpen(false);
+          }}
+        >
+          <button
+            class="roster__account"
+            type="button"
+            ref={accountButton}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen() ? "true" : "false"}
+            aria-label={t("roster.accountFor", { name: props.account.display_name })}
+            title={t("roster.accountFor", { name: props.account.display_name })}
+            onClick={() => setMenuOpen(!menuOpen())}
+          >
+            <Avatar name={props.account.display_name} small />
+          </button>
+          <Show when={menuOpen()}>
+            <div
+              class="roster__menu"
+              role="menu"
+              aria-label={t("roster.account")}
+              ref={menu}
+              onKeyDown={onMenuKeydown}
+            >
+              <div class="roster__menu-head">
+                <span class="roster__menu-name">{props.account.display_name}</span>
+                <span class="roster__menu-role">{roleLabel()}</span>
+              </div>
+              <button
+                class="roster__menu-item"
+                type="button"
+                role="menuitem"
+                onClick={() => chooseMenu(props.onSettings)}
+              >
+                <Icon name="settings" size="sm" />
+                {t("roster.settings")}
+              </button>
+              <button
+                class="roster__menu-item"
+                type="button"
+                role="menuitem"
+                onClick={() => chooseMenu(props.onSignOut)}
+              >
+                <Icon name="arrow-right" size="sm" />
+                {t("roster.signOut")}
+              </button>
+            </div>
+          </Show>
+        </div>
         <Show when={spaces}>
           <button
             class="spacechip"
@@ -539,18 +598,17 @@ export default function Roster(props: RosterProps) {
             </Show>
           </button>
         </Show>
-
         <Show when={props.canCreateBot && !naming()}>
           <button
             class="roster__new"
             type="button"
+            ref={newButton}
             aria-label={t("bots.new")}
             title={t("bots.new")}
             aria-keyshortcuts="Meta+Alt+N Control+Alt+N"
             onClick={nameBot}
           >
-            <Icon name="plus" size="sm" />
-            <span class="roster__new-label">{t("bots.new")}</span>
+            <Icon name="plus" />
           </button>
         </Show>
       </header>
@@ -575,7 +633,11 @@ export default function Roster(props: RosterProps) {
               <NewBotForm
                 computers={props.computers}
                 onCreate={(name, computer, picture) => props.onCreateBot(name, computer, picture)}
-                onCancel={() => setNaming(false)}
+                onCancel={() => {
+                  setNaming(false);
+                  queueMicrotask(() => newButton?.focus());
+                }}
+                onCreated={() => setNaming(false)}
               />
             }
           >
@@ -681,58 +743,6 @@ export default function Roster(props: RosterProps) {
           <div class="roster__quiet">
             <LocaleSwitch class="locale-switch--foot" />
             <NotificationSetting />
-          </div>
-        </div>
-        <div class="roster__account-row">
-          <div class="roster__account-wrap" ref={account}>
-            <button
-              class="roster__account"
-              type="button"
-              ref={accountButton}
-              aria-haspopup="menu"
-              aria-expanded={menuOpen() ? "true" : "false"}
-              aria-label={t("roster.account")}
-              onClick={() => setMenuOpen(!menuOpen())}
-            >
-              <Avatar name={props.account.display_name} small />
-              <span class="roster__who">
-                <span class="roster__who-name">{props.account.display_name}</span>
-                <span class="roster__who-role">{roleLabel()}</span>
-              </span>
-              <Icon name="chevron-up" size="sm" class="roster__account-caret" />
-            </button>
-            <Show when={menuOpen()}>
-              <div
-                class="roster__menu"
-                role="menu"
-                aria-label={t("roster.account")}
-                ref={menu}
-                onKeyDown={onMenuKeydown}
-              >
-                <div class="roster__menu-head">
-                  <span class="roster__menu-name">{props.account.display_name}</span>
-                  <span class="roster__menu-role">{roleLabel()}</span>
-                </div>
-                <button
-                  class="roster__menu-item"
-                  type="button"
-                  role="menuitem"
-                  onClick={() => chooseMenu(props.onSettings)}
-                >
-                  <Icon name="settings" size="sm" />
-                  {t("roster.settings")}
-                </button>
-                <button
-                  class="roster__menu-item"
-                  type="button"
-                  role="menuitem"
-                  onClick={() => chooseMenu(props.onSignOut)}
-                >
-                  <Icon name="arrow-right" size="sm" />
-                  {t("roster.signOut")}
-                </button>
-              </div>
-            </Show>
           </div>
         </div>
       </footer>

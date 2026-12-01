@@ -57,18 +57,33 @@ export default function LibraryPage(props: LibraryPageProps) {
     <Show when={section() !== null}>
       {/* A library view fills the main area, so it carries its own
           way back to the roster. */}
-      <Show when={packageDetail() === null && browsePreview() === null}>
-        <div class="library__back">
+      <Show
+        when={
+          section() === "skills" ||
+          !isAdmin() ||
+          (packageDetail() === null && browsePreview() === null)
+        }
+      >
+        <header class="library__head">
           <button
             class="btn btn--quiet"
             type="button"
             aria-label={t("chat.back")}
+            title={t("chat.back")}
             onClick={() => onNavigate("chats")}
           >
             <Icon name="chevron-left" size="sm" />
-            {t("chat.back")}
           </button>
-        </div>
+          <h1>{section() === "skills" ? t("skills.title") : t("integrations.title")}</h1>
+          <button
+            class="chip chip--button"
+            type="button"
+            onClick={() => onNavigate(section() === "skills" ? "integrations" : "skills")}
+          >
+            <Icon name={section() === "skills" ? "server" : "book"} size="sm" />
+            {section() === "skills" ? t("integrations.title") : t("skills.title")}
+          </button>
+        </header>
       </Show>
       <Show when={section() === "integrations"}>
         <Show
@@ -78,17 +93,6 @@ export default function LibraryPage(props: LibraryPageProps) {
               when={isAdmin() ? browsePreview() : null}
               fallback={
                 <div class="library">
-                  <h1>{t("integrations.title")}</h1>
-                  <div class="library__switch">
-                    <button
-                      class="chip chip--button"
-                      type="button"
-                      onClick={() => onNavigate("skills")}
-                    >
-                      <Icon name="book" size="sm" />
-                      {t("skills.title")}
-                    </button>
-                  </div>
                   <Show when={isAdmin()}>
                     {/* The installed list and the packages the indexes
                         offer are two views of one page; the second is
@@ -189,7 +193,6 @@ export default function LibraryPage(props: LibraryPageProps) {
           onAdd={actions.addSkill}
           onRemove={actions.removeSkill}
           onBot={actions.setBotSkill}
-          onPlugins={() => onNavigate("integrations")}
         />
       </Show>
     </Show>

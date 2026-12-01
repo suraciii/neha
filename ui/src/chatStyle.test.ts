@@ -138,6 +138,12 @@ describe("the Chat conversation surface", () => {
   it("keeps one quiet header line over the stream", () => {
     const head = rule(view, ".chat__head");
     expect(declaration(head, "min-height")).toBe("52px");
+    // The header's line starts and ends on the reading column's edges, so the
+    // Bot's identity lines up with the first bubble and the controls with the
+    // composer's end.
+    expect(declaration(head, "padding-inline")).toBe(
+      "max(var(--chat-gutter), calc((100% - var(--chat-read)) / 2))",
+    );
     // The reference draws no rule between the header and the stream, and no
     // second line under the name: the Computer lives in the panels.
     expect(head).not.toMatch(/(?:^|;)\s*border(?:-(?:top|bottom))?:/);
@@ -154,6 +160,49 @@ describe("the Chat conversation surface", () => {
     expect(declaration(toggle, "border")).toBe("0");
     expect(declaration(toggle, "background")).toBe("transparent");
     expect(declaration(rule(view, ".chat__screen-long"), "display")).toBe("none");
+  });
+
+  it("draws the Bot's picture and name as one quiet details control", () => {
+    // One focus target opens the details panel: the picture leads the name, and
+    // a quiet chevron says the line opens a surface rather than being text.
+    const name = rule(view, ".chat__name");
+    expect(declaration(name, "display")).toBe("inline-flex");
+    expect(declaration(name, "align-items")).toBe("center");
+    expect(declaration(name, "gap")).toBe("8px");
+    expect(declaration(name, "border-radius")).toBe("var(--r-sm)");
+    const words = rule(view, ".chat__name-text");
+    expect(declaration(words, "display")).toBe("block");
+    expect(declaration(words, "text-overflow")).toBe("ellipsis");
+    expect(declaration(words, "white-space")).toBe("nowrap");
+    const chevron = rule(view, ".chat__name-chev");
+    expect(declaration(chevron, "flex")).toBe("none");
+    expect(declaration(chevron, "width")).toBe("15px");
+    expect(declaration(chevron, "height")).toBe("15px");
+    expect(declaration(chevron, "color")).toBe("var(--ink-4)");
+    expect(component).toContain('class="chat__name-chev"');
+    // The picture is part of the control, not a target of its own.
+    expect(component).toContain('<span class="chat__avatar">');
+    expect(component).not.toContain('<button class="chat__avatar"');
+  });
+
+  it("points an empty Chat's first line and prompts at the composer", () => {
+    // The start state sits on the reading column's centre, at the foot of the
+    // stream just above the composer, so the prompts lead into the field.
+    const empty = ruleWith(view, ".chat__empty", "flex");
+    expect(declaration(empty, "flex")).toBe("1 0 auto");
+    expect(declaration(empty, "justify-content")).toBe("flex-end");
+    expect(declaration(empty, "align-items")).toBe("center");
+    expect(declaration(empty, "text-align")).toBe("center");
+    // A long Bot name wraps instead of running out of the column.
+    const heading = rule(view, ".chat__empty h2");
+    expect(declaration(heading, "overflow-wrap")).toBe("anywhere");
+    const chips = rule(view, ".chat__empty .chips");
+    expect(declaration(chips, "justify-content")).toBe("center");
+    expect(declaration(chips, "margin-top")).toBe("var(--sp-4)");
+    // A phone keeps the start state close to its composer too.
+    expect(declaration(media(view, "(max-width: 900px)", ".chat__empty"), "padding")).toBe(
+      "var(--sp-5) 0 10px",
+    );
   });
 
   it("spaces a turn by who wrote it, and holds the cards apart", () => {
