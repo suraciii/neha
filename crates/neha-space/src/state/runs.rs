@@ -1,0 +1,651 @@
+//! How Run, Action, and ScreenControl events project a Bot's work.
+//!
+//! A Run is queued, started, stepped, waited, resumed, and finished here. Its
+//! Actions and the screen control that pauses or releases it are part of the
+//! same record: the projection keeps the Run's pinned Computer and access,
+//! the calls and answers a resume replays, and the Chat or Group view that
+//! follows the work.
+
+use neha::record::{
+    ActionFinished, ActionStarted, Author, Event, RunAccess, RunContext, RunFinished, RunPlanned,
+    RunQueued, RunReply, RunResumed, RunStarted, RunStep, RunWaiting, ScreenControl,
+};
+
+use super::*;
+
+/// Projects one `RunQueued` event into its Run and Conversation state.
+pub(super) fn apply_queued(
+    state: &mut State,
+    event: &Event,
+    data: RunQueued,
+) -> Result<(), String> {
+    let acting = event.acting.ok_or("a run names the User it acts for")?;
+    if !state.bots.contains_key(&data.bot) {
+        return Err("a queued run must belong to an existing Bot".to_owned());
+    }
+    if let Some(chat) = state.chats.get(&data.chat) {
+        if chat.bot != data.bot || chat.owner != acting {
+            return Err("a queued Chat run acts for its User with its Bot".to_owned());
+        }
+    } else if !state.can_act_in_conversation(data.chat, data.bot, acting) {
+        return Err("a queued Group run needs a member and its Bot Access".to_owned());
+    }
+    if let Some(message) = state
+        .messages
+        .iter()
+        .find(|message| message.id == data.message)
+        && let Some(handoff) = &message.handoff
+        && (data.command != handoff.command
+            || !message.runs.contains(&data.run)
+            || message.acting != event.acting
+            || message.chat != data.chat
+            || handoff.path.last() != Some(&data.bot))
+    {
+        return Err("a handoff Run keeps its Message, target, and command".to_owned());
+    }
+    state.runs.insert(
+        data.run,
+        RunView {
+            id: data.run,
+            chat: data.chat,
+            bot: data.bot,
+            acting,
+            command: data.command,
+            settles_command: data.settles_command,
+            allow_silent: data.allow_silent,
+            message: data.message,
+            seq: event.seq,
+            started: None,
+            status: RunStatus::Queued,
+            reply: None,
+            usage: None,
+            error: None,
+            approval: None,
+            vault_request: None,
+            cwd: None,
+            cwd_writable: false,
+            once_grant: None,
+            computer: None,
+            access: None,
+            steps: Vec::new(),
+            actions: Vec::new(),
+            plan: Vec::new(),
+            waiting: None,
+        },
+    );
+    state.begin_run(data.run);
+    Ok(())
+}
+
+/// Projects one `RunStarted` event into its Run and Conversation state.
+pub(super) fn apply_started(
+    state: &mut State,
+    event: &Event,
+    data: RunStarted,
+) -> Result<(), String> {
+    let acting = event.acting.ok_or("a run names the User it acts for")?;
+    let computer = state.bots.get(&data.bot).map(|bot| bot.computer);
+    match state.runs.entry(data.run) {
+        Entry::Occupied(mut run) => {
+            run.get_mut().status = RunStatus::Running;
+            run.get_mut().started = Some(event.seq);
+            run.get_mut().computer = computer;
+        }
+        // A record this version wrote before it queued runs holds only
+        // the start event; it still creates the run it started.
+        Entry::Vacant(run) => {
+            run.insert(RunView {
+                id: data.run,
+                chat: data.chat,
+                bot: data.bot,
+                acting,
+                command: data.command,
+                settles_command: true,
+                allow_silent: false,
+                message: data.message,
+                seq: event.seq,
+                started: Some(event.seq),
+                status: RunStatus::Running,
+                reply: None,
+                usage: None,
+                error: None,
+                approval: None,
+                vault_request: None,
+                cwd: None,
+                cwd_writable: false,
+                once_grant: None,
+                computer,
+                access: None,
+                steps: Vec::new(),
+                actions: Vec::new(),
+                plan: Vec::new(),
+                waiting: None,
+            });
+        }
+    }
+    state.begin_run(data.run);
+    Ok(())
+}
+
+/// Projects one `RunContext` event into its Run and Conversation state.
+pub(super) fn apply_context(
+    state: &mut State,
+    _event: &Event,
+    data: RunContext,
+) -> Result<(), String> {
+    let run = state
+        .runs
+        .get_mut(&data.run)
+        .ok_or("a run context must belong to a queued run")?;
+    if run.status != RunStatus::Queued {
+        return Err("a run context is recorded before the run starts".to_owned());
+    }
+    run.cwd = Some(data.working_dir);
+    run.cwd_writable = data.writable;
+    Ok(())
+}
+
+/// Projects one `RunAccess` event into its Run and Conversation state.
+pub(super) fn apply_access(
+    state: &mut State,
+    _event: &Event,
+    data: RunAccess,
+) -> Result<(), String> {
+    let run = state
+        .runs
+        .get_mut(&data.run)
+        .ok_or("a run's access must belong to a started run")?;
+    if run.started.is_none() {
+        return Err("a run's access is recorded after it starts".to_owned());
+    }
+    if run.access.is_some() {
+        return Err("a run's access is recorded once".to_owned());
+    }
+    run.access = Some(AccessView {
+        full_access: data.full_access,
+        grants: data.grants,
+        cwd_writable: data.cwd_writable,
+    });
+    Ok(())
+}
+
+/// Projects one `RunFinished` event into its Run and Conversation state.
+pub(super) fn apply_finished(
+    state: &mut State,
+    _event: &Event,
+    data: RunFinished,
+) -> Result<(), String> {
+    state.recovered_runs.remove(&data.run);
+    state.final_recovered_runs.remove(&data.run);
+    // A token lives only while its run does.
+    state.bot_tokens.retain(|_, token| token.run != data.run);
+    // A finished run never resumes, so the per-call plan lists a
+    // replay would read are dead weight: the run keeps the newest
+    // list for `run_show`.
+    state.plan_writes.retain(|(run, _, _), _| *run != data.run);
+    let run = state
+        .runs
+        .get_mut(&data.run)
+        .ok_or("a finished run must have started")?;
+    run.status = data.status;
+    run.reply = data.reply;
+    run.usage = data.usage;
+    run.error = data.error;
+    run.approval = None;
+    run.vault_request = None;
+    run.waiting = None;
+    // A finished run never resumes, so its live decision binding
+    // and the screenshots it never finished are dead weight.
+    state.run_decisions.remove(&data.run);
+    if let Some(run) = state.runs.get(&data.run) {
+        for action in &run.actions {
+            state.screenshot_generations.remove(&action.id);
+        }
+    }
+    state.resume_notes.remove(&data.run);
+    state.handoff_runs.remove(&data.run);
+    state.handoff_since.remove(&data.run);
+    state.handoff_observed.remove(&data.run);
+    state.observation_required.remove(&data.run);
+    state.wait_skips.remove(&data.run);
+    state.run_observations.remove(&data.run);
+    state.reply_seqs.retain(|(run, _), _| *run != data.run);
+    state.follow_run(data.run);
+    Ok(())
+}
+
+/// Projects one `RunStep` event into its Run and Conversation state.
+pub(super) fn apply_step(state: &mut State, _event: &Event, data: RunStep) -> Result<(), String> {
+    let run = state
+        .runs
+        .get_mut(&data.run)
+        .ok_or("a step must belong to a started run")?;
+    run.steps.push(StepView {
+        index: data.step,
+        usage: data.usage,
+        tool_calls: data.tool_calls,
+        skipped: data.skipped,
+    });
+    // The step's own record now holds every skipped call, so the
+    // interim list a wait recorded is no longer needed.
+    state.wait_skips.remove(&data.run);
+    // A guarded step that recorded the screenshot it needed is
+    // the one step the guard covers: the next Model decision may
+    // act on what it sees.
+    if state.handoff_runs.contains(&data.run) && state.handoff_observed.remove(&data.run) {
+        state.handoff_runs.remove(&data.run);
+        state.handoff_since.remove(&data.run);
+    }
+    Ok(())
+}
+
+/// Projects one `ActionStarted` event into its Run and Conversation state.
+pub(super) fn apply_action_started(
+    state: &mut State,
+    event: &Event,
+    data: ActionStarted,
+) -> Result<(), String> {
+    // A script action carries the identity the Space dispatched,
+    // resolved before it started. A call that never runs has none,
+    // so it never consumes the first-run consent; a record written
+    // before identities existed has none either.
+    let acting = event.acting;
+    let run = state
+        .runs
+        .get_mut(&data.run)
+        .ok_or("an action must belong to a started run")?;
+    let group = state.groups.contains_key(&run.chat);
+    run.once_grant = None;
+    // The action start checkpoints the calls the step already
+    // skipped before it: a restart before the step completes reads
+    // them at their positions instead of matching their tools
+    // against later actions.
+    if !data.skipped.is_empty() {
+        state.wait_skips.insert(data.run, data.skipped.clone());
+    }
+    if !group
+        && let (Some(skill), Some(script), Some(acting)) = (data.skill, data.script.clone(), acting)
+    {
+        state.script_runs.insert((run.bot, acting, skill, script));
+    }
+    if !group && let (Some(server), Some(acting)) = (data.server, acting) {
+        state
+            .mcp_calls
+            .insert((run.bot, acting, server, data.tool.clone()));
+    }
+    let screenshot = data.server.is_none() && data.tool == tools::SCREENSHOT;
+    run.actions.push(ActionView {
+        id: data.action,
+        step: data.step,
+        tool: data.tool,
+        arguments: data.arguments.clone(),
+        server: data.server,
+        skill: data.skill,
+        script: data.script,
+        script_sha256: data.script_sha256,
+        finished: false,
+        status: ActionStatus::Unknown,
+        output: String::new(),
+        truncated: false,
+        omitted_bytes: 0,
+        error: None,
+        image: None,
+    });
+    // Every action carries the observation its reply was decided
+    // from: a restart replays the binding the dispatch checks
+    // against.
+    state.run_decisions.insert(data.run, data.decision);
+    // A screenshot shows the screen as it was when the action
+    // started, so the generation it records is the one in force now
+    // and not the one a later result lands at.
+    if screenshot {
+        let pair = run.computer.map(|computer| (computer, run.bot));
+        if let Some(pair) = pair {
+            let generation = state.screen_generations.get(&pair).copied().unwrap_or(0);
+            state.screenshot_generations.insert(data.action, generation);
+        }
+    }
+    Ok(())
+}
+
+/// Projects one `ActionFinished` event into its Run and Conversation state.
+pub(super) fn apply_action_finished(
+    state: &mut State,
+    _event: &Event,
+    data: ActionFinished,
+) -> Result<(), String> {
+    let run = state
+        .runs
+        .get_mut(&data.run)
+        .ok_or("a finished action must belong to a started run")?;
+    let pair = run.computer.map(|computer| (computer, run.bot));
+    let action = run
+        .actions
+        .iter_mut()
+        .find(|action| action.id == data.action)
+        .ok_or("a finished action must have started")?;
+    action.finished = true;
+    action.status = data.status;
+    action.output = data.output;
+    action.truncated = data.truncated;
+    action.omitted_bytes = data.omitted_bytes;
+    action.error = data.error;
+    let recorded_image = data.image.is_some();
+    action.image = data.image;
+    // A fresh screenshot of the built-in tool, with the picture
+    // the record keeps, is the observation a handoff resume asked
+    // for: after it the run may act on what it sees. A failed
+    // screenshot, and a server's tool that merely shares the name,
+    // leave the guard on.
+    let screenshot = data.server.is_none()
+        && data.tool == tools::SCREENSHOT
+        && data.status == neha::record::ActionStatus::Succeeded
+        && recorded_image;
+    if screenshot && state.handoff_runs.contains(&data.run) {
+        // The observation is recorded, but the reply that asked
+        // the input without it is still running: the guard clears
+        // when the step completes.
+        state.handoff_observed.insert(data.run);
+    }
+    // The picture shows the screen as the generation it was taken
+    // at holds it: a screenshot whose result lands after a control
+    // change or resume keeps the look it took, so the change makes
+    // it stale.
+    let started_at = state.screenshot_generations.remove(&data.action);
+    if screenshot && let Some(pair) = pair {
+        let generation = started_at
+            .or_else(|| state.screen_generations.get(&pair).copied())
+            .unwrap_or(0);
+        state.run_observations.insert(data.run, generation);
+    }
+    // The record says whether this action's refusal left the run
+    // owing a fresh look, so a restart refuses every later screen
+    // input until a new decision binds a screenshot.
+    if data.observation_required {
+        state.observation_required.insert(data.run);
+    }
+    Ok(())
+}
+
+/// Projects one `RunReply` event into its Run and Conversation state.
+pub(super) fn apply_reply(state: &mut State, event: &Event, data: RunReply) -> Result<(), String> {
+    let run = state
+        .runs
+        .get(&data.run)
+        .ok_or("a reply must belong to a started run")?;
+    let pair = run.computer.map(|computer| (computer, run.bot));
+    // The reply records the observation the Model decided from, so
+    // its dispatch and a replay judge the screen against the same
+    // look.
+    state.run_decisions.insert(data.run, data.decision);
+    // A decision that bound the run's last picture while the screen
+    // still stood at that picture's generation is the fresh look a
+    // refused input asked for. A handoff between that decision and
+    // the reply keeps the requirement on: the reply acted on a
+    // screen the User changed.
+    if let Some(pair) = pair
+        && let Some(observed) = state.run_observations.get(&data.run).copied()
+        && data.decision == Some(observed)
+        && observed == state.screen_generation(pair.0, pair.1)
+    {
+        state.observation_required.remove(&data.run);
+    }
+    state.reply_seqs.insert((data.run, data.step), event.seq);
+    state.replies.entry(data.run).or_default().push(data);
+    Ok(())
+}
+
+/// Projects one `RunWaiting` event into its Run and Conversation state.
+pub(super) fn apply_waiting(
+    state: &mut State,
+    event: &Event,
+    data: RunWaiting,
+) -> Result<(), String> {
+    let (author, acting) = (event.author, event.acting);
+    let run = state
+        .runs
+        .get_mut(&data.run)
+        .ok_or("a wait must belong to a started run")?;
+    let answering = data.answer.is_some();
+    // The Bot writes the wait it stood aside with; the acting
+    // User writes the answer.
+    let bot_wait = match (author, acting) {
+        (Author::Bot(bot), Some(user)) => bot == run.bot && user == run.acting,
+        _ => false,
+    } && !answering;
+    match (author, acting, answering) {
+        (Author::Bot(bot), Some(user), false) if bot == run.bot && user == run.acting => {}
+        (Author::User(answerer), Some(user), true) if answerer == user && user == run.acting => {}
+        _ => {
+            return Err("a wait is written by the run's Bot or answered by its User".to_owned());
+        }
+    }
+    match data.answer {
+        None => {
+            if run.status != RunStatus::Running || run.waiting.is_some() {
+                return Err("a working run stands aside once".to_owned());
+            }
+            run.waiting = Some(RunWaitView {
+                reason: data.reason,
+                text: data.text,
+                answer: None,
+                request: data.request,
+            });
+            run.status = RunStatus::Waiting;
+        }
+        Some(TakeoverAnswer::NotNow) => {
+            // The User declined, or withdrew an acceptance. The
+            // request is answered, and the resume event that
+            // follows clears the wait.
+            let Some(waiting) = run.waiting.as_mut() else {
+                return Err("a declined takeover answers a request".to_owned());
+            };
+            if waiting.reason != RunWaitReason::Takeover
+                || waiting.answer == Some(TakeoverAnswer::NotNow)
+            {
+                return Err("only an answered takeover request is declined".to_owned());
+            }
+            if waiting.request != data.request {
+                return Err("a decline answers the request it names".to_owned());
+            }
+            waiting.answer = Some(TakeoverAnswer::NotNow);
+            run.status = RunStatus::Running;
+        }
+        Some(TakeoverAnswer::TakeControl) => {
+            if data.reason == RunWaitReason::Control {
+                // The User's claim took the screen: the accepted
+                // request becomes a wait for that screen. An old
+                // record converted the wait at the answer itself,
+                // with no request and no second event.
+                let Some(waiting) = run.waiting.as_mut() else {
+                    return Err("an accepted takeover answers a request".to_owned());
+                };
+                if waiting.reason != RunWaitReason::Takeover
+                    || waiting.answer == Some(TakeoverAnswer::NotNow)
+                {
+                    return Err("only an accepted takeover becomes a wait for control".to_owned());
+                }
+                if waiting.request != data.request {
+                    return Err("a claim names the request it answers".to_owned());
+                }
+                waiting.reason = RunWaitReason::Control;
+                waiting.text = None;
+                waiting.answer = Some(TakeoverAnswer::TakeControl);
+                run.status = RunStatus::Waiting;
+            } else {
+                // The User accepted: the request stays answerable
+                // and visible until a claim for that User takes
+                // the screen.
+                let Some(waiting) = run.waiting.as_mut() else {
+                    return Err("an accepted takeover answers a request".to_owned());
+                };
+                if waiting.reason != RunWaitReason::Takeover || waiting.answer.is_some() {
+                    return Err("only an unanswered takeover request is accepted".to_owned());
+                }
+                if waiting.request != data.request {
+                    return Err("an answer names the request it answers".to_owned());
+                }
+                waiting.answer = Some(TakeoverAnswer::TakeControl);
+                run.status = RunStatus::Waiting;
+            }
+        }
+    }
+    // The wait records the calls its step skipped before it, so
+    // the resume reads them at their positions.
+    if !data.skipped.is_empty() {
+        state.wait_skips.insert(data.run, data.skipped.clone());
+    }
+    // The Bot's wait parks the reply its screen-input calls belong
+    // to, so a resume rechecks the screen against the observation
+    // the Model decided from.
+    if bot_wait {
+        state.run_decisions.insert(data.run, data.decision);
+    }
+    state.follow_run(data.run);
+    Ok(())
+}
+
+/// Projects one `RunResumed` event into its Run and Conversation state.
+pub(super) fn apply_resumed(
+    state: &mut State,
+    event: &Event,
+    data: RunResumed,
+) -> Result<(), String> {
+    let run = state
+        .runs
+        .get_mut(&data.run)
+        .ok_or("a resume must belong to a started run")?;
+    if !matches!(event.author, Author::Bot(bot) if bot == run.bot)
+        || event.acting != Some(run.acting)
+    {
+        return Err("a resume is written by the run's Bot acting for its User".to_owned());
+    }
+    let Some(waiting) = run.waiting.clone() else {
+        return Err("a resumed run stood aside".to_owned());
+    };
+    let fits = match data.reason {
+        RunResumeReason::Control => {
+            waiting.reason == RunWaitReason::Control && waiting.answer.is_none()
+        }
+        RunResumeReason::TakeoverAccepted => {
+            waiting.reason == RunWaitReason::Control
+                && waiting.answer == Some(TakeoverAnswer::TakeControl)
+        }
+        RunResumeReason::TakeoverDeclined => {
+            waiting.reason == RunWaitReason::Takeover
+                && waiting.answer == Some(TakeoverAnswer::NotNow)
+        }
+    };
+    if !fits {
+        return Err("a resume names the wait it ends".to_owned());
+    }
+    run.waiting = None;
+    run.status = RunStatus::Running;
+    // The resumed run continues through the interrupted-run path:
+    // the pump must pick it up, and its first request reads the
+    // sentence the resume recorded.
+    state.recovered_runs.insert(data.run);
+    state.resume_notes.insert(data.run, data.instruction);
+    // A User gave a screen back: the run must look again before
+    // it acts on what it sees.
+    if matches!(
+        data.reason,
+        RunResumeReason::Control | RunResumeReason::TakeoverAccepted
+    ) {
+        state.handoff_runs.insert(data.run);
+        state.handoff_since.insert(data.run, event.seq);
+        state.handoff_observed.remove(&data.run);
+        // A resume moves no generation of its own: the claim,
+        // release, expiry, or move that ended the control already
+        // counted it, and the Computer heard that count with the
+        // control notice. The worker and the Space therefore judge
+        // every action against the same number.
+    }
+    state.follow_run(data.run);
+    Ok(())
+}
+
+/// Records the screen generation change used to assess screenshot freshness.
+pub(super) fn apply_screen_control(
+    state: &mut State,
+    _event: &Event,
+    data: ScreenControl,
+) -> Result<(), String> {
+    // Who holds a screen's keyboard and mouse is the live state of
+    // the screens, which the Space keeps while a viewer is
+    // connected. What a replayed projection needs is how many
+    // control transitions the screen has had: a picture a run took
+    // before one shows a screen a User has changed since.
+    let pair = match data.action {
+        ScreenControlAction::Moved => state
+            .screen_moved_from
+            .get(&data.bot)
+            .copied()
+            .map(|from| (from, data.bot)),
+        ScreenControlAction::Claimed
+        | ScreenControlAction::Released
+        | ScreenControlAction::Expired => {
+            state.bots.get(&data.bot).map(|bot| (bot.computer, bot.id))
+        }
+    };
+    if let Some(pair) = pair {
+        *state.screen_generations.entry(pair).or_default() += 1;
+    }
+    Ok(())
+}
+
+/// Projects one `RunPlanned` event into its Run and Conversation state.
+pub(super) fn apply_planned(
+    state: &mut State,
+    event: &Event,
+    data: RunPlanned,
+) -> Result<(), String> {
+    // Every check runs before anything changes: a refused event
+    // leaves the projection exactly as it was.
+    let run = state
+        .runs
+        .get(&data.run)
+        .ok_or("a plan write must belong to an existing run")?;
+    let (bot, acting, status) = (run.bot, run.acting, run.status);
+    if status != RunStatus::Running {
+        return Err("a plan write belongs to a running run".to_owned());
+    }
+    if !matches!(event.author, Author::Bot(author) if author == bot) {
+        return Err("a plan write is written by the run's Bot".to_owned());
+    }
+    if event.acting != Some(acting) {
+        return Err("a plan write names the User the run acts for".to_owned());
+    }
+    // The write answers one call the recorded reply asked for,
+    // and its list is the one that call asked for: a write for a
+    // call that never asked for a plan, a refused call, or a list
+    // its arguments do not name is no plan.
+    let asked = state.replies.get(&data.run).is_some_and(|replies| {
+        replies.iter().any(|reply| {
+            reply.step == data.step
+                && reply.calls.iter().any(|call| {
+                    call.call == data.call
+                        && requested_plan(call).is_some_and(|entries| entries == data.entries)
+                })
+        })
+    });
+    if !asked {
+        return Err("a plan write answers a recorded plan call".to_owned());
+    }
+    if state
+        .plan_writes
+        .contains_key(&(data.run, data.step, data.call.clone()))
+    {
+        return Err("a plan write is recorded once".to_owned());
+    }
+    state
+        .plan_writes
+        .insert((data.run, data.step, data.call), data.entries.clone());
+    let Some(run) = state.runs.get_mut(&data.run) else {
+        return Err("a plan write must belong to an existing run".to_owned());
+    };
+    run.plan = data.entries;
+    let chat = run.chat;
+    state.project_chat_view(chat);
+    Ok(())
+}
