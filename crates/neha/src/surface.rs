@@ -610,6 +610,13 @@ pub enum CommandCall {
     UserList,
     /// Makes an invitation link that admits one new User as a Member.
     InvitationCreate,
+    /// Makes an invitation link that admits one new User as a Member and
+    /// carries the given label, which the pending list shows.
+    InvitationCreateLabeled {
+        /// A short label naming who the invitation is for, which the pending
+        /// list shows. It carries nothing the link needs.
+        label: String,
+    },
     /// Lists the invitations that still admit one User.
     InvitationList,
     /// Revokes a pending invitation.
@@ -1563,6 +1570,17 @@ mod tests {
     use crate::record::{Author, EventKind};
     use crate::seq::Seq;
     use crate::time::Timestamp;
+
+    /// The unlabelled create stays on the wire exactly as an older client
+    /// sends it, so a Space upgraded past the labeled command still reads it,
+    /// and a command recorded before the upgrade keeps its fingerprint.
+    #[test]
+    fn an_unlabelled_invitation_create_keeps_its_legacy_wire_form() {
+        let json = serde_json::to_vec(&CommandCall::InvitationCreate).unwrap();
+        assert_eq!(json, br#"{"name":"invitation_create"}"#);
+        let legacy: CommandCall = serde_json::from_str(r#"{"name":"invitation_create"}"#).unwrap();
+        assert_eq!(legacy, CommandCall::InvitationCreate);
+    }
 
     #[test]
     fn a_command_frame_round_trips() {

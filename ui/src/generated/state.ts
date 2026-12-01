@@ -394,6 +394,10 @@ export type InvitationView = {
  */
 id: string, 
 /**
+ * The label the maker gave it, or empty.
+ */
+label: string, 
+/**
  * When it was made.
  */
 created_at: string, 

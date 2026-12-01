@@ -854,7 +854,11 @@ const en = {
   "settings.people.invite.member": "It admits one new User as a Member.",
   "settings.people.invite.local":
     "A Local Space's link works only from a device that can reach this machine.",
-  "settings.people.invite.hint": "A new link revokes the pending invitation.",
+  "settings.people.invite.for": "For (optional)",
+  "settings.people.invite.for.hint":
+    "A short name shown in the list, like the person you are inviting.",
+  "settings.people.invite.hint":
+    "Each link admits one new User. Pending links stay until used, revoked, or expired.",
   "settings.people.copy": "Copy link",
   "settings.people.copied": "Link copied",
   "settings.people.copy.failed": "The link could not be copied. Select it and copy it yourself.",
@@ -1831,7 +1835,10 @@ const zh: Record<MessageKey, string> = {
   "settings.people.invite.again": "那个链接已经显示过，无法再次显示。请创建新链接。",
   "settings.people.invite.member": "它只能让一位新用户以成员身份加入。",
   "settings.people.invite.local": "本地 Space 的链接只能由能访问这台机器的设备打开。",
-  "settings.people.invite.hint": "创建新的链接会撤下待处理的邀请。",
+  "settings.people.invite.for": "给谁（可选）",
+  "settings.people.invite.for.hint": "显示在列表里的简短备注，例如要邀请的人。",
+  "settings.people.invite.hint":
+    "每个链接只能让一位新用户加入；待处理的链接在被使用、撤销或过期前一直有效。",
   "settings.people.copy": "复制链接",
   "settings.people.copied": "链接已复制",
   "settings.people.copy.failed": "无法复制链接，请手动选择并复制。",

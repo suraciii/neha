@@ -1157,8 +1157,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       setPeopleEvents((count) => count + 1);
       return;
     }
-    // Another Admin made, rotated, or revoked the pending invitation: the
-    // People section reads it again, so a stale link leaves the screen.
+    // Another Admin created or revoked a pending invitation: the People section
+    // reads the list again, so a used or revoked link leaves the screen.
     if (event.kind === "neha.invitation.changed") {
       setPeopleEvents((count) => count + 1);
       return;

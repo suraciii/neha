@@ -40,10 +40,10 @@ export interface SettingsState {
   vendors: CatalogVendor[];
   catalog: CatalogStatus | null;
   vault: VaultEntry[];
-  // The People section: every User who signed in, and the one invitation that
-  // still admits a User. A Member reads the Users and no invitation.
+  // The People section: every User who signed in, and the invitations that still
+  // admit a User. A Member reads the Users and no invitations.
   users: User[];
-  invitation: Invitation | null;
+  invitations: Invitation[];
   // Whether a User who joins receives My Bot. Every User reads it; only the
   // Space Owner or an Admin changes it.
   welcomeBot: boolean;
@@ -65,7 +65,7 @@ export function emptySettingsState(): SettingsState {
     catalog: null,
     vault: [],
     users: [],
-    invitation: null,
+    invitations: [],
     welcomeBot: true,
     computersCapability: {
       desktops: false,

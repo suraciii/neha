@@ -915,7 +915,10 @@ pub async fn execute(
             serde_json::to_value(members(state)).map_err(json_error)
         }),
         CommandCall::InvitationCreate => {
-            invitation_create(context, account, command_id, fingerprint).await
+            invitation_create(context, account, command_id, fingerprint, "").await
+        }
+        CommandCall::InvitationCreateLabeled { label } => {
+            invitation_create(context, account, command_id, fingerprint, &label).await
         }
         CommandCall::InvitationList => invitation_list(context, account).await,
         CommandCall::InvitationRevoke { invitation } => {
@@ -6222,6 +6225,7 @@ fn invitation_view(invitation: crate::identity::Invitation) -> Result<Invitation
 
     Ok(InvitationView {
         id: invitation.id,
+        label: invitation.label,
         created_at,
         expires_at,
     })
@@ -6281,18 +6285,26 @@ async fn finish_invitation_notice(
 
 /// Makes an invitation link that admits one new User as a Member.
 ///
-/// The identity transaction that rotates the link also records the command's
-/// answer, and only the call that made the invitation learns the secret. A
-/// retry answers from the record and rotates nothing.
+/// The identity transaction that makes the invitation also records the
+/// command's answer, and only the call that made the invitation learns the
+/// secret. A retry answers from the record and makes nothing. The other
+/// pending invitations stay.
 async fn invitation_create(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
+    label: &str,
 ) -> Result<Outcome, ApiError> {
     let created = context
         .identity
-        .create_invitation_for_command(command_id, &fingerprint, account.id, account.administers())
+        .create_invitation_for_command(
+            command_id,
+            &fingerprint,
+            account.id,
+            account.administers(),
+            label,
+        )
         .await
         .map_err(identity_error)?;
     match created {

@@ -102,9 +102,9 @@ The record holds one kind for a change to the invitation the Space offers:
 
 | Kind | What it records |
 | --- | --- |
-| `neha.invitation.changed` | That the pending invitation moved: it was made, replaced, or revoked |
+| `neha.invitation.changed` | That the pending invitations changed: one was made or revoked |
 
-The event is a Presentation event and carries no invitation, digest, or secret. The invitation lives in the identity tables, and the event only tells an authorized client to read the pending invitation again.
+The event is a Presentation event and carries no invitation, digest, or secret. The invitations live in the identity tables, and the event only tells an authorized client to read the pending invitations again.
 
 A reader that does not know the kind skips it, as it skips any Presentation event, so an older client still reads the record.
 

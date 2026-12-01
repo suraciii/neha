@@ -8,7 +8,7 @@ use sqlx::{Connection, Row, SqliteConnection};
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 15;
+pub const SCHEMA_VERSION: i64 = 16;
 
 /// The statements that create the tables of schema version 1.
 ///
@@ -173,6 +173,12 @@ const VERSION_FOURTEEN_STATEMENTS: [&str; 0] = [];
 /// refuse the database instead of failing to decode an event it cannot read.
 const VERSION_FIFTEEN_STATEMENTS: [&str; 0] = [];
 
+/// Version 16 gives an invitation a label, so an Admin who holds several
+/// pending invitations can tell from the list which one was made for whom.
+/// An invitation made before this version carries an empty label.
+const VERSION_SIXTEEN_STATEMENTS: [&str; 1] =
+    ["ALTER TABLE invitations ADD COLUMN label TEXT NOT NULL DEFAULT ''"];
+
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
@@ -236,6 +242,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             for statement in VERSION_FIFTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_SIXTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         1 => {
             // A version 1 database has the record and the account tables;
@@ -282,6 +291,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             for statement in VERSION_FIFTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_SIXTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         2 => {
             // Version 2 paired Computers: their token rows were final, which
@@ -325,6 +337,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             for statement in VERSION_FIFTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_SIXTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         3 => {
             // Version 3 pairings are final tokens; local tickets are new and
@@ -365,6 +380,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             for statement in VERSION_FIFTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_SIXTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         4 => {
             // Version 4 has every table but the continuation cache.
@@ -401,6 +419,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             for statement in VERSION_FIFTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_SIXTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         5 => {
             // Version 5 has every table; version 6 adds record vocabulary.
@@ -434,6 +455,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             for statement in VERSION_FIFTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_SIXTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         6 => {
             // Version 6 has every table; version 7 adds pairing
@@ -465,6 +489,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             for statement in VERSION_FIFTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_SIXTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         7 => {
             // Version 7 has every table; version 8 adds device logins, and
@@ -493,6 +520,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             for statement in VERSION_FIFTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_SIXTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         8 => {
             // Version 8 signs CLI sessions in with a device code; version 9
@@ -516,6 +546,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
             for statement in VERSION_FIFTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
+            for statement in VERSION_SIXTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
         }
@@ -542,6 +575,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             for statement in VERSION_FIFTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_SIXTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         10 => {
             // Version 10 has every table; version 11 adds the Model thinking
@@ -563,6 +599,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             for statement in VERSION_FIFTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_SIXTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         11 => {
             // Version 11 has every table; version 12 adds the approval
@@ -580,6 +619,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             for statement in VERSION_FIFTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_SIXTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         12 => {
             // Version 12 has every table; version 13 adds the cancelled run
@@ -593,6 +635,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             for statement in VERSION_FIFTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_SIXTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         13 => {
             // Version 13 has every table; version 14 adds the Vault update
@@ -603,11 +648,23 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             for statement in VERSION_FIFTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
+            for statement in VERSION_SIXTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
         }
         14 => {
             // Version 14 has every table; version 15 adds the Bot sharing
-            // vocabulary to the record.
+            // vocabulary to the record, and version 16 the invitation label.
             for statement in VERSION_FIFTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
+            for statement in VERSION_SIXTEEN_STATEMENTS {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
+        }
+        15 => {
+            // Version 15 has every table; version 16 adds the invitation label.
+            for statement in VERSION_SIXTEEN_STATEMENTS {
                 sqlx::query(statement).execute(&mut *transaction).await?;
             }
         }
@@ -764,6 +821,16 @@ mod tests {
                 .unwrap();
         }
         sqlx::query("PRAGMA user_version = 14")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+
+        connection
+    }
+
+    async fn connection_at_version_fifteen() -> SqliteConnection {
+        let mut connection = connection_at_version_fourteen().await;
+        sqlx::query("PRAGMA user_version = 15")
             .execute(&mut connection)
             .await
             .unwrap();
@@ -1381,6 +1448,32 @@ mod tests {
             VERSION_FIFTEEN_STATEMENTS.is_empty(),
             "version 15 adds record vocabulary, not a table"
         );
+        for table in TABLES {
+            assert!(table_exists(&mut connection, table).await, "no {table}");
+        }
+    }
+
+    #[tokio::test]
+    async fn upgrades_a_version_fifteen_database_and_labels_its_invitations() {
+        let mut connection = connection_at_version_fifteen().await;
+        sqlx::query(
+            "INSERT INTO invitations \
+             (id, secret_hash, created_by, created_at, expires_at, claimed_by) \
+             VALUES ('invitation', x'00', 'owner', 1, 2, NULL)",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+        migrate(&mut connection).await.unwrap();
+
+        assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+        let label: String =
+            sqlx::query_scalar("SELECT label FROM invitations WHERE id = 'invitation'")
+                .fetch_one(&mut connection)
+                .await
+                .unwrap();
+        assert_eq!(label, "");
         for table in TABLES {
             assert!(table_exists(&mut connection, table).await, "no {table}");
         }

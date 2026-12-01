@@ -50,7 +50,9 @@ The Space Owner or an Admin makes an invitation link, which admits exactly one n
 
 An invitation expires after 7 days, and a used or revoked invitation admits no one. The Space shows the link once, in the answer that makes it, and stores only a hash of its secret; no stored answer, event, or account holds the secret in plain text.
 
-The Space lists the pending invitations with the time each expires, and an Admin revokes one there. Making a new link replaces every earlier link, including one whose join failed.
+The Space lists the pending invitations with the time each expires, and an Admin revokes one there. A new link leaves every pending link in place: each admits one User on its own.
+
+An Admin MAY give an invitation a label of at most 64 printable characters that names who it is for. The list shows the label, and the link carries nothing of it.
 
 The invited User opens the link in an app or a browser, sets a display name and a password, and joins as a Member.
 

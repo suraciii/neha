@@ -244,7 +244,11 @@ enum SessionCommand {
 #[derive(Subcommand)]
 enum InvitationCommand {
     /// Make an invitation link; the link appears once.
-    Create,
+    Create {
+        /// A short label naming who the invitation is for, shown by `list`.
+        #[arg(long = "for")]
+        r#for: Option<String>,
+    },
     /// List the invitations that still admit one User.
     List,
     /// Revoke a pending invitation.
@@ -1680,8 +1684,17 @@ fn read_secret(prompt: &str, variable: &str) -> Result<String> {
 async fn invitation(command: InvitationCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
-        InvitationCommand::Create => {
-            let result = client::command(&credential, CommandCall::InvitationCreate).await?;
+        InvitationCommand::Create { r#for } => {
+            // A labeled invitation is a newer command; the unlabelled one
+            // stays on the wire an older Space already speaks.
+            let label = r#for
+                .map(|label| label.trim().to_owned())
+                .filter(|label| !label.is_empty());
+            let command = match label {
+                Some(label) => CommandCall::InvitationCreateLabeled { label },
+                None => CommandCall::InvitationCreate,
+            };
+            let result = client::command(&credential, command).await?;
             let secret = result["secret"]
                 .as_str()
                 .with_context(|| "the answer carries no invitation secret")?;
@@ -1701,9 +1714,28 @@ async fn invitation(command: InvitationCommand) -> Result<()> {
                 .as_array()
                 .with_context(|| "the answer carries no invitation list")?;
             for invitation in invitations {
+                let label = invitation["label"].as_str().unwrap_or("");
+                // Another Admin chose the label; the Space refuses one a
+                // list cannot show, and a terminal still reads no control
+                // character in it as a command.
+                let label: String = label
+                    .chars()
+                    .map(|character| {
+                        if character.is_control() {
+                            format!("\\x{:02x}", u32::from(character))
+                        } else {
+                            character.to_string()
+                        }
+                    })
+                    .collect();
                 println!(
-                    "{} expires {}",
+                    "{}{} expires {}",
                     invitation["id"].as_str().unwrap_or("-"),
+                    if label.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" for {label}")
+                    },
                     invitation["expires_at"].as_str().unwrap_or("-")
                 );
             }

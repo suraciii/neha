@@ -106,13 +106,13 @@ export function createSettings(deps: SettingsDeps) {
       if (account()?.is_admin) {
         try {
           const invitations = await commands.command<Invitation[]>("invitation_list");
-          patch({ invitation: invitations[0] ?? null });
+          patch({ invitations });
         } catch {
           // A role that changed between the two reads leaves no invitation to
           // show; the directory answer above still stands.
         }
       } else {
-        patch({ invitation: null });
+        patch({ invitations: [] });
       }
     } catch (reason) {
       patch({ manageError: reason, managing: false });
@@ -145,9 +145,9 @@ export function createSettings(deps: SettingsDeps) {
       // follows the role the Users list gave.
       if (account()?.is_admin) {
         const invitations = await commands.command<Invitation[]>("invitation_list");
-        patch({ invitation: invitations[0] ?? null });
+        patch({ invitations });
       } else {
-        patch({ invitation: null });
+        patch({ invitations: [] });
       }
     } catch {
       // A failed read keeps the list the page already shows.
@@ -295,11 +295,24 @@ export function createSettings(deps: SettingsDeps) {
     return reason;
   }
 
-  async function createInvitation(): Promise<CreatedInvitation | null> {
+  async function createInvitation(label: string): Promise<CreatedInvitation | null> {
     patch({ managing: true, manageError: null });
     try {
-      const answer = await commands.command<CreatedInvitation>("invitation_create");
-      patch({ invitation: answer.invitation, managing: false });
+      // The labeled create is a newer command; an empty label stays on the
+      // command every Space speaks.
+      const answer =
+        label === ""
+          ? await commands.command<CreatedInvitation>("invitation_create")
+          : await commands.command<CreatedInvitation>("invitation_create_labeled", {
+              label,
+            });
+      setState((draft) => {
+        draft.invitations = [
+          answer.invitation,
+          ...draft.invitations.filter((known) => known.id !== answer.invitation.id),
+        ];
+        draft.managing = false;
+      });
       return answer;
     } catch (reason) {
       patch({ manageError: peopleRefusal(reason, "invitation"), managing: false });
@@ -311,7 +324,10 @@ export function createSettings(deps: SettingsDeps) {
     patch({ managing: true, manageError: null });
     try {
       await commands.command("invitation_revoke", { invitation });
-      patch({ invitation: null, managing: false });
+      setState((draft) => {
+        draft.invitations = draft.invitations.filter((known) => known.id !== invitation);
+        draft.managing = false;
+      });
       return true;
     } catch (reason) {
       patch({ manageError: peopleRefusal(reason, "invitation"), managing: false });

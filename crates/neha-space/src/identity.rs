@@ -70,6 +70,9 @@ pub const MAX_LOCAL_TICKETS_PER_OWNER: i64 = 8;
 /// How long an invitation link stays usable, in seconds.
 pub const INVITATION_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 
+/// The longest label an invitation accepts.
+pub const MAX_INVITATION_LABEL_CHARS: usize = 64;
+
 /// The bytes of random device identifier a pairing starts with.
 const DEVICE_BYTES: usize = 16;
 
@@ -177,10 +180,12 @@ pub struct PairingClaim {
 }
 
 /// An invitation an Admin made, as the pending list shows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Invitation {
     /// The invitation identifier.
     pub id: Id,
+    /// The label the maker gave it, or empty.
+    pub label: String,
     /// When it was made, in microseconds.
     pub created_at: i64,
     /// When it stops working, in microseconds.
@@ -952,14 +957,14 @@ impl Identity {
     /// Makes an invitation link and returns it with the secret it carries.
     ///
     /// The invitation takes the given identifier, so a repeated call answers
-    /// that same invitation and rotates nothing. The secret is returned once:
-    /// the Space keeps only its digest.
+    /// that same invitation and makes nothing new. The secret is returned
+    /// once: the Space keeps only its digest.
     pub async fn create_invitation(
         &self,
         id: Id,
         created_by: Id,
     ) -> Result<(Invitation, Option<String>), IdentityError> {
-        self.create_invitation_at(id, now(), created_by).await
+        self.create_invitation_at(id, now(), created_by, "").await
     }
 
     /// Makes an invitation link at an explicit instant.
@@ -968,6 +973,7 @@ impl Identity {
         id: Id,
         created_at: i64,
         created_by: Id,
+        label: &str,
     ) -> Result<(Invitation, Option<String>), IdentityError> {
         let mut connection = self.pool.acquire().await?;
         begin_immediate(&mut connection).await?;
@@ -977,7 +983,7 @@ impl Identity {
             }
 
             let (invitation, secret) =
-                insert_invitation(&mut connection, id, created_at, created_by).await?;
+                insert_invitation(&mut connection, id, created_at, created_by, label).await?;
 
             Ok((invitation, Some(secret)))
         }
@@ -990,29 +996,38 @@ impl Identity {
     /// transaction.
     ///
     /// A crash either leaves both the invitation and the command's answer or
-    /// neither, so a retry never rotates a newer invitation the command never
-    /// made, and it never hands the secret out twice.
+    /// neither, so a retry never makes a second invitation, and it never
+    /// hands the secret out twice. A new invitation leaves every pending one
+    /// in place: each admits one User on its own.
+    ///
+    /// The recorded answer and the caller's authority are checked before the
+    /// label, so a command identifier held by another account, or reused for
+    /// another request, answers the same refusal whatever label it carries.
     pub async fn create_invitation_for_command(
         &self,
         command: Id,
         fingerprint: &str,
         created_by: Id,
         administers: bool,
+        label: &str,
     ) -> Result<InvitationCreated, IdentityError> {
         let created_at = now();
         let mut connection = self.pool.acquire().await?;
         begin_immediate(&mut connection).await?;
         let result = async {
-            if let Some(answer) = recorded_command(&mut connection, command, fingerprint).await? {
+            if let Some(answer) =
+                recorded_identity_command(&mut connection, command, fingerprint, created_by).await?
+            {
                 let notice = notice_for(&mut connection, command).await?;
                 return Ok(InvitationCreated::Recorded { answer, notice });
             }
             if !administers {
                 return Err(IdentityError::Forbidden);
             }
+            let label = validate_label(label)?;
 
             let (invitation, secret) =
-                insert_invitation(&mut connection, command, created_at, created_by).await?;
+                insert_invitation(&mut connection, command, created_at, created_by, &label).await?;
             let answer = invitation_created_answer(&invitation, created_by)?;
             record_command_answer(&mut connection, command, fingerprint, &answer).await?;
             let notice = record_notice(&mut connection, command, created_by).await?;
@@ -1032,7 +1047,7 @@ impl Identity {
     /// Returns the invitations that still admit one User, oldest first.
     pub async fn invitations(&self) -> Result<Vec<Invitation>, IdentityError> {
         let rows = sqlx::query(
-            "SELECT id, created_at, expires_at FROM invitations \
+            "SELECT id, label, created_at, expires_at FROM invitations \
              WHERE claimed_by IS NULL AND expires_at > ? \
              ORDER BY created_at ASC, id ASC",
         )
@@ -1045,6 +1060,7 @@ impl Identity {
                 let id: String = row.try_get("id")?;
                 Ok(Invitation {
                     id: id.parse().map_err(|_| IdentityError::Corrupt)?,
+                    label: row.try_get("label")?,
                     created_at: row.try_get("created_at")?,
                     expires_at: row.try_get("expires_at")?,
                 })
@@ -1068,9 +1084,14 @@ impl Identity {
     /// Revokes a pending invitation for one command, recording its answer in
     /// the same transaction.
     ///
-    /// A crash either leaves the invitation revoked with its answer recorded or
-    /// leaves both, so a retry answers from the record or finds the invitation
-    /// already gone rather than inventing a success.
+    /// A crash either leaves the invitation revoked with its answer recorded
+    /// or leaves both, so a retry answers from the record or finds the
+    /// invitation already gone rather than inventing a success. The other
+    /// pending invitations stay.
+    ///
+    /// The recorded answer's account and the caller's authority are checked
+    /// before anything else, so another account's command identifier answers
+    /// the same refusal whatever it carries.
     pub async fn revoke_invitation_for_command(
         &self,
         command: Id,
@@ -1082,7 +1103,9 @@ impl Identity {
         let mut connection = self.pool.acquire().await?;
         begin_immediate(&mut connection).await?;
         let result = async {
-            if let Some(answer) = recorded_command(&mut connection, command, fingerprint).await? {
+            if let Some(answer) =
+                recorded_identity_command(&mut connection, command, fingerprint, created_by).await?
+            {
                 let notice = notice_for(&mut connection, command).await?;
                 return Ok(InvitationRevoked::Recorded { answer, notice });
             }
@@ -2514,6 +2537,10 @@ pub enum IdentityError {
     /// A device code is unknown, already approved, expired, or out of tries.
     #[error("the device code is not usable")]
     InvalidDeviceCode,
+    /// The label an invitation was given is too long or holds a character a
+    /// list cannot show.
+    #[error("the invitation label is too long or holds an unprintable character")]
+    InvalidLabel,
 }
 
 /// What a create-invitation command left behind.
@@ -2566,11 +2593,12 @@ async fn existing_invitation(
     id: Id,
     created_by: Id,
 ) -> Result<Option<Invitation>, IdentityError> {
-    let row =
-        sqlx::query("SELECT created_by, created_at, expires_at FROM invitations WHERE id = ?")
-            .bind(id.to_string())
-            .fetch_optional(&mut *connection)
-            .await?;
+    let row = sqlx::query(
+        "SELECT created_by, created_at, expires_at, label FROM invitations WHERE id = ?",
+    )
+    .bind(id.to_string())
+    .fetch_optional(&mut *connection)
+    .await?;
     let Some(row) = row else {
         return Ok(None);
     };
@@ -2581,18 +2609,20 @@ async fn existing_invitation(
 
     Ok(Some(Invitation {
         id,
+        label: row.try_get("label")?,
         created_at: row.try_get("created_at")?,
         expires_at: row.try_get("expires_at")?,
     }))
 }
 
-/// Replaces every earlier invitation with one that takes the command's
-/// identifier, and returns it with its secret.
+/// Inserts an invitation that takes the command's identifier, and returns it
+/// with its secret. Every pending invitation stays: each admits one User.
 async fn insert_invitation(
     connection: &mut sqlx::SqliteConnection,
     id: Id,
     created_at: i64,
     created_by: Id,
+    label: &str,
 ) -> Result<(Invitation, String), IdentityError> {
     let mut bytes = [0_u8; 32];
     rand::rng().fill_bytes(&mut bytes);
@@ -2600,31 +2630,52 @@ async fn insert_invitation(
     let secret_hash = digest(&secret);
     let expires_at = created_at.saturating_add(INVITATION_TTL_SECS.saturating_mul(1_000_000));
 
-    // A new link replaces every earlier one, claimed or not: an older link that
-    // was shared stops working even if its first join failed.
-    sqlx::query("DELETE FROM invitations")
-        .execute(&mut *connection)
-        .await?;
     sqlx::query(
-        "INSERT INTO invitations (id, secret_hash, created_by, created_at, expires_at) \
-         VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO invitations (id, secret_hash, created_by, created_at, expires_at, label) \
+         VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(id.to_string())
     .bind(secret_hash.as_slice())
     .bind(created_by.to_string())
     .bind(created_at)
     .bind(expires_at)
+    .bind(label)
     .execute(&mut *connection)
     .await?;
 
     Ok((
         Invitation {
             id,
+            label: label.to_owned(),
             created_at,
             expires_at,
         },
         secret,
     ))
+}
+
+/// Trims an invitation's label and checks its length.
+fn validate_label(label: &str) -> Result<String, IdentityError> {
+    let trimmed = label.trim();
+    if trimmed.chars().count() > MAX_INVITATION_LABEL_CHARS || trimmed.chars().any(is_unprintable) {
+        return Err(IdentityError::InvalidLabel);
+    }
+
+    Ok(trimmed.to_owned())
+}
+
+/// Whether a character has no glyph a list can show: a control code, or a
+/// format character that reorders or hides what follows it.
+fn is_unprintable(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
 }
 
 /// The answer a create-invitation command records: the invitation and its
@@ -2639,6 +2690,7 @@ fn invitation_created_answer(
         Timestamp::from_microseconds(invitation.expires_at).ok_or(IdentityError::Corrupt)?;
     let view = crate::state::InvitationView {
         id: invitation.id,
+        label: invitation.label.clone(),
         created_at,
         expires_at,
     };
@@ -2648,29 +2700,6 @@ fn invitation_created_answer(
         "invitation": view,
     }))
     .map_err(|_| IdentityError::Corrupt)
-}
-
-/// Returns a recorded command's answer if this fingerprint already ran it.
-async fn recorded_command(
-    connection: &mut sqlx::SqliteConnection,
-    command: Id,
-    fingerprint: &str,
-) -> Result<Option<Value>, IdentityError> {
-    let row = sqlx::query("SELECT fingerprint, result FROM commands WHERE command_id = ?")
-        .bind(command.to_string())
-        .fetch_optional(&mut *connection)
-        .await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let stored: String = row.try_get("fingerprint")?;
-    if stored != fingerprint {
-        return Err(IdentityError::CommandConflict);
-    }
-    let answer: Option<String> = row.try_get("result")?;
-    let answer = answer.ok_or(IdentityError::Corrupt)?;
-
-    serde_json::from_str(&answer).map_err(|_| IdentityError::Corrupt)
 }
 
 /// Returns the answer one of the account's commands recorded.
@@ -2830,7 +2859,8 @@ pub mod test_support {
             created_at: i64,
             created_by: Id,
         ) -> Result<(Invitation, Option<String>), IdentityError> {
-            self.create_invitation_at(id, created_at, created_by).await
+            self.create_invitation_at(id, created_at, created_by, "")
+                .await
         }
 
         /// Moves a claim past its expiry, for tests that exercise recovery.

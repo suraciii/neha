@@ -80,6 +80,8 @@ pub struct SessionView {
 pub struct InvitationView {
     /// The invitation identifier.
     pub id: Id,
+    /// The label the maker gave it, or empty.
+    pub label: String,
     /// When it was made.
     pub created_at: neha::time::Timestamp,
     /// When it stops working.

@@ -471,7 +471,7 @@ The Space Owner or an Admin also sets First Bot there, which decides whether a j
 
 The Invitations section lists each pending invitation and when it expires. The Space Owner and Admins create an invitation there and revoke a pending one.
 
-The invitation link and its QR code appear only in the answer that creates them; a client hides that one-time panel as soon as the pending invitation changes. Another Admin's create, replacement, or revoke reaches an open Invitations section as a secret-free event, so no client keeps copying a link the Space no longer offers.
+The invitation link and its QR code appear only in the answer that creates them; a client hides that one-time panel as soon as that invitation leaves the pending list. Another Admin's create or revoke reaches an open Invitations section as a secret-free event, so no client keeps copying a link the Space no longer offers.
 
 A User who is neither the Space Owner nor an Admin sees no Invitations section.
 

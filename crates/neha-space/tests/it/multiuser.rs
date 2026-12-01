@@ -233,6 +233,92 @@ async fn an_invitation_admits_one_member() {
     running.shutdown().await;
 }
 
+/// Every pending invitation stands on its own: it carries the label its maker
+/// gave it, revoking one leaves the others, and a label past its bound or
+/// unprintable makes no invitation.
+#[tokio::test(flavor = "multi_thread")]
+async fn pending_invitations_carry_a_label_and_revoke_alone() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner, _owner_id, _owner_token) = owner_socket(&running, &invite).await;
+
+    // The label is trimmed, and an invitation made without one carries none.
+    let alice = command(
+        &mut owner,
+        CommandCall::InvitationCreateLabeled {
+            label: "  Alice  ".to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(alice["invitation"]["label"], "Alice");
+    let unlabelled = command(&mut owner, CommandCall::InvitationCreate).await;
+    assert_eq!(unlabelled["invitation"]["label"], "");
+
+    let pending = command(&mut owner, CommandCall::InvitationList).await;
+    let pending = pending.as_array().unwrap();
+    assert_eq!(pending.len(), 2);
+    assert_eq!(
+        [pending[0]["label"].as_str(), pending[1]["label"].as_str()],
+        [Some("Alice"), Some("")]
+    );
+
+    // Revoking one leaves the other, which still admits one User.
+    let alice_id: Id = alice["invitation"]["id"].as_str().unwrap().parse().unwrap();
+    command(
+        &mut owner,
+        CommandCall::InvitationRevoke {
+            invitation: alice_id,
+        },
+    )
+    .await;
+    let pending = command(&mut owner, CommandCall::InvitationList).await;
+    assert_eq!(pending.as_array().unwrap().len(), 1, "{pending}");
+    assert_eq!(pending[0]["id"], unlabelled["invitation"]["id"]);
+    let (_session, status) = join(&running, unlabelled["secret"].as_str().unwrap(), "Eve").await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    let (_body, status) = join(&running, alice["secret"].as_str().unwrap(), "Mallory").await;
+    assert_eq!(status, reqwest::StatusCode::NOT_FOUND);
+
+    // A label past its bound, or one a list cannot show, makes no invitation.
+    let too_long = "x".repeat(neha_space::identity::MAX_INVITATION_LABEL_CHARS + 1);
+    assert_eq!(
+        try_command(
+            &mut owner,
+            CommandCall::InvitationCreateLabeled { label: too_long }
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(
+        try_command(
+            &mut owner,
+            CommandCall::InvitationCreateLabeled {
+                label: "Ada\u{202E}evi".to_owned()
+            }
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::InvalidArgument
+    );
+    let pending = command(&mut owner, CommandCall::InvitationList).await;
+    assert!(pending.as_array().unwrap().is_empty(), "{pending}");
+    // A label of exactly the bound is accepted.
+    let exact = "y".repeat(neha_space::identity::MAX_INVITATION_LABEL_CHARS);
+    let accepted = command(
+        &mut owner,
+        CommandCall::InvitationCreateLabeled {
+            label: exact.clone(),
+        },
+    )
+    .await;
+    assert_eq!(accepted["invitation"]["label"], exact);
+
+    owner.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_owner_changes_roles() {
     let (_dir, running, invite) = running().await;
@@ -377,16 +463,21 @@ async fn an_expired_or_revoked_invitation_admits_no_one() {
     let (_body, status) = join(&running, revoked_secret, "Mallory").await;
     assert_eq!(status, reqwest::StatusCode::NOT_FOUND);
 
-    // A new link replaces the pending one: the older secret stops working.
+    // A new link leaves the pending one in place: each admits one User.
     let first = command(&mut owner, CommandCall::InvitationCreate).await;
     let first_secret = first["secret"].as_str().unwrap().to_owned();
     let second = command(&mut owner, CommandCall::InvitationCreate).await;
     let second_secret = second["secret"].as_str().unwrap().to_owned();
-    let (_body, status) = join(&running, &first_secret, "Mallory").await;
-    assert_eq!(status, reqwest::StatusCode::NOT_FOUND);
+    let pending = command(&mut owner, CommandCall::InvitationList).await;
+    assert_eq!(pending.as_array().unwrap().len(), 2, "{pending}");
+    let (member, status) = join(&running, &first_secret, "Mallory").await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(member["account"]["role"], "member");
     let (member, status) = join(&running, &second_secret, "Eve").await;
     assert_eq!(status, reqwest::StatusCode::OK);
     assert_eq!(member["account"]["role"], "member");
+    let pending = command(&mut owner, CommandCall::InvitationList).await;
+    assert!(pending.as_array().unwrap().is_empty(), "{pending}");
 
     // An invitation the Space made before the cut-off admits no one.
     let (expired, expired_secret) = {
@@ -805,35 +896,51 @@ async fn racing_transfers_leave_one_owner() {
     replay.shutdown().await;
 }
 
-/// A new link replaces a claimed one; a failed claim does not keep it alive.
+/// A new link leaves a claimed one alone: once the claim is released, the
+/// older link still admits one User, and the new link admits another.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_rotation_retires_a_claimed_link() {
+async fn a_new_link_leaves_a_claimed_one_alone() {
     let (_dir, running, invite) = running().await;
     let (mut owner, _owner_id, owner_token) = owner_socket(&running, &invite).await;
     let first = make_invite(&mut owner).await;
     // A join that claimed the link but never wrote its account.
+    let claim = Id::new();
     {
         let fields = running.test_fields();
         assert!(
             fields
                 .identity
-                .reserve_invitation(&first, Id::new())
+                .reserve_invitation(&first, claim)
                 .await
                 .unwrap()
         );
     }
     let second = make_invite(&mut owner).await;
     assert_ne!(first, second);
+    // The claim holds the first link while it waits, so it admits no one.
     let (_body, status) = join(&running, &first, "Mallory").await;
     assert_eq!(status, reqwest::StatusCode::NOT_FOUND);
+    // The failed join releases its claim, as the start-up repair would.
+    running
+        .test_fields()
+        .identity
+        .release_invitation(claim)
+        .await
+        .unwrap();
+    let pending = command(&mut owner, CommandCall::InvitationList).await;
+    assert_eq!(pending.as_array().unwrap().len(), 2, "{pending}");
+    // The older link survived the newer create.
+    let (_session, status) = join(&running, &first, "Mallory").await;
+    assert_eq!(status, reqwest::StatusCode::OK);
     let (_session, status) = join(&running, &second, "Eve").await;
     assert_eq!(status, reqwest::StatusCode::OK);
 
-    // The claimed, replaced link is gone; the new one admitted one Member.
+    // Both links admitted one Member each.
     let pending = command(&mut owner, CommandCall::InvitationList).await;
     assert!(pending.as_array().unwrap().is_empty(), "{pending}");
     let list = users(&command(&mut owner, CommandCall::UserList).await);
     assert_eq!(role_of(&list, "Eve").as_deref(), Some("member"));
+    assert_eq!(role_of(&list, "Mallory").as_deref(), Some("member"));
     let _ = owner_token;
     owner.close(None).await.unwrap();
     running.shutdown().await;
@@ -989,10 +1096,10 @@ async fn a_demoted_admin_socket_loses_its_authority() {
     running.shutdown().await;
 }
 
-/// A retry after a restart and a rotation answers its own invitation and
-/// leaves the newer link alone.
+/// A retry after a restart and a newer link answers its own invitation, and
+/// both links stay pending until each admits one User.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_retry_after_a_rotation_keeps_the_newer_link() {
+async fn a_retry_after_a_newer_link_answers_its_own() {
     let dir = tempfile::tempdir().unwrap();
     let home = test_home(dir.path());
     let first = crate::start(home.clone(), 0).await.unwrap();
@@ -1016,11 +1123,13 @@ async fn a_retry_after_a_rotation_keeps_the_newer_link() {
     assert_eq!(retry["invitation"]["id"], created["invitation"]["id"]);
     assert!(retry.get("secret").is_none());
     let pending = command(&mut owner, CommandCall::InvitationList).await;
-    assert_eq!(pending.as_array().unwrap().len(), 1, "{pending}");
+    assert_eq!(pending.as_array().unwrap().len(), 2, "{pending}");
     let (_session, status) = join(&second, &newer, "Eve").await;
     assert_eq!(status, reqwest::StatusCode::OK);
     let (first_body, status) = join(&second, created["secret"].as_str().unwrap(), "Mallory").await;
-    assert_eq!(status, reqwest::StatusCode::NOT_FOUND, "{first_body}");
+    assert_eq!(status, reqwest::StatusCode::OK, "{first_body}");
+    let pending = command(&mut owner, CommandCall::InvitationList).await;
+    assert!(pending.as_array().unwrap().is_empty(), "{pending}");
 
     owner.close(None).await.unwrap();
     second.shutdown().await;
@@ -1035,7 +1144,7 @@ async fn a_crashed_invitation_notification_is_replayed_on_restart() {
     let first = crate::start(home.clone(), 0).await.unwrap();
     let invite = first.invite.clone().unwrap();
     let (mut owner, _owner_id, _owner_token) = owner_socket(&first, &invite).await;
-    let notice = {
+    let (kept, notice) = {
         let fields = first.test_fields();
         let owner = fields
             .identity
@@ -1045,10 +1154,13 @@ async fn a_crashed_invitation_notification_is_replayed_on_restart() {
             .expect("the Owner exists");
         let created = fields
             .identity
-            .create_invitation_for_command(Id::new(), "crash-test", owner.id, true)
+            .create_invitation_for_command(Id::new(), "crash-test", owner.id, true, "")
             .await
             .unwrap();
-        let neha_space::identity::InvitationCreated::Made { notice, .. } = created else {
+        let neha_space::identity::InvitationCreated::Made {
+            invitation, notice, ..
+        } = created
+        else {
             panic!("a fresh command makes an invitation");
         };
         assert_eq!(
@@ -1056,7 +1168,7 @@ async fn a_crashed_invitation_notification_is_replayed_on_restart() {
             1,
             "the change records the event it owes"
         );
-        notice
+        (invitation.id, notice)
     };
     owner.close(None).await.unwrap();
     first.shutdown().await;
@@ -1123,9 +1235,15 @@ async fn a_crashed_invitation_notification_is_replayed_on_restart() {
     let fourth = crate::start(home, 0).await.unwrap();
     let fields = fourth.test_fields();
     assert!(fields.identity.pending_notices().await.unwrap().is_empty());
-    assert!(
-        fields.identity.invitations().await.unwrap().is_empty(),
-        "the replayed revoke left no pending invitation"
+    let pending = fields.identity.invitations().await.unwrap();
+    assert_eq!(
+        pending.len(),
+        1,
+        "the replayed revoke left the other invitation"
+    );
+    assert_eq!(
+        pending[0].id, kept,
+        "the revoke touched only its own invitation"
     );
     let mut changes = 0;
     let mut cursor = neha::seq::Seq::ZERO;

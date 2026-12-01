@@ -569,7 +569,12 @@ entry: string,
 /**
  * The value; the Space seals it and never records it.
  */
-value: string, } } | { "name": "user_list" } | { "name": "invitation_create" } | { "name": "invitation_list" } | { "name": "invitation_revoke", "args": { 
+value: string, } } | { "name": "user_list" } | { "name": "invitation_create" } | { "name": "invitation_create_labeled", "args": { 
+/**
+ * A short label naming who the invitation is for, which the pending
+ * list shows. It carries nothing the link needs.
+ */
+label: string, } } | { "name": "invitation_list" } | { "name": "invitation_revoke", "args": { 
 /**
  * The invitation.
  */

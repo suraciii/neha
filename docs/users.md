@@ -20,17 +20,19 @@ Every signed-in User can read the Members list in Settings, or run `neha user li
 
 ## Invite someone
 
-An Admin creates an invitation in Settings → Members. The browser shows the link and its QR code once, when the invitation is made. Share the link or the QR code with the person you invite.
+An Admin creates an invitation in Settings → Invitations. The browser shows the link and its QR code once, when the invitation is made. Share the link or the QR code with the person you invite.
 
-You can also create the invitation from the CLI:
+Each invitation admits one new User as a Member and expires after seven days. Pending invitations stay until they are used, revoked, or expired, so you can invite several people at once.
+
+To remember which link was for whom, give the invitation a label when you make it. Settings → Invitations lists each pending invitation with its label and expiry, and you revoke one there on its own.
+
+You can also create the invitation from the CLI, with a label when you want one:
 
 ```bash
-target/debug/neha invitation create
+target/debug/neha invitation create --for "Alice"
 ```
 
-The command prints the link once. The invitation admits one new User as a Member and expires after seven days. Making a new link replaces every earlier one, including one whose join failed.
-
-List the pending invitations with their expiry, or revoke one before it is used:
+The command prints the link once. List the pending invitations with their label and expiry, or revoke one before it is used:
 
 ```bash
 target/debug/neha invitation list

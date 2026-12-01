@@ -87,9 +87,10 @@ function defaultUsers(): User[] {
 
 // One invitation, as the Space makes it. The dates come from local calendar
 // fields, so a test reads the same day in any timezone.
-function invitationFor(seq: number): Invitation {
+function invitationFor(seq: number, label = ""): Invitation {
   return {
     id: `inv${seq}`,
+    label,
     created_at: new Date(2026, 0, 1, 12).toISOString(),
     expires_at: new Date(2026, 0, 8, 12).toISOString(),
   };
@@ -1013,8 +1014,8 @@ export const space = {
   vendors: [] as CatalogVendor[],
   // What the catalog's cache holds, like catalog_status answers.
   catalog: null as CatalogStatus | null,
-  // The Users the Space lists, and the invitation that still admits one. A
-  // create replaces the pending invitation; its secret appears only in that
+  // The Users the Space lists, and the invitations that still admit one User
+  // each. A create adds a pending invitation; its secret appears only in that
   // answer.
   users: defaultUsers() as User[],
   invitations: [] as Invitation[],
@@ -3121,14 +3122,16 @@ export class FakeCommands {
         space.computersCapability.space_limit = asked.desktops_per_space;
         return { ...asked, user: account.id } as T;
       }
-      case "invitation_create": {
+      case "invitation_create":
+      case "invitation_create_labeled": {
         if (!space.account.is_admin) {
           throw refuseCommand("forbidden", "only the Space Owner or an Admin invites a User");
         }
         space.invitationSeq += 1;
-        const invitation = invitationFor(space.invitationSeq);
-        // Making a new link replaces the pending invitation.
-        space.invitations = [invitation];
+        // The unlabelled create carries no args; the labeled one names its label.
+        const asked = (args ?? {}) as { label?: string | null };
+        const invitation = invitationFor(space.invitationSeq, asked.label?.trim() ?? "");
+        space.invitations = [invitation, ...space.invitations];
         return {
           user: space.account.id,
           invitation: { ...invitation },
