@@ -4,7 +4,7 @@
 
 ## Authority
 
-Owned by space. Every other topic depends on a Space to hold its record.
+Owned by space. Every other topic depends on a Space to hold its record, and the GUI, the CLI, and a Bot's loop reach it through the Command surface this page states.
 
 ## Laws
 
@@ -14,16 +14,58 @@ Owned by space. Every other topic depends on a Space to hold its record.
 4. A reader skips an event it does not understand only when its kind affects presentation alone.
 5. A listener beyond the Space's own machine requires TLS or a trusted proxy that terminates it, and the Space refuses to start without either.
 6. The Space checks `Host` and `Origin` before it authenticates a request, except that a request that carries a bearer token skips the `Origin` check.
+7. The GUI, the CLI, and a Bot's loop reach a Space through the Command surface for every action except the transfer of a File's bytes.
+8. A command runs once, however many times its caller sends it.
+9. A caller and a Space agree on a version before the first command.
+10. A command, its events, and the work it starts are stored together or not at all.
+11. A command names a File by its id, and a File's bytes travel over HTTP beside the Command surface.
+12. A command that starts a run confirms when the Space queues the run, and its first result names the run and the place it holds.
 
 ## The listener
 
-A Space listens on the loopback address of the machine that runs it, unless its operator binds it to a private address behind a TLS proxy. A listener beyond the machine requires a public https origin, and a Space refuses to start without one.
+A Space listens on the loopback address of the machine that runs it, unless its Operator binds it to a private address behind a TLS proxy. A listener beyond the machine requires a public https origin, and a Space refuses to start without one.
 
-A public origin names the TLS proxy in front; the operator keeps the Space's listener off the public network.
+A public origin names the TLS proxy in front; the Operator keeps the Space's listener off the public network.
 
-A loopback peer is trusted as the Space's own machine. An operator MAY name other proxies. The Space reads a forwarded client address only from a trusted peer, and only from the last value of the request's `X-Forwarded-For`.
+A loopback peer is trusted as the Space's own machine. An Operator MAY name other proxies. The Space reads a forwarded client address only from a trusted peer, and only from the last value of the request's `X-Forwarded-For`.
 
 It counts sign-in limits for that address; a request from any other peer is counted by its own address.
+
+## The Command surface
+
+The Command surface is the set of commands a Space accepts and the events it sends. Every client reaches a Space through it, the browser client, the CLI, and a Bot's loop alike. One definition of it produces the Space's types and the clients' types.
+
+A command carries an identifier from its caller, the scope it acts in, and its parameters. A caller that sends a command again receives the result of the first one, or a conflict. The result of a run-starting command settles when its run ends; a caller that sends the command again before then waits for the settled result.
+
+A command is accepted when the Space holds it, committed when the record holds it, and confirmed when its effect outside the Space is done. That effect is the run's place in the queue when the command starts a run. Each is a separate event to the caller.
+
+### Versions
+
+Within one major version, a newer Space accepts an older caller.
+
+A caller and a Space tell each other what they can do. A missing capability that is optional fails only the command that needs it. A missing capability that protects data or authority ends the connection and names the upgrade.
+
+A caller declares the Presentation event kinds it reads as a capability. The Command surface defines the capability names and the fixed set of kinds each one admits; [Events](#events) states how a later kind reaches a caller. A capability admits no kind added after it was published; a later kind needs a new capability name.
+
+| Capability | Kinds it admits |
+| --- | --- |
+| `memory` | `neha.memory.added`, `neha.memory.removed`, `neha.memory.answered` |
+| `compaction` | `neha.chat.compacted` |
+| `plan` | `neha.run.planned` |
+| `package_report` | `neha.plugin.reported` |
+| `vault` | `neha.vault.requested`, `neha.vault.saved`, `neha.vault.answered`, `neha.vault.declined`, `neha.vault.removed`, and `neha.vault.used` |
+| `vault_update` | `neha.vault.updated` |
+| `screen` | `neha.computer.control`, `neha.run.waiting`, `neha.run.resumed` |
+
+A caller that names the `thinking` capability reads a Model's thinking mapping in Provider event payloads and the `off` thinking level. A caller that does not receives the shape written before those existed: Provider Model events carry no mapping, and a Bot set to `off` arrives as a level clear.
+
+Turning full access on needs the consent version the Space states. An older caller that sends none is refused, and nothing is recorded.
+
+A request that names a working directory carries its write authorization, so a client written before the marker existed is refused and told to upgrade. The CLI sends the marker with `--cwd`; the browser composer names no directory.
+
+### Streams
+
+A client reads events from a cursor and resumes from it after a reconnect. A cursor the Space can no longer serve gives the client a fresh snapshot.
 
 ## Pairing
 
@@ -47,7 +89,7 @@ The File store only grows: the Space never overwrites an object and never delete
 
 A backup of a Space is its home directory with the objects in the File store. A restore on another machine also needs the Vault's master key.
 
-The operator MAY configure server-side encryption with a KMS key (SSE-KMS) for the objects in an S3-compatible bucket.
+The Operator MAY configure server-side encryption with a KMS key (SSE-KMS) for the objects in an S3-compatible bucket.
 
 Storage is one seam: above it, no directory name and no bucket name appears.
 
@@ -59,7 +101,7 @@ The Space keeps the schema version of its record inside the record's database, a
 
 A Space migrates the record of an older version in place, in one transaction, and a migration that fails leaves the version it found.
 
-A Space refuses to start when the record's version is newer than its build's, and the refusal names both versions. An older build refuses a record a newer build migrated, so a downgrade needs the operator's own copy of the home.
+A Space refuses to start when the record's version is newer than its build's, and the refusal names both versions. An older build refuses a record a newer build migrated, so a downgrade needs the Operator's own copy of the home.
 
 Adding a Presentation event kind changes no table, so the record's schema version does not change.
 
@@ -79,7 +121,7 @@ A caller that does not name a later kind receives no frame for it, and its curso
 
 A skipped kind never advances a cursor past an event before it: a later event that arrives first is read through the record in order. A command publishes the events it wrote in record order.
 
-A caller names the capability that admits a later kind; the command surface defines the capability names and the fixed set of kinds each one admits, as [CLI](../cli/design.md#versions) states. A capability admits no kind added after it was published; a later kind needs a new capability name.
+A caller names the capability that admits a later kind, as [the Command surface](#the-command-surface) states.
 
 A capable caller still receives only the events its account can see.
 
@@ -153,15 +195,15 @@ The record holds these kinds for a Bot's memory:
 
 The `replaces` list names every entry the write replaces, so a replay applies the whole write or none.
 
-For each memory tool result the Bot receives, the Space records the exact answer, including a no-op, a refusal, or an error. The answer is appended in the same commit as the entry changes the call makes, or alone when the call changes no memory entry. A replay takes the recorded answer and does not run the memory call again.
+For each memory tool result the Bot receives, the Space records the exact answer, including a no-op, a refusal, or an error. The answer is appended in the same commit as the entry changes the call makes, or alone when the call changes no Memory entry. A replay takes the recorded answer and does not run the memory call again.
 
 Each memory kind is a Presentation event: a reader that does not know the kind skips it and asks for no upgrade.
 
-A `neha.memory.added` event and a `neha.memory.answered` event are authored by the Bot, with the acting User. A `neha.memory.removed` event is authored by the User who removes the entry; the Bot authors it, acting for that User, when it removes a `note`.
+A `neha.memory.added` event and a `neha.memory.answered` event are authored by the Bot, with the Acting User. A `neha.memory.removed` event is authored by the User who removes the entry; the Bot authors it, acting for that User, when it removes a `note`.
 
-A memory event goes only to its author or acting User, so the owner never receives a `user` entry's text.
+A memory event goes only to its author or Acting User, so the owner never receives a `user` entry's text.
 
-The owner reads an entry's metadata through the command surface.
+The owner reads an entry's metadata through the Command surface.
 
 ## Vault events
 
@@ -169,7 +211,7 @@ The record holds these kinds for the Vault and a Credential request:
 
 | Kind | Author | What it records |
 | --- | --- | --- |
-| `neha.vault.requested` | Bot, acting | The request: its id, run, step, index, and call; the Chat, Bot, and acting User; the kind, name, label, and purpose; and the entry it replaces |
+| `neha.vault.requested` | Bot, acting | The request: its id, run, step, index, and call; the Chat, Bot, and Acting User; the kind, name, label, and purpose; and the entry it replaces |
 | `neha.vault.saved` | User | The entry: its id, owner, kind, name, label, and hint; the Bots that MAY use it; the sealed generation that holds its value; the request it answers; and the entry it replaces |
 | `neha.vault.updated` | User | The entry: its id and owner, its label, hint, and Bots; `value_replaced`, whether the same command replaced its value; and the new sealed generation when it did, absent for a metadata edit |
 | `neha.vault.answered` | Bot, acting | The run, step, and call, and the answer a credential tool gave |
@@ -177,11 +219,11 @@ The record holds these kinds for the Vault and a Credential request:
 | `neha.vault.removed` | User, or Bot acting | The entry's id |
 | `neha.vault.used` | Bot, acting | The entry, the Bot, and the Computer of one action that carried the value |
 
-The kinds are Presentation events, and a caller reads them by declaring a capability that [CLI](../cli/design.md#versions) defines. `vault_update` admits `neha.vault.updated`, and a caller declares it alongside `vault`, which admits the other six kinds.
+The kinds are Presentation events, and a caller reads them by declaring a capability that [the Command surface](#the-command-surface) defines. `vault_update` admits `neha.vault.updated`, and a caller declares it alongside `vault`, which admits the other six kinds.
 
 A caller that declares only `vault` receives `neha.vault.saved` without the sealed generation reference, because that reference belongs to `vault_update`. A caller that also declares `vault_update` receives it, and the record keeps it.
 
-A Vault event goes only to its author or acting User, as [Event visibility](#event-visibility) states. No event carries a Vault value: the record holds the entry's metadata alone.
+A Vault event goes only to its author or Acting User, as [Event visibility](#event-visibility) states. No event carries a Vault value: the record holds the entry's metadata alone.
 
 The Vault listing carries each existing entry's last use, derived from the latest `neha.vault.used` event for it. The use is projection state, replayed from the record, and it is not an event of its own.
 
@@ -197,7 +239,7 @@ The record holds this kind for a compacted conversation:
 
 It is a Presentation event: a reader that does not know the kind skips it and asks for no upgrade.
 
-The event is authored by the Bot with the acting User.
+The event is authored by the Bot with the Acting User.
 
 The event marks the span up to `up_to_seq` as compacted, where `up_to_seq` is the sequence of the last Message the summary includes. The record keeps every original Message.
 
@@ -217,7 +259,7 @@ The redirect reads the Run, then takes the Bot's gate and reads it again. A Run 
 
 ## Event visibility
 
-Realtime events and snapshots go only to the User whose account is the event's author or acting User. Space-level events (`neha.user.joined`, `neha.user.updated`, `neha.user.transferred`, `neha.provider.added`, `neha.provider.models_updated`) go to every account, because each one's data is already readable through the user list, `provider list`, or `model list`.
+Realtime events and snapshots go only to the User whose account is the event's author or Acting User. Space-level events (`neha.user.joined`, `neha.user.updated`, `neha.user.transferred`, `neha.provider.added`, `neha.provider.models_updated`) go to every account, because each one's data is already readable through the user list, `provider list`, or `model list`.
 
 A `neha.invitation.changed` event goes only to the Space Owner and the Admins, the accounts that can read the pending invitation. An event the account cannot see still advances its cursor.
 
@@ -255,4 +297,4 @@ Provider keys, MCP credentials, and the VAPID key remain private files under `se
 
 ## Who can read the record
 
-A Space reads its record in clear. The operator of a Space can read the record and what passes through it from a Local Computer.
+A Space reads its record in clear. The Operator of a Space can read the record and what passes through it from a Local Computer.

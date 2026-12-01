@@ -2,7 +2,7 @@
 
 ## Authority
 
-Owned by messaging. A Notification depends on [Chat](../chat/product.md) and [Group](../group/product.md) for what happened and on [Space](../../space/product.md) for reaching the client.
+Owned by [messaging](../product.md). A Notification depends on [Chat](../chat/product.md) and [Group](../group/product.md) for what happened and on [Space](../../space/product.md) for reaching the client.
 
 ## Laws
 
@@ -24,19 +24,9 @@ A Bot's progress never starts a Notification, and a stopped Run starts none: it 
 
 ## Needs attention
 
-A waiting Approval, Credential request, or takeover request waits for the User's answer. The client shows no Needs attention view.
+A Notification for a waiting item points at that item. [Messaging](../product.md#waiting) states what waits and when the wait ends, and [State](../product.md#state) states where the wait shows.
 
-The state shows on the Bot's roster row and in the Chat's header. The row names the reason the Bot waits, and the header keeps its waiting pill while its Chat waits.
-
-The pill opens the Approval or Credential request Card that asked.
-
-The client lists only what the User can read.
-
-The wait ends when the User answers it, when the User takes control of the screen or declines the takeover request, or when the User stops or redirects the Run.
-
-The state is a projection of the record, not a second stream of Messages.
-
-A Notification for a waiting item points at that item.
+The header keeps its waiting pill while its Chat waits, and the pill opens the Approval or Credential request Card that asked.
 
 ## Default levels
 

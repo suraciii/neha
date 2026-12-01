@@ -43,7 +43,7 @@ The Space keeps the statement after the Computer's channel drops, and its view c
 
 The greeting states whether the Computer declares screen-control support. For a Computer that does, the greeting carries `permissions`: each permission's `kind` and a `state`.
 
-A `DeviceFrame::Permissions` frame replaces that list, and the daemon MAY send one at any time. The Space keeps the last list after the channel drops, as it keeps the access statement.
+A `DeviceFrame::Permissions` frame replaces that list, and the Computer process MAY send one at any time. The Space keeps the last list after the channel drops, as it keeps the access statement.
 
 A client's check asks the Space to read a Computer's permissions again. The Space asks the Computer, and the Computer answers with a fresh `DeviceFrame::Permissions` frame.
 
@@ -65,7 +65,7 @@ A Computer keeps one Workspace. A Hosted Computer keeps it in the Space, whether
 
 A Workspace holds one directory for each Bot assigned to the Computer. A Bot's actions start in its own directory. The Space creates the directory when the Bot first works there.
 
-A Local Computer keeps its Workspace under one root, and the machine's owner can choose another root for it. A Local pairing MAY record no Workspace root; the root its daemon serves is the one its runs use.
+A Local Computer keeps its Workspace under one root, and the machine's owner can choose another root for it. A Local pairing MAY record no Workspace root; the root its Computer process serves is the one its runs use.
 
 A Hosted Computer's Workspace root is derived from the Space home and the Computer id. The record's `workspace` field names the root a Local Computer serves; a Hosted Computer's root follows the current home.
 
@@ -105,7 +105,7 @@ The process-local sandbox shares the machine's network, so the Bot's shell reach
 
 The file tools stay in the Workspace, and the other writable place is the container's own `/tmp` tmpfs. The worker listens on no port.
 
-A machine that cannot start its sandbox does not serve as a process-local Computer, except for an explicitly opted-in Windows Local Computer. A worker container uses its container runtime as the sandbox. The Space accepts a Windows daemon's truthful `sandbox: false` only when its operator sets `NEHA_ALLOW_UNSANDBOXED_COMPUTERS=1`.
+A machine that cannot start its sandbox does not serve as a process-local Computer, except for an explicitly opted-in Windows Local Computer. A worker container uses its container runtime as the sandbox. The Space accepts a Windows Computer process's truthful `sandbox: false` only when its Operator sets `NEHA_ALLOW_UNSANDBOXED_COMPUTERS=1`.
 
 The desktop sets the opt-in for its bundled Space after the owner accepts the warning. Such a Computer has no OS fence, and its owner MUST treat approvals and Bot trust as the boundary.
 
@@ -133,7 +133,7 @@ A reset runs only when no Bot on the Computer has a queued, running, or waiting 
 
 A process-local Hosted Computer is online while the Space process runs. A worker-backed Hosted Computer is online while its worker's channel is up.
 
-A worker-backed Hosted Computer is created stopped. Its deployment starts it when the Computer has queued, running, or waiting work, or when its operator configured it always on. It stops after an idle period with no such work.
+A worker-backed Hosted Computer is created stopped. Its deployment starts it when the Computer has queued, running, or waiting work, or when its Operator configured it always on. It stops after an idle period with no such work.
 
 A waiting run starts when the worker's channel connects. A User MAY wake or stop a Desktop; a Wake holds it awake for ten minutes without work, and the idle period applies after the hold.
 
@@ -143,7 +143,7 @@ Deleting a Computer is specified: its owner MAY delete a Hosted Computer that is
 
 The Space asks the Supervisor to delete the worker (a missing worker counts as deleted), appends `neha.computer.deleted` authored by the owner, then the projection removes the Computer. The Space removes the Workspace best-effort.
 
-If the append fails after the worker is deleted, the record still names the Computer and the manager recreates the worker when work needs it.
+If the append fails after the worker is deleted, the record still names the Computer and the Supervisor recreates the worker when work needs it.
 
 Removing a Bot removes its directory when that removal is implemented; the Computer's worker and Workspace root stay while another Bot uses them. Saving and restoring a Workspace are not yet specified.
 
@@ -201,7 +201,7 @@ A resume moves no generation: the control transition that freed the screen alrea
 
 A session's held keys and buttons belong to it: ending or replacing its control puts up only what it held, and another viewer's departure changes nothing. A key or button the channel cannot deliver ends that input session.
 
-A Bot asks for control with a takeover request. The User takes control or declines, and the Bot continues either way.
+A Bot asks for control with a Takeover request. The User takes control or declines, and the Bot continues either way.
 
 The record keeps each change of control as `neha.computer.control` (a move of the Bot away from its screen ends the control with the action `moved`), each wait of a run as `neha.run.waiting`, and the end of a wait as `neha.run.resumed`.
 

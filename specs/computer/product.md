@@ -76,7 +76,7 @@ A run that already started keeps the Computer it started on; [design](design.md#
 
 ## Desktops
 
-A Desktop is a worker-backed Hosted Computer. Every User MAY create one, up to the Space's per-User and per-Space quotas. The Space Owner or an Admin sets the quotas; until then the operator's defaults apply.
+A Desktop is a worker-backed Hosted Computer. Every User MAY create one, up to the Space's per-User and per-Space quotas. The Space Owner or an Admin sets the quotas; until then the Operator's defaults apply.
 
 Every path that creates a Desktop enforces the effective quotas. Every User reads the per-User quota their Computers list shows; only the Space Owner or an Admin changes them. A process-local Hosted Computer is not a Desktop.
 
@@ -86,7 +86,7 @@ The Space Owner or an Admin MAY read every Hosted Computer, including each User'
 
 The Space Owner or an Admin MAY stop any Hosted Computer's worker, even one with work or a watcher. That stop is live-only and records nothing; a Space that keeps Desktops awake refuses it.
 
-A run in flight then fails or becomes unknown, as a lost channel does. Queued or waiting work wakes the Desktop again on the manager's next tick.
+A run in flight then fails or becomes unknown, as a lost channel does. Queued or waiting work wakes the Desktop again on the Supervisor's next tick.
 
 A Desktop is asleep, starting, or awake. A run wakes it, and its owner MAY wake or stop it from the Computers list. A Wake holds a Desktop awake without work for ten minutes; the idle period applies after the hold.
 
@@ -152,7 +152,7 @@ A Bot on a Hosted Computer starts in its own directory inside its Computer's Wor
 
 On a Local Computer, a Bot starts in its own directory inside its Computer's Workspace, and its default write range is that directory. It reads what the machine's user can read. [Design](design.md#isolation) hides the Computer's own configuration directory from a Bot with granted folders.
 
-A Windows Local Computer is an explicitly unsandboxed mode. Its commands run with the machine user's rights, not only in the Bot's folder; the owner accepts a warning before Neha starts it, and the Space operator opts in on the wire. Grants, full access, and a run directory are unavailable in this mode.
+A Windows Local Computer is an explicitly unsandboxed mode. Its commands run with the machine user's rights, not only in the Bot's folder; the owner accepts a warning before Neha starts it, and the Space Operator opts in on the wire. Grants, full access, and a run directory are unavailable in this mode.
 
 On a Computer that several Bots share, one Bot at a time controls the keyboard and mouse.
 
@@ -187,7 +187,7 @@ A credential never appears in a Chat or a Group.
 
 ## Revoking a Local Computer
 
-The owner of a Local Computer MAY revoke its access to the Space. Revocation deletes the machine's credential and disconnects its running daemon; the machine MUST pair again to serve the Space.
+The owner of a Local Computer MAY revoke its access to the Space. Revocation deletes the machine's credential and disconnects its running Computer process; the machine MUST pair again to serve the Space.
 
 The Computer record stays. It is shown offline, its Bots stay assigned and wait, and a later pairing creates a new Computer rather than restoring the old credential.
 

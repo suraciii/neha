@@ -2,7 +2,7 @@
 
 ## Authority
 
-Owned by messaging. A Group depends on [Message](../message/product.md) for its stream, on [Chat](../chat/product.md) for the state it shares with a Chat, and on [Bot](../../bot/product.md) for who can add a Bot.
+Owned by [messaging](../product.md). A Group depends on [Message](../message/product.md) for its stream, on [Chat](../chat/product.md) for the state it shares with a Chat, and on [Bot](../../bot/product.md) for who can add a Bot.
 
 ## Laws
 
@@ -32,7 +32,7 @@ A Bot's handoff to another Bot is a Message in the Group that addresses that Bot
 
 ## State and approvals
 
-A Group's row in the roster shows the Group's name, its members, the latest Message, and the same states a Chat shows.
+A Group's row in the roster shows the Group's name, its members, the latest Message, and the same states a Chat shows, as [Messaging](../product.md#state) states.
 
 An Approval or a Question appears in the Group where the request was made. Every member sees it; the User the Bot acts for answers it, and the others see who it waits for.
 

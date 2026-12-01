@@ -2,7 +2,7 @@
 
 ## Authority
 
-Owned by messaging. Search depends on [Message](../message/product.md), [File](../message/product.md), [Bot](../../bot/product.md), and [Group](../group/product.md) for what it covers.
+Owned by [messaging](../product.md). Search depends on [Message](../message/product.md), [File](../message/product.md), [Bot](../../bot/product.md), and [Group](../group/product.md) for what it covers.
 
 ## Laws
 

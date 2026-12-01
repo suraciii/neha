@@ -9,7 +9,7 @@ Owned by bot. A Bot's work depends on [Computer](../computer/product.md) for whe
 ## Laws
 
 1. A Bot's loop acts as the Bot and holds no record.
-2. Every action a Bot takes runs on its Computer or through an MCP server; a memory or `plan` tool is a record operation.
+2. Every action a Bot takes runs on its Computer or through an MCP server; a memory or `plan` tool is a Record operation.
 3. What a Bot has seen is reconstructible from the record.
 4. A Bot does only what Neha can enforce on its Computer, at an MCP server, or in the record.
 5. A run stops between two of its actions and never inside one.
@@ -17,7 +17,7 @@ Owned by bot. A Bot's work depends on [Computer](../computer/product.md) for whe
 
 ## Where work runs
 
-The built-in loop runs with the Space. It reaches the Space as the Bot does, through the command surface, with the credential the Space gave the Bot.
+The built-in loop runs with the Space. It reaches the Space as the Bot does, through the Command surface, with the credential the Space gave the Bot.
 
 The built-in loop sends a Bot's actions to the Computer: commands, file reads and writes, and screen actions. The Model, the Bot's memory, and its conversation live in the Space.
 
@@ -63,7 +63,7 @@ The projection keeps the newest event of one Run. A plan write answers one unref
 
 The event is a Presentation event: a reader that does not know it skips it. A Bot writes it acting for the User it acts for, as it writes a memory answer.
 
-The built-in loop offers a `plan` tool that takes `{ entries: [{ title, state }] }`. A `plan` call is a record operation, not an Action: it runs no Computer action, asks no approval, and no Ask or Allow rule covers it.
+The built-in loop offers a `plan` tool that takes `{ entries: [{ title, state }] }`. A `plan` call is a Record operation, not an Action: it runs no Computer action, asks no approval, and no Ask or Allow rule covers it.
 
 Each entry names only `title` and `state`, and the states are the three a Plan entry defines. A `plan` call with another state or field is refused and records no Plan.
 
@@ -83,7 +83,7 @@ A run stops between two actions when it waits for an Approval or an answer, when
 
 A run resumes after the User submits a Credential request, replaying recorded answers and never running an action twice.
 
-A run that yields to a User's control records `neha.run.waiting` with reason `control`. A takeover request records it with reason `takeover`, the sentence the User reads, and a request identity. Neither records a start for the action the run stood before, so the resumed step meets that action as new work.
+A run that yields to a User's control records `neha.run.waiting` with reason `control`. A Takeover request records it with reason `takeover`, the sentence the User reads, and a request identity. Neither records a start for the action the run stood before, so the resumed step meets that action as new work.
 
 The end of a wait is recorded as `neha.run.resumed` with reason `control`, `takeover_accepted`, or `takeover_declined`, and the sentence its first request reads. A run whose wait has a resume after it is not waiting: a later approval or a later wait replays as the run's own event.
 
@@ -148,11 +148,11 @@ A run that only waits in the queue has no work to stop, so a Message sent to the
 
 Before an action, the loop asks whether to proceed. A File action asks like any other. The first use of a Local Computer is never covered by a lasting rule.
 
-The Space allows by default. It waits when the action is the first one on a Local Computer for the Bot and acting User on that machine, or when a lasting Ask rule matches without a more specific Allow rule.
+The Space allows by default. It waits when the action is the first one on a Local Computer for the Bot and Acting User on that machine, or when a lasting Ask rule matches without a more specific Allow rule.
 
 It also waits before a screen action of a Bot on a Hosted Computer unless this run's consent or a lasting screen rule covers it. The consent covers every later screen action of that run, and a lasting answer writes an Allow rule for every screen tool.
 
-The Space also waits before the first call of a tool an MCP server gives the Bot and the acting User, and before the first run of a skill's script for them. An Always allow there writes a rule for that tool or that script alone.
+The Space also waits before the first call of a tool an MCP server gives the Bot and the Acting User, and before the first run of a skill's script for them. An Always allow there writes a rule for that tool or that script alone.
 
 A `write_file` that would write outside the Bot's write range also waits for the owner. [Computer](../computer/design.md#isolation) states that range, and the run's own working directory is part of it.
 
@@ -216,7 +216,7 @@ A message from another surface, a bridge, or another agent carries no authority,
 
 A skill that the Bot's owner enabled is an instruction. A skill adds no authority, and a script it carries runs only as one of the Bot's actions. A skill the Bot wrote itself becomes an instruction only when its owner approves it.
 
-A skill's script runs as the `run_skill_script` action, whose approval names the skill and the script. Its first run for the Bot and the acting User waits for an Allow, and an Always allow covers that script alone.
+A skill's script runs as the `run_skill_script` action, whose approval names the skill and the script. Its first run for the Bot and the Acting User waits for an Allow, and an Always allow covers that script alone.
 
 ## Memory and context
 
@@ -228,7 +228,7 @@ A `rule` entry's author is the User whose words gave it, and a `note` entry's au
 
 The Bot's job is the earliest `rule` among the entries in `owner` scope that still apply. A superseded entry is not a candidate, and a Bot whose owner holds no such rule gets no job section.
 
-The same text written again in the same Bot, kind, scope, and acting User changes nothing, so a replay adds no entry. Two Users who write the same text keep one entry each.
+The same text written again in the same Bot, kind, scope, and Acting User changes nothing, so a replay adds no entry. Two Users who write the same text keep one entry each.
 
 An entry that a write replaces is superseded: it applies to nothing and enters no prompt. A `remember` MAY replace several entries, and its replacement and write commit together.
 
@@ -236,13 +236,13 @@ The built-in loop offers `remember`, `forget`, and `list_memories`. `remember` w
 
 `forget` by text matches only an entry the caller reads and MAY remove; the owner removes another User's entry by the id its metadata names.
 
-`remember` names its targets by id, and each target is an entry of the same Bot that still applies and that the acting User can remove. A call with a target that is absent, superseded, or not removable changes no memory entry.
+`remember` names its targets by id, and each target is an entry of the same Bot that still applies and that the Acting User can remove. A call with a target that is absent, superseded, or not removable changes no Memory entry.
 
 A memory write is a record event and needs no approval. It records `neha.memory.added`, a removal records `neha.memory.removed`, and [Space](../space/design.md#memory-events) owns those kinds. A memory read records no entry change; its answer is still a record event.
 
-A memory tool is a record operation and not an Action: it never reaches the Computer, no unknown-action recovery applies to it, and no approval or Ask or Allow rule covers it.
+A memory tool is a Record operation and not an Action: it never reaches the Computer, no unknown-action recovery applies to it, and no approval or Ask or Allow rule covers it.
 
-A memory tool call's answer is a record event: it is appended with the entry changes the call makes, or alone when the call changes no memory entry. It covers a no-op, a refusal, and an error alike. A replay returns the recorded answer and does not run the call again; [Space](../space/design.md#memory-events) owns its kind `neha.memory.answered`.
+A memory tool call's answer is a record event: it is appended with the entry changes the call makes, or alone when the call changes no Memory entry. It covers a no-op, a refusal, and an error alike. A replay returns the recorded answer and does not run the call again; [Space](../space/design.md#memory-events) owns its kind `neha.memory.answered`.
 
 For one Bot, a memory read, a tool write, and a management removal form one serial order: each is planned and recorded without another of them in flight, and a second removal of one id sees the first one committed. A write and its answer commit together or not at all.
 
@@ -252,7 +252,7 @@ The byte limit of each kind, the refusal of a write that passes it, and the all-
 
 A `remember` result names the entry's id, kind, and scope, and the capacity left for that kind. A `forget` result names the entries it removed.
 
-The system prompt is rebuilt for every request from the entries that apply to the acting User and the conversation. The same record and request give the same prompt.
+The system prompt is rebuilt for every request from the entries that apply to the Acting User and the conversation. The same record and request give the same prompt.
 
 The prompt states the Bot's job first when it has one, then the other `rule` entries, then the `note` entries under a label that marks them as data, then the skills, then the tool instructions, then the current Plan. A Chat where the owner's entries do not apply, and a Group, get no job section.
 
@@ -296,12 +296,12 @@ The summary becomes the record event `neha.chat.compacted`, whose data [Space](.
 
 ## Credentials
 
-A Bot asks the acting User for a credential, reads the metadata of the Vault entries it MAY use, and removes one. The three tools are record operations and not Actions: a credential call reaches no Computer, asks no approval, and no Ask or Allow rule covers it.
+A Bot asks the Acting User for a credential, reads the metadata of the Vault entries it MAY use, and removes one. The three tools are Record operations and not Actions: a credential call reaches no Computer, asks no approval, and no Ask or Allow rule covers it.
 
 | Tool | Arguments | What it does |
 | --- | --- | --- |
 | `request_credential` | `label`, `purpose`, `kind`, `name`, `replace` | Asks the User for an entry; the run waits for the answer |
-| `list_vault` | None | Answers with the acting User's entries the Bot MAY use: name, kind, and hint |
+| `list_vault` | None | Answers with the Acting User's entries the Bot MAY use: name, kind, and hint |
 | `forget_credential` | `name` | Removes one such entry |
 
 Only `request_credential` makes the run wait; `list_vault` and `forget_credential` answer at once.
@@ -314,7 +314,7 @@ Only the `secret` kind can be created. A `secret` entry's name derives the varia
 
 A reserved name is refused. None of the three tools returns a value, and a refusal is the tool result the Model reads.
 
-A Vault entry's name never changes: it derives the environment variable and is how a Bot names the entry. The User changes an entry's label, hint, and Bots, or replaces its value, through the command surface, and only its owner MAY do so; no Bot tool changes an entry, and a replacement never returns the value.
+A Vault entry's name never changes: it derives the environment variable and is how a Bot names the entry. The User changes an entry's label, hint, and Bots, or replaces its value, through the Command surface, and only its owner MAY do so; no Bot tool changes an entry, and a replacement never returns the value.
 
 A `request_credential` call stops the run in Waiting. The Chat shows a Credential request Card with the entry's label, the Bot's purpose, and the name; the User types the value into a masked field and saves it or declines.
 
@@ -324,7 +324,7 @@ The loop writes `neha.vault.requested` to ask and `neha.vault.answered` with a t
 
 An action that never runs records no use. [Space](../space/design.md#vault-events) owns the seven kinds.
 
-A `secret` entry reaches a Bot's actions when the acting User owns the entry and the entry's `bots` field admits the Bot. That field is `all` or `chosen` with the Bots that MAY use it.
+A `secret` entry reaches a Bot's actions when the Acting User owns the entry and the entry's `bots` field admits the Bot. That field is `all` or `chosen` with the Bots that MAY use it.
 
 A change of the Bots reaches the next action through the record, and `list_vault` answers a changed hint. A replaced value is the one the next action carries; the old value is no longer delivered.
 

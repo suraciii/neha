@@ -62,7 +62,7 @@ A change to sharing takes effect for the next read. A reader whose access is rev
 
 ## Opening a Page
 
-A reader opens a Page Card or a Page from its Bot's [Library](../library/product.md). The viewer shows the Page's current title and version and its HTML, and a Back control returns to the Chat or Library it came from.
+A reader opens a Page Card or a Page from its Bot's [Library](#library). The viewer shows the Page's current title and version and its HTML, and a Back control returns to the Chat or Library it came from.
 
 The HTML runs sandboxed: it MAY run inline scripts and styles, but it has no same-origin access, no network, no forms, no popups, no top-level navigation, and no access to the Space. The Space serves the current version only, with a policy that enforces those limits and with the reader's access checked on every request.
 
@@ -89,8 +89,54 @@ The first release has no member removal and no Bot deletion. When those exist, a
 
 [CLI](../cli/product.md#pages) owns the commands. A Bot's shell saves Page content; a User's credential reads and manages a Page but never authors one.
 
+## Library
+
+A reader reaches a Bot's Library only through the fifth tab of the Bot's page, beside Activity, Computer, Info, and Rules & memory, which [Client](../client/product.md#bots) shows. It lists the Pages the reader can read and the Files the Bot delivered in Chats the reader can read.
+
+A Library is a view: it holds no record of its own, and pinning an item changes no Page, File, Message, or Space state.
+
+### What it holds
+
+The Pages belong to the Bot: the reader sees the Pages of this Bot that the reader can read. The Files belong to the Bot: the reader sees the Files this Bot delivered in Chats the reader can read.
+
+A File another User uploaded, a Workspace document, a Memory, a Vault entry, a Skill, and a Plugin are not Library items.
+
+The Space filters both kinds before it answers. The Library never lists a Page, a File name, or a Page title the reader cannot read. A Page the reader can read through its owner, People, or Space access appears even when its source Chat is gone.
+
+### Rows
+
+A Page row carries the Page's current title, the word `Page`, its current version, and whether the reader is not its owner. Activating the row opens the Page's current version in the [Page viewer](#opening-a-page). The row never opens the version a Card showed.
+
+A File row carries the File's name, size, and time. Activating the row downloads the File. The File row carries no preview and no editor.
+
+A row names only an item the reader can read. A removal, a Page deletion, or an access change removes the row when the Space reports it; the Library does not keep a stale row.
+
+### Narrowing and grouping
+
+Four filters narrow the list: All, Pages, Files, and Shared. Shared shows the Pages the reader reads as someone other than their owner; it shows no File. A narrowed list with no item states that it is empty rather than that the Library is empty.
+
+A pin is a preference of the reader's viewer, held outside the record. A pinned item appears first and does not repeat in a time group. Pinning a File and pinning a Page use the same control.
+
+The remaining rows fall into Today, This week, and Older by the time the Space reports. Each group orders its rows newest first.
+
+The Library uses the viewer's local time for the boundaries, and the week starts on Monday.
+
+### States
+
+A Library with no item says so. A Library still loading says it is loading rather than empty. A failed read names the failure and offers a retry.
+
+A Page event or a File arrival refreshes the open Library. The Library follows the record; it does not poll, and it does not keep a removed item visible.
+
+### Boundaries
+
+A Library is not a file manager. It does not upload, rename, move, delete, preview, or edit a File, and it does not show older Page versions. It offers no search.
+
+A Library is not a folder tree, a Workspace, or a knowledge base. A Bot's Library holds only what the Bot made and what the reader can read.
+
 ## Gaps
 
 Groups do not share Pages. Public links, old-version browsing, Page search, and pinned Pages are not in this release.
+
+Pins are per viewer and do not follow the caller to another browser profile. Search, sort controls, pagination, File previews, and a Page version browser are not in this release. A caller can open a Page from the Library only when the caller can use the Bot.
 
 A User cannot author a Page. Deleting a Bot and removing a member are not implemented yet; the lifecycle above states the rule those features MUST follow.

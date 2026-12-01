@@ -15,7 +15,7 @@ Owned by plugin. Every topic depends on this one for what a Plugin can replace.
 5. An installed Plugin is pinned to one content digest, and to one commit when it comes from a repository.
 6. Installing a Plugin never executes code from its source.
 7. A Space installs a Plugin only from a source its Admin allows.
-8. An installed Plugin writes to the record only through the command surface and only with the kinds the Kernel defines.
+8. An installed Plugin writes to the record only through the Command surface and only with the kinds the Kernel defines.
 9. A Plugin keeps its state outside the record.
 10. An MCP server's credential lives in the Vault and never reaches a Bot, the record, or a Computer. A Vault entry of kind secret is not an MCP server's credential and follows the Bot design instead.
 11. A tool a Plugin brings meets the same [Approval](../bot/design.md#approvals) as a built-in tool.
@@ -74,7 +74,7 @@ An invalid `plugin.json` rejects the package. An invalid skill, server entry, or
 
 A package comes from a repository pinned to a commit, a directory on Linux, or an index entry.
 
-An index is a directory served over HTTPS with an `index.json` at its base. An operator names the indexes a Space reads in `[plugins] indexes`, at most eight. The Space MUST refuse a configuration that names the same index base twice.
+An index is a directory served over HTTPS with an `index.json` at its base. An Operator names the indexes a Space reads in `[plugins] indexes`, at most eight. The Space MUST refuse a configuration that names the same index base twice.
 
 Plain HTTP is accepted only on a loopback address, for a Space served on this machine. A base names no user name and no password.
 
@@ -114,7 +114,7 @@ A tool's result enters the record as an action's result: text as text, an image 
 
 An MCP server's credential belongs to the Space or to one User. An Admin connects a server for the Space; a User connects it with their own credential.
 
-A call finds the credential by the server's id: the acting User's when one exists, and otherwise the Space's. With neither, the tool returns that the server is not connected and the call sends no request; a `stdio` server's call launches without a credential instead, and a credential attached to it reaches the process as `NEHA_MCP_TOKEN`.
+A call finds the credential by the server's id: the Acting User's when one exists, and otherwise the Space's. With neither, the tool returns that the server is not connected and the call sends no request; a `stdio` server's call launches without a credential instead, and a credential attached to it reaches the process as `NEHA_MCP_TOKEN`.
 
 ## Record
 

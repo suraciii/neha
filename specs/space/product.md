@@ -25,9 +25,9 @@ Owned by space. Every other topic depends on a Space to hold its record.
 
 A Space runs as a Local Space or a Hosted Space. The contract is the same.
 
-A Local Space runs on the computer where the desktop app starts it. It is created on first use, and its first User becomes its Space Owner. Another client, including a phone, reaches it only through an origin that computer exposes and that the other client can reach.
+A Local Space runs on the computer where the desktop app or `neha serve` starts it. It is created on first use, and its first User becomes its Space Owner. Another client, including a phone, reaches it only through an origin that computer exposes and that the other client can reach.
 
-A Hosted Space runs on a server. Its operator supplies the server and its origin; a Neha-run Hosted Space is the same contract with Neha as operator. Its Users reach it over the network.
+A Hosted Space runs on a server. Its Operator supplies the server and its origin; a Neha-run Hosted Space is the same contract with Neha as Operator. Its Users reach it over the network.
 
 A Hosted Space MAY run in containers. A containerized Hosted Space puts only its TLS proxy on a public port; the Space, its Supervisor, and its Hosted Computer workers run on private Docker networks.
 
@@ -61,7 +61,7 @@ A connected client shows the User's Bots, Chats, and Groups, the same on every c
 
 ## Who can read the record
 
-Whoever runs a Space can read its record and what passes through it from a Computer. A Local Space is run by its first User; a Hosted Space is run by its operator. A Neha-run Hosted Space is run by Neha.
+Whoever runs a Space can read its record and what passes through it from a Computer. A Local Space is run by its first User; a Hosted Space is run by its Operator. A Neha-run Hosted Space is run by Neha.
 
 ## Users
 
@@ -73,7 +73,7 @@ The Space Owner or an Admin changes the Space's settings. Every User reads the s
 
 First Bot decides whether a User who joins receives My Bot; it is on by default. [Bot](../bot/product.md#creating-a-bot) covers what a join creates.
 
-The Space Owner or an Admin sets the Space's Desktop quotas, per User and per Space. The operator's defaults apply until one does.
+The Space Owner or an Admin sets the Space's Desktop quotas, per User and per Space. The Operator's defaults apply until one does.
 
 ## Model providers
 
@@ -81,7 +81,7 @@ An Admin connects the Space's model providers. [Model](../model/product.md) cove
 
 ## Storage
 
-The Space's operator chooses where it keeps the bytes of its Files, through the Space's configuration.
+The Space's Operator chooses where it keeps the bytes of its Files, through the Space's configuration.
 
 ## Usage budget
 
