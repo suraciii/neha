@@ -17,8 +17,8 @@ use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
     ActionStatus, ApprovalReason, ApprovalScope, Author, BotAccess, CardData, Caution,
     ComputerSharing, Event, EventData, FULL_ACCESS_CONSENT_VERSION, McpScope, McpTransport,
-    PAGE_CARD_KIND, PageAccess, PageCardReference, PlanEntry, PlanState, RuleEffect, RunReply,
-    RunResumeReason, RunWaitReason, ScreenControlAction, SkillLibrary, TakeoverAnswer,
+    PAGE_CARD_KIND, PageCardReference, PlanEntry, PlanState, RuleEffect, RunReply, RunResumeReason,
+    RunWaitReason, ScreenControlAction, SkillLibrary, TakeoverAnswer,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -35,9 +35,9 @@ pub use neha::surface::{PageSummary as PageSummaryView, PageView};
 use crate::model::Usage;
 use crate::store::Projection;
 
+mod pages;
 mod providers;
 pub(crate) use providers::{LEGACY_THINKING_LEVELS, legacy_thinking_levels};
-
 /// A person in the Space.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
@@ -2744,148 +2744,11 @@ impl Projection for State {
                     seq: event.seq,
                 });
             }
-            EventData::PageCreated(data) => {
-                let Author::Bot(author) = event.author else {
-                    return Err("a Page must be authored by a Bot".to_owned());
-                };
-                let acting = event
-                    .acting
-                    .ok_or("a Page names the User it was made for")?;
-                if author != data.bot || acting != data.owner {
-                    return Err("a Page's author and acting User must match its record".to_owned());
-                }
-                if !self.users.contains_key(&data.owner) {
-                    return Err("a Page's owner must be an existing User".to_owned());
-                }
-                if !self.bots.contains_key(&data.bot) {
-                    return Err("a Page's Bot must exist".to_owned());
-                }
-                let Some(chat) = self.chats.get(&data.source_chat) else {
-                    return Err("a Page must come from an existing Chat".to_owned());
-                };
-                if chat.bot != data.bot || chat.owner != data.owner {
-                    return Err("a Page must come from its Bot's Chat with its owner".to_owned());
-                }
-                if self.pages.contains_key(&data.page) {
-                    return Err("a Page cannot be created twice".to_owned());
-                }
-                self.pages.insert(
-                    data.page,
-                    PageRecord {
-                        view: PageView {
-                            id: data.page,
-                            chat: data.source_chat,
-                            owner: data.owner,
-                            bot: data.bot,
-                            title: data.title,
-                            access: PageAccess::OwnerOnly,
-                            current_version: 0,
-                            media_type: String::new(),
-                            size: 0,
-                            sha256: String::new(),
-                            created: event.at,
-                            updated: event.at,
-                            seq: event.seq,
-                        },
-                        versions: HashMap::new(),
-                    },
-                );
-            }
-            EventData::PageSaved(data) => {
-                let Author::Bot(author) = event.author else {
-                    return Err("a Page version must be authored by a Bot".to_owned());
-                };
-                let acting = event
-                    .acting
-                    .ok_or("a Page version names the User it was made for")?;
-                let page = self
-                    .pages
-                    .get_mut(&data.page)
-                    .ok_or("a Page version must belong to an existing Page")?;
-                if page.view.bot != author || page.view.owner != acting {
-                    return Err("a Page version must come from its Page's Bot and owner".to_owned());
-                }
-                let next = page.view.current_version.checked_add(1);
-                if next != Some(data.version) {
-                    return Err("a Page version must follow the current one".to_owned());
-                }
-                page.view.current_version = data.version;
-                page.view.media_type = data.media_type.clone();
-                page.view.size = data.size;
-                page.view.sha256 = data.sha256.clone();
-                page.view.updated = event.at;
-                page.view.seq = event.seq;
-                page.versions.insert(
-                    data.version,
-                    PageVersionView {
-                        version: data.version,
-                        media_type: data.media_type,
-                        size: data.size,
-                        sha256: data.sha256,
-                        at: event.at,
-                        seq: event.seq,
-                    },
-                );
-            }
-            EventData::PageRenamed(data) => {
-                let Author::User(author) = event.author else {
-                    return Err("a Page rename must be authored by a User".to_owned());
-                };
-                let page = self
-                    .pages
-                    .get_mut(&data.page)
-                    .ok_or("a renamed Page must exist")?;
-                if page.view.owner != author {
-                    return Err("only a Page's owner renames it".to_owned());
-                }
-                page.view.title = data.title;
-                page.view.updated = event.at;
-                page.view.seq = event.seq;
-            }
-            EventData::PageAccessChanged(data) => {
-                let Author::User(author) = event.author else {
-                    return Err("a Page sharing change must be authored by a User".to_owned());
-                };
-                let page = self
-                    .pages
-                    .get_mut(&data.page)
-                    .ok_or("a shared Page must exist")?;
-                if page.view.owner != author {
-                    return Err("only a Page's owner changes its sharing".to_owned());
-                }
-                if page.view.access != data.previous {
-                    return Err(
-                        "a Page sharing change must start from its current access".to_owned()
-                    );
-                }
-                data.access.validate().map_err(|error| error.to_string())?;
-                if let PageAccess::People { users } = &data.access {
-                    for user in users {
-                        if *user == page.view.owner || !self.users.contains_key(user) {
-                            return Err("a Page's People must be other existing Users".to_owned());
-                        }
-                    }
-                }
-                page.view.access = data.access;
-                page.view.updated = event.at;
-                page.view.seq = event.seq;
-            }
-            EventData::PageDeleted(data) => {
-                let Author::User(author) = event.author else {
-                    return Err("a Page delete must be authored by a User".to_owned());
-                };
-                let page = self
-                    .pages
-                    .get(&data.page)
-                    .ok_or("a deleted Page must exist")?;
-                if page.view.owner != author {
-                    return Err("only a Page's owner deletes it".to_owned());
-                }
-                if page.view.access != data.access {
-                    return Err("a Page deletion must carry its current access".to_owned());
-                }
-                self.pages.remove(&data.page);
-            }
+            EventData::PageCreated(data) => pages::apply_created(self, event, data)?,
+            EventData::PageSaved(data) => pages::apply_saved(self, event, data)?,
+            EventData::PageRenamed(data) => pages::apply_renamed(self, event, data)?,
+            EventData::PageAccessChanged(data) => pages::apply_access_changed(self, event, data)?,
+            EventData::PageDeleted(data) => pages::apply_deleted(self, event, data)?,
             EventData::MessageAdded(data) => {
                 if data
                     .file
