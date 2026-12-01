@@ -301,16 +301,13 @@ pub async fn execute(
         CommandCall::PasswordChange { .. } => {
             // The caller and command id are part of what is keyed, so another
             // account's command id cannot match this caller's request.
-            let mut payload = command_id.to_string().into_bytes();
-            payload.push(b':');
-            payload.extend_from_slice(account.id.to_string().as_bytes());
-            payload.push(b':');
-            payload.extend_from_slice(
-                &serde_json::to_vec(&command).map_err(|_| ApiError::internal("bad command"))?,
-            );
-            context
-                .secrets
-                .command_fingerprint("password-change", &payload)
+            bound_fingerprint(
+                context.secrets,
+                "password-change",
+                command_id,
+                account.id,
+                &command,
+            )?
         }
         // A Vault command carries a value the record never keeps. Its
         // fingerprint is keyed with the Space's master key, and the caller and
@@ -320,14 +317,7 @@ pub async fn execute(
         CommandCall::VaultSet(_)
         | CommandCall::VaultSubmit { .. }
         | CommandCall::VaultReplace { .. } => {
-            let mut payload = command_id.to_string().into_bytes();
-            payload.push(b':');
-            payload.extend_from_slice(account.id.to_string().as_bytes());
-            payload.push(b':');
-            payload.extend_from_slice(
-                &serde_json::to_vec(&command).map_err(|_| ApiError::internal("bad command"))?,
-            );
-            context.secrets.command_fingerprint("vault", &payload)
+            bound_fingerprint(context.secrets, "vault", command_id, account.id, &command)?
         }
         _ => fingerprint(&command)?,
     };
@@ -23220,6 +23210,28 @@ fn is_unsettled(result: &Value) -> bool {
         result["status"].as_str(),
         Some(RESULT_RUNNING | RESULT_QUEUED)
     )
+}
+
+/// Keys a sensitive command's fingerprint to its caller and command id.
+///
+/// The stored command table must never confirm a guessed password or Vault
+/// value offline. The exact bytes are part of the replay contract: command
+/// id, caller id, then the serialized command, separated by colons.
+fn bound_fingerprint(
+    secrets: &Secrets,
+    domain: &str,
+    command_id: Id,
+    caller: Id,
+    command: &CommandCall,
+) -> Result<String, ApiError> {
+    let mut payload = command_id.to_string().into_bytes();
+    payload.push(b':');
+    payload.extend_from_slice(caller.to_string().as_bytes());
+    payload.push(b':');
+    payload.extend_from_slice(
+        &serde_json::to_vec(command).map_err(|_| ApiError::internal("bad command"))?,
+    );
+    Ok(secrets.command_fingerprint(domain, &payload))
 }
 
 fn fingerprint(command: &CommandCall) -> Result<String, ApiError> {
