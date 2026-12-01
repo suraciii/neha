@@ -1951,7 +1951,7 @@ async fn a_client_lists_and_ends_its_own_sessions() {
 #[tokio::test]
 async fn a_session_ends_when_it_is_idle_or_old_enough() {
     let (_dir, _home, identity) = identity().await;
-    let (_owner, token) = identity
+    let (owner, token) = identity
         .create_owner("Ada", "correct horse battery")
         .await
         .unwrap();
@@ -1959,40 +1959,87 @@ async fn a_session_ends_when_it_is_idle_or_old_enough() {
 
     // An idle session ends at the last request it made, and its row goes.
     let now = neha::time::Timestamp::now().as_microseconds();
-    let idle = now - SESSION_IDLE_TTL_SECS * 1_000_000 - 1;
-    set_session_times(&identity, idle, None).await;
+    set_session_times(&identity, now - SESSION_IDLE_TTL_SECS * 1_000_000 - 1, None).await;
     assert!(identity.authenticate(&token).await.unwrap().is_none());
     assert_eq!(session_rows(&identity).await, 0, "the expired row is gone");
 
     // A session signed in long enough ago ends whatever it did since, and
-    // every reader agrees before it acts: a socket's commands, a push
-    // dispatch, the list the User reads, and the broadcast of live sessions.
-    let (owner, token) = identity
-        .login("Ada", "correct horse battery")
-        .await
-        .unwrap();
-    let now = neha::time::Timestamp::now().as_microseconds();
-    set_session_times(
-        &identity,
-        now,
-        Some(now - SESSION_AGE_TTL_SECS * 1_000_000 - 1),
-    )
-    .await;
-    let session: Id = sqlx::query_scalar::<_, String>("SELECT id FROM sessions")
-        .fetch_one(pool(&identity))
-        .await
-        .unwrap()
-        .parse()
-        .unwrap();
+    // every reader refuses it before it acts. Each reader that deletes gets
+    // its own aged session, so a reader that lost the check fails here.
+    let window = aged_session(&identity, now).await;
     assert!(
         identity.sessions(owner.id).await.unwrap().is_empty(),
         "the list the User reads skips it"
     );
-    assert!(identity.live_session_ids().await.unwrap().is_empty());
-    assert!(!identity.session_exists(owner.id, session).await.unwrap());
-    assert!(!identity.session_is_live(owner.id, session).await.unwrap());
-    assert!(identity.authenticate(&token).await.unwrap().is_none());
-    assert_eq!(session_rows(&identity).await, 0, "the aged row is gone");
+    assert!(
+        !identity
+            .live_session_ids()
+            .await
+            .unwrap()
+            .contains(&window.session)
+    );
+    assert!(
+        !identity
+            .session_exists(owner.id, window.session)
+            .await
+            .unwrap()
+    );
+    assert_eq!(session_rows(&identity).await, 1, "a read deletes nothing");
+
+    let socket = aged_session(&identity, now).await;
+    assert!(
+        !identity
+            .session_is_live(owner.id, socket.session)
+            .await
+            .unwrap(),
+        "an open socket learns its session ran out"
+    );
+    assert_eq!(
+        session_rows(&identity).await,
+        1,
+        "the socket's check deletes"
+    );
+
+    let http = aged_session(&identity, now).await;
+    assert!(
+        identity.authenticate(&http.token).await.unwrap().is_none(),
+        "a token past its age signs in again"
+    );
+    assert_eq!(
+        session_rows(&identity).await,
+        1,
+        "authentication deletes its own row"
+    );
+}
+
+/// Signs a client in and makes its session old enough to end.
+async fn aged_session(identity: &Identity, now: i64) -> AgedSession {
+    let (_, token) = identity
+        .login("Ada", "correct horse battery")
+        .await
+        .unwrap();
+    let session: Id = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM sessions ORDER BY created_at DESC, id DESC LIMIT 1",
+    )
+    .fetch_one(pool(identity))
+    .await
+    .unwrap()
+    .parse()
+    .unwrap();
+    sqlx::query("UPDATE sessions SET created_at = ? WHERE id = ?")
+        .bind(now - SESSION_AGE_TTL_SECS * 1_000_000)
+        .bind(session.to_string())
+        .execute(pool(identity))
+        .await
+        .unwrap();
+
+    AgedSession { session, token }
+}
+
+/// A session signed in past the age window, and the token that leads to it.
+struct AgedSession {
+    session: Id,
+    token: String,
 }
 
 /// Sets the session's last-seen time, and its creation time when given.

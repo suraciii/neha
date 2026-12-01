@@ -618,24 +618,29 @@ impl Identity {
         let digest = digest(token);
         let now = Timestamp::now().as_microseconds();
         let (idle, aged) = liveness_cutoffs(now);
+        // The read states whether the session is live, so an unknown token
+        // costs a read and never a write.
         let row = sqlx::query(
             "SELECT a.id, a.display_name, a.is_admin, a.role, \
                     s.id AS session_id, s.kind, s.name, \
                     s.created_at AS session_created_at, \
-                    s.last_seen AS session_last_seen \
+                    s.last_seen AS session_last_seen, \
+                    (s.last_seen > ? AND s.created_at > ?) AS live \
              FROM sessions s JOIN accounts a ON a.id = s.account_id \
-             WHERE s.token_hash = ? \
-               AND s.last_seen > ? AND s.created_at > ?",
+             WHERE s.token_hash = ?",
         )
-        .bind(digest.as_slice())
         .bind(idle)
         .bind(aged)
+        .bind(digest.as_slice())
         .fetch_optional(&self.pool)
         .await?;
         let Some(row) = row else {
-            // The row may be missing or past its deadline; an expired one goes
-            // only while it is still expired, so a request that refreshed it
-            // meanwhile keeps it.
+            return Ok(None);
+        };
+        let live: bool = row.try_get("live")?;
+        if !live {
+            // The row goes only while it is still expired, so a request that
+            // refreshed it meanwhile keeps it.
             sqlx::query(
                 "DELETE FROM sessions \
                  WHERE token_hash = ? AND (last_seen <= ? OR created_at <= ?)",
@@ -647,7 +652,7 @@ impl Identity {
             .await?;
 
             return Ok(None);
-        };
+        }
         let account = account_from_row(&row)?;
         let session = session_from_row(&row)?;
 
@@ -2792,7 +2797,6 @@ fn liveness_cutoffs(now: i64) -> (i64, i64) {
 /// stolen token cannot act forever.
 pub const SESSION_AGE_TTL_SECS: i64 = 180 * 24 * 60 * 60;
 
-/// Records a session's activity at most once a minute.
 /// Records a session's activity at most once a minute, so reading a token
 /// does not write on every request.
 async fn touch_session(
