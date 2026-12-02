@@ -2,7 +2,7 @@
 
 ## Project
 
-Neha is a Rust workspace. Product scope lives in [specs/](specs/); the domain language lives in [CONTEXT.md](CONTEXT.md).
+Neha is a Rust workspace. Product scope lives in [specs/](specs/); the domain analysis and its language live in [CONTEXT.md](CONTEXT.md).
 
 - [specs/](specs/) — product contracts: observable behavior, boundaries, invariants.
 - [docs/](docs/README.md) — user-facing guidance.
