@@ -1,0 +1,325 @@
+// The dialog is the real entry point for the extracted sections. These tests
+// pin the state lifetime and message precedence that a module split can change
+// without changing any one section's markup.
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { type ComponentProps, createSignal, flush } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  type Account,
+  api,
+  type Bot,
+  type Computer,
+  type Session,
+  type User,
+  type VaultEntry,
+} from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
+import type { SettingsSection } from "../model/settings";
+import SettingsDialog from "./SettingsDialog";
+
+type Props = ComponentProps<typeof SettingsDialog>;
+
+const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
+const users: User[] = [
+  { ...account, authenticator: false },
+  { id: "u2", display_name: "Grace", role: "member", authenticator: false },
+];
+const bot: Bot = {
+  id: "b1",
+  owner: "u1",
+  access: { kind: "owner_only" },
+  name: "Nova",
+  computer: "c1",
+  chat: "chat1",
+  created: "2026-01-01T00:00:00Z",
+  full_access: false,
+  grants: [],
+  thinking: null,
+  model: null,
+  skills: [],
+  mcps: [],
+};
+const computer = {
+  id: "c1",
+  owner: "u1",
+  kind: "hosted",
+  online: true,
+  workspace: "/workspace/nova",
+  name: "Nova's Computer",
+  sharing: "exclusive",
+  space: false,
+  screen: false,
+  asleep: false,
+  starting: false,
+  supports_grants: true,
+  supports_full_access: true,
+  sandboxed: true,
+} satisfies Computer;
+const sessions: Session[] = [
+  {
+    id: "s1",
+    kind: "browser",
+    name: "This browser",
+    created_at: 1_700_000_000_000_000,
+    last_seen: 1_700_000_001_000_000,
+    current: true,
+  },
+];
+const vault: VaultEntry[] = [
+  {
+    entry: "v1",
+    kind: "secret",
+    name: "API_TOKEN",
+    label: "API token",
+    hint: "For the Model Provider",
+    bots: "all",
+    readable: true,
+    last_used: null,
+    owner: "u1",
+  },
+];
+
+function defaults(): Props {
+  return {
+    account,
+    providers: [],
+    models: [],
+    computers: [computer],
+    bots: [bot],
+    vendors: [],
+    catalog: null,
+    users,
+    invitations: [],
+    welcomeBot: true,
+    computersCapability: {
+      desktops: true,
+      limit: 2,
+      used: 1,
+      space_limit: 3,
+      space_used: 1,
+      always_on: false,
+    },
+    adminComputers: [],
+    sessions,
+    vault,
+    spaceMuted: false,
+    onSpaceMuted: async () => true,
+    deviceCode: "",
+    onDeviceCode: () => {},
+    section: null,
+    mobile: false,
+    busy: false,
+    error: null,
+    onSection: () => {},
+    onClose: () => {},
+    onCreate: async () => true,
+    onRename: async () => true,
+    onSetDesktopQuotas: async () => true,
+    onStopAdminComputer: async () => true,
+    onOpenDesktop: () => {},
+    onWake: async () => true,
+    onStop: async () => true,
+    onDelete: async () => true,
+    onShare: async () => true,
+    onReset: async () => true,
+    onAdd: async () => true,
+    onRevoke: async () => true,
+    onApproveDevice: async () => true,
+    onConnect: async () => true,
+    onRefresh: async () => true,
+    onReplaceKey: async () => true,
+    onRemove: async () => true,
+    onDefault: async () => true,
+    onThinking: async () => true,
+    onCatalog: async () => true,
+    onInvite: async () => null,
+    onRevokeInvitation: async () => true,
+    onSetRole: async () => true,
+    onTransfer: async () => true,
+    onWelcomeBot: async () => true,
+    onAuthenticatorStart: async () => null,
+    onAuthenticatorConfirm: async () => true,
+    onAuthenticatorRemove: async () => true,
+    onAuthenticatorReset: async () => true,
+    onRevokeSession: async () => true,
+    onSignOut: () => {},
+    onSignOutEverywhere: async () => true,
+    onChangePassword: async () => true,
+    onVaultRemove: async () => true,
+    onVaultUpdate: async () => true,
+    onVaultReplace: async () => true,
+  };
+}
+
+function renderDialog(section: SettingsSection, overrides: Partial<Props> = {}) {
+  const [current, setCurrent] = createSignal<SettingsSection | null>(section);
+  const props = { ...defaults(), ...overrides };
+  const view = render(() => (
+    <SettingsDialog {...props} section={current()} onSection={setCurrent} />
+  ));
+  return {
+    ...view,
+    open(next: SettingsSection) {
+      const item = view.container.querySelector<HTMLButtonElement>(
+        `.settings__item[data-section="${next}"]`,
+      );
+      if (!item) throw new Error(`no Settings row for ${next}`);
+      fireEvent.click(item);
+      flush();
+    },
+  };
+}
+
+function field(container: HTMLElement, name: string): HTMLInputElement {
+  const input = container.querySelector<HTMLInputElement>(`[name="${name}"]`);
+  if (!input) throw new Error(`no field ${name}`);
+  return input;
+}
+
+function button(container: HTMLElement, label: string): HTMLButtonElement {
+  const control = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+    (candidate) => candidate.textContent?.trim() === label,
+  );
+  if (!control) throw new Error(`no button ${label}`);
+  return control;
+}
+
+function type(input: HTMLInputElement, value: string) {
+  fireEvent.input(input, { target: { value } });
+  flush();
+}
+
+function back(container: HTMLElement) {
+  const control = container.querySelector<HTMLButtonElement>(".settings__back");
+  if (!control) throw new Error("no Settings Back control");
+  fireEvent.click(control);
+  flush();
+}
+
+beforeEach(() => {
+  setLocale("en-US");
+  vi.spyOn(api, "passkeys").mockResolvedValue([]);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("SettingsDialog section boundaries", () => {
+  it("keeps section state across navigation but remounts rows as before", () => {
+    const view = renderDialog("account");
+    type(field(view.container, "current_password"), "draft");
+
+    view.open("vault");
+    const row = view.container.querySelector<HTMLElement>(".row--vault");
+    if (!row) throw new Error("no Vault row");
+    fireEvent.click(button(row, "Replace value"));
+    flush();
+    type(field(view.container, "vault_value"), "write-only");
+
+    view.open("account");
+    expect(field(view.container, "current_password").value).toBe("draft");
+    expect(view.container.querySelector('[name="vault_value"]')).toBeNull();
+
+    view.open("vault");
+    // The section keeps which editor is open, while the row that held a
+    // write-only value unmounts exactly as it did before the extraction.
+    expect(field(view.container, "vault_value").value).toBe("");
+    expect(
+      button(
+        view.container.querySelector(".row--vault") as HTMLElement,
+        "Replace value",
+      ).getAttribute("aria-expanded"),
+    ).toBe("true");
+  });
+
+  it("keeps the shared note through local validation and clears it before a write", async () => {
+    const onChangePassword = vi.fn(async () => true);
+    const view = renderDialog("catalog", {
+      error: "The Space refused the request.",
+      onCatalog: async () => true,
+      onChangePassword,
+    });
+
+    fireEvent.click(button(view.container, "Refresh catalog"));
+    await waitFor(() =>
+      expect(view.container.querySelector(".dialog__note")?.textContent).toBe("Catalog updated"),
+    );
+
+    view.open("account");
+    expect(view.container.querySelector(".dialog__note")?.textContent).toBe("Catalog updated");
+    const form = field(view.container, "current_password").closest("form");
+    if (!form) throw new Error("no password form");
+    fireEvent.submit(form);
+    flush();
+
+    // The dialog's command error stays above the pane; the form's own
+    // validation does not clear or replace another section's note.
+    expect(
+      Array.from(view.container.querySelectorAll('[role="alert"]')).map((alert) =>
+        alert.textContent?.trim(),
+      ),
+    ).toEqual(["The Space refused the request.", "Enter the current password and the new one."]);
+    expect(view.container.querySelector(".dialog__note")?.textContent).toBe("Catalog updated");
+    expect(onChangePassword).not.toHaveBeenCalled();
+
+    type(field(view.container, "current_password"), "current");
+    type(field(view.container, "new_password"), "next");
+    type(field(view.container, "new_password_again"), "next");
+    fireEvent.submit(form);
+    flush();
+    expect(onChangePassword).toHaveBeenCalledWith("current", "next");
+    expect(view.container.querySelector(".dialog__note")).toBeNull();
+    expect(view.container.querySelector(".dialog__error")?.textContent).toContain(
+      "The Space refused",
+    );
+  });
+
+  it("keeps a phone's one-time invitation link and QR code after Back", async () => {
+    const invitation = {
+      id: "i1",
+      label: "For Grace",
+      created_at: "2026-01-01T00:00:00Z",
+      expires_at: "2026-01-08T00:00:00Z",
+    };
+    const view = renderDialog("invitations", {
+      mobile: true,
+      invitations: [invitation],
+      onInvite: async () => ({ invitation, secret: "one-time-secret", user: "u1" }),
+    });
+
+    fireEvent.click(button(view.container, "Create invitation"));
+    await waitFor(() =>
+      expect(view.container.querySelector(".invite__link")?.textContent).toContain(
+        "/invite#one-time-secret",
+      ),
+    );
+    expect(view.container.querySelector(".invite__qr")).toBeTruthy();
+
+    back(view.container);
+    expect(view.container.querySelector(".settings__pane")).toBeNull();
+    expect(view.container.querySelector(".invite")).toBeNull();
+
+    view.open("invitations");
+    expect(view.container.querySelector(".invite__link")?.textContent).toContain(
+      "/invite#one-time-secret",
+    );
+    expect(view.container.querySelector(".invite__qr")).toBeTruthy();
+  });
+
+  it("keeps a phone's Account password draft after Back", () => {
+    const view = renderDialog("account", { mobile: true });
+    type(field(view.container, "current_password"), "current");
+    type(field(view.container, "new_password"), "next");
+    type(field(view.container, "new_password_again"), "next");
+
+    back(view.container);
+    expect(view.container.querySelector(".settings__pane")).toBeNull();
+
+    view.open("account");
+    expect(field(view.container, "current_password").value).toBe("current");
+    expect(field(view.container, "new_password").value).toBe("next");
+    expect(field(view.container, "new_password_again").value).toBe("next");
+  });
+});
