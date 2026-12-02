@@ -23,6 +23,7 @@ mod anthropic;
 pub mod catalog;
 mod loop_model;
 mod openai_chat;
+mod openai_responses;
 mod responses;
 
 pub use loop_model::SpaceModel;
@@ -392,7 +393,7 @@ impl ModelClient {
                 openai_chat::chat_completions(self, request, &reasoning).await
             }
             ProviderProtocol::OpenAiResponses => {
-                responses::openai_responses(self, request, &reasoning).await
+                openai_responses::openai_responses(self, request, &reasoning).await
             }
             ProviderProtocol::AnthropicMessages => {
                 anthropic::anthropic_messages(self, request, &reasoning).await
