@@ -16,8 +16,7 @@ use std::time::Duration;
 use ts_rs::TS;
 
 use argon2::Argon2;
-use argon2::password_hash::rand_core::OsRng;
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
@@ -2524,9 +2523,8 @@ fn validate_password(password: &str) -> Result<(), IdentityError> {
 }
 
 fn hash_password(password: &str) -> Result<String, IdentityError> {
-    let salt = SaltString::generate(&mut OsRng);
     let hash = Argon2::default()
-        .hash_password(password.as_bytes(), &salt)?
+        .hash_password(password.as_bytes())?
         .to_string();
 
     Ok(hash)

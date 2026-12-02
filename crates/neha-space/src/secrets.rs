@@ -212,7 +212,7 @@ impl Secrets {
         rand::rng().fill_bytes(&mut nonce);
         let sealed = cipher
             .encrypt(
-                Nonce::from_slice(&nonce),
+                &Nonce::from(nonce),
                 aes_gcm::aead::Payload {
                     msg: plaintext,
                     aad,
@@ -239,7 +239,7 @@ impl Secrets {
         let cipher = Aes256Gcm::new_from_slice(&self.key).map_err(|_| SecretsError::Key)?;
         cipher
             .decrypt(
-                Nonce::from_slice(nonce),
+                &Nonce::try_from(nonce).map_err(|_| SecretsError::Decrypt)?,
                 aes_gcm::aead::Payload {
                     msg: ciphertext,
                     aad,

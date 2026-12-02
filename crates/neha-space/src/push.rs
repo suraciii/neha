@@ -1834,7 +1834,7 @@ mod tests {
                 .unwrap();
             let plaintext = Aes128Gcm::new_from_slice(&cek)
                 .unwrap()
-                .decrypt(Nonce::from_slice(&nonce), ciphertext)
+                .decrypt(&Nonce::from(nonce), ciphertext)
                 .unwrap();
             let end = plaintext
                 .iter()

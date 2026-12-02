@@ -32,6 +32,8 @@ jobs:
 
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-workspace-crates: true
 
       - name: Install just
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
@@ -67,7 +69,8 @@ jobs:
           if-no-files-found: error
 
   # Only this half starts the sandbox and the S3 store, so it runs `just test`
-  # and nothing else.
+  # and nothing else. Pull requests install only bubblewrap; main also installs
+  # the real desktop so the Xvnc screen tests run after merge.
   tests:
     name: Tests
     runs-on: ubuntu-24.04
@@ -91,6 +94,8 @@ jobs:
 
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-workspace-crates: true
 
       - name: Install just
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
@@ -98,15 +103,22 @@ jobs:
           tool: just
 
       # Ubuntu 24.04 blocks unprivileged user namespaces, and this bubblewrap is
-      # not setuid. The X server, window manager, and terminal let the screen
-      # tests run a real desktop; a machine without them skips those tests.
-      - name: Prepare the fence sandbox and the test desktop
+      # not setuid.
+      - name: Prepare the fence sandbox
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            bubblewrap tigervnc-standalone-server openbox xterm x11-utils
+          sudo apt-get install -y --no-install-recommends bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --ro-bind / / --dev-bind /dev /dev --proc /proc -- /bin/true
+
+      # The real X server, window manager, and terminal are a large, variable
+      # apt download. Keep them on main; a machine without them skips only the
+      # real-desktop tests, while the bubblewrap fence tests still run on PRs.
+      - name: Prepare the test desktop
+        if: github.event_name == 'push'
+        run: |
+          sudo apt-get install -y --no-install-recommends \
+            tigervnc-standalone-server openbox xterm x11-utils
           command -v Xvnc && command -v openbox && command -v xterm
 
       - name: Start the S3 test store
