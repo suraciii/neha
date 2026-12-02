@@ -1,6 +1,15 @@
-//! The time budget shared by device-login and Computer-pairing approval polls.
+//! Device-login and remote-pairing protocols and their shared time budget.
 
 use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, Result, bail};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use neha::id::Id;
+use serde_json::Value;
+use sha2::{Digest as _, Sha256};
+
+use super::{SignedIn, accepted, text_field};
 
 /// One approval code's deadline and retry schedule.
 ///
@@ -48,5 +57,321 @@ impl PollBudget {
     pub(crate) fn pause(&self, wait: Duration) -> Option<Duration> {
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         (!remaining.is_zero()).then_some(wait.min(remaining))
+    }
+}
+
+/// The device login a Space gives a CLI without a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartedDeviceLogin {
+    /// The device identifier the CLI polls with.
+    pub device: String,
+    /// The code a signed-in User enters.
+    pub code: String,
+    /// How long the code stays valid.
+    pub expires_in: u64,
+    /// How often the CLI should poll.
+    pub interval: u64,
+}
+
+/// What a device-login poll answers.
+#[derive(Clone, Debug)]
+pub enum DeviceLoginPoll {
+    /// No User approved the CLI yet.
+    Pending,
+    /// A User approved the CLI; its own token is now a session.
+    Approved {
+        /// The account that approved the terminal.
+        account: SignedIn,
+    },
+    /// The Space no longer knows the login: it expired or was replaced.
+    Gone,
+}
+
+/// A pairing a Space started for a machine that printed a code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartedPairing {
+    /// The identifier the machine polls with.
+    pub device: String,
+    /// The code a signed-in User enters.
+    pub code: String,
+    /// How long the Space keeps the code alive.
+    pub expires_in: u64,
+    /// How often the machine should poll, in seconds.
+    pub interval: u64,
+}
+
+/// What a machine learns when it polls a remote pairing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PairingPoll {
+    /// No User has approved the machine yet.
+    Pending,
+    /// A User approved the machine and the Space recorded its Computer.
+    Approved {
+        /// The Computer the machine now controls.
+        computer: String,
+    },
+    /// The Space no longer knows this pairing: it expired or was replaced.
+    Gone,
+}
+
+/// The HTTP client for a Space reached over the network.
+///
+/// The start and poll bodies carry secrets; a redirect would hand them to
+/// whatever origin the answer names. The system's certificate store is the
+/// only trust anchor, so a self-signed Space is refused.
+fn remote_pairing_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .context("cannot build the pairing HTTP client")
+}
+
+/// Starts a remote pairing and returns the code to show the User.
+pub async fn start_pairing(
+    space_url: &str,
+    machine: &str,
+    workspace: &str,
+    token: &str,
+    poll_secret: &str,
+) -> Result<StartedPairing> {
+    let response = remote_pairing_client()?
+        .post(format!(
+            "{}/api/computers/pair",
+            space_url.trim_end_matches('/')
+        ))
+        .json(&serde_json::json!({
+            "machine": machine,
+            "workspace": workspace,
+            "token": token,
+            "poll_secret": poll_secret,
+        }))
+        .send()
+        .await
+        .context("the Space could not be reached")?;
+    let body: Value = accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the Space did not answer with JSON")?;
+    // A Space is not trusted to send a device id, a short code, or timing
+    // values the machine then prints and waits on; each field has the shape
+    // this Space issues, or the answer is refused.
+    let expires_in = body["expires_in"].as_u64().unwrap_or(900).clamp(1, 3600);
+    let interval = body["interval"].as_u64().unwrap_or(2).clamp(1, 60);
+
+    Ok(StartedPairing {
+        device: pairing_device(&text_field(&body, "device")?)?,
+        code: pairing_code(&text_field(&body, "code")?)?,
+        expires_in,
+        interval,
+    })
+}
+
+/// Polls one remote pairing. A 404 means the Space forgot the pairing.
+pub async fn poll_pairing(space_url: &str, device: &str, poll_secret: &str) -> Result<PairingPoll> {
+    let response = remote_pairing_client()?
+        .post(format!(
+            "{}/api/computers/pair/{device}",
+            space_url.trim_end_matches('/')
+        ))
+        .json(&serde_json::json!({"secret": poll_secret}))
+        .send()
+        .await
+        .context("the Space could not be reached")?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(PairingPoll::Gone);
+    }
+    let body: Value = accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the Space did not answer with JSON")?;
+    match body["state"].as_str() {
+        Some("pending") => Ok(PairingPoll::Pending),
+        Some("approved") => Ok(PairingPoll::Approved {
+            computer: pairing_computer(&text_field(&body, "computer")?)?,
+        }),
+        other => bail!("the Space answered a pairing poll with {other:?}"),
+    }
+}
+
+/// Starts a CLI device login and returns the code to show the User.
+pub async fn start_device_login(
+    space_url: &str,
+    client: &str,
+    token: &str,
+    poll_secret: &str,
+) -> Result<StartedDeviceLogin> {
+    let response = remote_pairing_client()?
+        .post(format!(
+            "{}/api/devices/login",
+            space_url.trim_end_matches('/')
+        ))
+        .json(&serde_json::json!({
+            "client": client,
+            "token_hash": secret_hash(token),
+            "poll_hash": secret_hash(poll_secret),
+        }))
+        .send()
+        .await
+        .context("the Space could not be reached")?;
+    let body: Value = accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the Space did not answer with JSON")?;
+    let expires_in = body["expires_in"].as_u64().unwrap_or(900).clamp(1, 3600);
+    let interval = body["interval"].as_u64().unwrap_or(2).clamp(1, 60);
+
+    Ok(StartedDeviceLogin {
+        device: pairing_device(&text_field(&body, "device")?)?,
+        code: pairing_code(&text_field(&body, "code")?)?,
+        expires_in,
+        interval,
+    })
+}
+
+/// Polls one CLI device login. A 404 means the login expired or was replaced.
+pub async fn poll_device_login(
+    space_url: &str,
+    device: &str,
+    poll_secret: &str,
+) -> Result<DeviceLoginPoll> {
+    let response = remote_pairing_client()?
+        .post(format!(
+            "{}/api/devices/login/{device}",
+            space_url.trim_end_matches('/')
+        ))
+        .json(&serde_json::json!({"secret": poll_secret}))
+        .send()
+        .await
+        .context("the Space could not be reached")?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(DeviceLoginPoll::Gone);
+    }
+    let body: Value = accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the Space did not answer with JSON")?;
+    match body["state"].as_str() {
+        Some("pending") => Ok(DeviceLoginPoll::Pending),
+        Some("approved") => Ok(DeviceLoginPoll::Approved {
+            account: serde_json::from_value(body["account"].clone())
+                .context("the approved account does not fit")?,
+        }),
+        other => bail!("the Space answered a device-login poll with {other:?}"),
+    }
+}
+
+/// Returns the base64url SHA-256 digest of a secret sent at device-login start.
+fn secret_hash(secret: &str) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(secret.as_bytes()))
+}
+
+/// Returns a device identifier this Space could have issued.
+fn pairing_device(value: &str) -> Result<String> {
+    if value.len() == 22
+        && URL_SAFE_NO_PAD
+            .decode(value)
+            .is_ok_and(|bytes| bytes.len() == 16)
+    {
+        return Ok(value.to_owned());
+    }
+
+    bail!("the Space answered with an unusable pairing device")
+}
+
+/// The characters a pairing code may contain.
+///
+/// This is the Space's alphabet: base32 without `I`, `O`, `0`, and `1`; it
+/// keeps `8` and `9`. Validation must accept every code the Space issues, or
+/// a valid pairing would be discarded before it is shown.
+const PAIRING_CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/// Returns an eight-letter pairing code this Space could have issued.
+pub(super) fn pairing_code(value: &str) -> Result<String> {
+    if value.len() == 8
+        && value
+            .bytes()
+            .all(|byte| PAIRING_CODE_ALPHABET.contains(&byte))
+    {
+        return Ok(value.to_owned());
+    }
+
+    bail!("the Space answered with an unusable pairing code")
+}
+
+/// Returns the Computer identifier the Space recorded for this machine.
+fn pairing_computer(value: &str) -> Result<String> {
+    value
+        .parse::<Id>()
+        .map(|_| value.to_owned())
+        .context("the Space answered with an unusable Computer identifier")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_device_login_start_sends_digests_not_the_secrets() {
+        use std::sync::{Arc, Mutex};
+
+        use axum::extract::Json as AxumJson;
+        use axum::routing::post;
+        use base64::Engine as _;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+        let captured = Arc::new(Mutex::new(None::<serde_json::Value>));
+        let handler = {
+            let captured = Arc::clone(&captured);
+            move |AxumJson(body): AxumJson<serde_json::Value>| {
+                *captured.lock().expect("the captured body") = Some(body);
+                async {
+                    AxumJson(serde_json::json!({
+                        "device": URL_SAFE_NO_PAD.encode([1_u8; 16]),
+                        "code": "ABCD2345",
+                        "expires_in": 900,
+                        "interval": 2,
+                    }))
+                }
+            }
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                axum::Router::new().route("/api/devices/login", post(handler)),
+            )
+            .await
+            .unwrap();
+        });
+
+        let started = start_device_login(
+            &format!("http://{address}"),
+            "laptop",
+            "cli-token",
+            "poll-secret",
+        )
+        .await
+        .unwrap();
+        server.abort();
+
+        assert_eq!(started.code, "ABCD2345");
+        let body = captured
+            .lock()
+            .expect("the captured body")
+            .clone()
+            .expect("the start body");
+        assert_eq!(body["token_hash"], secret_hash("cli-token"));
+        assert_eq!(body["poll_hash"], secret_hash("poll-secret"));
+        assert!(
+            body.get("token").is_none(),
+            "the bearer never leaves the terminal"
+        );
+        assert!(body.get("poll_secret").is_none());
+        assert_ne!(body["token_hash"], "cli-token");
     }
 }
