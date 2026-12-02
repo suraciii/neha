@@ -255,7 +255,7 @@ A Card that names a Page and the version its Message showed. The Card opens the 
 _Avoid_: page link, document card, preview
 
 **Library**:
-The view of one Bot's Pages and the Files it delivered, grouped for the User who reads them. A Library holds no record of its own; a pin belongs to the viewer's Library.
+The Library groups the Pages a reader can open and the Files they can download from one Bot. A Library holds no record of its own; a pin belongs to the viewer's Library.
 _Avoid_: library item, file manager, knowledge base, Space library
 
 **Card**:

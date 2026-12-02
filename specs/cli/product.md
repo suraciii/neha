@@ -268,7 +268,7 @@ A User's credential reads and manages Pages:
 | `neha page share <id>` | Makes the Page private; owner only |
 | `neha page delete <id>` | Deletes the Page; owner only |
 
-A shared Page is readable through `page show` and in its viewer, not only through the source Chat. [Page](../page/product.md) owns access and versions.
+A shared Page is readable through `page show` and in its viewer, not only through the source Chat. [Library](../library/product.md#reading-and-sharing) owns access and versions.
 
 ## Search
 

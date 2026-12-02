@@ -59,13 +59,13 @@ A move to a Computer that does not serve the access the Bot carries is refused, 
 
 ## Pages
 
-A Bot authors Pages in the Chat it works in through its shell CLI. The Page's owner is the User the run acts for, and the Bot remains its only author. [Page](../page/product.md) owns creation, versions, sharing, and deletion, and [CLI](../cli/product.md#pages) owns the commands.
+A Bot authors Pages in the Chat it works in through its shell CLI. The Page's owner is the User the run acts for, and the Bot remains its only author. [Library](../library/product.md#pages) owns creation, versions, sharing, and deletion, and [CLI](../cli/product.md#pages) owns the commands.
 
 A Page save is a shell action, so it waits on the shell approval and follows the Computer's write fence like any other shell command. It has no separate approval.
 
 ## Library
 
-The Library tab lists the Pages the Bot authored and the Files it delivered, as the caller can read them. [Library](../page/product.md#library) owns its rows, filters, pins, and states.
+The Library tab lists the Pages the Bot authored and the Files it delivered, as the caller can read them. [Library](../library/product.md#library-view) owns its rows, filters, pins, and states.
 
 A Page shared to a User who cannot use the Bot stays reachable from its Page Card, but not from this Bot's Library.
 

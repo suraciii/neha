@@ -338,7 +338,7 @@ A Page Card shows the Page's title and current version when the reader can read 
 
 A Page in the Bot's Library opens the same way.
 
-A reader without Page access sees a generic **Private page** Card. It shows no title or version, and it does not request the Page or its HTML. [Page](../page/product.md) owns access and versions.
+A reader without Page access sees a generic **Private page** Card. It shows no title or version, and it does not request the Page or its HTML. [Library](../library/product.md#reading-and-sharing) owns access and versions.
 
 The Page viewer covers the main area and leaves the Chat or Library behind it; Back returns to the surface and scroll position it held. The viewer shows the current title, version, and HTML. It opens no older version.
 
@@ -432,7 +432,7 @@ Rules & memory offers no control that adds or changes an entry. A User adds and 
 
 ### Library
 
-The Library tab lists the Pages the reader can read and the Files the Bot delivered in Chats the reader can read. [Page](../page/product.md#library) owns the Library's rows, filters, pins, grouping, and states.
+The Library tab lists the Pages the reader can read and the Files the Bot delivered in Chats the reader can read. [Library](../library/product.md#library-view) owns its rows, filters, pins, grouping, and states.
 
 A Page row opens the Page viewer at its current version. A File row downloads the File. The tab offers no search, upload, rename, delete, or older Page version.
 

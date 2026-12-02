@@ -142,7 +142,7 @@ A Hosted Space can run in a container instead of directly on its machine. The Sp
 | Model | [product](../specs/model/product.md) | [design](../specs/model/design.md) |
 | CLI | [product](../specs/cli/product.md) | [design](../specs/cli/design.md) |
 | Board | [product](../specs/board/product.md) | |
-| Page, Library | [product](../specs/page/product.md) | |
+| Library | [product](../specs/library/product.md) | |
 | Messaging | [product](../specs/messaging/product.md): [chat](../specs/messaging/chat/product.md), [group](../specs/messaging/group/product.md), [message](../specs/messaging/message/product.md), [notification](../specs/messaging/notification/product.md), [search](../specs/messaging/search/product.md) | |
 | Client | [product](../specs/client/product.md) | [design](../specs/client/design.md), [design system](../specs/client/design-system.md) |
 

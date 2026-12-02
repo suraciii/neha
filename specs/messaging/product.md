@@ -43,7 +43,7 @@ A Card has a kind. [Message](message/product.md) states how a Message carries a 
 | Question | A question and its options | Answers | [Bot](../bot/product.md) |
 | Takeover request | A Bot's ask for the User to take control | Takes control or declines | [Computer](../computer/product.md) |
 | Task | A state, an owner, an assignee, tags, and dependencies | Creates, assigns, or cancels by its condition; a Bot claims it | [Board](../board/product.md) |
-| Page Card | A Page and the version its Message showed | Opens it | [Page](../page/product.md#page-card) |
+| Page Card | A Page and the version its Message showed | Opens it | [Library](../library/product.md#page-card) |
 | Dashboard | A Page that shows live figures | Reads it | — |
 | App | An interactive tool from an MCP server | Uses it | [Plugin](../plugin/product.md) |
 | Credential request | A Vault entry a Bot asks for | Saves a value or declines | [Bot](../bot/product.md#credentials) |
