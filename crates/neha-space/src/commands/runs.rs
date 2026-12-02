@@ -1,8 +1,8 @@
 //! Run admission, command handling, recovery, Memory tools, prompts, and history.
 //!
 //! This module owns the queue lifecycle, terminal event writes, recovery
-//! planning, Memory tool rules, prompt assembly, and history projection. The
-//! parent module retains the Model execution loop.
+//! planning, Memory tool rules, prompt assembly, history projection, and the
+//! Model execution loop for new and resumed Runs.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -37,8 +37,8 @@ use neha_loop::Recorder;
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
 use neha_loop::tools::{MemoryCall, PlanCall};
 use neha_loop::{
-    Decision, LoopError, RecordedCall as LoopCall, Resume, RunOutcome, SpaceCall, VaultAnswer,
-    Yield, call_id,
+    Decision, LoopError, RecordedCall as LoopCall, Resume, RunOutcome, RunRequest, SpaceCall,
+    VaultAnswer, Yield, call_id,
 };
 use serde_json::{Value, json};
 
@@ -48,7 +48,7 @@ use crate::diagnostics::scrub_error;
 use crate::home::Home;
 use crate::identity::Account;
 use crate::model::{ModelClient, SpaceModel};
-use crate::remote::RemoteRuntime;
+use crate::remote::{RemoteRuntime, TIMEOUT_GRACE};
 use crate::runs::RunQueue;
 use crate::secrets::Secrets;
 use crate::server::ApiError;
@@ -67,8 +67,8 @@ use super::pause_after_screen_check;
 use super::pause_wait_before_record;
 use super::{
     CommandContext, MCP_CREDENTIAL_REFUSAL, MCP_VAULT_REFUSAL, Outcome, VAULT_WITHHELD_FAILURE,
-    VAULT_WITHHELD_SUCCESS, append, apply, existing, existing_outcome, finish_run_with,
-    is_memory_call, is_plan_call, is_vault_call, json_error, memory_entry_json, memory_limits_json,
+    VAULT_WITHHELD_SUCCESS, append, apply, existing, existing_outcome, is_memory_call,
+    is_plan_call, is_vault_call, json_error, memory_entry_json, memory_limits_json,
     memory_used_json, open_stored_vault_value, preflight_bot, provider_protocol, read,
     refresh_vault_value, replayed_memory_answer, replayed_plan_answer, replayed_vault_answer,
     store_error,
@@ -8398,4 +8398,414 @@ pub(super) fn clip_summary(text: &str) -> String {
         &text[..head_end],
         &text[tail_start..]
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finish_run_with(
+    store: &Store,
+    state: &Mutex<State>,
+    home: &Home,
+    blobs: &Blobs,
+    instructions_only: bool,
+    secrets: &Secrets,
+    model: &ModelClient,
+    events: &tokio::sync::broadcast::Sender<Event>,
+    tool_timeout: Duration,
+    links: &ComputerLinks,
+    screens: &crate::screens::Screens,
+    approvals: &tokio::sync::Mutex<()>,
+    pending: PendingRun,
+    history: Vec<neha_loop::Message>,
+    mut continuation: Option<neha_loop::Continuation>,
+    resume: Option<Resume>,
+    base_usage: neha::usage::Usage,
+    recovery: Option<(u32, Option<crate::state::ActionView>)>,
+    attempted: std::sync::Arc<AtomicBool>,
+    offered: OfferedTools,
+    runs: &RunQueue,
+) -> Result<Finished, ApiError> {
+    let mut history = history;
+    let mut resume = resume;
+    let mut base_usage = base_usage;
+    let mut start_step = None;
+    let computer = pending.computer;
+    // A Vault entry that cannot be read no longer stops the run: each
+    // action resolves its own entries, delivers the readable ones, and leaves
+    // an unreadable one out.
+    let system_env = bot_environment(state, &pending, links.hosted_workers(), links)?;
+    let secret = system_env
+        .iter()
+        .find(|(key, _)| key == "NEHA_BOT_TOKEN")
+        .map(|(_, value)| value.clone());
+    // The Computer's kind picks the runtime: a hosted Computer runs inside
+    // the Space, a local one across its channel. The queue never starts a run
+    // whose local Computer is offline; starting one here anyway fails it the
+    // way a User would see a Computer that went away.
+    let kind = state
+        .lock()
+        .ok()
+        .and_then(|state| state.computers.get(&computer).map(|view| view.kind.clone()));
+    let runtime = match (kind.as_deref(), links.hosted_workers()) {
+        (Some("local"), _) | (Some("hosted"), true) => {
+            if kind.as_deref() == Some("hosted") && pending.cwd.is_some() {
+                let outcome = RunOutcome::Reply {
+                    text: "I could not start my Computer: a Hosted Computer works only in its Workspace."
+                        .to_owned(),
+                    usage: neha::usage::Usage::default(),
+                    succeeded: false,
+                };
+                return finish_completion(store, state, pending, outcome, runs).await;
+            }
+            let Some(link) = links.link(computer) else {
+                let outcome = RunOutcome::Reply {
+                    text: "I could not start my Computer: it is offline.".to_owned(),
+                    usage: neha::usage::Usage::default(),
+                    succeeded: false,
+                };
+                return finish_completion(store, state, pending, outcome, runs).await;
+            };
+            RunRuntime::Remote({
+                let mut runtime = RemoteRuntime::new(
+                    link,
+                    pending.bot.id,
+                    links.ids(),
+                    tool_timeout.saturating_add(TIMEOUT_GRACE),
+                )
+                .with_access(run_access(&pending.access, pending.cwd.as_deref()));
+                if let Some(cwd) = &pending.cwd {
+                    runtime = runtime.with_working_dir(cwd);
+                }
+                if let Some(folder) = &pending.once_grant {
+                    runtime = runtime.with_once_grant(folder);
+                }
+                runtime.with_env(system_env.clone())
+            })
+        }
+        _ => {
+            if pending.cwd.is_some() {
+                let outcome = RunOutcome::Reply {
+                    text: "I could not start my Computer: a Hosted Computer works only in its Workspace."
+                        .to_owned(),
+                    usage: neha::usage::Usage::default(),
+                    succeeded: false,
+                };
+                return finish_completion(store, state, pending, outcome, runs).await;
+            }
+            // The sandbox sees the whole Computer Workspace at /workspace,
+            // so Bots on the same Computer share its files. The run starts in
+            // its own Bot's directory inside that tree.
+            let workspace = home.workspace_dir(computer);
+            let bot_dir = home.bot_workspace_dir(computer, pending.bot.id);
+            let bot_path = bot_dir.to_string_lossy().into_owned();
+            let prepared = std::fs::create_dir_all(&bot_dir)
+                .map_err(|error| error.to_string())
+                .and_then(|()| {
+                    LocalRuntime::hosted_with_hidden(&workspace, vec![home.root().to_path_buf()])
+                        .and_then(|runtime| runtime.with_working_dir(&bot_path))
+                        .map_err(|error| error.to_string())
+                });
+            match prepared {
+                Ok(runtime) => RunRuntime::Managed(
+                    runtime
+                        .with_timeout(tool_timeout)
+                        .with_env(system_env.clone()),
+                ),
+                Err(error) => {
+                    let outcome = RunOutcome::Reply {
+                        text: format!("I could not start my Computer: {error}"),
+                        usage: neha::usage::Usage::default(),
+                        succeeded: false,
+                    };
+                    return finish_completion(store, state, pending, outcome, runs).await;
+                }
+            }
+        }
+    };
+    let log = RunLog {
+        store,
+        state,
+        events,
+        runs,
+        blobs,
+        approvals,
+        bot: pending.bot.id,
+        acting: pending.acting,
+        run: pending.run,
+        chat: pending.chat.id(),
+        cwd: pending.cwd.clone(),
+        access: pending.access.clone(),
+        cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+        attempted,
+        parts: PromptParts {
+            bot_name: pending.bot.name.clone(),
+            bot: pending.bot.id,
+            chat: pending.chat.id(),
+            run: pending.run,
+            acting: pending.acting,
+            skills: offered.skills.clone(),
+        },
+    };
+    let runtime = RedactingRuntime {
+        inner: runtime,
+        secret,
+        system_env,
+        computer,
+        state,
+        store,
+        home,
+        blobs,
+        bot: pending.bot.id,
+        run: pending.run,
+        instructions_only,
+        acting: pending.acting,
+        secrets: Some(secrets),
+        log: Some(log.clone()),
+        mcp: offered.mcp.clone(),
+        screens,
+        standing_aside: Mutex::new(None),
+    };
+    if let Some((next_step, unknown)) = recovery {
+        start_step = Some(next_step);
+        if let Some(action) = unknown {
+            match verify_recovered_action(&runtime, &action).await {
+                Ok((output, error)) => {
+                    // The recovered output may repeat a Vault value, so it is
+                    // scrubbed with the entries that apply now. If the selection
+                    // cannot be read it cannot be scrubbed: the action records
+                    // a value-free failure instead of the unscrubbed output.
+                    match runtime.recovered_action_values().await {
+                        Ok(values) => {
+                            record_recovered_action(
+                                store,
+                                state,
+                                events,
+                                &pending,
+                                &action,
+                                output,
+                                error,
+                                RecordedActionStatus::Succeeded,
+                                runtime.scrubbed(&values),
+                            )
+                            .await?;
+                        }
+                        Err(refusal) => {
+                            record_recovered_action(
+                                store,
+                                state,
+                                events,
+                                &pending,
+                                &action,
+                                String::new(),
+                                Some(refusal),
+                                RecordedActionStatus::Failed,
+                                runtime.scrubbed(&[]),
+                            )
+                            .await?;
+                        }
+                    }
+                    let current = state
+                        .lock()
+                        .map_err(|_| ApiError::internal("state lock"))?
+                        .runs
+                        .get(&pending.run)
+                        .cloned()
+                        .ok_or_else(|| ApiError::internal("the run is gone"))?;
+                    let pictures =
+                        replay_pictures(blobs, &current, pending.model.reads_images).await;
+                    match prepare_recovery(state, &current, &offered.mcp, &pictures) {
+                        Ok(RecoveryPlan::Continue(plan)) if plan.unknown.is_none() => {
+                            let ContinuePlan {
+                                next_step,
+                                history: replay,
+                                resume: mut replay_resume,
+                                base_usage: replay_usage,
+                                ..
+                            } = *plan;
+                            // The target step's state is authoritative; never
+                            // fall back to the previous completed step here.
+                            continuation = None;
+                            load_resume_continuation(store, pending.run, &mut replay_resume)
+                                .await?;
+                            start_step = Some(next_step);
+                            history = replay;
+                            resume = replay_resume;
+                            base_usage = replay_usage;
+                        }
+                        Ok(RecoveryPlan::Final {
+                            text,
+                            succeeded,
+                            usage,
+                            record_step,
+                            reply_usage,
+                        }) => {
+                            if let Some(step) = record_step {
+                                record_recovered_step(
+                                    store,
+                                    state,
+                                    events,
+                                    pending.bot.id,
+                                    pending.acting,
+                                    pending.run,
+                                    step,
+                                    reply_usage,
+                                )
+                                .await?;
+                            }
+                            return finish_completion(
+                                store,
+                                state,
+                                pending,
+                                RunOutcome::Reply {
+                                    text,
+                                    usage,
+                                    succeeded,
+                                },
+                                runs,
+                            )
+                            .await;
+                        }
+                        Ok(RecoveryPlan::Continue(_)) => {
+                            let usage = known_usage(state, pending.run);
+                            return finish_completion(
+                                store,
+                                state,
+                                pending,
+                                RunOutcome::Reply {
+                                    text: "I could not continue after the interruption: another action's result is unknown.".to_owned(),
+                                    usage,
+                                    succeeded: false,
+                                },
+                                runs,
+                            )
+                            .await;
+                        }
+                        Err(error) => {
+                            let usage = known_usage(state, pending.run);
+                            return finish_completion(
+                                store,
+                                state,
+                                pending,
+                                RunOutcome::Reply {
+                                    text: format!(
+                                        "I could not continue after the interruption: {error}"
+                                    ),
+                                    usage,
+                                    succeeded: false,
+                                },
+                                runs,
+                            )
+                            .await;
+                        }
+                    }
+                }
+                Err(detail) => {
+                    let usage = known_usage(state, pending.run);
+                    return finish_completion(
+                        store,
+                        state,
+                        pending,
+                        RunOutcome::Reply {
+                            text: unrecoverable_action_reply(&detail),
+                            usage,
+                            succeeded: false,
+                        },
+                        runs,
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+    let protocol = provider_protocol(&pending.provider)?;
+    let provider_id = pending.provider.id.to_string();
+    let space_model = SpaceModel::new(
+        model,
+        &pending.provider.base_url,
+        &pending.api_key,
+        &pending.model.name,
+        &provider_id,
+        protocol,
+        pending.model.thinking.clone(),
+    );
+    let mut recorder = RunRecorder {
+        log: log.clone(),
+        calls: HashMap::new(),
+        mcp: offered.mcp.clone(),
+        identities: HashMap::new(),
+        pending_takeover: None,
+        recorded_takeover_wait: false,
+        compactor: Compactor::new(model, &pending)?,
+    };
+    let (tools, skills) = (offered.tools, offered.skills);
+    // A run that resumes after a User held its screen observes the screen
+    // before it acts: the coordinates of the reply it stood in changed while
+    // the User held the keyboard and mouse.
+    let observe_before_input = state
+        .lock()
+        .is_ok_and(|state| state.is_handoff_resume(pending.run));
+    let allow_silent = pending.allow_silent;
+    // The prompt is rebuilt for every request: the entries that apply now are
+    // the ones this request reads.
+    let mut request = RunRequest::new(
+        system_prompt_with_skills(state, &pending, &skills),
+        history,
+        pending.model.max_output,
+    )
+    .with_context_window(pending.model.context_limit)
+    .with_tools(tools)
+    .with_thinking(pending.thinking)
+    .with_observe_before_input(observe_before_input)
+    .with_allow_silent(allow_silent)
+    .with_allow_empty(matches!(
+        &pending.chat,
+        crate::state::ConversationView::Group(_)
+    ))
+    .with_continuation(continuation);
+    if let Some(resume) = resume {
+        // A resumed step's calls come from the record; the loop continues at
+        // the call after the approved one.
+        recorder.calls.insert(resume.step, resume.calls.clone());
+        request = request.with_resume(resume);
+    } else if let Some(step) = start_step {
+        request = request.with_start_step(step);
+    }
+    let outcome = match neha_loop::run(&runtime, &space_model, &mut recorder, request).await {
+        Ok(RunOutcome::Waiting { .. }) => {
+            // The approval request is the record's bookmark; the run finishes
+            // after the acting User answers.
+            return Ok(Finished::Waiting);
+        }
+        // The stop command already recorded the end; the loop wrote nothing
+        // after it.
+        Ok(RunOutcome::Cancelled) => return Ok(Finished::Cancelled),
+        Ok(RunOutcome::StandingAside { reason, skipped }) => {
+            // The run's step is recorded as far as it got: the action it
+            // stood before has no record, so the resume meets it as new work.
+            // A takeover request's wait was committed with the served result;
+            // a wait for control names no request and is recorded here, with
+            // the calls the step already skipped, so the resume reads them at
+            // their call positions.
+            if !recorder.recorded_takeover_wait {
+                record_standing_aside(store, state, events, &pending, &reason, &skipped).await?;
+            }
+            return Ok(Finished::Waiting);
+        }
+        Ok(RunOutcome::Reply {
+            text,
+            usage,
+            succeeded,
+        }) => RunOutcome::Reply {
+            text,
+            usage: usage + base_usage,
+            succeeded,
+        },
+        // An append the stop overtook reports the same thing as the check.
+        Err(LoopError::Cancelled) => return Ok(Finished::Cancelled),
+        Err(error) => RunOutcome::Reply {
+            text: format!("I could not finish the run: {error}"),
+            usage: known_usage(state, pending.run),
+            succeeded: false,
+        },
+    };
+    finish_completion(store, state, pending, outcome, runs).await
 }
