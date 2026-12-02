@@ -54,10 +54,13 @@ use crate::server::{ApiError, PairingAttempts};
 use crate::state::{
     BotView, ComputerView, MemoryView, ModelView, ProviderView, RuleView, RunStatus, State,
 };
-use crate::store::{
-    AppendRequest, AppendResult, CommandRecord, Projection, Store, VaultValueWrite,
-};
+use crate::store::{CommandRecord, Store};
 use crate::workers::WorkerRuntime;
+
+pub(crate) use crate::commit::{append, append_confirming, append_with_vault, apply, store_error};
+// Keep the request-level entry point at its original commands path.
+#[allow(unused_imports)]
+pub(crate) use crate::commit::append_request;
 
 use neha_computer::LocalRuntime;
 
@@ -2455,87 +2458,6 @@ fn provider_protocol(provider: &ProviderView) -> Result<ProviderProtocol, ApiErr
         .map_err(|_| ApiError::internal("the Provider records an unknown protocol"))
 }
 
-pub(crate) async fn append(
-    store: &Store,
-    state: &Mutex<State>,
-    command: Id,
-    fingerprint: String,
-    drafts: Vec<EventDraft>,
-    result: Option<Value>,
-    confirmation: Option<(Id, Value)>,
-) -> Result<AppendResult, ApiError> {
-    append_confirming(
-        store,
-        state,
-        command,
-        fingerprint,
-        drafts,
-        result,
-        confirmation.into_iter().collect(),
-    )
-    .await
-}
-
-/// Appends one command's events with Vault value changes in the same transaction.
-async fn append_with_vault(
-    store: &Store,
-    state: &Mutex<State>,
-    command: Id,
-    fingerprint: String,
-    drafts: Vec<EventDraft>,
-    result: Option<Value>,
-    vault_writes: Vec<VaultValueWrite>,
-) -> Result<AppendResult, ApiError> {
-    let mut request =
-        AppendRequest::new(command, fingerprint, drafts).with_vault_writes(vault_writes);
-    if let Some(result) = result {
-        request = request.with_result(result);
-    }
-    append_request(store, state, request).await
-}
-
-/// Appends a command's events and settles other commands' results with them.
-pub(crate) async fn append_confirming(
-    store: &Store,
-    state: &Mutex<State>,
-    command: Id,
-    fingerprint: String,
-    drafts: Vec<EventDraft>,
-    result: Option<Value>,
-    confirmations: Vec<(Id, Value)>,
-) -> Result<AppendResult, ApiError> {
-    let mut request = AppendRequest::new(command, fingerprint, drafts);
-    if let Some(result) = result {
-        request = request.with_result(result);
-    }
-    for (confirmed, result) in confirmations {
-        request = request.with_confirmation(confirmed, result);
-    }
-    append_request(store, state, request).await
-}
-
-async fn append_request(
-    store: &Store,
-    state: &Mutex<State>,
-    request: AppendRequest,
-) -> Result<AppendResult, ApiError> {
-    let appended = store.append(request).await.map_err(store_error)?;
-    if !appended.existing {
-        apply(state, &appended.events)?;
-    }
-
-    Ok(appended)
-}
-
-pub(crate) fn apply(state: &Mutex<State>, events: &[Event]) -> Result<(), ApiError> {
-    let mut state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-    for event in events {
-        state.apply(event).map_err(ApiError::internal)?;
-    }
-
-    Ok(())
-}
-
 fn read(
     state: &Mutex<State>,
     read: impl FnOnce(&State) -> Result<Value, ApiError>,
@@ -2688,18 +2610,6 @@ fn fingerprint(command: &CommandCall) -> Result<String, ApiError> {
 
 pub(crate) fn json_error(error: serde_json::Error) -> ApiError {
     ApiError::internal(error.to_string())
-}
-
-pub(crate) fn store_error(error: crate::store::StoreError) -> ApiError {
-    match error {
-        crate::store::StoreError::IdempotencyConflict(id) => ApiError::idempotency_conflict(
-            format!("command {id} was reused with different parameters"),
-        ),
-        crate::store::StoreError::UpgradeRequired { kind } => {
-            ApiError::unsupported_version(format!("this Space must be upgraded to read {kind}"))
-        }
-        other => ApiError::internal(other.to_string()),
-    }
 }
 
 #[cfg(test)]
