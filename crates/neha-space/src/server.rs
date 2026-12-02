@@ -2964,23 +2964,25 @@ async fn passkey_register_finish(
     let credential_id = passkey.cred_id().to_vec();
     let state = serde_json::to_string(&passkey)
         .map_err(|_| ApiError::internal("the passkey cannot be stored"))?;
-    server
+    // The insert names the session that authorized the request, so a session
+    // revoked while the ceremony ran adds nothing, and it answers the
+    // timestamp the row holds.
+    let created_at = server
         .identity
-        .add_passkey(account.id, &credential_id, &state)
+        .add_passkey(account.id, session.id, &credential_id, &state)
         .await
         .map_err(|error| match error {
             IdentityError::PasskeyTaken => ApiError::conflict("that passkey is already registered"),
+            IdentityError::PasskeyLimit => {
+                ApiError::conflict("this account holds as many passkeys as it may")
+            }
+            IdentityError::SessionEnded => ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                ErrorCode::Unauthorized,
+                "this session was removed",
+            ),
             error => identity_error(error),
         })?;
-    let created_at = server
-        .identity
-        .passkeys(account.id)
-        .await
-        .map_err(identity_error)?
-        .into_iter()
-        .find(|(id, _, _)| id == &credential_id)
-        .map(|(_, _, created_at)| created_at)
-        .unwrap_or_default();
 
     Ok(Json(crate::passkey::PasskeyView {
         id: URL_SAFE_NO_PAD.encode(&credential_id),
@@ -3060,18 +3062,16 @@ async fn passkey_login_finish(
                 .ok()
                 .and_then(|state| state["cred"]["counter"].as_u64())
                 .ok_or(IdentityError::Corrupt)?;
-            // A counterless credential, which a synced passkey reports, stays
-            // at zero and is accepted. Every other credential must move its
-            // counter past what the record already saw; an equal or lower one
-            // is a replayed or cloned assertion.
-            if seen < stored_counter || (seen == stored_counter && seen != 0) {
+            if !counter_moved(stored_counter, seen) {
                 return Err(IdentityError::PasskeyReplayed);
             }
-            if seen == stored_counter {
-                return Ok(None);
-            }
-            if passkey.update_credential(&result) != Some(true) {
-                return Err(IdentityError::PasskeyReplayed);
+            // The library also records a change of backup state, which the
+            // record carries beside the counter, so the update runs even when
+            // the counter did not move.
+            match passkey.update_credential(&result) {
+                None => return Err(IdentityError::PasskeyMissing),
+                Some(false) => return Ok(None),
+                Some(true) => {}
             }
             serde_json::to_string(&passkey)
                 .map(Some)
@@ -3135,6 +3135,16 @@ async fn account_passkeys(
     Ok(Some((account, passkeys)))
 }
 
+/// Whether an assertion's counter may settle the credential it verified.
+///
+/// A credential that has only ever reported zero keeps reporting zero (a
+/// synced passkey), and is accepted. Any other credential must move past the
+/// counter the record already holds; an equal or lower one is a replay or a
+/// clone.
+fn counter_moved(stored: u64, seen: u64) -> bool {
+    stored == 0 && seen == 0 || seen > stored
+}
+
 /// The refusal a sign-in that spent its budget earns.
 fn too_many_attempts() -> ApiError {
     ApiError::new(
@@ -3159,7 +3169,21 @@ fn passkey_error(error: crate::passkey::PasskeyError) -> ApiError {
             ErrorCode::Unauthorized,
             "the passkey did not verify",
         ),
-        PasskeyError::Record(message) => ApiError::internal(&message),
+        // A library failure names internals a client has no use for.
+        PasskeyError::Record(message) => {
+            tracing::warn!(
+                target: "neha::security",
+                event = "security.passkey.refused",
+                reason = sanitize_value(&message).as_str(),
+                "a passkey ceremony could not run"
+            );
+            ApiError::internal("the passkey ceremony could not run")
+        }
+        PasskeyError::Busy => ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            ErrorCode::RateLimited,
+            "too many passkey ceremonies",
+        ),
     }
 }
 
@@ -9190,6 +9214,21 @@ impl Running {
 
 #[cfg(test)]
 mod tests {
+    use super::counter_moved;
+
+    #[test]
+    fn only_a_counter_that_can_settle_the_record_is_accepted() {
+        // A synced passkey reports zero for its whole life.
+        assert!(counter_moved(0, 0));
+        // The first assertion that moves a counter is a jump from zero.
+        assert!(counter_moved(0, 1));
+        assert!(counter_moved(4, 5));
+        // An equal or lower counter is a replay or a clone.
+        assert!(!counter_moved(4, 4));
+        assert!(!counter_moved(4, 3));
+        assert!(!counter_moved(4, 0));
+    }
+
     use neha::id::Id;
     use neha::surface::{ClientFrame, CommandCall};
 

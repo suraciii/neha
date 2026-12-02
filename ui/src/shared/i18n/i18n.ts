@@ -24,6 +24,7 @@ const en = {
   "auth.passkey.action": "Use a passkey",
   "auth.passkey.unavailable": "No passkey belongs to this name, or this Space offers none.",
   "auth.passkey.cancelled": "The passkey prompt was dismissed.",
+  "auth.passkey.refused": "No passkey signed this account in. The password still works.",
   "settings.account.passkeys": "Passkeys",
   "settings.account.passkeys.add": "Add a passkey",
   "settings.account.passkeys.note":
@@ -1125,6 +1126,7 @@ const zh: Record<MessageKey, string> = {
   "auth.passkey.action": "用通行密钥登录",
   "auth.passkey.unavailable": "这个用户名没有通行密钥，或这个 Space 不提供。",
   "auth.passkey.cancelled": "通行密钥的提示被关掉了。",
+  "auth.passkey.refused": "没有通行密钥完成登录。仍然可以用密码。",
   "settings.account.passkeys": "通行密钥",
   "settings.account.passkeys.add": "添加通行密钥",
   "settings.account.passkeys.note": "用指纹、面容或安全密钥代替密码登录。",

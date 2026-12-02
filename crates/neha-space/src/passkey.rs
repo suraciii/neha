@@ -33,9 +33,13 @@ pub type Origin = Url;
 /// How long a ceremony may be answered.
 pub const CEREMONY_TTL: Duration = Duration::from_secs(5 * 60);
 
-/// How many ceremonies the Space holds at once. A Space that cannot answer
-/// more has a client stuck retrying rather than a memory problem.
+/// How many ceremonies the Space holds at once. Past this a start is
+/// refused rather than answered, so a flood costs a retry, not memory.
 const MAX_CEREMONIES: usize = 256;
+
+/// How many ceremonies one account holds at once. Reaching it drops that
+/// account's own earliest expiry; another account's work is never touched.
+const MAX_CEREMONIES_PER_ACCOUNT: usize = 8;
 
 /// Why a ceremony was refused.
 #[derive(Debug, thiserror::Error)]
@@ -58,6 +62,9 @@ pub enum PasskeyError {
     /// The record refused the credential.
     #[error("the Space could not keep the passkey")]
     Record(String),
+    /// The Space holds as many ceremonies as it may.
+    #[error("too many passkey ceremonies are running")]
+    Busy,
 }
 
 /// Whether a browser performs a WebAuthn ceremony on one origin.
@@ -273,17 +280,27 @@ impl Passkeys {
             .ceremonies
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        ceremonies.retain(|_, held| held.expires > Instant::now());
+        let now = Instant::now();
+        ceremonies.retain(|_, held| held.expires > now);
+        // The table holds only live work. A start past the global bound is
+        // refused instead of evicting someone else's ceremony.
         if ceremonies.len() >= MAX_CEREMONIES {
-            // The oldest gives way: a live client retries, a forgotten one
-            // cannot grow the table.
-            if let Some(oldest) = ceremonies
+            return Err(PasskeyError::Busy);
+        }
+        // One account's own work gives way, so a client always retries into a
+        // fresh ceremony and no other account's work is touched.
+        let held_by_account = ceremonies
+            .iter()
+            .filter(|(_, held)| held.account.id == account.id)
+            .count();
+        if held_by_account >= MAX_CEREMONIES_PER_ACCOUNT
+            && let Some(own) = ceremonies
                 .iter()
+                .filter(|(_, held)| held.account.id == account.id)
                 .min_by_key(|(_, held)| held.expires)
                 .map(|(id, _)| id.clone())
-            {
-                ceremonies.remove(&oldest);
-            }
+        {
+            ceremonies.remove(&own);
         }
         ceremonies.insert(id.clone(), ceremony);
 
@@ -321,7 +338,9 @@ impl Passkeys {
 
 #[cfg(test)]
 mod tests {
-    use super::ceremony_origin;
+    use super::{MAX_CEREMONIES_PER_ACCOUNT, ceremony_origin};
+    use crate::identity::{Account, SessionClient};
+    use neha::id::Id;
     use webauthn_rs::prelude::Url;
 
     fn origin(value: &str) -> Url {
@@ -335,5 +354,43 @@ mod tests {
         assert!(ceremony_origin(&origin("http://neha-abc.localhost:7351")));
         assert!(!ceremony_origin(&origin("http://127.0.0.1:7351")));
         assert!(!ceremony_origin(&origin("http://space.example.org")));
+    }
+
+    #[test]
+    fn a_full_account_drops_its_own_oldest_ceremony_only() {
+        let ceremonies =
+            super::Passkeys::new(&Url::parse("http://neha-abc.localhost:7351").unwrap()).unwrap();
+        let client = SessionClient::new("browser", "Chrome");
+        let account = Account {
+            id: Id::new(),
+            display_name: "Ada".to_owned(),
+            is_admin: false,
+            role: neha::role::Role::Member,
+        };
+        let other = Account {
+            id: Id::new(),
+            display_name: "Grace".to_owned(),
+            is_admin: false,
+            role: neha::role::Role::Member,
+        };
+        let (other_challenge, _) = ceremonies.start_registration(&other, &client, &[]).unwrap();
+        let mut held = Vec::new();
+        for _ in 0..MAX_CEREMONIES_PER_ACCOUNT {
+            held.push(
+                ceremonies
+                    .start_registration(&account, &client, &[])
+                    .unwrap()
+                    .0,
+            );
+        }
+        // The account's own oldest gives way to its next ceremony, and the
+        // other account's work is untouched.
+        let (fresh, _) = ceremonies
+            .start_registration(&account, &client, &[])
+            .unwrap();
+        assert!(ceremonies.peek(&held[0]).is_none());
+        assert!(ceremonies.peek(&held[1]).is_some());
+        assert!(ceremonies.peek(&fresh).is_some());
+        assert!(ceremonies.peek(&other_challenge).is_some());
     }
 }

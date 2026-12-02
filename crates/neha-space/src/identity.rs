@@ -58,6 +58,10 @@ pub const MAX_PENDING_PAIRINGS: i64 = 16;
 /// queue. A refused start tells the caller to try later.
 pub const MAX_PENDING_PER_SOURCE: i64 = 2;
 
+/// How many passkeys one account may hold. A sign-in reads all of them, so
+/// the list stays short enough to read in one request.
+pub const MAX_PASSKEYS: usize = 10;
+
 /// The time between two pairing polls a machine should observe.
 pub const PAIRING_POLL_SECS: u64 = 2;
 
@@ -1054,6 +1058,10 @@ impl Identity {
             .execute(&mut *transaction)
             .await?;
         sqlx::query("DELETE FROM authenticators WHERE account_id = ?")
+            .bind(account.to_string())
+            .execute(&mut *transaction)
+            .await?;
+        sqlx::query("DELETE FROM passkeys WHERE account_id = ?")
             .bind(account.to_string())
             .execute(&mut *transaction)
             .await?;
@@ -2508,28 +2516,54 @@ impl Identity {
         row.as_ref().map(account_from_row).transpose()
     }
 
-    /// Stores a passkey against the account that registered it.
+    /// Stores a passkey against the account that registered it, for the
+    /// session that authorized it, and answers when it was added.
     ///
-    /// The credential identifier is the table's key, so one authenticator
-    /// cannot register the same key twice.
+    /// The insert is one statement, so a session revoked after the request
+    /// was authorized adds nothing, an account at its limit adds nothing, and
+    /// the answer is the timestamp the row holds. The credential identifier is
+    /// the table's key, so one authenticator cannot register the same key
+    /// twice.
     pub async fn add_passkey(
         &self,
         account: Id,
+        session: Id,
         credential_id: &[u8],
         passkey: &str,
-    ) -> Result<(), IdentityError> {
-        let inserted = sqlx::query(
+    ) -> Result<i64, IdentityError> {
+        let inserted = sqlx::query_scalar::<_, i64>(
             "INSERT INTO passkeys (credential_id, account_id, passkey, created_at) \
-             VALUES (?, ?, ?, ?)",
+             SELECT ?, ?, ?, ? \
+             WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ? AND account_id = ?) \
+               AND (SELECT COUNT(*) FROM passkeys WHERE account_id = ?) < ? \
+             RETURNING created_at",
         )
         .bind(credential_id)
         .bind(account.to_string())
         .bind(passkey)
         .bind(Timestamp::now().as_microseconds())
-        .execute(&self.pool)
+        .bind(session.to_string())
+        .bind(account.to_string())
+        .bind(account.to_string())
+        .bind(i64::try_from(MAX_PASSKEYS).unwrap_or(i64::MAX))
+        .fetch_optional(&self.pool)
         .await;
         match inserted {
-            Ok(_) => Ok(()),
+            Ok(Some(created_at)) => Ok(created_at),
+            // The row was refused: either the session ended after the request
+            // was authorized, or the account holds its limit already.
+            Ok(None) => {
+                let live: Option<i64> =
+                    sqlx::query_scalar("SELECT 1 FROM sessions WHERE id = ? AND account_id = ?")
+                        .bind(session.to_string())
+                        .bind(account.to_string())
+                        .fetch_optional(&self.pool)
+                        .await?;
+                match live {
+                    Some(_) => Err(IdentityError::PasskeyLimit),
+                    None => Err(IdentityError::SessionEnded),
+                }
+            }
             Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
                 Err(IdentityError::PasskeyTaken)
             }
@@ -2552,15 +2586,17 @@ impl Identity {
         client: SessionClient,
         update: impl FnOnce(&str) -> Result<Option<String>, IdentityError> + Send,
     ) -> Result<String, IdentityError> {
-        let mut connection = self.pool.acquire().await?;
-        begin_immediate(&mut connection).await?;
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
         let result = async {
             let stored: Option<String> = sqlx::query_scalar(
                 "SELECT passkey FROM passkeys WHERE credential_id = ? AND account_id = ?",
             )
             .bind(credential_id)
             .bind(account.to_string())
-            .fetch_optional(&mut *connection)
+            .fetch_optional(&mut *transaction)
             .await?;
             let Some(stored) = stored else {
                 return Err(IdentityError::PasskeyMissing);
@@ -2573,20 +2609,22 @@ impl Identity {
                 .bind(state)
                 .bind(credential_id)
                 .bind(account.to_string())
-                .execute(&mut *connection)
+                .execute(&mut *transaction)
                 .await?
                 .rows_affected();
                 if moved != 1 {
                     return Err(IdentityError::PasskeyMissing);
                 }
             }
-            let (token, _session) = issue_session_in(&mut connection, account, client).await?;
+            let (token, _session) = issue_session_in(&mut transaction, account, client).await?;
 
             Ok(token)
         }
         .await;
+        let token = result?;
+        transaction.commit().await?;
 
-        finish_immediate(&mut connection, result).await
+        Ok(token)
     }
 
     /// Returns the account's passkeys, newest first.
@@ -3074,6 +3112,9 @@ pub enum IdentityError {
     /// a replay or a clone.
     #[error("that passkey's counter did not move forward")]
     PasskeyReplayed,
+    /// The account already holds as many passkeys as it may.
+    #[error("this account holds its last passkey")]
+    PasskeyLimit,
     /// The caller may not make this change.
     #[error("not allowed")]
     Forbidden,

@@ -2308,8 +2308,18 @@ async fn a_passkey_sign_in_keeps_the_credential_it_saw() {
         .create_owner("Ada", "correct horse battery")
         .await
         .unwrap();
+    let signed_in = identity
+        .authenticate_session(&_token)
+        .await
+        .unwrap()
+        .expect("the owner's session is live");
     identity
-        .add_passkey(account.id, b"credential", "{\"state\":\"first\"}")
+        .add_passkey(
+            account.id,
+            signed_in.session.id,
+            b"credential",
+            "{\"state\":\"first\"}",
+        )
         .await
         .unwrap();
 
@@ -2348,4 +2358,76 @@ async fn a_passkey_sign_in_keeps_the_credential_it_saw() {
         )
         .await;
     assert!(matches!(refused, Err(IdentityError::PasskeyMissing)));
+}
+
+#[tokio::test]
+async fn a_revoked_session_cannot_add_a_passkey() {
+    let (_dir, _home, identity) = identity().await;
+    let (account, token) = identity
+        .create_owner("Ada", "correct horse battery")
+        .await
+        .unwrap();
+    let signed_in = identity
+        .authenticate_session(&token)
+        .await
+        .unwrap()
+        .expect("the owner's session is live");
+    // The request was authorized, and the session ended before the write.
+    assert!(
+        identity
+            .end_session(account.id, signed_in.session.id)
+            .await
+            .unwrap()
+    );
+
+    let refused = identity
+        .add_passkey(
+            account.id,
+            signed_in.session.id,
+            b"credential",
+            "{\"state\":\"first\"}",
+        )
+        .await;
+
+    assert!(matches!(refused, Err(IdentityError::SessionEnded)));
+    assert!(identity.passkeys(account.id).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_account_holds_a_bounded_number_of_passkeys() {
+    let (_dir, _home, identity) = identity().await;
+    let (account, token) = identity
+        .create_owner("Ada", "correct horse battery")
+        .await
+        .unwrap();
+    let signed_in = identity
+        .authenticate_session(&token)
+        .await
+        .unwrap()
+        .expect("the owner's session is live");
+    for index in 0..neha_space::MAX_PASSKEYS {
+        identity
+            .add_passkey(
+                account.id,
+                signed_in.session.id,
+                format!("credential-{index}").as_bytes(),
+                "{\"state\":\"one\"}",
+            )
+            .await
+            .unwrap();
+    }
+    let refused = identity
+        .add_passkey(
+            account.id,
+            signed_in.session.id,
+            b"one-more",
+            "{\"state\":\"one\"}",
+        )
+        .await;
+
+    assert!(matches!(refused, Err(IdentityError::PasskeyLimit)));
+    assert_eq!(
+        identity.passkeys(account.id).await.unwrap().len(),
+        neha_space::MAX_PASSKEYS
+    );
 }

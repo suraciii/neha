@@ -22,7 +22,7 @@ A device joins by showing a code that a signed-in User enters in an app. A Local
 
 Accounts live on the Space because the Space is what the user owns; no outside service stands between a user and their Bots.
 
-A passkey is offered when the Space has a domain and HTTPS, and a password is always offered, because a Space on a home network has neither and still has to be usable.
+A passkey is offered when the browser trusts the Space's origin: a domain over HTTPS, or the loopback address a Local Space serves. A password is always offered, because a Space on a home network at an address has neither and still has to be usable.
 
 Invitations are links because email is the one thing a self-hoster does not want to configure.
 
