@@ -19,6 +19,7 @@ mod expiry;
 pub mod home;
 pub mod identity;
 pub mod mcp;
+mod memory;
 pub mod metrics;
 pub mod model;
 pub use model::catalog;
