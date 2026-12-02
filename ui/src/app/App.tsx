@@ -1,4 +1,5 @@
 import { createEffect, createStore, onCleanup, onSettled, Show, untrack } from "solid-js";
+import { createChatShell } from "@/app/chat/shell";
 import { createRoute } from "@/app/model/route";
 import { createSession } from "@/app/model/session";
 import { emptyShellState, type ShellState } from "@/app/model/store";
@@ -96,6 +97,16 @@ export default function App() {
     chooseSettingsSection,
     closeBotPanel,
   } = route;
+
+  // The library route is cross-page state; the Chat shell derives what that
+  // view means for setup, the conversation, the Bot panel and the frame classes.
+  const libraryView = () => view() === "integrations" || view() === "skills";
+  const { needsSetup, showChat, showManage, chatSurface, shellClass } = createChatShell({
+    chat: chatState,
+    shell: shellState,
+    view,
+    libraryView,
+  });
 
   // The chat runtime: the stores, the route it records into and the shell's
   // settings-management patch it writes through.
@@ -334,51 +345,12 @@ export default function App() {
   // What a failed management command says, in the User's words.
   const manageErrorText = () =>
     settingsState.manageError ? messageFor(settingsState.manageError) : null;
-  const needsSetup = () =>
-    shellState.providers.length === 0 ||
-    (chatState.chats.length === 0 && chatState.groups.length === 0);
   // A Space with no Provider has no Model to work with, and the client creates
   // no Bot before one exists.
   const canCreateBot = () => shellState.providers.length > 0;
-  const showChat = () =>
-    !needsSetup() &&
-    (chatState.activeGroup !== null ||
-      (chatState.activeChat !== null && chatState.bots.length > 0));
-  // A Bot's details panel fills the main area once it has something to show, so
-  // a narrow viewport shows one surface at a time with a Back action.
-  const showManage = () => view() === "bots";
-  // The Bot details panel is a surface of its own; the Chat behind it is the
-  // screen it was opened from.
-  // The panel is the surface while the view is the Bot's, its own read or not:
-  // a phone shows it alone, loading state included.
-  const showPage = () => view() === "bots";
-  // The main area holds a surface of its own rather than the roster: on a narrow
-  // viewport that is the one surface on screen and the roster is the one hidden.
-  // Which of the two is on screen follows the view, not what is open behind it:
-  // a Chat left open must not hide the surface the User just opened.
-  const showDetail = () => (showManage() ? showPage() : showChat());
-  // The setup view fills the main area too, so the roster is the one hidden.
-  const showSetup = () => needsSetup() && !showManage();
-  // The two library views the Plugins row reaches, and the account they render
-  // with.
-  const libraryView = () => view() === "integrations" || view() === "skills";
   // The shell's route carries the library section the page renders.
   const librarySection = (): "integrations" | "skills" | null =>
     view() === "integrations" ? "integrations" : view() === "skills" ? "skills" : null;
-  // The Chat surface on screen: the conversation, and on a wide viewport its
-  // Computer panel beside it. A Bot's details panel and the libraries take the
-  // main area instead, so the Chat is not the surface there.
-  const chatSurface = () => showChat() && !showManage() && !libraryView();
-  // The shell's classes: the detail and setup surfaces main's layout gives the
-  // main area, plus the library shell a narrow viewport fills with the view and
-  // the Chat's own row the Computer panel joins.
-  const shellClass = () => {
-    const library = libraryView();
-    const detail = showDetail() ? " app--detail" : "";
-    const setup = showSetup() && !library ? " app--setup" : "";
-    const chat = chatSurface() ? " app--chat" : "";
-    return `app${detail}${setup}${library ? " app--library" : ""}${chat}`;
-  };
 
   // What the Chat on screen is doing, from the merged projection of its Runs.
   // Every mark the Chat shows, and its composer, read this one word: a Run the
