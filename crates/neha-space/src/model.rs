@@ -21,8 +21,11 @@ pub use neha::usage::Usage;
 
 mod anthropic;
 pub mod catalog;
+mod loop_model;
 mod openai_chat;
 mod responses;
+
+pub use loop_model::SpaceModel;
 
 #[cfg(test)]
 use tests::{
@@ -506,136 +509,6 @@ fn provider_error(value: &Value, fallback: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or(fallback)
         .to_owned()
-}
-
-/// The loop's Model seam, backed by this adapter.
-pub struct SpaceModel<'a> {
-    client: &'a ModelClient,
-    base_url: &'a str,
-    api_key: &'a str,
-    model: &'a str,
-    provider: &'a str,
-    protocol: ProviderProtocol,
-    thinking: Option<Thinking>,
-}
-
-impl<'a> SpaceModel<'a> {
-    /// Builds the adapter for one Provider and Model.
-    #[must_use]
-    pub fn new(
-        client: &'a ModelClient,
-        base_url: &'a str,
-        api_key: &'a str,
-        model: &'a str,
-        provider: &'a str,
-        protocol: ProviderProtocol,
-        thinking: Option<Thinking>,
-    ) -> Self {
-        Self {
-            client,
-            base_url,
-            api_key,
-            model,
-            provider,
-            protocol,
-            thinking,
-        }
-    }
-}
-
-impl neha_loop::Model for SpaceModel<'_> {
-    // The trait promises a `Send` future; `async fn` would not state that.
-    #[allow(clippy::manual_async_fn)]
-    fn complete(
-        &self,
-        request: neha_loop::ModelRequest,
-    ) -> impl std::future::Future<Output = Result<neha_loop::ModelReply, neha_loop::ModelFailure>> + Send
-    {
-        async move {
-            let messages = request
-                .messages
-                .into_iter()
-                .map(|message| {
-                    let calls = message
-                        .tool_calls
-                        .into_iter()
-                        .map(|call| ChatToolCall {
-                            id: call.id,
-                            name: call.name,
-                            arguments: call.arguments,
-                        })
-                        .collect();
-                    let role = match message.role {
-                        neha_loop::Role::System => ChatRole::System,
-                        neha_loop::Role::User => ChatRole::User,
-                        neha_loop::Role::Assistant => ChatRole::Assistant,
-                        neha_loop::Role::Tool => ChatRole::Tool,
-                    };
-                    ChatMessage {
-                        role,
-                        content: message.content,
-                        tool_calls: calls,
-                        tool_call_id: message.tool_call_id,
-                        image: message.picture.map(|picture| ChatImage {
-                            media_type: picture.media_type.to_owned(),
-                            bytes: picture.bytes,
-                        }),
-                    }
-                })
-                .collect();
-            let tools = request
-                .tools
-                .into_iter()
-                .map(|tool| ChatTool {
-                    name: tool.name,
-                    description: tool.description,
-                    parameters: tool.parameters,
-                })
-                .collect();
-            let reply = self
-                .client
-                .chat(ChatRequest {
-                    base_url: self.base_url,
-                    api_key: self.api_key,
-                    model: self.model,
-                    provider: self.provider,
-                    messages,
-                    tools,
-                    max_output: request.max_output,
-                    protocol: self.protocol,
-                    thinking: request.thinking,
-                    thinking_map: self.thinking.as_ref(),
-                    continuation: request.continuation,
-                    allow_empty: request.allow_empty,
-                })
-                .await
-                .map_err(|error| neha_loop::ModelFailure {
-                    code: error.code(),
-                    detail: error.to_string(),
-                    usage: error.usage().unwrap_or_default(),
-                    context_too_large: error.context_too_large(),
-                })?;
-
-            Ok(neha_loop::ModelReply {
-                content: if reply.text.is_empty() {
-                    None
-                } else {
-                    Some(reply.text)
-                },
-                tool_calls: reply
-                    .tool_calls
-                    .into_iter()
-                    .map(|call| neha_loop::ToolCall {
-                        id: call.id,
-                        name: call.name,
-                        arguments: call.arguments,
-                    })
-                    .collect(),
-                usage: reply.usage,
-                continuation: reply.continuation,
-            })
-        }
-    }
 }
 
 fn map_status(
