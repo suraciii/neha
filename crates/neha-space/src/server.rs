@@ -66,13 +66,17 @@ use crate::diagnostics::{sanitize_value, scrub_error, storage_kind};
 use crate::home::{Home, HomeLock};
 use crate::identity::{Account, Identity, IdentityError, Login, PairingState, SessionClient};
 use crate::model::{ModelClient, ModelError};
-use crate::proxy::{self, TrustedProxies};
+use crate::proxy::{self as proxy_config, TrustedProxies};
 
 use card_sandbox::mcp_card_sandbox;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use card_sandbox::{CARD_SANDBOX_CSP, CARD_SANDBOX_PAGE};
 use guard::{guard, matched_route, trace_request};
-
+use proxy::{
+    browser_host, computer_origin, is_browser_authority, local_ticket_only, loopback_host,
+    normalize_public_url, path_identity, public_url_from_env, refuse_unencrypted_listener,
+    same_authority, split_authority,
+};
 /// How many anonymous pairing requests may wait on the record at once.
 ///
 /// Starts are rare and polls are cheap; the bound protects the record's
@@ -87,6 +91,7 @@ use crate::ticket::{self, PairLimiter, TicketError};
 
 mod card_sandbox;
 mod guard;
+mod proxy;
 
 pub const LOGIN_ATTEMPTS: usize = 5;
 const SOURCE_ATTEMPTS: usize = 20;
@@ -1181,183 +1186,6 @@ async fn start_prepared(
     })
 }
 
-fn same_authority(origin: &str, host: &str, scheme: &str) -> bool {
-    let Some((origin_scheme, rest)) = origin.split_once("://") else {
-        return false;
-    };
-    // A local Space serves plain HTTP; a trusted TLS proxy presents https.
-    // Accepting the other scheme would either claim transport security the
-    // listener does not provide or break a real https page.
-    if origin_scheme != scheme {
-        return false;
-    }
-    let authority = rest.split('/').next().unwrap_or(rest);
-    canonical_authority(authority, scheme)
-        .zip(canonical_authority(host, scheme))
-        .is_some_and(|(origin, host)| origin == host)
-}
-
-/// Returns the host and non-default port of an authority, lowercased.
-fn canonical_authority(value: &str, scheme: &str) -> Option<String> {
-    let (host, port) = split_authority(value)?;
-    let default = if scheme == "https" { 443 } else { 80 };
-    let port = match port {
-        None => None,
-        Some(port) => {
-            let port = port.parse::<u16>().ok().filter(|port| *port != 0)?;
-            (port != default).then_some(port)
-        }
-    };
-    let host = host.to_ascii_lowercase();
-    let host = if host.parse::<std::net::Ipv6Addr>().is_ok() {
-        format!("[{host}]")
-    } else {
-        host
-    };
-    Some(match port {
-        Some(port) => format!("{host}:{port}"),
-        None => host,
-    })
-}
-
-/// Returns whether `host` is the authority the browser uses for this Space.
-fn is_browser_authority(server: &SpaceServer, host: &str) -> bool {
-    let scheme = server.browser_scheme();
-    match server.browser_authority() {
-        Some(expected) => canonical_authority(&expected, scheme)
-            .zip(canonical_authority(host, scheme))
-            .is_some_and(|(expected, host)| expected == host),
-        None => split_authority(host)
-            .is_some_and(|(name, _)| name.eq_ignore_ascii_case(&server.browser_host)),
-    }
-}
-
-fn public_url_from_env() -> Result<Option<String>, ServerError> {
-    let Some(value) = std::env::var_os("NEHA_PUBLIC_URL") else {
-        return Ok(None);
-    };
-    let value = value
-        .to_str()
-        .ok_or_else(|| ServerError::PublicUrl("the public URL is not UTF-8".to_owned()))?;
-    normalize_public_url(Some(value.to_owned()))
-}
-
-/// Validates a public HTTPS origin and returns its canonical form.
-///
-/// `--domain` builds `https://<domain>`; `NEHA_PUBLIC_URL` supplies a full
-/// origin. Both end here, so the Space stores one canonical origin.
-fn normalize_public_url(public_url: Option<String>) -> Result<Option<String>, ServerError> {
-    let Some(value) = public_url else {
-        return Ok(None);
-    };
-    let url = reqwest::Url::parse(&value)
-        .map_err(|error| ServerError::PublicUrl(format!("{value}: {error}")))?;
-    if url.scheme() != "https" {
-        return Err(ServerError::PublicUrl(
-            "the public URL must use https".to_owned(),
-        ));
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(ServerError::PublicUrl(
-            "the public URL must not carry credentials".to_owned(),
-        ));
-    }
-    if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
-        return Err(ServerError::PublicUrl(
-            "the public URL must be an origin with no path, query, or fragment".to_owned(),
-        ));
-    }
-    Ok(Some(url.origin().ascii_serialization()))
-}
-
-fn loopback_host(value: &str) -> bool {
-    let Some((host, port)) = split_authority(value) else {
-        return false;
-    };
-    if let Some(port) = port
-        && !port.parse::<u16>().is_ok_and(|port| port != 0)
-    {
-        return false;
-    }
-
-    host == "localhost"
-        || host
-            .parse::<IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
-}
-
-/// Refuses a listener beyond this machine without a public origin.
-///
-/// A TLS proxy terminates the public connection and forwards to a Space that
-/// listens on a private address. Without a configured public origin there is
-/// no such proxy, so serving the private address would offer the Space in
-/// plaintext to everything that can reach it.
-fn refuse_unencrypted_listener(
-    addr: SocketAddr,
-    public_url: Option<&str>,
-) -> Result<(), ServerError> {
-    if addr.ip().is_loopback() || public_url.is_some() {
-        return Ok(());
-    }
-
-    Err(ServerError::UnencryptedListener(format!(
-        "a Space that listens beyond this machine needs a TLS proxy: pass --domain or set \
-         NEHA_PUBLIC_URL, or keep NEHA_BIND on loopback (it names {addr})"
-    )))
-}
-
-fn split_authority(value: &str) -> Option<(&str, Option<&str>)> {
-    if let Some(rest) = value.strip_prefix('[') {
-        let (host, tail) = rest.split_once(']')?;
-        let port = if tail.is_empty() {
-            None
-        } else {
-            Some(tail.strip_prefix(':')?)
-        };
-        return Some((host, port));
-    }
-    match value.split_once(':') {
-        Some((host, port)) if !port.contains(':') => Some((host, Some(port))),
-        Some(_) => None,
-        None => Some((value, None)),
-    }
-}
-
-fn path_identity(path: &Path) -> Vec<u8> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt as _;
-        path.as_os_str().as_bytes().to_vec()
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt as _;
-        path.as_os_str()
-            .encode_wide()
-            .flat_map(u16::to_le_bytes)
-            .collect()
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        path.to_string_lossy().into_owned().into_bytes()
-    }
-}
-
-/// Returns the stable browser hostname for a Space.
-///
-/// A cookie is scoped to a host but not a port. A dedicated `*.localhost`
-/// hostname keeps the browser session off shared loopback aliases and other
-/// local services.
-fn browser_host(home: &Path) -> String {
-    let digest = Sha256::digest(path_identity(home));
-    let suffix: String = digest
-        .iter()
-        .take(8)
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    format!("neha-{suffix}.localhost")
-}
-
 async fn validate_client_directory(server: &SpaceServer) -> Result<(), ServerError> {
     let Some(dir) = &server.ui else {
         return Ok(());
@@ -2149,7 +1977,7 @@ async fn join(
     headers: HeaderMap,
     Json(request): Json<JoinRequest>,
 ) -> Result<Response, ApiError> {
-    let source = proxy::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
+    let source = proxy_config::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
     let display_name = request.display_name.clone();
     {
         // Count the attempt before the asynchronous work: two starts that both
@@ -2280,7 +2108,7 @@ async fn login(
     headers: HeaderMap,
     Json(request): Json<LoginRequest>,
 ) -> Result<Response, ApiError> {
-    let source = proxy::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
+    let source = proxy_config::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
     if !server
         .login
         .lock()
@@ -2504,7 +2332,7 @@ async fn passkey_login_start(
     Json(request): Json<PasskeyLoginStart>,
 ) -> Result<Json<PasskeyOptions<webauthn_rs::prelude::RequestChallengeResponse>>, ApiError> {
     let ceremonies = passkeys(&server)?;
-    let source = proxy::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
+    let source = proxy_config::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
     if !server
         .login
         .lock()
@@ -2532,7 +2360,7 @@ async fn passkey_login_finish(
     Json(request): Json<PasskeyLoginFinish>,
 ) -> Result<Response, ApiError> {
     let ceremonies = passkeys(&server)?;
-    let source = proxy::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
+    let source = proxy_config::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
     // The ceremony names the account, so the budget is charged to that
     // account whichever name the request carries. A challenge nobody issued
     // is refused without charging anything: there is no account to charge.
@@ -3774,7 +3602,7 @@ async fn computer_pair_start(
 ) -> Result<Json<Value>, ApiError> {
     // The start is unauthenticated, so its per-source bound must count the
     // browser or machine a trusted proxy forwards for, not the proxy.
-    let source = proxy::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
+    let source = proxy_config::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
     // A Space with only a loopback listener has no origin another machine can
     // reach; a local caller may still exercise the flow, but a peer beyond the
     // machine is refused. A listener beyond the machine already needs a public
@@ -3877,63 +3705,6 @@ fn pairing_hash(value: &str) -> Option<Vec<u8>> {
     URL_SAFE_NO_PAD.decode(value).ok()
 }
 
-/// Returns the canonical origin a Computer says it reaches, or `None` when
-/// the value is not an origin with no credentials or path.
-fn computer_origin(value: &str) -> Option<String> {
-    let url = reqwest::Url::parse(value).ok()?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return None;
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return None;
-    }
-    if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
-        return None;
-    }
-
-    Some(url.origin().ascii_serialization())
-}
-
-/// Refuses a local-ticket route reached through a proxy.
-///
-/// The ticket is the Space machine's own shorthand for pairing a Computer
-/// with no code. On a public origin it must not become another unauthenticated
-/// entry: a direct loopback peer must also name a local authority and carry no
-/// forwarding marker. A same-host proxy that preserves the public Host is
-/// refused even when it forgets to add a forwarded header.
-fn local_ticket_only(
-    server: &SpaceServer,
-    peer: SocketAddr,
-    headers: &HeaderMap,
-) -> Result<(), ApiError> {
-    let host = headers.get(HOST).and_then(|value| value.to_str().ok());
-    let local_authority = host.is_some_and(|host| {
-        loopback_host(host) || (server.public_url.is_none() && is_browser_authority(server, host))
-    });
-    let direct = peer.ip().is_loopback() && local_authority && !has_forwarding_marker(headers);
-    if direct {
-        return Ok(());
-    }
-
-    Err(ApiError::forbidden(
-        "the local Computer ticket is available only on the Space's machine",
-    ))
-}
-
-/// Returns whether a request carries a header a proxy adds.
-fn has_forwarding_marker(headers: &HeaderMap) -> bool {
-    [
-        "forwarded",
-        "via",
-        "x-forwarded-for",
-        "x-forwarded-host",
-        "x-forwarded-proto",
-        "x-real-ip",
-    ]
-    .iter()
-    .any(|name| headers.contains_key(*name))
-}
-
 /// Returns whether a value has the shape of a device identifier this Space
 /// issues: 16 random bytes in URL-safe base64.
 fn is_pairing_device(value: &str) -> bool {
@@ -3978,7 +3749,7 @@ async fn computer_pair_poll(
     if !is_pairing_device(&device) || !is_pairing_secret(&request.secret) {
         return Err(ApiError::not_found("no such pairing"));
     }
-    let source = proxy::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
+    let source = proxy_config::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
     if !server
         .device_polls
         .lock()
@@ -4037,7 +3808,7 @@ async fn device_login_start(
     headers: HeaderMap,
     Json(request): Json<DeviceLoginStartRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    let source = proxy::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
+    let source = proxy_config::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
     let client = request.client.trim();
     if !is_pairing_text(client) {
         return Err(ApiError::invalid_argument(
@@ -4111,7 +3882,7 @@ async fn device_login_poll(
     if !is_pairing_device(&device) || !is_pairing_secret(&request.secret) {
         return Err(ApiError::not_found("no such device login"));
     }
-    let source = proxy::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
+    let source = proxy_config::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
     if !server
         .device_polls
         .lock()
