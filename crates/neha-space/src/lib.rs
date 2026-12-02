@@ -4,6 +4,7 @@
 //! every change enters it as an event whose sequence number is the cursor a
 //! reader resumes from.
 
+mod approvals;
 pub mod authenticator;
 pub mod blobs;
 pub mod commands;
