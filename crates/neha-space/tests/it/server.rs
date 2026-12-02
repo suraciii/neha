@@ -1657,7 +1657,7 @@ async fn gated_protocol_provider(
     (format!("http://{addr}/v1"), task, recorded)
 }
 
-async fn open_socket(running: &Running, token: &str) -> Socket {
+pub(crate) async fn open_socket(running: &Running, token: &str) -> Socket {
     open_socket_with(running, token, &[]).await
 }
 
@@ -1945,7 +1945,7 @@ async fn login_client(running: &Running, name: &str, kind: &str, label: &str) ->
 }
 
 /// Reads frames until the Space refuses the session or closes the socket.
-async fn wait_for_unauthorized(socket: &mut Socket) -> bool {
+pub(crate) async fn wait_for_unauthorized(socket: &mut Socket) -> bool {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     let mut refused = false;
     loop {
@@ -26027,7 +26027,11 @@ async fn a_version_eleven_approval_scope_replays_after_the_upgrade() {
         .execute(&mut connection)
         .await
         .unwrap();
-    // A version 11 database has no invitation label.
+    // A version 11 database has no invitation label, nor a passkey binding.
+    sqlx::query("ALTER TABLE sessions DROP COLUMN passkey_id")
+        .execute(&mut connection)
+        .await
+        .unwrap();
     sqlx::query("ALTER TABLE invitations DROP COLUMN label")
         .execute(&mut connection)
         .await
@@ -26092,6 +26096,10 @@ async fn a_version_twelve_record_replays_after_the_upgrade() {
             .await
             .unwrap();
     // A version 12 database has no invitation label.
+    sqlx::query("ALTER TABLE sessions DROP COLUMN passkey_id")
+        .execute(&mut connection)
+        .await
+        .unwrap();
     sqlx::query("ALTER TABLE invitations DROP COLUMN label")
         .execute(&mut connection)
         .await
@@ -26138,6 +26146,10 @@ async fn a_version_fifteen_database_upgrades_with_writable_vault_values() {
         .await
         .unwrap();
     sqlx::query("DROP TABLE authenticators")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE sessions DROP COLUMN passkey_id")
         .execute(&mut connection)
         .await
         .unwrap();
@@ -40936,6 +40948,69 @@ async fn a_screen_is_relayed_between_a_viewer_and_its_computer() {
 
     viewer.close(None).await.unwrap();
     socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+// A watch belongs to the sign-in that opened it: ending that session closes
+// the viewer, so a device whose credential was removed cannot keep watching
+// or controlling its Bot's Desktop.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_viewer_closes_when_its_sign_in_ends() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, account_token) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let mut device = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    let (bot, _chat, _bot_computer) = create_bot(&mut socket).await;
+    let moved = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMove { bot, computer },
+    )
+    .await;
+    assert_eq!(moved["bot"]["computer"], json!(computer));
+
+    let mut viewer = open_viewer(&running, bot, &account_token).await;
+    let asked = next_host_frame(&mut device).await;
+    assert!(matches!(asked, HostFrame::ScreenOpen { .. }));
+
+    // The client signs out, which ends the session the watch was opened with.
+    let out = reqwest::Client::new()
+        .post(format!("{}/api/logout", running.url()))
+        .bearer_auth(&account_token)
+        .json(&json!({"all": false}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(out.status(), reqwest::StatusCode::OK);
+
+    let told = tokio::time::timeout(Duration::from_secs(5), next_viewer_text(&mut viewer))
+        .await
+        .expect("the viewer is told its session was removed");
+    assert_eq!(
+        told,
+        json!({"error": "this session was removed", "code": "unauthorized"})
+    );
+    // The Computer hears the watch end, so one still starting a Desktop for
+    // it stops instead of waiting for a viewer that is gone.
+    let closed = tokio::time::timeout(Duration::from_secs(5), next_host_frame(&mut device))
+        .await
+        .expect("the Computer is told the watch ended");
+    assert!(
+        matches!(closed, HostFrame::ScreenClose { .. }),
+        "the watch closes on the Computer, got {closed:?}"
+    );
+    // The Space closes its side rather than leaving the watch open.
+    let ended = tokio::time::timeout(Duration::from_secs(5), viewer.next())
+        .await
+        .expect("the viewer stream ends");
+    assert!(
+        matches!(ended, None | Some(Ok(Message::Close(_))) | Some(Err(_))),
+        "the watch ends, got {ended:?}"
+    );
+
+    drop(device);
+    drop(socket);
     running.shutdown().await;
 }
 
