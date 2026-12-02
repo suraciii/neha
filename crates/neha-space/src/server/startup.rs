@@ -1,4 +1,7 @@
 //! Space startup, listener lifecycle, observability, and crash recovery.
+//!
+//! The module keeps the listener and recovery order in one place; the server
+//! root owns the shared types and public entry-point re-exports.
 
 use std::collections::HashMap;
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -16,9 +19,9 @@ use serde_json::json;
 use crate::blobs::Blobs;
 use crate::catalog::CatalogStore;
 use crate::commands;
-use crate::conversation::drafts::MessageDraft;
 use crate::computer_link::ComputerLinks;
 use crate::config::{Config, Storage};
+use crate::conversation::drafts::MessageDraft;
 use crate::model::ModelClient;
 use crate::proxy::TrustedProxies;
 use crate::runs::RunQueue;
