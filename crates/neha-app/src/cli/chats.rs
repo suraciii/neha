@@ -1,0 +1,937 @@
+//! The `neha chat`, `neha group`, and `neha file` command families.
+
+use std::collections::HashMap;
+use std::io::IsTerminal as _;
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use clap::{ArgGroup, Subcommand};
+use futures_util::{StreamExt as _, stream::FuturesUnordered};
+use neha::id::Id;
+use neha::record::GroupMemberRef;
+use neha::seq::Seq;
+use neha::surface::{CommandCall, GroupCreate, MessageSend, MessageSendResult, QueuedRun};
+use serde_json::Value;
+
+use super::{
+    Follow, escape_text, find_entity, follow_run, id_of, text_of, waiting_advice,
+    waiting_question_advice,
+};
+use crate::client::{self, Credential};
+
+#[derive(Subcommand)]
+pub(super) enum ChatCommand {
+    /// List your Chats.
+    List,
+    /// Send a Message, with an optional File, and wait for the Bot's reply.
+    #[command(group(
+        ArgGroup::new("payload")
+            .required(true)
+            .multiple(true)
+            .args(["text", "file"])
+    ))]
+    Send {
+        /// The Chat identifier.
+        #[arg(long)]
+        chat: Option<Id>,
+        /// The Bot whose Chat to use, or a Bot to address in a Group. Repeat
+        /// this option to address several Bots in a Group.
+        #[arg(long)]
+        bot: Vec<String>,
+        /// The Group to send to instead of a Chat.
+        #[arg(long, conflicts_with = "chat")]
+        group: Option<Id>,
+        /// A User member to notify in a Group; repeat for more than one.
+        #[arg(long = "user", value_name = "USER", requires = "group")]
+        users: Vec<String>,
+        /// Address every Bot member of a Group.
+        #[arg(long, requires = "group")]
+        all_bots: bool,
+        /// The Message in this Group to reply to.
+        #[arg(long, requires = "group")]
+        reply_to: Option<Id>,
+        /// The Message text; leave it out when --file carries the Message.
+        text: Option<String>,
+        /// A file to upload and send with the Message.
+        #[arg(long)]
+        file: Option<std::path::PathBuf>,
+        /// The directory this run works in; defaults to the Bot's Workspace.
+        #[arg(long)]
+        cwd: Option<std::path::PathBuf>,
+        /// Print the run's steps and actions while it works.
+        #[arg(long)]
+        follow: bool,
+    },
+    /// List a Chat's or Group's Files.
+    Files {
+        /// The Chat identifier.
+        #[arg(long)]
+        chat: Option<Id>,
+        /// The Group to read instead of a Chat.
+        #[arg(long, conflicts_with = "chat")]
+        group: Option<Id>,
+        /// The Bot whose Chat to use instead of --chat.
+        #[arg(long)]
+        bot: Option<Id>,
+    },
+    /// Read a Chat's Messages.
+    Read {
+        /// The Chat identifier.
+        chat: Option<Id>,
+        /// The Group to read instead of a Chat.
+        #[arg(long, conflicts_with = "chat")]
+        group: Option<Id>,
+        /// Start after this cursor.
+        #[arg(long)]
+        from: Option<Seq>,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum GroupCommand {
+    /// Create a Group with User and Bot members.
+    Create {
+        /// The Group's name.
+        name: String,
+        /// A User member's identifier or display name; repeat for more.
+        #[arg(long = "user", value_name = "USER")]
+        users: Vec<String>,
+        /// A Bot member's identifier or name; repeat for more.
+        #[arg(long = "bot", value_name = "BOT")]
+        bots: Vec<String>,
+    },
+    /// List your Groups.
+    List,
+    /// Show a Group's owner and members.
+    Show {
+        /// The Group identifier.
+        group: Id,
+    },
+    /// Leave a Group you do not own.
+    Leave {
+        /// The Group identifier.
+        group: Id,
+    },
+    /// Delete a Group you own.
+    Delete {
+        /// The Group identifier.
+        group: Id,
+    },
+    /// Add or remove one Group member.
+    Member {
+        #[command(subcommand)]
+        command: GroupMemberCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum GroupMemberCommand {
+    /// Add one User or Bot to a Group.
+    Add {
+        /// The Group identifier.
+        group: Id,
+        /// The User's identifier or display name.
+        #[arg(long = "user", value_name = "USER", conflicts_with = "bot")]
+        user: Option<String>,
+        /// The Bot's identifier or name.
+        #[arg(long = "bot", value_name = "BOT", conflicts_with = "user")]
+        bot: Option<String>,
+    },
+    /// Remove one User or Bot from a Group.
+    Remove {
+        /// The Group identifier.
+        group: Id,
+        /// The User's identifier or display name.
+        #[arg(long = "user", value_name = "USER", conflicts_with = "bot")]
+        user: Option<String>,
+        /// The Bot's identifier or name.
+        #[arg(long = "bot", value_name = "BOT", conflicts_with = "user")]
+        bot: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum FileCommand {
+    /// Download a File.
+    Get {
+        /// The File identifier.
+        file: Id,
+        /// Where to write it; an existing directory receives the File under its name.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+}
+
+pub(super) async fn chat(command: ChatCommand) -> Result<()> {
+    if let Some(bot) = client::BotSession::from_env()? {
+        let ChatCommand::Send {
+            chat,
+            bot: named,
+            group,
+            users,
+            all_bots,
+            reply_to,
+            text,
+            file,
+            cwd,
+            follow,
+        } = command
+        else {
+            bail!("a Bot's shell can send a Message or a File with `neha chat send`");
+        };
+        if !named.is_empty() {
+            bail!("a Bot's shell names no Bot");
+        }
+        if group.is_some() || !users.is_empty() || all_bots || reply_to.is_some() {
+            bail!("a Bot's shell sends to its own Chat, not a Group");
+        }
+        if cwd.is_some() {
+            bail!("a Bot's shell cannot choose a working directory");
+        }
+        if follow {
+            bail!("a Bot's shell has no run to follow");
+        }
+        let Some(file) = &file else {
+            bail!("a Bot's shell sends a File with `neha chat send --file`");
+        };
+        let chat = bot.chat(chat)?;
+        let uploaded = Some(bot.upload(file).await?);
+        let post = bot
+            .send(chat, text.unwrap_or_default(), uploaded.as_ref())
+            .await?;
+        println!("Sent {} in Chat {chat}.", post.message);
+        if let Some(file) = post.file {
+            println!("  file {} ({})", file.id, file.name);
+        }
+
+        return Ok(());
+    }
+    let credential = Credential::load()?;
+    match command {
+        ChatCommand::List => {
+            let result = client::command(&credential, CommandCall::ChatList).await?;
+            for chat in result.as_array().context("no Chats in the answer")? {
+                println!("{}  Bot {}", id_of(chat, "id")?, id_of(chat, "bot")?);
+            }
+        }
+        ChatCommand::Send {
+            chat,
+            bot,
+            group,
+            users,
+            all_bots,
+            reply_to,
+            text,
+            file,
+            cwd,
+            follow,
+        } => {
+            if group.is_some() && cwd.is_some() {
+                bail!("a Group send cannot name --cwd yet");
+            }
+            if !group.is_some() {
+                if !users.is_empty() || all_bots || reply_to.is_some() {
+                    bail!("--user, --all-bots, and --reply-to require --group");
+                }
+                if bot.len() > 1 {
+                    bail!("a Chat send names one --bot; use --group to address several Bots");
+                }
+            }
+            let group_send = group.is_some();
+            let (users, bots) = resolve_group_members(&credential, &users, &bot).await?;
+            let conversation = match group {
+                Some(group) => group,
+                None => resolve_chat(&credential, chat, bots.first().copied()).await?,
+            };
+            let mentions = if group_send {
+                let mut mentions = users;
+                mentions.extend(bots);
+                mentions
+            } else {
+                Vec::new()
+            };
+            let uploaded = match &file {
+                Some(path) => Some(client::upload_file(&credential, conversation, path).await?),
+                None => None,
+            };
+            let cwd = cwd.map(|path| path.to_string_lossy().into_owned());
+            let command = CommandCall::MessageSend(MessageSend {
+                chat: conversation,
+                cwd_writable: cwd.is_some().then_some(true),
+                cwd,
+                text: text.unwrap_or_default(),
+                file: uploaded.as_ref().map(|file| file.id),
+                mentions,
+                all_bots,
+                reply_to,
+            });
+            let result = client::command(&credential, command).await?;
+            if let Some(conversation) = group {
+                let result: MessageSendResult = serde_json::from_value(result)
+                    .context("the Space returned no confirmed Group Message result")?;
+                if !result.settled {
+                    bail!("the Space did not confirm the Group Message");
+                }
+                follow_group_send(&credential, conversation, result, follow).await?;
+                if let Some(uploaded) = uploaded {
+                    println!("  file {} ({})", uploaded.id, uploaded.name);
+                }
+                return Ok(());
+            }
+            // A Chat keeps its original result: one Run and its acceptance
+            // state. Only a Group send returns the immutable multi-Run snapshot.
+            let run = id_of(&result, "run")?;
+            if let Some(cwd) = result["cwd"].as_str() {
+                println!("  cwd {cwd}");
+            }
+            let mut progress = Progress::new(follow);
+            progress.accepted_chat(&result);
+            let view = match follow_run(&credential, conversation, run, &mut progress, false, true)
+                .await?
+            {
+                Follow::Finished(view) => view,
+                Follow::Waiting => return Ok(()),
+            };
+            let status = text_of(&view, "status")?;
+            if status == "succeeded" && view["reply"].is_string() {
+                println!(
+                    "{}",
+                    reply_text(&credential, conversation, &view, false).await?
+                );
+            }
+            println!("  run {run} ({status})");
+            if let Some(uploaded) = uploaded {
+                println!("  file {} ({})", uploaded.id, uploaded.name);
+            }
+            if status == "cancelled" {
+                println!("The run was stopped before it finished.");
+            } else if status != "succeeded" {
+                bail!("{}", text_of(&view, "error").unwrap_or("the run failed"));
+            }
+        }
+        ChatCommand::Files { chat, group, bot } => {
+            let conversation = match group {
+                Some(group) => group,
+                None => resolve_chat(&credential, chat, bot).await?,
+            };
+            let result =
+                client::command(&credential, CommandCall::FileList { chat: conversation }).await?;
+            for file in result.as_array().context("no Files in the answer")? {
+                println!(
+                    "{}  {}  {} bytes  {}",
+                    id_of(file, "id")?,
+                    text_of(file, "name")?,
+                    file["size"].as_u64().unwrap_or_default(),
+                    text_of(file, "media_type")?
+                );
+            }
+        }
+        ChatCommand::Read { chat, group, from } => {
+            let result = match (chat, group) {
+                (Some(chat), None) => {
+                    client::command(&credential, CommandCall::ChatRead { chat, from }).await?
+                }
+                (None, Some(group)) => {
+                    client::command(
+                        &credential,
+                        CommandCall::ConversationRead {
+                            conversation: group,
+                            from,
+                        },
+                    )
+                    .await?
+                }
+                _ => bail!("a Chat read needs a Chat or a Group"),
+            };
+            for row in chat_read_rows(&result)? {
+                println!("{row}");
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Follows every Run in a confirmed Group send, reporting all script waits.
+async fn follow_group_send(
+    credential: &Credential,
+    conversation: Id,
+    result: MessageSendResult,
+    follow: bool,
+) -> Result<()> {
+    if result.runs.is_empty() {
+        println!("Sent {} in Group {conversation}.", result.message);
+        return Ok(());
+    }
+    let mut progresses = result
+        .runs
+        .iter()
+        .map(|queued| {
+            let mut progress = Progress::new(follow);
+            progress.accepted_group(queued);
+            progress
+        })
+        .collect::<Vec<_>>();
+    let terminal = std::io::stdin().is_terminal();
+    let outcomes = if !terminal {
+        let mut follows = FuturesUnordered::new();
+        for (progress, queued) in progresses.iter_mut().zip(&result.runs) {
+            follows.push(async move {
+                (
+                    queued.clone(),
+                    follow_run(credential, conversation, queued.run, progress, true, false).await,
+                )
+            });
+        }
+        let mut outcomes = Vec::with_capacity(result.runs.len());
+        while let Some(outcome) = follows.next().await {
+            let waiting = matches!(outcome.1, Ok(Follow::Waiting));
+            outcomes.push(outcome);
+            if waiting {
+                break;
+            }
+        }
+        outcomes
+    } else {
+        let mut outcomes = Vec::with_capacity(result.runs.len());
+        for (queued, progress) in result.runs.iter().zip(&mut progresses) {
+            let outcome =
+                follow_run(credential, conversation, queued.run, progress, true, true).await;
+            let waiting = matches!(outcome, Ok(Follow::Waiting));
+            outcomes.push((queued.clone(), outcome));
+            if waiting {
+                break;
+            }
+        }
+        outcomes
+    };
+    let mut waiting = false;
+    let mut failure = None;
+    for (queued, outcome) in outcomes {
+        match outcome {
+            Ok(Follow::Finished(view)) => {
+                if let Err(error) =
+                    report_finished_run(credential, conversation, queued.run, &view).await
+                {
+                    failure.get_or_insert(error);
+                }
+            }
+            Ok(Follow::Waiting) => waiting = true,
+            Err(error) => {
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    if waiting && !terminal {
+        report_group_waits(credential, conversation, &result.runs).await?;
+    }
+    if let Some(failure) = failure {
+        return Err(failure);
+    }
+
+    Ok(())
+}
+
+/// Resolves Group User and Bot addresses, reading identifiers before names.
+async fn resolve_group_members(
+    credential: &Credential,
+    users: &[String],
+    bots: &[String],
+) -> Result<(Vec<Id>, Vec<Id>)> {
+    let directory = if users.is_empty() && bots.is_empty() {
+        Value::Null
+    } else {
+        let users_list = if users.is_empty() {
+            Value::Null
+        } else {
+            client::command(credential, CommandCall::UserList).await?
+        };
+        let bots_list = if bots.is_empty() {
+            Value::Null
+        } else {
+            client::command(credential, CommandCall::BotList).await?
+        };
+        serde_json::json!({"users": users_list, "bots": bots_list})
+    };
+    let users = resolve_member_ids(&directory["users"], users, "User", "display_name")?;
+    let bots = resolve_member_ids(&directory["bots"], bots, "Bot", "name")?;
+
+    Ok((users, bots))
+}
+
+/// Reads an id-or-name list with the Group picker's identifier-first rule.
+fn resolve_member_ids(
+    list: &Value,
+    names: &[String],
+    kind: &str,
+    name_field: &str,
+) -> Result<Vec<Id>> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let entries = list
+        .as_array()
+        .context("the answer carries no member list")?;
+    let mut resolved = Vec::with_capacity(names.len());
+    for name in names {
+        let identified = name.parse::<Id>().ok().and_then(|id| {
+            entries
+                .iter()
+                .find(|entry| entry["id"].as_str() == Some(id.to_string().as_str()))
+        });
+        let entry = identified.or_else(|| {
+            let mut named = entries
+                .iter()
+                .filter(|entry| entry[name_field].as_str() == Some(name));
+            let first = named.next();
+            if named.next().is_some() {
+                return None;
+            }
+            first
+        });
+        let id = entry
+            .and_then(|entry| entry["id"].as_str())
+            .and_then(|id| id.parse().ok())
+            .ok_or_else(|| anyhow!("no {kind} is named {name}, or the name is ambiguous"))?;
+        if !resolved.contains(&id) {
+            resolved.push(id);
+        }
+    }
+
+    Ok(resolved)
+}
+
+/// Runs one Group management command.
+pub(super) async fn group(command: GroupCommand) -> Result<()> {
+    let credential = Credential::load()?;
+    match command {
+        GroupCommand::Create { name, users, bots } => {
+            let (users, bots) = resolve_group_members(&credential, &users, &bots).await?;
+            let result = client::command(
+                &credential,
+                CommandCall::GroupCreate(GroupCreate {
+                    name: name.clone(),
+                    users,
+                    bots,
+                }),
+            )
+            .await?;
+            println!(
+                "Created Group {} ({}).",
+                id_of(&result, "group")?,
+                escape_text(&name)
+            );
+        }
+        GroupCommand::List => {
+            let result = client::command(&credential, CommandCall::GroupList).await?;
+            for group in result.as_array().context("no Groups in the answer")? {
+                println!(
+                    "{}  {}  owner {}",
+                    id_of(group, "id")?,
+                    escape_text(text_of(group, "name")?),
+                    id_of(group, "owner")?
+                );
+            }
+        }
+        GroupCommand::Show { group } => {
+            let result = client::command(&credential, CommandCall::GroupShow { group }).await?;
+            println!(
+                "Group {}: {}",
+                id_of(&result, "id")?,
+                escape_text(text_of(&result, "name")?)
+            );
+            println!("  owner {}", id_of(&result, "owner")?);
+            let users = client::command(&credential, CommandCall::UserList).await?;
+            let bots = client::command(&credential, CommandCall::BotList).await?;
+            for member in result["members"].as_array().context("no Group members")? {
+                let kind = text_of(&member["member"], "kind")?;
+                let id = id_of(&member["member"], "id")?;
+                let names = if kind == "bot" { &bots } else { &users };
+                let field = if kind == "bot" {
+                    "name"
+                } else {
+                    "display_name"
+                };
+                let shown = find_entity(names, "id", id)?
+                    .and_then(|entry| entry[field].as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "-".to_owned());
+                println!("  {kind} {id}  {}", escape_text(&shown));
+            }
+        }
+        GroupCommand::Leave { group } => {
+            client::command(&credential, CommandCall::GroupLeave { group }).await?;
+            println!("Left Group {group}.");
+        }
+        GroupCommand::Delete { group } => {
+            client::command(&credential, CommandCall::GroupDelete { group }).await?;
+            println!("Deleted Group {group}.");
+        }
+        GroupCommand::Member { command } => {
+            let (group, user, bot, add) = match command {
+                GroupMemberCommand::Add { group, user, bot } => (group, user, bot, true),
+                GroupMemberCommand::Remove { group, user, bot } => (group, user, bot, false),
+            };
+            let users = user.as_slice();
+            let bots = bot.as_slice();
+            let (users, bots) = resolve_group_members(&credential, users, bots).await?;
+            let member = match (users.first(), bots.first()) {
+                (Some(id), None) => GroupMemberRef::User { id: *id },
+                (None, Some(id)) => GroupMemberRef::Bot { id: *id },
+                _ => bail!("a Group member command names exactly one --user or --bot"),
+            };
+            let call = if add {
+                CommandCall::GroupMemberAdd { group, member }
+            } else {
+                CommandCall::GroupMemberRemove { group, member }
+            };
+            client::command(&credential, call).await?;
+            let kind = match member {
+                GroupMemberRef::User { .. } => "User",
+                GroupMemberRef::Bot { .. } => "Bot",
+            };
+            println!(
+                "{} {kind} {} {} Group {group}.",
+                if add { "Added" } else { "Removed" },
+                member.id(),
+                if add { "to" } else { "from" }
+            );
+        }
+    }
+
+    Ok(())
+}
+
+/// Prints one finished Run's reply and final status.
+async fn report_finished_run(
+    credential: &Credential,
+    conversation: Id,
+    run: Id,
+    view: &Value,
+) -> Result<()> {
+    let status = text_of(view, "status")?;
+    if status == "succeeded" && view["reply"].is_string() {
+        println!(
+            "{}",
+            reply_text(credential, conversation, view, true).await?
+        );
+    }
+    println!("  run {run} ({status})");
+    if status == "cancelled" {
+        println!("The run was stopped before it finished.");
+        return Ok(());
+    }
+    if status != "succeeded" {
+        bail!("{}", text_of(view, "error").unwrap_or("the run failed"));
+    }
+
+    Ok(())
+}
+
+/// Reports every Run a non-interactive Group send started and its current wait.
+async fn report_group_waits(
+    credential: &Credential,
+    conversation: Id,
+    runs: &[QueuedRun],
+) -> Result<()> {
+    for queued in runs {
+        let view = client::command(credential, CommandCall::RunShow { run: queued.run }).await?;
+        match view["status"].as_str() {
+            Some("waiting") => {
+                if let Some(question) = view["question"].as_str() {
+                    let question = question
+                        .parse()
+                        .context("the run names no valid Question")?;
+                    println!(
+                        "{}",
+                        waiting_question_advice(queued.run, question, conversation, true)
+                    );
+                } else if let Some(approval) = view["approval"].as_str() {
+                    let approval = approval
+                        .parse()
+                        .context("the run names no valid Approval")?;
+                    println!("{}", waiting_advice(queued.run, approval));
+                } else {
+                    println!("run {} is waiting; answer it in the web app", queued.run);
+                }
+            }
+            Some(status) => println!("run {} ({status})", queued.run),
+            None => bail!("the Space returned no Run status"),
+        }
+    }
+
+    Ok(())
+}
+
+/// The line that says a later request reads the Chat's earlier span through a
+/// summary.
+const COMPACTED_MARKER: &str = "  (earlier Messages were compacted)";
+
+/// Formats `chat read`: one line per Message, its File, and its compaction
+/// marker.
+///
+/// The record keeps every Message; a compaction's summary is not one of them,
+/// so the marker only says where the summarized span ends. The summary text is
+/// never printed.
+pub(super) fn chat_read_rows(result: &Value) -> Result<Vec<String>> {
+    let messages = result.as_array().context("no Messages in the answer")?;
+    let mut rows = Vec::with_capacity(messages.len());
+    for message in messages {
+        let author = match message["author"]["kind"].as_str().unwrap_or_default() {
+            "bot" => "Bot",
+            _ => "User",
+        };
+        let text = text_of(message, "text")?;
+        let seq = message["seq"].as_str().unwrap_or_default();
+        // A File alone is a Message, so the line can end at the colon.
+        rows.push(if text.is_empty() {
+            format!("[{seq}] {author}:")
+        } else {
+            format!("[{seq}] {author}: {text}")
+        });
+        if let Some(file) = message["file"].as_str() {
+            rows.push(format!("  file {file}"));
+        }
+        if message["compacted"].as_bool().unwrap_or(false) {
+            rows.push(COMPACTED_MARKER.to_owned());
+        }
+    }
+
+    Ok(rows)
+}
+
+/// Returns the Chat a command acts on: the one named, the Bot's, or the only one.
+async fn resolve_chat(credential: &Credential, chat: Option<Id>, bot: Option<Id>) -> Result<Id> {
+    match (chat, bot) {
+        (Some(chat), _) => Ok(chat),
+        (None, Some(bot)) => {
+            // Opening the Chat makes one for a User who has none yet, so a
+            // User the Bot allows may write to it before its owner does.
+            let opened = client::command(credential, CommandCall::ChatOpen { bot }).await?;
+            id_of(&opened["chat"], "id")
+        }
+        (None, None) => {
+            let chats = client::command(credential, CommandCall::ChatList).await?;
+            let chats = chats.as_array().context("no Chats in the answer")?;
+            match chats.as_slice() {
+                [chat] => id_of(chat, "id"),
+                [] => bail!("this Space has no Chat; create a Bot first"),
+                _ => bail!("pass --chat or --bot; this Space has several Chats"),
+            }
+        }
+    }
+}
+
+/// Writes one downloaded File to the destination a `file get` named.
+fn write_downloaded(
+    name: Option<String>,
+    bytes: Vec<u8>,
+    out: Option<std::path::PathBuf>,
+    implicit_dir: Option<std::path::PathBuf>,
+) -> Result<()> {
+    let path = match &out {
+        Some(path) if !path.is_dir() => path.clone(),
+        Some(directory) => directory.join(space_file_name(name.as_deref())?),
+        None => {
+            let name = space_file_name(name.as_deref())?;
+            match implicit_dir {
+                Some(directory) => directory.join(name),
+                None => std::path::PathBuf::from(name),
+            }
+        }
+    };
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create {}", parent.display()))?;
+    }
+    if out.is_none() && path.exists() {
+        bail!(
+            "{} already exists; pass --out with the path you want",
+            path.display()
+        );
+    }
+    std::fs::write(&path, &bytes).with_context(|| format!("cannot write {}", path.display()))?;
+    let shown = std::fs::canonicalize(&path).unwrap_or(path);
+    println!("Wrote {} ({} bytes).", shown.display(), bytes.len());
+
+    Ok(())
+}
+
+pub(super) async fn file(command: FileCommand) -> Result<()> {
+    if let Some(bot) = client::BotSession::from_env()? {
+        let FileCommand::Get { file, out } = command;
+        let (name, bytes) = bot.download(file).await?;
+        let workspace = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_dir())
+            .context("a Bot's shell has no HOME folder")?;
+        write_downloaded(name, bytes, out, Some(workspace))?;
+
+        return Ok(());
+    }
+    let credential = Credential::load()?;
+    match command {
+        FileCommand::Get { file, out } => {
+            let (name, bytes) = client::download_file(&credential, file).await?;
+            write_downloaded(name, bytes, out, None)?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Reads the name the Space gave a File, as one path component.
+///
+/// Only an implicit destination, or a `--out` directory, needs this name.
+pub(super) fn space_file_name(name: Option<&str>) -> Result<String> {
+    let Some(name) = name else {
+        bail!("the Space did not name the File; pass --out with the path you want");
+    };
+    if !is_one_component(name) {
+        bail!(
+            "the Space named the File {name:?}, which is not a file name; pass --out with the path you want"
+        );
+    }
+
+    Ok(name.to_owned())
+}
+
+/// Whether a name can be one path component, wherever this CLI runs.
+fn is_one_component(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
+}
+
+/// Reads the text of the Message a finished run replied with.
+async fn reply_text(credential: &Credential, chat: Id, run: &Value, group: bool) -> Result<String> {
+    let reply = run["reply"]
+        .as_str()
+        .context("the run has no reply Message")?;
+    let messages = if group {
+        client::command(
+            credential,
+            CommandCall::ConversationRead {
+                conversation: chat,
+                from: None,
+            },
+        )
+        .await?
+    } else {
+        client::command(credential, CommandCall::ChatRead { chat, from: None }).await?
+    };
+    let message = messages
+        .as_array()
+        .context("no Messages in the answer")?
+        .iter()
+        .find(|message| message["id"].as_str() == Some(reply))
+        .with_context(|| format!("the reply Message {reply} is not in the Chat"))?;
+
+    Ok(text_of(message, "text")?.to_owned())
+}
+
+/// Prints a run's progress while the CLI waits for it to end.
+pub(super) struct Progress {
+    /// Whether to print the run's steps and actions as they appear.
+    follow: bool,
+    /// The queue place printed last, if the run was queued.
+    queued: Option<u64>,
+    /// Whether the start of the run was printed.
+    running: bool,
+    /// How many steps were printed.
+    steps: usize,
+    /// The status printed last for each action.
+    actions: HashMap<String, String>,
+}
+
+impl Progress {
+    fn new(follow: bool) -> Self {
+        Self {
+            follow,
+            queued: None,
+            running: false,
+            steps: 0,
+            actions: HashMap::new(),
+        }
+    }
+
+    /// Prints what a Group command's own result says about the run.
+    fn accepted_group(&mut self, queued: &QueuedRun) {
+        println!("queued (position {})", queued.position);
+        self.queued = Some(u64::from(queued.position));
+    }
+
+    /// Prints what a Chat command's own result says about the run.
+    fn accepted_chat(&mut self, result: &Value) {
+        match result["status"].as_str() {
+            Some("queued") => {
+                let position = result["position"].as_u64().unwrap_or(1);
+                println!("queued (position {position})");
+                self.queued = Some(position);
+            }
+            Some("running") => {
+                println!("running");
+                self.running = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// Prints what a poll of the run shows that the CLI has not shown yet.
+    pub(super) fn observed(&mut self, view: &Value) {
+        match view["status"].as_str() {
+            Some("queued") => {
+                let position = view["position"]
+                    .as_u64()
+                    .unwrap_or_else(|| self.queued.unwrap_or(1));
+                if self.queued != Some(position) {
+                    println!("waiting (position {position})");
+                    self.queued = Some(position);
+                }
+            }
+            Some("running") if !self.running => {
+                println!("running");
+                self.running = true;
+            }
+            _ => {}
+        }
+        if self.follow {
+            self.show_progress(view);
+        }
+    }
+
+    /// Prints the steps and actions the run recorded since the last poll.
+    fn show_progress(&mut self, view: &Value) {
+        if let Some(steps) = view["steps"].as_array() {
+            for step in steps.iter().skip(self.steps) {
+                eprintln!(
+                    "  step {}: {} tool call(s)",
+                    step["index"], step["tool_calls"]
+                );
+            }
+            self.steps = steps.len();
+        }
+        if let Some(actions) = view["actions"].as_array() {
+            for action in actions {
+                let id = action["id"].as_str().unwrap_or_default().to_owned();
+                let status = action["status"].as_str().unwrap_or("unknown");
+                if self.actions.get(&id).is_some_and(|shown| shown == status) {
+                    continue;
+                }
+                // An action is still running until its final status is known.
+                let shown = if status == "unknown" {
+                    "running"
+                } else {
+                    status
+                };
+                eprintln!(
+                    "  action {} (step {}): {shown}",
+                    action["tool"].as_str().unwrap_or("?"),
+                    action["step"]
+                );
+                if let Some(image) = action["image"].as_str() {
+                    eprintln!("    image {image}");
+                }
+                self.actions.insert(id, status.to_owned());
+            }
+        }
+    }
+}
