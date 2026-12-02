@@ -666,10 +666,16 @@ let openPreview: (() => void) | null = null;
 // are still being read.
 let browseGate: Promise<void> | null = null;
 let openBrowse: (() => void) | null = null;
-// A stopped Run's end event can be held back, so a test can read the page
-// between the Stop answer and the record's event.
+// One event a stopped Run's end transaction writes: the interrupted actions'
+// ends, then the Run's own.
+interface StopEndEvent {
+  kind: EventKind;
+  data: Record<string, unknown>;
+}
+// A stopped Run's end events can be held back, so a test can read the page
+// between the Stop answer and the record's events.
 let holdStopEvent = false;
-let heldStopEnds: string[] = [];
+let heldStopEnds: StopEndEvent[] = [];
 
 // The URL a browser sign-in is opened at: the Space's own origin, never the
 // provider's. The bind route sets the Space's cookie and redirects to the
@@ -1367,15 +1373,7 @@ export const space = {
   // Emits the end events the held Stop answers deferred.
   releaseStopEvents() {
     holdStopEvent = false;
-    for (const run of heldStopEnds.splice(0)) {
-      emit("neha.run.finished", {
-        run,
-        status: "cancelled",
-        reply: null,
-        usage: null,
-        error: null,
-      });
-    }
+    for (const event of heldStopEnds.splice(0)) emit(event.kind, event.data);
   },
   // Makes the next `message_send` record its Message and lose the answer given,
   // as a Space that took the Message and never answered does.
@@ -2933,17 +2931,43 @@ export class FakeCommands {
         known.status = "cancelled";
         delete known.approval;
         space.approvals = space.approvals.filter((approval) => approval.run !== stopped.run);
-        if (holdStopEvent) {
-          heldStopEnds.push(stopped.run);
-          return { run: stopped.run, status: "cancelled" } as T;
+        // A stop answers every action the Run never finished as unknown, then
+        // ends the Run, in one transaction.
+        const ends: StopEndEvent[] = [];
+        for (const action of known.actions ?? []) {
+          if (action.status !== "running") continue;
+          action.status = "unknown";
+          ends.push({
+            kind: "neha.action.finished",
+            data: {
+              run: stopped.run,
+              step: action.step,
+              action: action.id,
+              tool: action.tool,
+              status: "unknown",
+              error: null,
+              image: null,
+            },
+          });
         }
-        emit("neha.run.finished", {
-          run: stopped.run,
-          status: "cancelled",
-          reply: null,
-          usage: null,
-          error: null,
+        ends.push({
+          kind: "neha.run.finished",
+          data: {
+            run: stopped.run,
+            status: "cancelled",
+            reply: null,
+            usage: null,
+            error: null,
+          },
         });
+        if (holdStopEvent) heldStopEnds.push(...ends);
+        else
+          for (const event of ends) {
+            emit(event.kind, event.data);
+            // The record delivers one event at a time; let the page apply one
+            // before the next, as it does for separate frames.
+            await Promise.resolve();
+          }
         return { run: stopped.run, status: "cancelled" } as T;
       }
       case "takeover_decide": {

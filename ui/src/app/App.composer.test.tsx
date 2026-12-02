@@ -143,6 +143,9 @@ describe("App live composer", () => {
       error: null,
     });
     startRun("r1");
+    const working = space.runs.r1;
+    if (!working) throw new Error("the started Run is not recorded");
+    working.actions = [{ id: "a1", step: 1, tool: "write_file", status: "running" }];
     // The Run that now works owns the card and Stop, though the page still
     // follows the queued target.
     await waitFor(() => expect(element(view, ".activity")).toBeTruthy());
@@ -165,10 +168,10 @@ describe("App live composer", () => {
     await waitFor(() => expect(space.stoppedRuns).toEqual(["r1"]));
     // The record's end reaches the page before the answer here, and the stopped
     // row still shows the work the Run did.
+    await waitFor(() => expect(stoppedRow(view)).toContain("write_file"));
+    flush(() => fireEvent.click(element(view, ".activity--stopped .activity__head")));
     await waitFor(() =>
-      expect(view.container.querySelector(".activity--stopped")?.textContent).toContain(
-        "write_file",
-      ),
+      expect(element(view, ".activity--stopped .activity__status").textContent).toBe("Unknown"),
     );
     expect(space.runs.r2?.status).toBe("queued");
   });
@@ -180,6 +183,8 @@ describe("App live composer", () => {
     space.activeRuns.h1 = "r7";
     const view = await openChat();
     record("neha.action.started", { run: "r7", step: 1, action: "a1", tool: "read_file" });
+    // The record holds the action the Stop will answer as unfinished.
+    space.runs.r7.actions = [{ id: "a1", step: 1, tool: "read_file", status: "running" }];
     space.files.push(fileOf({ id: "f9", name: "report.txt" }));
     record("neha.message.added", {
       chat: "h1",
@@ -209,6 +214,9 @@ describe("App live composer", () => {
     const stopped = () => view.container.querySelector(".activity--stopped");
     await waitFor(() => expect(stopped()?.textContent).toContain("read_file"));
     flush(() => fireEvent.click(element(view, ".activity--stopped .activity__head")));
+    // The Stop answer lands before the transaction's action end, so the row
+    // still holds the status the action had when Stop was answered.
+    expect(element(view, ".activity--stopped .activity__status").textContent).toBe("Running");
     await waitFor(() =>
       expect(element(view, ".activity--stopped .file-card").textContent).toContain("report.txt"),
     );
@@ -216,9 +224,12 @@ describe("App live composer", () => {
     expect(space.runs.r1?.status).toBe("queued");
     expect(stopControl(view)).toBeNull();
 
-    // The end event lands later and leaves the stopped row and the follow alone.
+    // The action's end and the Run's end land later: the interrupted tool reads
+    // unknown, and the File and the queued follow stay.
     space.releaseStopEvents();
-    await drain();
+    await waitFor(() =>
+      expect(element(view, ".activity--stopped .activity__status").textContent).toBe("Unknown"),
+    );
     expect(stopped()?.textContent).toContain("read_file");
     expect(view.container.querySelector(".activity--stopped .file-card")?.textContent).toContain(
       "report.txt",

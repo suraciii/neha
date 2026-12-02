@@ -836,6 +836,38 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     });
   }
 
+  // The record wrote an interrupted action's end after the page settled its Run
+  // as stopped. The quiet row that stop left follows the record's word, so the
+  // tool reads unknown rather than the status it held when Stop was answered.
+  function finishStoppedAction(
+    run: string,
+    step: number,
+    action: string,
+    status: ToolAction["status"],
+    error: string | null,
+    image: string | null,
+  ) {
+    setStoppedActivity((current) => {
+      if (!current || current.run !== run) return current;
+      const known = current.actions.find((entry) => entry.action === action);
+      if (!known) return current;
+      return {
+        ...current,
+        step: Math.max(current.step, step),
+        actions: current.actions.map((entry) =>
+          entry.action === action
+            ? {
+                ...entry,
+                status,
+                error: status === "failed" ? error : null,
+                image: image ?? entry.image,
+              }
+            : entry,
+        ),
+      };
+    });
+  }
+
   // The Run produced a File, so the card can show it beside the actions.
   function noteFile(run: string, id: string) {
     setActivity((current) => {
@@ -1852,10 +1884,17 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (event.kind === "neha.action.started" && run && keepsRun(run)) {
       startAction(run, stepOf(data), actionOf(data), toolOf(data));
     }
-    if (event.kind === "neha.action.finished" && run && keepsRun(run)) {
+    if (event.kind === "neha.action.finished" && run) {
       const error = typeof data.error === "string" ? data.error : null;
       const image = typeof data.image === "string" ? data.image : null;
-      finishAction(run, stepOf(data), actionOf(data), actionStatusOf(data.status), error, image);
+      const status = actionStatusOf(data.status);
+      // A Run a stop settled is no longer active, so its interrupted action's
+      // end belongs to the stopped row that already holds the tool.
+      if (keepsRun(run)) {
+        finishAction(run, stepOf(data), actionOf(data), status, error, image);
+      } else {
+        finishStoppedAction(run, stepOf(data), actionOf(data), status, error, image);
+      }
     }
     if (event.kind === "neha.run.finished") {
       // RunFinished carries no Chat, so the page looks up the Chat it remembered
