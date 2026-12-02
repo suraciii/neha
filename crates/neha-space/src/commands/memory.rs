@@ -1,8 +1,8 @@
 //! The client Memory commands: auditing a Bot's entries and removing one.
 //!
-//! The Run memory tools, prompts, and shared JSON views stay in the parent
-//! module. These handlers reuse those views so a client and a Model share
-//! the same entry representation and text-visibility check.
+//! The Run memory tool execution and prompts stay in the parent module. These
+//! handlers reuse the shared views from [`crate::memory`] so a client and a
+//! Model read the same entry representation and text-visibility check.
 
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};

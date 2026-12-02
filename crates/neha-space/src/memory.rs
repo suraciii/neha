@@ -1,0 +1,445 @@
+//! A Bot's Memory rules and the views shared by commands and Runs.
+//!
+//! This module owns scope applicability, capacity checks, Memory tool planning,
+//! and the JSON views both command handlers and Model tools read.
+//! Prompt assembly and record writes stay with their callers.
+
+use neha::id::Id;
+use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
+use neha::record::{Author, EventDraft, EventKind, MemoryAdded};
+use neha_loop::tools::MemoryCall;
+use serde_json::{Value, json};
+
+use crate::state::{MemoryView, State};
+
+/// The bytes each kind of one Bot's memory uses, keyed by kind.
+pub(crate) fn memory_used_json(state: &State, bot: Id) -> Value {
+    let mut used = serde_json::Map::new();
+    for kind in MemoryKind::ALL {
+        used.insert(
+            kind.as_str().to_owned(),
+            json!(state.memory_used(bot, kind)),
+        );
+    }
+
+    Value::Object(used)
+}
+
+/// The bytes each kind of one Bot's memory may hold, keyed by kind.
+pub(crate) fn memory_limits_json() -> Value {
+    let mut limits = serde_json::Map::new();
+    for kind in MemoryKind::ALL {
+        limits.insert(kind.as_str().to_owned(), json!(kind.limit()));
+    }
+
+    Value::Object(limits)
+}
+
+/// One memory entry as the command surface and the memory tool show it.
+///
+/// A caller who does not read an entry's text gets its metadata and the mark
+/// that the text is withheld, so the owner can audit a User's entry without
+/// reading it.
+pub(crate) fn memory_entry_json(state: &State, entry: &MemoryView, viewer: Id) -> Value {
+    let readable = state.reads_memory(entry, viewer);
+    let mut value = json!({
+        "memory": entry.memory,
+        "kind": entry.kind,
+        "scope": entry.scope,
+        "scope_id": entry.scope_id,
+        "author": entry.author,
+        "author_bot": entry.author_bot,
+        "source": entry.source,
+        "source_kind": entry.source_kind,
+        "size": entry.text.len(),
+        "readable": readable,
+    });
+    if readable {
+        value["text"] = json!(entry.text);
+    }
+
+    value
+}
+
+/// The bytes each kind of one Bot's memory has left after one write leaves
+/// `used` bytes of each kind, in the order of [`MemoryKind::ALL`].
+pub(crate) fn memory_remaining_after_json(used: [usize; 2]) -> Value {
+    let mut remaining = serde_json::Map::new();
+    for (kind, used) in MemoryKind::ALL.into_iter().zip(used) {
+        remaining.insert(
+            kind.as_str().to_owned(),
+            json!(kind.limit().saturating_sub(used)),
+        );
+    }
+
+    Value::Object(remaining)
+}
+
+/// The bytes each kind of one Bot's memory has left.
+pub(crate) fn memory_remaining_json(state: &State, bot: Id) -> Value {
+    let mut remaining = serde_json::Map::new();
+    for kind in MemoryKind::ALL {
+        remaining.insert(
+            kind.as_str().to_owned(),
+            json!(kind.limit().saturating_sub(state.memory_used(bot, kind))),
+        );
+    }
+
+    Value::Object(remaining)
+}
+
+/// Returns whether a memory entry applies to one request.
+///
+/// An owner entry applies in every Chat of the owner; a user entry applies in
+/// the Chat where it was written, for the User the Bot acted for; a group
+/// entry has no group to apply in this build.
+pub(crate) fn memory_applies(entry: &MemoryView, acting: Id, chat: Id, owner: Id) -> bool {
+    match entry.scope {
+        MemoryScope::Owner => acting == owner,
+        MemoryScope::User => entry.scope_id == Some(chat) && entry.acting == acting,
+        MemoryScope::Group => false,
+    }
+}
+
+/// Returns whether a memory tool may remove one entry.
+///
+/// A Bot never removes a rule on its own: it does so only when the acting User
+/// is the owner, whose words gave the rule. It removes the notes it wrote
+/// while acting for the User it acts for.
+pub(crate) fn may_forget(entry: &MemoryView, acting: Id, owner: Id) -> bool {
+    match entry.kind {
+        MemoryKind::Rule => acting == owner && entry.author == acting,
+        MemoryKind::Note => entry.author_bot && entry.acting == acting,
+    }
+}
+
+/// The JSON a `remember` answers with.
+pub(crate) fn remember_output(
+    state: &State,
+    bot: Id,
+    memory: Id,
+    kind: MemoryKind,
+    scope: MemoryScope,
+    scope_id: Option<Id>,
+    replaced: &[Id],
+) -> String {
+    json!({
+        "memory": memory,
+        "kind": kind,
+        "scope": scope,
+        "scope_id": scope_id,
+        "replaced": replaced,
+        "remaining": memory_remaining_json(state, bot),
+    })
+    .to_string()
+}
+
+/// What one memory tool call writes.
+pub(crate) enum MemoryWrite {
+    /// One entry to add, and what the Model reads.
+    Add { entry: MemoryAdded, output: String },
+    /// Entries to remove, as events the record keeps, and what the Model
+    /// reads.
+    Remove {
+        drafts: Vec<EventDraft>,
+        output: String,
+    },
+    /// Nothing to write; the text is what the Model reads.
+    Nothing(String),
+}
+
+/// Plans one memory tool call against the record's projection.
+///
+/// The plan holds every entry the call writes, so the caller appends them in
+/// one transaction: a call that passes a limit or names an entry the acting
+/// User cannot remove changes nothing.
+pub(crate) fn plan_memory(
+    state: &State,
+    bot: Id,
+    acting: Id,
+    chat: Id,
+    run: Id,
+    request: &MemoryCall,
+) -> MemoryWrite {
+    if state.groups.contains_key(&chat) {
+        return MemoryWrite::Nothing(
+            "Memory tools are unavailable in a Group in this version".to_owned(),
+        );
+    }
+    let Some(bot_view) = state.bots.get(&bot) else {
+        return MemoryWrite::Nothing("the Bot is gone".to_owned());
+    };
+    let owner = bot_view.owner;
+    match request {
+        MemoryCall::Remember {
+            kind,
+            scope,
+            text,
+            replaces,
+        } => plan_remember(
+            state, bot, owner, acting, chat, run, *kind, *scope, text, replaces,
+        ),
+        MemoryCall::Forget { ids, text } => {
+            plan_forget(state, bot, owner, acting, ids, text.as_deref())
+        }
+        MemoryCall::List => {
+            MemoryWrite::Nothing(list_memories_output(state, bot, acting, chat, owner))
+        }
+    }
+}
+
+/// Plans one `remember` call.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan_remember(
+    state: &State,
+    bot: Id,
+    owner: Id,
+    acting: Id,
+    chat: Id,
+    run: Id,
+    kind: MemoryKind,
+    scope: MemoryScope,
+    text: &str,
+    replaces: &[Id],
+) -> MemoryWrite {
+    // The conversation decides the scope: the owner's own Chat writes owner
+    // entries, and another User's Chat writes that User's own entries. A
+    // caller cannot pick a scope the conversation does not give.
+    let allowed = match (state.chats.get(&chat), acting == owner) {
+        (Some(view), true) if view.bot == bot && view.owner == acting => MemoryScope::Owner,
+        (Some(view), false) if view.bot == bot && view.owner == acting => MemoryScope::User,
+        _ => {
+            return MemoryWrite::Nothing(
+                "the memory write changed nothing: this Chat is not the acting User's Chat with the Bot"
+                    .to_owned(),
+            );
+        }
+    };
+    if scope == MemoryScope::Group {
+        return MemoryWrite::Nothing("group memory is not available yet".to_owned());
+    }
+    if scope != allowed {
+        return MemoryWrite::Nothing(if allowed == MemoryScope::Owner {
+            "the Bot's owner writes owner entries in this Chat".to_owned()
+        } else {
+            "a User writes user entries in this Chat; only the Bot's owner writes owner entries"
+                .to_owned()
+        });
+    }
+    let scope_id = if scope == MemoryScope::Owner {
+        None
+    } else {
+        Some(chat)
+    };
+    // The same text, in the same Bot, kind, scope, and acting User, changes
+    // nothing: a replay writes no second entry.
+    let same = |entry: &&MemoryView| {
+        entry.kind == kind
+            && entry.scope == scope
+            && entry.scope_id == scope_id
+            && entry.acting == acting
+            && entry.text == text
+    };
+    if let Some(existing) = state.active_memories_of(bot).into_iter().find(same) {
+        return MemoryWrite::Nothing(remember_output(
+            state,
+            bot,
+            existing.memory,
+            kind,
+            scope,
+            scope_id,
+            &[],
+        ));
+    }
+
+    // Every entry the write replaces must still apply and must be one the
+    // acting User may remove. A single target that is absent, replaced, or
+    // the caller's to keep changes nothing: a replacement never lands in part.
+    let mut targets: Vec<&MemoryView> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for replaced in replaces {
+        if !seen.insert(*replaced) {
+            continue;
+        }
+        let Some(entry) = state
+            .memories_of(bot)
+            .into_iter()
+            .find(|entry| entry.memory == *replaced)
+        else {
+            return MemoryWrite::Nothing(format!(
+                "the memory write changed nothing: no entry {replaced} belongs to this Bot"
+            ));
+        };
+        if entry.superseded {
+            return MemoryWrite::Nothing(format!(
+                "the memory write changed nothing: the entry {replaced} no longer applies"
+            ));
+        }
+        if !entry.removable_by(acting, owner) {
+            return MemoryWrite::Nothing(format!(
+                "the memory write changed nothing: the entry {replaced} is not one the acting User can replace"
+            ));
+        }
+        targets.push(entry);
+    }
+    // Only a replaced entry of the same kind frees room in that kind's
+    // budget. A write may replace entries of both kinds, but replacing a note
+    // gives a rule no room and replacing a rule gives a note none: the kinds
+    // have separate limits.
+    let mut used_after = [
+        state.memory_used(bot, MemoryKind::Rule),
+        state.memory_used(bot, MemoryKind::Note),
+    ];
+    for target in &targets {
+        let index = match target.kind {
+            MemoryKind::Rule => 0,
+            MemoryKind::Note => 1,
+        };
+        used_after[index] = used_after[index].saturating_sub(target.text.len());
+    }
+    let index = match kind {
+        MemoryKind::Rule => 0,
+        MemoryKind::Note => 1,
+    };
+    used_after[index] = used_after[index].saturating_add(text.len());
+    let used = state.memory_used(bot, kind);
+    let used_after_kind = used_after[index];
+    if used_after_kind > kind.limit() {
+        return MemoryWrite::Nothing(format!(
+            "I cannot remember that: my {} memory uses {used} of {} bytes, and this write would make it {used_after_kind}",
+            kind.as_str(),
+            kind.limit()
+        ));
+    }
+
+    let (author, author_bot) = match kind {
+        MemoryKind::Rule => (acting, false),
+        MemoryKind::Note => (bot, true),
+    };
+    let memory = Id::new();
+    let replaced: Vec<Id> = targets.iter().map(|entry| entry.memory).collect();
+    let entry = MemoryAdded {
+        memory,
+        bot,
+        kind,
+        scope,
+        scope_id,
+        author,
+        author_bot,
+        acting,
+        source: run,
+        source_kind: MemorySourceKind::Run,
+        text: text.to_owned(),
+        replaces: replaced.clone(),
+    };
+    let output = json!({
+        "memory": memory,
+        "kind": kind,
+        "scope": scope,
+        "scope_id": scope_id,
+        "replaced": replaced,
+        "remaining": memory_remaining_after_json(used_after),
+    })
+    .to_string();
+
+    MemoryWrite::Add { entry, output }
+}
+
+/// Plans one `forget` call.
+fn plan_forget(
+    state: &State,
+    bot: Id,
+    owner: Id,
+    acting: Id,
+    ids: &[Id],
+    text: Option<&str>,
+) -> MemoryWrite {
+    let mut targets: Vec<&MemoryView> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for id in ids {
+        let Some(entry) = state
+            .memories_of(bot)
+            .into_iter()
+            .find(|entry| entry.memory == *id)
+        else {
+            // The entry is already gone: a replay of this call changes
+            // nothing.
+            continue;
+        };
+        if entry.superseded {
+            continue;
+        }
+        if seen.insert(entry.memory) {
+            targets.push(entry);
+        }
+    }
+    if let Some(text) = text {
+        for entry in state.active_memories_of(bot) {
+            if entry.text == text
+                && state.reads_memory(entry, acting)
+                && may_forget(entry, acting, owner)
+                && seen.insert(entry.memory)
+            {
+                targets.push(entry);
+            }
+        }
+    }
+    for target in &targets {
+        if !may_forget(target, acting, owner) {
+            return MemoryWrite::Nothing(format!(
+                "the memory write changed nothing: the entry {} cannot be forgotten by the acting User",
+                target.memory
+            ));
+        }
+    }
+    if targets.is_empty() {
+        return MemoryWrite::Nothing(json!({"removed": []}).to_string());
+    }
+    let mut drafts = Vec::with_capacity(targets.len());
+    let mut removed = Vec::with_capacity(targets.len());
+    for target in &targets {
+        removed.push(target.memory);
+        let author = match target.kind {
+            // A rule is removed by the User whose words gave it; a note is
+            // removed by the Bot that wrote it.
+            MemoryKind::Rule => Author::User(acting),
+            MemoryKind::Note => Author::Bot(bot),
+        };
+        drafts.push(
+            EventDraft::new(
+                EventKind::MemoryRemoved,
+                author,
+                json!({"memory": target.memory}),
+            )
+            .acting(acting),
+        );
+    }
+
+    MemoryWrite::Remove {
+        drafts,
+        output: json!({"removed": removed}).to_string(),
+    }
+}
+
+/// The entries one request's memory tool reads.
+pub(crate) fn list_memories_output(
+    state: &State,
+    bot: Id,
+    acting: Id,
+    chat: Id,
+    owner: Id,
+) -> String {
+    let entries: Vec<Value> = state
+        .active_memories_of(bot)
+        .into_iter()
+        .filter(|entry| memory_applies(entry, acting, chat, owner))
+        .map(|entry| memory_entry_json(state, entry, acting))
+        .collect();
+
+    json!({
+        "entries": entries,
+        "used": memory_used_json(state, bot),
+        "limits": memory_limits_json(),
+    })
+    .to_string()
+}

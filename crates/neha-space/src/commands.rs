@@ -21,7 +21,6 @@ use base64::engine::general_purpose::{
     URL_SAFE as BASE64_URL_SAFE,
 };
 use neha::id::Id;
-use neha::memory::MemoryKind;
 #[cfg(test)]
 use neha::record::ApprovalScope;
 use neha::record::{
@@ -46,14 +45,13 @@ pub(crate) use crate::dispatch::send::bot_handoff_message;
 use crate::dispatch::send::message_send;
 use crate::home::Home;
 use crate::identity::{Account, Identity};
+pub(crate) use crate::memory::{memory_entry_json, memory_limits_json, memory_used_json};
 #[cfg(test)]
 use crate::model::ModelClient;
 
 use crate::secrets::Secrets;
 use crate::server::{ApiError, PairingAttempts};
-use crate::state::{
-    BotView, ComputerView, MemoryView, ModelView, ProviderView, RuleView, RunStatus, State,
-};
+use crate::state::{BotView, ComputerView, ModelView, ProviderView, RuleView, RunStatus, State};
 use crate::store::{CommandRecord, Store};
 use crate::workers::WorkerRuntime;
 
@@ -1661,55 +1659,6 @@ fn callback_path_matches(redirect_uri: &str, received: Option<&str>) -> bool {
     };
 
     redirect.path() == received
-}
-
-/// The bytes each kind of one Bot's memory uses, keyed by kind.
-fn memory_used_json(state: &State, bot: Id) -> Value {
-    let mut used = serde_json::Map::new();
-    for kind in MemoryKind::ALL {
-        used.insert(
-            kind.as_str().to_owned(),
-            json!(state.memory_used(bot, kind)),
-        );
-    }
-
-    Value::Object(used)
-}
-
-/// The bytes each kind of one Bot's memory may hold, keyed by kind.
-fn memory_limits_json() -> Value {
-    let mut limits = serde_json::Map::new();
-    for kind in MemoryKind::ALL {
-        limits.insert(kind.as_str().to_owned(), json!(kind.limit()));
-    }
-
-    Value::Object(limits)
-}
-
-/// One memory entry as the command surface and the memory tool show it.
-///
-/// A caller who does not read an entry's text gets its metadata and the mark
-/// that the text is withheld, so the owner can audit a User's entry without
-/// reading it.
-fn memory_entry_json(state: &State, entry: &MemoryView, viewer: Id) -> Value {
-    let readable = state.reads_memory(entry, viewer);
-    let mut value = json!({
-        "memory": entry.memory,
-        "kind": entry.kind,
-        "scope": entry.scope,
-        "scope_id": entry.scope_id,
-        "author": entry.author,
-        "author_bot": entry.author_bot,
-        "source": entry.source,
-        "source_kind": entry.source_kind,
-        "size": entry.text.len(),
-        "readable": readable,
-    });
-    if readable {
-        value["text"] = json!(entry.text);
-    }
-
-    value
 }
 
 /// Returns whether the account still administers the Space now.
