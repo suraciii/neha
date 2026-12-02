@@ -2,7 +2,7 @@
 //!
 //! This module owns source parsing, authorization, archive fetching, directory
 //! walks, archive extraction, and the limits those readers enforce. Package
-//! interpretation and validation stay in the parent module.
+//! interpretation and validation stay in the sibling `validate` module.
 
 use std::collections::BTreeMap;
 use std::io::Read as _;
