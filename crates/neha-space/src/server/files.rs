@@ -233,7 +233,6 @@ pub(super) async fn bot_message(
             &server.state,
             &server.groups,
             &server.runs,
-            &server.secrets,
             &token,
             chat,
             to,

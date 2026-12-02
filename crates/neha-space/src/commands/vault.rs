@@ -721,20 +721,19 @@ pub(super) async fn vault_decline(
         "run": run.id,
         "user": account.id,
     });
-    let confirmation = run.settles_command.then(|| {
-        (
-            run.command,
-            json!({
-                "run": run.id,
-                "message": run.message,
-                "status": RunStatus::Failed,
-                "reply": reply,
-                "text": text,
-                "usage": usage,
-                "error": text,
-            }),
-        )
-    });
+    let confirmation = crate::commands::maybe_settle_legacy_command(
+        run.settles_command,
+        run.command,
+        json!({
+            "run": run.id,
+            "message": run.message,
+            "status": RunStatus::Failed,
+            "reply": reply,
+            "text": text,
+            "usage": usage,
+            "error": text,
+        }),
+    );
     let appended = append(
         context.store,
         context.state,

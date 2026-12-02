@@ -198,9 +198,11 @@ pub(super) async fn run_stop(
                 fingerprint,
                 drafts,
                 Some(result.clone()),
-                target
-                    .settles_command
-                    .then_some((target.command, confirmation)),
+                crate::commands::maybe_settle_legacy_command(
+                    target.settles_command,
+                    target.command,
+                    confirmation,
+                ),
             )
             .await?;
             Ok(Outcome {
@@ -276,8 +278,8 @@ pub(crate) fn stop_end_events(
         )
         .acting(run.acting),
     );
-    // The command that started the run settles with the stopped outcome, so a
-    // client that waits for it reads how the run ended.
+    // A historical command that still settles with its run settles with the
+    // stopped outcome, so a client that waits for it reads how the run ended.
     let confirmation = json!({
         "run": run.id,
         "message": run.message,
@@ -648,7 +650,7 @@ pub async fn fail_queued_run(
         format!("run.fail:{}", run.id),
         drafts,
         None,
-        run.settles_command.then_some((run.command, result)),
+        crate::commands::maybe_settle_legacy_command(run.settles_command, run.command, result),
     )
     .await?;
     for event in appended.events {
@@ -927,8 +929,10 @@ async fn finish_recovered_final(
         "usage": usage,
     });
     let mut request = AppendRequest::new(Id::new(), format!("recover-final:{}", run.id), drafts);
-    if run.settles_command {
-        request = request.with_confirmation(run.command, confirmation);
+    if let Some((command, confirmation)) =
+        crate::commands::maybe_settle_legacy_command(run.settles_command, run.command, confirmation)
+    {
+        request = request.with_confirmation(command, confirmation);
     }
     let appended = store.append(request).await.map_err(store_error)?;
     if !appended.existing {
@@ -1493,7 +1497,7 @@ async fn fail_run(
         format!("run.fail:{}", run.id),
         drafts,
         None,
-        run.settles_command.then_some((run.command, result)),
+        crate::commands::maybe_settle_legacy_command(run.settles_command, run.command, result),
     )
     .await?;
     for event in &appended.events {
@@ -1600,7 +1604,11 @@ pub(super) async fn finish_completion(
         format!("run.finish:{}", pending.run),
         drafts,
         None,
-        pending.settles_command.then_some((pending.command, result)),
+        crate::commands::maybe_settle_legacy_command(
+            pending.settles_command,
+            pending.command,
+            result,
+        ),
     )
     .await?;
 

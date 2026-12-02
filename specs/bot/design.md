@@ -156,7 +156,7 @@ A Message that answers the Bot's open Question settles it instead: the Run resum
 
 The redirect stops a waiting Run older than a working sibling, and the new Run joins the queue behind the sibling. If the target ends between the redirect's read and the gate that ends it, the redirect stops nothing and the Message joins the queue.
 
-The stopped end is one Event, and the command that started the run settles with it. An action still in flight gets an unknown end before it.
+The stopped end is one Event. A historical command that still settles with its Run, a record written before Chat sends settled at append, settles with it; a new Chat send keeps its recorded snapshot. An action still in flight gets an unknown end before it.
 
 The loop checks for a stop before each step and before each Model request. A Model request already in flight MAY answer, but the loop records no reply, step, or action after the end, and a write for the ended run is refused.
 

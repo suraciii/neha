@@ -737,9 +737,11 @@ pub(super) async fn bot_delete(
     let mut confirmations = Vec::new();
     for run in runs {
         let (mut ended, confirmation) = stop_end_events(context, &run)?;
-        if run.settles_command {
-            confirmations.push((run.command, confirmation));
-        }
+        confirmations.extend(crate::commands::maybe_settle_legacy_command(
+            run.settles_command,
+            run.command,
+            confirmation,
+        ));
         drafts.append(&mut ended);
     }
     for group in &member_groups {
@@ -879,9 +881,11 @@ pub(super) async fn bot_sharing(
     for (group, runs) in affected_runs {
         for run in runs {
             let (mut ended, confirmation) = stop_end_events(context, &run)?;
-            if run.settles_command {
-                confirmations.push((run.command, confirmation));
-            }
+            confirmations.extend(crate::commands::maybe_settle_legacy_command(
+                run.settles_command,
+                run.command,
+                confirmation,
+            ));
             drafts.append(&mut ended);
         }
         drafts.push(EventDraft::new(

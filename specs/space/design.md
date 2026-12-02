@@ -35,7 +35,9 @@ It counts sign-in limits for that address; a request from any other peer is coun
 
 The Command surface is the set of commands a Space accepts and the Events it sends. Every client reaches a Space through it, the browser client, the CLI, and a Bot's loop alike. One definition of it produces the Space's types and the clients' types.
 
-A command carries an identifier from its caller, the scope it acts in, and its parameters. A caller that sends a command again receives the result of the first one, or a conflict. The result of a run-starting command settles when its run ends; a caller that sends the command again before then waits for the settled result.
+A command carries an identifier from its caller, the scope it acts in, and its parameters. A caller that sends a command again receives the result of the first one, or a conflict.
+
+A Chat Message send that queues a Run settles when the Message and its Run are recorded. The caller receives that enqueue snapshot, and a later send of the command returns it. A record written before this rule keeps `neha.run.queued.settles_command = true` and settles when its Run ends.
 
 A command is accepted when the Space holds it, committed when the record holds it, and confirmed when its effect outside the Space is done. That effect is the run's place in the queue when the command starts a run. The Space reports each stage separately to the caller.
 
