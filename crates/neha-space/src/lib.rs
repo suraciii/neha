@@ -12,6 +12,7 @@ pub mod config;
 mod conversation;
 pub mod diagnostics;
 mod dispatch;
+mod error;
 mod expiry;
 pub mod home;
 pub mod identity;

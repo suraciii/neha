@@ -11,9 +11,9 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
 use super::{
-    ApiError, ErrorCause, MatchedRoute, SpaceServer, is_browser_authority, loopback_host,
-    same_authority,
+    ApiError, MatchedRoute, SpaceServer, is_browser_authority, loopback_host, same_authority,
 };
+use crate::error::ErrorCause;
 
 /// Records the matched route template on the response.
 ///
