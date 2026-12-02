@@ -26,7 +26,8 @@ the three client entries (`app`, `desktop`, `spaces`) keep their own bundles.
 
 Every surface now lives in its page slice: `pages/chat` (the Chat, its
 runtime, the Bot details panel and the chat rules), `pages/library`,
-`pages/settings` (with its `reach` and `vault` rules), `pages/search`,
+`pages/settings` (with its `reach` and `vault` rules and focused `ui/settings/`
+sections), `pages/search`,
 `pages/setup`, `pages/desktop-launcher` and `pages/spaces`; the shell's roster and
 notification setting live in `app/shell/`. The transitional `src/components/` and
 `src/lib/` directories are gone; only `src/novnc.d.ts` (an ambient shim for the
@@ -34,13 +35,17 @@ frame buffer client) and the cross-cutting style tests stay at the root.
 
 `pages/chat/model/runtime.ts` is the chat page's runtime: the Conversations, the
 runs the page follows, the record-event fold, the Cards that wait for an answer,
-the Vault reads, the Bot page, rules and memories, and the chat display
-selectors. It also folds Bot access changes: a Bot another User shares opens
-the caller's own Chat (`chat_open`), a non-owner reads the Bot page read-only,
-and only the owner writes who else may use it (`bot_sharing`). The shell creates
-it in `App.tsx` with the stores, the route and the session it owns, and reaches
-the chat only through the object it returns; the page's public API exports that
-factory. `app/model/session.ts` owns the session
+the Vault reads and the cross-page command orchestration. The runtime forwards
+rule and memory events to the Bot page model; that model refreshes the open
+Bot's rules and memories and discards stale responses.
+It also folds Bot access changes: a Bot another User shares opens the caller's
+own Chat (`chat_open`), a non-owner reads the Bot page read-only, and only the
+owner writes who else may use it (`bot_sharing`). `botPage.ts` owns the Bot
+details read/write cycle, page generations, stale-response rejection and snapshot
+adoption; `selectors.ts` owns the pure Chat and Group display queries. The shell
+creates the runtime in `App.tsx` with the stores, the route and the session it
+owns, and reaches the chat only through the object it returns; the page's public
+API exports that factory. `app/model/session.ts` owns the session
 lifecycle: booting the Space, entering the signed-in workspace, leaving it when
 the Space refuses the session, the connection's refusal handler and the effect
 that lands the page on sign-in. `app/model/route.ts` owns the route: the view
@@ -55,7 +60,9 @@ runtime factory), not the slice's model internals. `shared/lib/session/`
 holds the session helpers both the shell and the chat runtime need (the record
 cursor and what a refused session looks like), so a page never reads `app/`.
 `src/generated/` keeps its exact path because `just wire-types` compares it byte
-for byte.
+for byte. `src/test/fakeSpace/` keeps domain fixtures beside the shared fake Space;
+the Vault domain owns its state, gates and command handlers while `FakeCommands`
+keeps the exhaustive command dispatch.
 
 ## Verify
 
