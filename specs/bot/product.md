@@ -32,16 +32,16 @@ A User cannot replace the picture after creation in this version. [Client](../cl
 
 ## The Bot's details panel
 
-A Bot has a details panel that the Chat header opens. The panel has five tabs: Activity, Computer, Info, Rules & memory, and Library. The panel shows the Bot's name, picture, Computer, access, Model, skills, MCP servers, rules, memory, current work, and Library, and [Client](../client/product.md#bots) owns how the panel shows them.
+A Bot has a details panel that the Chat header opens. The panel has five tabs: Activity, Computer, Info, Rules & memory, and Library. The panel shows the Bot's name, picture, Computer, Grant (shown as Access), Model, skills, MCP servers, rules, memory, current work, and Library, and [Client](../client/product.md#bots) owns how the panel shows them.
 
-The owner edits the Bot's name, Computer, access, and Model; its picture stays as chosen at creation, and other Users read it. The owner views the Memory entries and deletes any of them there; [Client](../client/product.md#memory) owns the panel.
+The owner edits the Bot's name, Computer, Grant, and Model; its picture stays as chosen at creation, and other Users read it. The owner views the Memory entries and deletes any of them there; [Client](../client/product.md#memory) owns the panel.
 
 | Field | What it holds | Who changes it |
 | --- | --- | --- |
 | Name | The Bot's name | The owner, on the panel or with `neha bot rename` |
 | Picture | The Bot's picture: the colour and d20 result chosen at creation, or the name-derived default; the legacy shape stays for old pictures | No one |
 | Computer | The Hosted or Local Computer it lives on | The owner, on the panel or with `neha bot move` |
-| Access | Who MAY use the Bot: the owner alone, every User of the Space, or named Users | The owner |
+| Access | The Bot's Grant: the owner alone, every User of the Space, or named Users MAY use it | The owner |
 | Model | The Model it thinks with and its thinking level; the Space's default unless the owner chooses | The owner; an Admin sets the Space's default |
 | Memory | The entries it keeps, as `rule` and `note`, and the room each kind has left | The Bot writes its `note` entries; a User's words start a `rule`; the owner clears any entry |
 
@@ -138,7 +138,7 @@ A Local Computer offers the Bot no screen tool. [Computer](../computer/product.m
 
 ## Access
 
-A Bot's access is one of three modes, and `owner_only` is the default.
+Who MAY use a Bot is a Grant its owner gives in one of three modes, and `owner_only` is the default.
 
 | Mode | Who MAY use the Bot |
 | --- | --- |
@@ -146,21 +146,21 @@ A Bot's access is one of three modes, and `owner_only` is the default.
 | `everyone` | Every User of the Space |
 | `named` | The Users the owner names |
 
-Only the owner changes the access, on the Bot's details panel or with `neha bot share` and `neha bot unshare`; [CLI](../cli/product.md#sharing-a-bot) owns the commands. No other User changes it.
+Only the owner changes the Grant, on the Bot's details panel or with `neha bot share` and `neha bot unshare`; [CLI](../cli/product.md#sharing-a-bot) owns the commands. No other User changes it.
 
 An allowed User sees the Bot in the roster and opens a Chat with it. That Chat is the User's own: the owner cannot read it, answer its Approvals, or stop its Runs. [Chat](../messaging/chat/product.md#opening-a-chat) owns the Chat.
 
 A User who is not allowed sees the Bot's name and picture in shared Group history and no live Bot work or private details.
 
-The owner takes access away by setting the mode back to `owner_only` or by naming fewer Users. The Bot and its Chats leave that User's view at once, and the Bot leaves any Group they share.
+The owner takes the Grant away by setting the mode back to `owner_only` or by naming fewer Users. The Bot and its Chats leave that User's view at once, and the Bot leaves any Group they share.
 
-The record keeps the Chat and the Group history. Access that comes back returns the same Chat.
+The record keeps the Chat and the Group history. A Grant that comes back returns the same Chat.
 
-When a User loses access to a Bot they share a Group with, the Bot leaves that Group. The User stays in the Group, and the Bot's work in that Group ends.
+When a User loses the Grant on a Bot they share a Group with, the Bot leaves that Group. The User stays in the Group, and the Bot's work in that Group ends.
 
-Taking access away leaves no Run acting with nobody able to stop it: the User it acts for MAY stop it, and the Bot's owner MAY stop it once the access no longer covers that User.
+Taking the Grant away leaves no Run acting with nobody able to stop it: the User it acts for MAY stop it, and the Bot's owner MAY stop it once the Grant no longer covers that User.
 
-When the Bot's Computer is a Local Computer, the client states the machine risk where the owner changes its access: an allowed User makes the Bot act on that machine and approves those actions themselves. Nothing in the record limits that sharing, and the owner withdraws it at any time.
+When the Bot's Computer is a Local Computer, the client states the machine risk where the owner changes its Grant: an allowed User makes the Bot act on that machine and approves those actions themselves. Nothing in the record limits that sharing, and the owner withdraws it at any time.
 
 ## Group response mode
 
@@ -283,7 +283,7 @@ stateDiagram-v2
 
 These actions always need the Acting User's Allow, and a lasting rule never covers them:
 
-- Changing the Bot's Ask or Allow rules, its access, its Model, or its Computer.
+- Changing the Bot's Ask or Allow rules, its access, meaning who MAY use it or which folders it MAY write, its Model, or its Computer.
 - Accepting a Bot connection from another owner.
 - The first use of a Local Computer.
 - The first use of an app on a Computer.

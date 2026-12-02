@@ -175,7 +175,7 @@ The directory MUST exist and be a folder. In granted mode a directory inside a h
 
 ## Sharing a Bot
 
-A Bot's access says who MAY use it: the owner alone, every User of the Space, or named Users. [Bot](../bot/product.md#access) owns the modes and who changes them, and only the Bot's owner runs the commands here.
+A Bot's Grant says who MAY use it: the owner alone, every User of the Space, or named Users. [Bot](../bot/product.md#access) owns the modes and who changes them, and only the Bot's owner runs the commands here.
 
 `neha bot share <bot> --everyone` lets every User of the Space use the Bot. `neha bot share <bot> --user <name|id>` names the Users who MAY use it, and the option repeats for more than one.
 
@@ -197,7 +197,7 @@ Sending the same stop again answers the stopped Run, so the command runs once. A
 
 It also names the Run for a Credential answer or a Question. While the Run only works, another client shows the id, so a caller stops a working Run by that id.
 
-A User whose access the owner took away MAY still stop their own Run, and the Bot's owner MAY stop it once the access no longer covers that User.
+A User whose Grant the owner took away MAY still stop their own Run, and the Bot's owner MAY stop it once the Grant no longer covers that User.
 
 `neha run plan <run>` prints the Run's [Plan](../bot/product.md#plan) and changes nothing.
 
