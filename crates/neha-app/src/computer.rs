@@ -15,6 +15,7 @@
 
 mod channel;
 mod pairing;
+mod screen;
 
 pub(crate) use channel::http_status;
 use channel::{refused_by_proxy, refused_credential};
@@ -476,13 +477,11 @@ pub mod test_support {
 
     /// The worker's view of who controls a screen, for a fixture that stands
     /// in for the Space's `ControlMode` frame.
-    pub struct TestControls(super::channel::Controls);
+    pub struct TestControls(super::screen::Controls);
 
     impl Default for TestControls {
         fn default() -> Self {
-            Self(Arc::new(
-                Mutex::new(super::channel::ControlState::default()),
-            ))
+            Self(Arc::new(Mutex::new(super::screen::ControlState::default())))
         }
     }
 
