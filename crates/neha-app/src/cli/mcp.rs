@@ -1,0 +1,763 @@
+//! The `neha mcp` command family.
+
+use std::io::IsTerminal as _;
+
+use anyhow::{Context as _, Result, bail};
+use clap::Subcommand;
+use neha::id::Id;
+use neha::record::McpScope;
+use neha::surface::{CommandCall, McpAdd};
+use serde_json::Value;
+
+use super::{CleanupStyle, cleanup_notice, escape_text, id_of, text_of};
+use crate::client::{self, Credential};
+
+use sign_in::{SIGN_IN_TIMEOUT, SignInReceiver, mcp_sign_in_start};
+
+mod sign_in;
+
+#[derive(Subcommand)]
+pub(super) enum McpCommand {
+    /// Connect an MCP server.
+    ///
+    /// The credential comes from NEHA_MCP_TOKEN, never from the command line.
+    /// With the token set, the Space connects the server at once; naming an
+    /// existing Space server again attaches the credential to it.
+    ///
+    /// Without an address, the command attaches the Space's credential to an
+    /// existing package's stdio server of that name; only the Admin may do
+    /// that, and the token is asked for when the environment carries none.
+    ///
+    /// Without the token, the command opens the browser to sign in. The
+    /// sign-in is bound to a loopback receiver this command runs, so the
+    /// browser brings the answer back to the terminal. Naming an existing
+    /// server of the same name and address attaches your own credential to it;
+    /// a new server enters the Space when the sign-in finishes.
+    Add {
+        /// The server's name, unique in the Space: letters, digits, or hyphens.
+        name: String,
+        /// The address it speaks Streamable HTTP at; omit it to attach the
+        /// Space credential to a package's existing stdio server of this name.
+        url: Option<String>,
+        /// Connect it for the signed-in User alone; without it the Space is
+        /// the scope, which only the Admin may add to.
+        #[arg(long, value_parser = parse_mcp_scope)]
+        scope: Option<McpScope>,
+    },
+    /// List the MCP servers you may see.
+    List,
+    /// Disconnect an MCP server.
+    Remove {
+        /// The server identifier.
+        server: Id,
+    },
+}
+
+/// Parses an MCP server's scope.
+///
+/// A server added without `--scope user` belongs to the Space, so `user` is
+/// the only value the option spells.
+fn parse_mcp_scope(value: &str) -> Result<McpScope> {
+    match value {
+        "user" => Ok(McpScope::User),
+        other => bail!("unknown scope {other:?}; --scope takes user, and the Space is the default"),
+    }
+}
+
+/// Connects, lists, and disconnects MCP servers.
+pub(super) async fn run(command: McpCommand) -> Result<()> {
+    let credential = Credential::load()?;
+    match command {
+        McpCommand::Add { name, url, scope } => {
+            let scope = scope.unwrap_or(McpScope::Space);
+            // An omitted address names a package's existing stdio server: no
+            // server is created, and only the Space's own credential can be
+            // attached to it.
+            let url = url.unwrap_or_default();
+            let token = match mcp_credential() {
+                Some(token) => Some(token),
+                // A stdio server has no address to sign in to, so the attach
+                // asks for the token instead of opening a browser.
+                None if url.trim().is_empty() => Some(read_mcp_credential()?),
+                None => None,
+            };
+            match mcp_add_plan(&name, &url, scope, token) {
+                McpAddPlan::Add(arguments) => {
+                    let result =
+                        client::command(&credential, CommandCall::McpAdd(arguments)).await?;
+                    if result["url"].as_str().is_none_or(str::is_empty) {
+                        println!(
+                            "Attached the Space credential to MCP server {} ({}).",
+                            id_of(&result, "server")?,
+                            result["name"].as_str().unwrap_or_default()
+                        );
+                    } else {
+                        println!(
+                            "Added MCP server {} ({}) at {}.",
+                            id_of(&result, "server")?,
+                            result["name"].as_str().unwrap_or_default(),
+                            result["url"].as_str().unwrap_or_default()
+                        );
+                    }
+                    println!(
+                        "  scope: {}; {}",
+                        mcp_scope_label(&result),
+                        mcp_connection_label(&result)
+                    );
+                }
+                McpAddPlan::SignIn => {
+                    // A tokenless add binds its own loopback receiver before it
+                    // starts the sign-in: the authorization server then brings
+                    // the browser back to this command, not to the Space.
+                    //
+                    // One deadline covers everything the tokenless add does:
+                    // listing the server it may attach to, starting the
+                    // sign-in, waiting for the browser, and finishing the
+                    // exchange. Each step gets only the time that is left, so
+                    // no step can hold the command past the sign-in budget.
+                    let deadline = tokio::time::Instant::now() + SIGN_IN_TIMEOUT;
+                    let existing = mcp_existing_server(&credential, &name, &url, deadline).await?;
+                    let receiver = SignInReceiver::bind().await?;
+                    let start =
+                        mcp_sign_in_start(&name, &url, scope, receiver.redirect_uri(), existing);
+                    // An existing server takes the caller's own credential; a
+                    // new server keeps the scope the command asked for.
+                    let reported_scope = if existing.is_some() {
+                        McpScope::User
+                    } else {
+                        scope
+                    };
+                    sign_in::run(
+                        &credential,
+                        deadline,
+                        start,
+                        &name,
+                        &url,
+                        reported_scope,
+                        receiver,
+                    )
+                    .await?;
+                }
+            }
+        }
+        McpCommand::List => {
+            let list = client::command(&credential, CommandCall::McpList).await?;
+            for row in mcp_rows(&list)? {
+                println!("{row}");
+            }
+        }
+        McpCommand::Remove { server } => {
+            let result = client::command(&credential, CommandCall::McpRemove { server }).await?;
+            for line in mcp_remove_lines(&result) {
+                println!("{line}");
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// The lines `neha mcp remove` prints: the removal, and the cleanup its answer
+/// still owes or has finished.
+///
+/// The cleanup sentence is the one the package commands print, so an operator
+/// reads the same words and the same retry instruction wherever a Space
+/// reports a cleanup.
+fn mcp_remove_lines(result: &Value) -> Vec<String> {
+    let shown = result
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("the server");
+    let mut lines = vec![format!("Removed MCP server {shown}.")];
+    if let Some(cleanup) = cleanup_notice(result, CleanupStyle::Retry) {
+        lines.push(cleanup);
+    }
+    lines
+}
+
+/// What one `neha mcp add` sends: the server itself when the environment
+/// carries a credential, and a browser sign-in when it does not.
+#[derive(Debug, PartialEq)]
+enum McpAddPlan {
+    /// Registers the server with the credential the environment carries.
+    Add(McpAdd),
+    /// Starts a browser sign-in bound to the command's loopback receiver.
+    SignIn,
+}
+
+/// Decides how one `neha mcp add` connects its server.
+///
+/// A credential argument would outlive the command in a shell history and a
+/// process listing, so `NEHA_MCP_TOKEN` (or, for an attach without an address,
+/// the terminal prompt) is its only source; without one the browser sign-in
+/// supplies the credential instead. An empty `url` is passed through: the Space
+/// reads it as the existing package stdio server of that name.
+fn mcp_add_plan(name: &str, url: &str, scope: McpScope, credential: Option<String>) -> McpAddPlan {
+    match credential {
+        Some(credential) => McpAddPlan::Add(McpAdd {
+            name: name.to_owned(),
+            url: url.to_owned(),
+            scope,
+            credential: Some(credential),
+        }),
+        None => McpAddPlan::SignIn,
+    }
+}
+
+/// The server a tokenless `neha mcp add` names, when the Space already holds it.
+///
+/// A sign-in attaches the caller's credential to the server the Space already
+/// holds under the same name and address; it never registers a second server
+/// under that name, so a name held at another address is a refusal. The list is
+/// one step of the sign-in, so it is bounded by the sign-in's deadline like the
+/// commands that follow it.
+async fn mcp_existing_server(
+    credential: &Credential,
+    name: &str,
+    url: &str,
+    deadline: tokio::time::Instant,
+) -> Result<Option<Id>> {
+    let list = sign_in::sign_in_command(credential, deadline, CommandCall::McpList).await?;
+    existing_server(&list, name, url)
+}
+
+/// Reads the server a `mcp_list` answer holds under `name`.
+fn existing_server(list: &Value, name: &str, url: &str) -> Result<Option<Id>> {
+    let rows = list.as_array().context("no MCP servers in the answer")?;
+    let Some(row) = rows
+        .iter()
+        .find(|row| row.get("name").and_then(Value::as_str) == Some(name))
+    else {
+        return Ok(None);
+    };
+    if row.get("url").and_then(Value::as_str) != Some(url.trim()) {
+        bail!("the Space already holds an MCP server named {name:?} at another address");
+    }
+    Ok(Some(id_of(row, "server")?))
+}
+
+/// One row per MCP server: server, name, scope, who connected it, how the
+/// Space reaches it, and connection state.
+fn mcp_rows(list: &Value) -> Result<Vec<String>> {
+    list.as_array()
+        .context("no MCP servers in the answer")?
+        .iter()
+        .map(mcp_row)
+        .collect()
+}
+
+/// Formats one MCP server as a single line.
+fn mcp_row(server: &Value) -> Result<String> {
+    Ok(format!(
+        "{}  {}  {}  by {}  {}  {}",
+        id_of(server, "server")?,
+        server
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+        mcp_scope_label(server),
+        server.get("by").and_then(Value::as_str).unwrap_or("-"),
+        mcp_reach_label(server),
+        mcp_connection_label(server)
+    ))
+}
+
+/// The way one MCP server view is reached: an HTTP server's address, or a
+/// stdio server's transport and command line.
+///
+/// Every field the package supplies is escaped: a command, an argument, or an
+/// address may hold a newline or a terminal escape, and the row must stay one
+/// line the reader's terminal cannot rewrite.
+pub(super) fn mcp_reach_label(server: &Value) -> String {
+    if server.get("transport").and_then(Value::as_str) != Some("stdio") {
+        return escape_text(
+            server
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        );
+    }
+    let mut line = String::from("stdio");
+    if let Some(command) = server.get("command").and_then(Value::as_str) {
+        line.push(' ');
+        line.push_str(&escape_text(command));
+    }
+    if let Some(arguments) = server.get("args").and_then(Value::as_array) {
+        for argument in arguments.iter().filter_map(Value::as_str) {
+            line.push(' ');
+            line.push_str(&escape_text(argument));
+        }
+    }
+    line
+}
+
+/// The scope of one MCP server view: the Space, or the User who connected it.
+fn mcp_scope_label(server: &Value) -> String {
+    let scope = match server.get("scope").and_then(Value::as_str) {
+        Some("user") => McpScope::User,
+        _ => McpScope::Space,
+    };
+    let user = server
+        .get("user")
+        .and_then(Value::as_str)
+        .and_then(|user| user.parse().ok());
+    mcp_scope_text(scope, user)
+}
+
+/// Names where one MCP server's credential belongs: the Space, or the User who
+/// connected it.
+pub(super) fn mcp_scope_text(scope: McpScope, user: Option<Id>) -> String {
+    match (scope, user) {
+        (McpScope::User, Some(user)) => format!("user {user}"),
+        (McpScope::User, None) => "user".to_owned(),
+        (McpScope::Space, _) => "space".to_owned(),
+    }
+}
+
+/// Whether one MCP server view says the Space reached the server.
+fn mcp_connection_label(server: &Value) -> &'static str {
+    if server
+        .get("connected")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        "connected"
+    } else {
+        "not connected"
+    }
+}
+
+/// The credential an `mcp add` sends, which only the environment carries.
+///
+/// A credential argument would outlive the command in a shell history and a
+/// process listing, so `NEHA_MCP_TOKEN` is its only source. Absent, the command
+/// opens a browser sign-in for the credential instead; an attach without an
+/// address asks for the token on the terminal, because a stdio server has no
+/// address to sign in to.
+fn mcp_credential() -> Option<String> {
+    std::env::var("NEHA_MCP_TOKEN")
+        .ok()
+        .filter(|token| !token.is_empty())
+}
+
+/// The MCP credential an `mcp add` attach asks for when the environment
+/// carries none.
+///
+/// Attaching the Space's credential to a package's stdio server has no address
+/// to sign in to, so the command prompts for the token. A non-interactive run
+/// must set `NEHA_MCP_TOKEN`: a prompt would read nothing and block.
+fn read_mcp_credential() -> Result<String> {
+    if !std::io::stdin().is_terminal() {
+        bail!(
+            "attaching the Space's MCP credential needs NEHA_MCP_TOKEN when stdin is not a \
+             terminal"
+        );
+    }
+    let token = rpassword::prompt_password("MCP access token: ")
+        .context("cannot read the MCP credential")?;
+    let token = token.trim().to_owned();
+    if token.is_empty() {
+        bail!("an MCP server's credential is not empty");
+    }
+    Ok(token)
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::{CommandFactory as _, Parser as _};
+    use neha::id::Id;
+    use neha::record::McpScope;
+    use neha::surface::{McpAdd, McpSignInStart};
+    use serde_json::json;
+
+    use crate::cli::{Cli, Top};
+
+    use super::sign_in::mcp_sign_in_start;
+    use super::{
+        McpAddPlan, McpCommand, existing_server, mcp_add_plan, mcp_remove_lines, mcp_row, mcp_rows,
+    };
+
+    /// Parses a CLI command line.
+    fn parse(args: &[&str]) -> Top {
+        Cli::try_parse_from(std::iter::once("neha").chain(args.iter().copied()))
+            .unwrap()
+            .command
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_mcp_commands_parse() {
+        match parse(&["mcp", "add", "weather", "https://mcp.example.com/mcp"]) {
+            Top::Mcp {
+                command: McpCommand::Add { name, url, scope },
+            } => {
+                assert_eq!(name, "weather");
+                assert_eq!(url.as_deref(), Some("https://mcp.example.com/mcp"));
+                assert_eq!(scope.unwrap_or(McpScope::Space), McpScope::Space);
+            }
+            _ => panic!("mcp add did not parse"),
+        }
+        // The address is optional: an omitted one names an existing stdio
+        // server the Admin attaches the Space's credential to.
+        match parse(&["mcp", "add", "weather"]) {
+            Top::Mcp {
+                command: McpCommand::Add { name, url, .. },
+            } => {
+                assert_eq!(name, "weather");
+                assert_eq!(url, None);
+            }
+            _ => panic!("mcp add without an address did not parse"),
+        }
+        match parse(&[
+            "mcp",
+            "add",
+            "weather",
+            "https://mcp.example.com/mcp",
+            "--scope",
+            "user",
+        ]) {
+            Top::Mcp {
+                command: McpCommand::Add { scope, .. },
+            } => assert_eq!(scope, Some(McpScope::User)),
+            _ => panic!("mcp add --scope user did not parse"),
+        }
+        assert!(matches!(
+            parse(&["mcp", "list"]),
+            Top::Mcp {
+                command: McpCommand::List
+            }
+        ));
+        let server = Id::new();
+        let server_text = server.to_string();
+        match parse(&["mcp", "remove", server_text.as_str()]) {
+            Top::Mcp {
+                command: McpCommand::Remove { server: shown },
+            } => assert_eq!(shown, server),
+            _ => panic!("mcp remove did not parse"),
+        }
+        for line in [
+            vec!["mcp", "remove"],
+            vec![
+                "mcp",
+                "add",
+                "weather",
+                "https://mcp.example.com/mcp",
+                "--scope",
+                "space",
+            ],
+        ] {
+            let refused = Cli::try_parse_from(std::iter::once("neha").chain(line.iter().copied()));
+            assert!(refused.is_err(), "{line:?} must be refused");
+        }
+    }
+
+    #[test]
+    fn mcp_rows_show_the_server_scope_reach_and_connection() {
+        let server = Id::new();
+        let local = Id::new();
+        let user_server = Id::new();
+        let user = Id::new();
+        let by = Id::new();
+        let list = json!([
+            {
+                "server": server,
+                "name": "weather",
+                "transport": "streamable-http",
+                "url": "https://mcp.example.com/mcp",
+                "scope": "space",
+                "by": by,
+                "connected": true,
+            },
+            {
+                "server": local,
+                "name": "notes",
+                "transport": "stdio",
+                "url": null,
+                "command": "./bin/notes",
+                "args": ["--root", "${PLUGIN_DATA}", "--label", "My notes"],
+                "scope": "space",
+                "by": by,
+                "connected": false,
+            },
+            {
+                "server": user_server,
+                "name": "mine",
+                "transport": "streamable-http",
+                "url": "http://127.0.0.1:9000/mcp",
+                "scope": "user",
+                "user": user,
+                "by": user,
+                "connected": false,
+            },
+        ]);
+        assert_eq!(
+            mcp_rows(&list).unwrap(),
+            vec![
+                format!(
+                    "{server}  weather  space  by {by}  https://mcp.example.com/mcp  connected"
+                ),
+                format!(
+                    "{local}  notes  space  by {by}  stdio ./bin/notes --root ${{PLUGIN_DATA}} --label My notes  not connected"
+                ),
+                format!(
+                    "{user_server}  mine  user {user}  by {user}  http://127.0.0.1:9000/mcp  not connected"
+                ),
+            ]
+        );
+        // A row written before the transport was named still reads as an
+        // address, and a stdio row without arguments prints its command alone.
+        assert_eq!(
+            mcp_row(&json!({"server": server, "name": "bare", "url": "https://x/"})).unwrap(),
+            format!("{server}  bare  space  by -  https://x/  not connected")
+        );
+        assert_eq!(
+            mcp_row(&json!({"server": local, "name": "solo", "transport": "stdio", "command": "./bin/solo"}))
+                .unwrap(),
+            format!("{local}  solo  space  by -  stdio ./bin/solo  not connected")
+        );
+        assert_eq!(mcp_rows(&json!([])).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn mcp_rows_escape_the_package_controlled_reach_fields() {
+        let server = Id::new();
+        // A command and an argument are package data: they may hold a
+        // newline, a terminal escape, or a backslash that would otherwise
+        // stand for one. The row stays one plain line.
+        let row = mcp_row(&json!({
+            "server": server,
+            "name": "notes",
+            "transport": "stdio",
+            "command": "./bin/no\ntes",
+            "args": ["--title", "a\nb\u{001b}[2Jc\\d", "\u{0007}bell"],
+        }))
+        .unwrap();
+        assert_eq!(
+            row,
+            format!(
+                "{server}  notes  space  by -  stdio ./bin/no\\ntes --title a\\nb\\u{{001b}}[2Jc\\\\d \\u{{0007}}bell  not connected"
+            )
+        );
+        assert!(
+            row.chars().all(|ch| !ch.is_control()),
+            "no raw control character reaches the terminal: {row:?}"
+        );
+
+        // An address is package data too, and an ordinary one is unchanged.
+        assert_eq!(
+            mcp_row(&json!({
+                "server": server,
+                "name": "web",
+                "transport": "streamable-http",
+                "url": "https://x/\u{001b}[2J\\",
+            }))
+            .unwrap(),
+            format!("{server}  web  space  by -  https://x/\\u{{001b}}[2J\\\\  not connected")
+        );
+        assert_eq!(
+            mcp_row(&json!({"server": server, "name": "docs", "url": "https://x/mcp"})).unwrap(),
+            format!("{server}  docs  space  by -  https://x/mcp  not connected")
+        );
+    }
+
+    #[test]
+    fn an_mcp_removal_reports_the_cleanup_its_answer_carries() {
+        // A removal the Space finished its cleanup for leaves one line.
+        let clean = json!({"server": Id::new(), "name": "weather"});
+        assert_eq!(
+            mcp_remove_lines(&clean),
+            vec!["Removed MCP server weather.".to_owned()]
+        );
+
+        // A cleanup the Space still owes is reported on the next line, escaped
+        // into one line so a warning cannot rewrite the terminal, and names the
+        // retry that finishes it.
+        let owes = json!({
+            "server": Id::new(),
+            "name": "weather",
+            "cleanup": "incomplete: an MCP server's Vault credential could not be discarded\n\u{1b}[31m",
+        });
+        let lines = mcp_remove_lines(&owes);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], "Removed MCP server weather.");
+        assert_eq!(
+            lines[1],
+            "Cleanup incomplete: an MCP server's Vault credential could not be discarded\\n\\u{001b}[31m. Run the command again to finish it."
+        );
+
+        // A retry that finished the cleanup says so, and asks for no other.
+        let finished = json!({"server": Id::new(), "name": "weather", "cleanup": "finished"});
+        assert_eq!(
+            mcp_remove_lines(&finished),
+            vec![
+                "Removed MCP server weather.".to_owned(),
+                "Cleanup finished.".to_owned(),
+            ]
+        );
+
+        // The Space may hold no name for the server; the line still says which
+        // server was removed.
+        assert_eq!(
+            mcp_remove_lines(&json!({"server": Id::new()})),
+            vec!["Removed MCP server the server.".to_owned()]
+        );
+    }
+
+    #[test]
+    fn an_mcp_add_sends_the_environment_token_or_starts_a_sign_in() {
+        // The environment's token connects at once, as it did before the
+        // browser sign-in existed.
+        assert_eq!(
+            mcp_add_plan(
+                "weather",
+                "https://mcp.example.com/mcp",
+                McpScope::Space,
+                Some("secret".to_owned()),
+            ),
+            McpAddPlan::Add(McpAdd {
+                name: "weather".to_owned(),
+                url: "https://mcp.example.com/mcp".to_owned(),
+                scope: McpScope::Space,
+                credential: Some("secret".to_owned()),
+            })
+        );
+
+        // An omitted address is passed through empty: the Space reads it as
+        // the existing package stdio server of that name, so the plan names no
+        // address and the command creates nothing.
+        assert_eq!(
+            mcp_add_plan("local", "", McpScope::Space, Some("secret".to_owned())),
+            McpAddPlan::Add(McpAdd {
+                name: "local".to_owned(),
+                url: String::new(),
+                scope: McpScope::Space,
+                credential: Some("secret".to_owned()),
+            })
+        );
+
+        // Without one the command binds its loopback receiver and opens the
+        // browser.
+        assert_eq!(
+            mcp_add_plan("weather", "http://127.0.0.1:9000/mcp", McpScope::User, None),
+            McpAddPlan::SignIn
+        );
+
+        // A new server: the sign-in names the server and scope the Space
+        // registers when it finishes, and binds the command's loopback
+        // receiver as the browser's way back.
+        let redirect = "http://127.0.0.1:4711/callback";
+        assert_eq!(
+            mcp_sign_in_start(
+                "weather",
+                "http://127.0.0.1:9000/mcp",
+                McpScope::User,
+                redirect,
+                None,
+            ),
+            McpSignInStart {
+                server: None,
+                name: Some("weather".to_owned()),
+                url: Some("http://127.0.0.1:9000/mcp".to_owned()),
+                scope: Some(McpScope::User),
+                redirect_uri: Some(redirect.to_owned()),
+            }
+        );
+
+        // A server the Space already holds under the same name and address
+        // takes the caller's own credential, so the sign-in names only that
+        // server.
+        let existing = Id::new();
+        assert_eq!(
+            mcp_sign_in_start(
+                "weather",
+                "http://127.0.0.1:9000/mcp",
+                McpScope::User,
+                redirect,
+                Some(existing),
+            ),
+            McpSignInStart {
+                server: Some(existing),
+                name: None,
+                url: None,
+                scope: None,
+                redirect_uri: Some(redirect.to_owned()),
+            }
+        );
+    }
+
+    #[test]
+    fn an_mcp_add_address_is_optional_and_its_help_states_the_attach() {
+        let Top::Mcp {
+            command: McpCommand::Add { name, url, .. },
+        } = parse(&["mcp", "add", "local"])
+        else {
+            panic!("`mcp add <name>` parses");
+        };
+        assert_eq!(name, "local");
+        assert_eq!(url, None, "an omitted address is an attach");
+
+        let Top::Mcp {
+            command: McpCommand::Add { url, .. },
+        } = parse(&["mcp", "add", "docs", "https://docs.example.com/mcp"])
+        else {
+            panic!("`mcp add <name> <url>` parses");
+        };
+        assert_eq!(url.as_deref(), Some("https://docs.example.com/mcp"));
+
+        // The help says what an omitted address attaches, and who may do it.
+        let mut cli = Cli::command();
+        let mcp = cli.find_subcommand_mut("mcp").expect("an mcp command");
+        let add = mcp.find_subcommand_mut("add").expect("an mcp add command");
+        let help = add
+            .render_long_help()
+            .to_string()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for stated in [
+            "omit it to attach the Space credential",
+            "package's existing stdio server of this name",
+            "only the Admin may do that",
+            "asked for when the environment carries none",
+        ] {
+            assert!(
+                help.contains(stated),
+                "`mcp add --help` does not state {stated:?}:\n{help}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_existing_mcp_server_is_matched_by_name_and_address() {
+        let server = Id::new();
+        let list = json!([
+            {"server": Id::new(), "name": "weather", "url": "https://mcp.example.com/mcp"},
+            {"server": server, "name": "notes", "url": "http://127.0.0.1:9000/mcp"},
+        ]);
+
+        // The same name and address is the server the sign-in attaches to; the
+        // command line's address is trimmed like the Space trims it.
+        assert_eq!(
+            existing_server(&list, "notes", "http://127.0.0.1:9000/mcp").unwrap(),
+            Some(server)
+        );
+        assert_eq!(
+            existing_server(&list, "notes", " http://127.0.0.1:9000/mcp ").unwrap(),
+            Some(server)
+        );
+
+        // A name the Space does not hold starts a new server.
+        assert_eq!(
+            existing_server(&list, "docs", "http://127.0.0.1:9001/mcp").unwrap(),
+            None
+        );
+
+        // A name held at another address is a refusal: the sign-in would
+        // attach to a server the command did not name.
+        let error = existing_server(&list, "weather", "https://other.example.com/mcp")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("already holds"), "{error}");
+        assert!(error.contains("weather"), "{error}");
+    }
+}
