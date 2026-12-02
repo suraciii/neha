@@ -3070,6 +3070,10 @@ pub enum IdentityError {
     /// The credential a ceremony verified is no longer on the account.
     #[error("that passkey is no longer on the account")]
     PasskeyMissing,
+    /// The assertion's counter did not move the credential forward, so it is
+    /// a replay or a clone.
+    #[error("that passkey's counter did not move forward")]
+    PasskeyReplayed,
     /// The caller may not make this change.
     #[error("not allowed")]
     Forbidden,

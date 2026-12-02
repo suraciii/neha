@@ -21,6 +21,7 @@ export default function AccountPasskeys() {
   async function load() {
     try {
       setKeys(await api.passkeys());
+      setLoadFailed(false);
     } catch (reason) {
       // A Space that offers no passkey answers not_found, and the list is
       // simply empty; a list that cannot be read says so.

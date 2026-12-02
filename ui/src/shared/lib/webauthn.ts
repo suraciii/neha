@@ -68,13 +68,15 @@ export function decodeOptions<T>(options: unknown, parent?: string): T {
 }
 
 /** Reports whether this page can perform a ceremony: the browser has the
- * WebAuthn API, and the Space's origin is one a ceremony may run on. */
+ * WebAuthn API, the origin is secure, and the relying party is a DNS name —
+ * a credential cannot bind to an address. */
 export function passkeySupported(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    window.isSecureContext === true &&
-    typeof window.PublicKeyCredential !== "undefined"
-  );
+  if (typeof window === "undefined" || window.isSecureContext !== true) return false;
+  if (typeof window.PublicKeyCredential === "undefined") return false;
+  const host = window.location.hostname;
+  const address = /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.startsWith("[");
+
+  return !address;
 }
 
 /** The `publicKey` member the Space's answer wraps its options in. */

@@ -318,3 +318,22 @@ impl Passkeys {
         Some(held.step)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ceremony_origin;
+    use webauthn_rs::prelude::Url;
+
+    fn origin(value: &str) -> Url {
+        Url::parse(value).unwrap()
+    }
+
+    #[test]
+    fn a_ceremony_runs_only_on_an_origin_a_browser_trusts() {
+        assert!(ceremony_origin(&origin("https://chat.example.org")));
+        assert!(ceremony_origin(&origin("https://chat.example.org:8443")));
+        assert!(ceremony_origin(&origin("http://neha-abc.localhost:7351")));
+        assert!(!ceremony_origin(&origin("http://127.0.0.1:7351")));
+        assert!(!ceremony_origin(&origin("http://space.example.org")));
+    }
+}

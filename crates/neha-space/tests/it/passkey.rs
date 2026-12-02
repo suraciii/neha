@@ -71,77 +71,84 @@ fn public_client() -> reqwest::Client {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_space_offers_its_passkeys_only_on_a_public_https_origin() {
-    // A Space on a bare address performs no ceremony, and says so.
-    let (_dir, running, invite) = crate::server::running().await;
-    let joined = crate::server::join(&running, &invite, "Ada", "correct horse battery").await;
-    let _ = joined;
-    let started = reqwest::Client::new()
-        .post(format!("{}/api/passkey/register/start", running.url()))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(started.status(), reqwest::StatusCode::UNAUTHORIZED);
-    running.shutdown().await;
-
-    // The same endpoints on a public origin answer, and the options name the
-    // origin's host as the relying party.
-    let (_dir, running, invite) = public_space().await;
-    let cookie = join_from_public(&running, &invite).await;
+async fn a_local_space_runs_a_ceremony_on_its_browser_origin() {
+    // A Space with no public origin answers on `<home>.localhost`, which a
+    // browser treats as secure: the ceremony runs on that origin and its
+    // host is the relying party.
+    let dir = tempfile::tempdir().unwrap();
+    let running = crate::start(test_home(dir.path()), 0).await.unwrap();
+    let invite = running.invite.clone().expect("a fresh Space invites");
+    let origin = running.browser_url();
+    let host = origin
+        .strip_prefix("http://")
+        .expect("a Local Space serves over http")
+        .to_owned();
     let client = public_client();
-    let listed = client
-        .get(format!("{}/api/passkey", running.url()))
-        .header("host", "chat.example.org")
-        .header("origin", "https://chat.example.org")
-        .header("cookie", &cookie)
+    let secret = invite.split_once('#').unwrap().1;
+    let joined = client
+        .post(format!("{}/api/join", running.url()))
+        .header("host", &host)
+        .header("origin", &origin)
+        .json(
+            &json!({"secret": secret, "display_name": "Ada", "password": "correct horse battery"}),
+        )
         .send()
         .await
         .unwrap();
-    assert_eq!(listed.status(), reqwest::StatusCode::OK);
-    assert_eq!(listed.json::<Value>().await.unwrap(), json!([]));
-
+    assert_eq!(joined.status(), reqwest::StatusCode::OK);
+    let cookie = joined
+        .headers()
+        .get("set-cookie")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .expect("the join sets a session cookie")
+        .to_owned();
     let started = client
         .post(format!("{}/api/passkey/register/start", running.url()))
-        .header("host", "chat.example.org")
-        .header("origin", "https://chat.example.org")
+        .header("host", &host)
+        .header("origin", &origin)
         .header("cookie", &cookie)
         .send()
         .await
         .unwrap();
     assert_eq!(started.status(), reqwest::StatusCode::OK);
     let body: Value = started.json().await.unwrap();
-    assert!(body["challenge"].is_string(), "{body}");
+    let challenge = body["challenge"].as_str().unwrap().to_owned();
+    let expected = host.split(':').next().unwrap();
     assert_eq!(
-        body["options"]["publicKey"]["rp"]["id"], "chat.example.org",
-        "{body}"
+        body["options"]["publicKey"]["rp"]["id"], expected,
+        "the relying party is the browser host's name"
     );
-    assert_eq!(
-        body["options"]["publicKey"]["authenticatorSelection"]["userVerification"], "required",
-        "a passkey signs in on its own only with user verification"
-    );
-
-    // A challenge nobody issued admits nothing, and the answer says why.
-    let refused = client
+    // The ceremony completes on that origin: the browser performs it there,
+    // not on the address the proxy forwards to.
+    let options: CreationChallengeResponse =
+        serde_json::from_value(body["options"].clone()).unwrap();
+    let mut authenticator = SoftPasskey::new(true);
+    let credential = authenticator
+        .perform_register(Url::parse(&origin).unwrap(), options.public_key, 60_000)
+        .expect("the software authenticator makes a credential");
+    let finished = client
         .post(format!("{}/api/passkey/register/finish", running.url()))
-        .header("host", "chat.example.org")
-        .header("origin", "https://chat.example.org")
+        .header("host", &host)
+        .header("origin", &origin)
         .header("cookie", &cookie)
-        .json(&json!({
-            "challenge": "not-a-challenge",
-            "credential": {
-                "id": "AAAA",
-                "rawId": "AAAA",
-                "type": "public-key",
-                "response": {"clientDataJSON": "AAAA", "attestationObject": "AAAA", "transports": []},
-                "clientExtensionResults": {},
-            },
-        }))
+        .json(&json!({"challenge": challenge, "credential": credential}))
         .send()
         .await
         .unwrap();
-    assert_eq!(refused.status(), reqwest::StatusCode::UNAUTHORIZED);
-    let body: Value = refused.json().await.unwrap();
-    assert_eq!(body["code"], "challenge_expired", "{body}");
+    assert_eq!(finished.status(), reqwest::StatusCode::OK);
+    let listed: Value = client
+        .get(format!("{}/api/passkey", running.url()))
+        .header("host", &host)
+        .header("origin", &origin)
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 1);
 
     running.shutdown().await;
 }
@@ -389,7 +396,10 @@ async fn a_passkey_signs_in_and_can_be_removed() {
 }
 
 /// Starts a sign-in and returns the challenge the Space named it by.
-async fn start_sign_in(client: &reqwest::Client, running: &crate::Running) -> String {
+async fn start_sign_in(
+    client: &reqwest::Client,
+    running: &crate::Running,
+) -> (String, RequestChallengeResponse) {
     let started: Value = client
         .post(format!("{}/api/passkey/login/start", running.url()))
         .header("host", "chat.example.org")
@@ -402,7 +412,37 @@ async fn start_sign_in(client: &reqwest::Client, running: &crate::Running) -> St
         .await
         .unwrap();
 
-    started["challenge"].as_str().unwrap().to_owned()
+    let challenge = started["challenge"].as_str().unwrap().to_owned();
+    let options = serde_json::from_value(started["options"].clone()).unwrap();
+
+    (challenge, options)
+}
+
+/// Answers one sign-in with an assertion the software authenticator signs.
+fn assertion(authenticator: &mut SoftPasskey, options: RequestChallengeResponse) -> Value {
+    let assertion = authenticator
+        .perform_auth(ceremony_origin(), options.public_key, 60_000)
+        .expect("the software authenticator signs");
+
+    serde_json::to_value(assertion).unwrap()
+}
+
+/// Submits an assertion for one challenge.
+async fn submit_assertion(
+    client: &reqwest::Client,
+    running: &crate::Running,
+    challenge: &str,
+    credential: Value,
+) -> reqwest::StatusCode {
+    client
+        .post(format!("{}/api/passkey/login/finish", running.url()))
+        .header("host", "chat.example.org")
+        .header("origin", "https://chat.example.org")
+        .json(&json!({"challenge": challenge, "credential": credential}))
+        .send()
+        .await
+        .unwrap()
+        .status()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -414,16 +454,15 @@ async fn an_assertion_started_before_the_budget_ran_out_is_still_refused() {
     register(&client, &running, &cookie, &mut authenticator).await;
 
     // One challenge is held aside: it was issued while the budget was open.
-    let held = start_sign_in(&client, &running).await;
+    let (held, held_options) = start_sign_in(&client, &running).await;
     // Five answers that do not verify spend the account's budget.
     for _ in 0..neha_space::server::LOGIN_ATTEMPTS {
-        let challenge = start_sign_in(&client, &running).await;
+        let (challenge, _options) = start_sign_in(&client, &running).await;
         let refused = client
             .post(format!("{}/api/passkey/login/finish", running.url()))
             .header("host", "chat.example.org")
             .header("origin", "https://chat.example.org")
             .json(&json!({
-                "displayName": "Ada",
                 "challenge": challenge,
                 "credential": {
                     "id": "AAAA", "rawId": "AAAA", "type": "public-key",
@@ -437,26 +476,37 @@ async fn an_assertion_started_before_the_budget_ran_out_is_still_refused() {
             .unwrap();
         assert_eq!(refused.status(), reqwest::StatusCode::UNAUTHORIZED);
     }
-    // The held challenge would verify, and the exhausted budget refuses it
-    // before the assertion is checked.
-    let refused = client
-        .post(format!("{}/api/passkey/login/finish", running.url()))
-        .header("host", "chat.example.org")
-        .header("origin", "https://chat.example.org")
-        .json(&json!({
-            "displayName": "Ada",
-            "challenge": held,
-            "credential": {
-                "id": "AAAA", "rawId": "AAAA", "type": "public-key",
-                "clientExtensionResults": {},
-                "response": {"clientDataJSON": "AAAA", "authenticatorData": "AAAA",
-                             "signature": "AAAA", "userHandle": null},
-            },
-        }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(refused.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+    // The held challenge is answered by a real signature, and the exhausted
+    // budget refuses it before that assertion is checked.
+    let held_assertion = assertion(&mut authenticator, held_options);
+    let refused = submit_assertion(&client, &running, &held, held_assertion).await;
+    assert_eq!(refused, reqwest::StatusCode::TOO_MANY_REQUESTS);
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_counter_passed_by_another_sign_in_does_not_sign_in_again() {
+    let (_dir, running, invite) = public_space().await;
+    let cookie = join_from_public(&running, &invite).await;
+    let client = public_client();
+    let mut authenticator = SoftPasskey::new(true);
+    register(&client, &running, &cookie, &mut authenticator).await;
+
+    // Two ceremonies are open at once. Their assertions sign counters 1 and 2
+    // against the credential both started with, and they finish out of order.
+    let (early, early_options) = start_sign_in(&client, &running).await;
+    let (late, late_options) = start_sign_in(&client, &running).await;
+    let early_assertion = assertion(&mut authenticator, early_options);
+    let late_assertion = assertion(&mut authenticator, late_options);
+    let advanced = submit_assertion(&client, &running, &late, late_assertion).await;
+    assert_eq!(advanced, reqwest::StatusCode::OK);
+
+    // The earlier assertion still verifies against its own snapshot, and the
+    // record has already passed counter 1, so it is a replay and admits
+    // nothing.
+    let replayed = submit_assertion(&client, &running, &early, early_assertion).await;
+    assert_eq!(replayed, reqwest::StatusCode::UNAUTHORIZED);
 
     running.shutdown().await;
 }

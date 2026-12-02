@@ -3045,28 +3045,46 @@ async fn passkey_login_finish(
     let result = ceremonies
         .finish_authentication(&request.challenge, account.id, &client, &request.credential)
         .map_err(|_| sign_in_failed(&server, &account.display_name, source))?;
-    // The record the assertion moved is read, moved, and joined by a session
-    // in one transaction: a credential removed while the ceremony ran admits
-    // nothing, and a counter never goes backwards.
+    // The assertion was checked against the credential the ceremony started
+    // with, so the record is re-read inside the transaction that issues the
+    // session: a credential removed while the ceremony ran admits nothing,
+    // and a counter that another sign-in already passed admits nothing.
     let credential_id = result.cred_id().to_vec();
     let token = server
         .identity
         .finish_passkey_sign_in(account.id, &credential_id, client, move |stored| {
             let mut passkey: webauthn_rs::prelude::Passkey =
                 serde_json::from_str(stored).map_err(|_| IdentityError::Corrupt)?;
-            match passkey.update_credential(&result) {
-                Some(false) => Ok(None),
-                Some(true) => serde_json::to_string(&passkey)
-                    .map(Some)
-                    .map_err(|_| IdentityError::Corrupt),
-                None => Err(IdentityError::PasskeyMissing),
+            let seen = u64::from(result.counter());
+            let stored_counter = serde_json::from_str::<serde_json::Value>(stored)
+                .ok()
+                .and_then(|state| state["cred"]["counter"].as_u64())
+                .ok_or(IdentityError::Corrupt)?;
+            // A counterless credential, which a synced passkey reports, stays
+            // at zero and is accepted. Every other credential must move its
+            // counter past what the record already saw; an equal or lower one
+            // is a replayed or cloned assertion.
+            if seen < stored_counter || (seen == stored_counter && seen != 0) {
+                return Err(IdentityError::PasskeyReplayed);
             }
+            if seen == stored_counter {
+                return Ok(None);
+            }
+            if passkey.update_credential(&result) != Some(true) {
+                return Err(IdentityError::PasskeyReplayed);
+            }
+            serde_json::to_string(&passkey)
+                .map(Some)
+                .map_err(|_| IdentityError::Corrupt)
         })
         .await
         .map_err(|error| match error {
-            // The credential left after the ceremony verified: the same
-            // refusal a failed assertion earns, recorded against the attempt.
-            IdentityError::PasskeyMissing => sign_in_failed(&server, &account.display_name, source),
+            // A credential that left or moved since the ceremony verified
+            // earns the same refusal a failed assertion does, recorded
+            // against the attempt.
+            IdentityError::PasskeyMissing | IdentityError::PasskeyReplayed => {
+                sign_in_failed(&server, &account.display_name, source)
+            }
             error => identity_error(error),
         })?;
     tracing::info!(
