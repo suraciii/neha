@@ -1,6 +1,53 @@
 # Neha
 
-This file defines the domain language shared by the specifications, the code, and the documentation.
+This file states Neha's domain: the subdomains the problem divides into, the bounded contexts that solve them, and the language they share. [specs/VISION.md](specs/VISION.md) states why the product exists; the specifications state what each context does.
+
+## Domain
+
+A subdomain is one class of problem: the same actor wanting the same outcome, failing the same way without it. A bounded context owns one model and one language and solves one subdomain; it takes the subdomain's name unless its aggregate already has one, as Space / Record does. Subdomains are core when they are why a User chooses Neha, supporting when the core cannot stand without them, and generic when any mature solution would do.
+
+| Subdomain | Kind | Problem | Context and what it owns |
+| --- | --- | --- | --- |
+| Bot | Core | Handing work to a teammate that remembers how you work and keeps working while you are away | Bot: Bot (Rule, Memory entry, the Bot's own Skills, Schedule, Watcher), Run (Step, Plan, Action), Approval |
+| Computer | Core | Letting a Bot act on a machine its owner controls, under the owner's permission | Computer: Computer (Workspace, credential, folder grants), Screen |
+| Messaging | Core | Getting words, Files, and Cards to the other side, and seeing what happened while away | Messaging: Chat, Group, Message (File, Card), Notification |
+| Board | Core | Several Bots taking work in parallel, claiming it, and handing it off in the open | Board: Task (state, claim and its lease, dependencies); Board is the view with its scope and filters |
+| Space | Supporting | The product is the User's, runs where they choose, and keeps its Record | Space / Record: Space, Record (Event), File bytes; a Projection is a read model |
+| Identity | Supporting | Who belongs to a Space, and which role they hold | Identity: Account (Authenticator), Invitation, Session, Pairing ticket |
+| Library | Supporting | Reading again what a Bot made | Library: Page (versions); the Library view lists Pages and delivered Files |
+| Vault | Supporting | Letting a Bot use a credential without seeing it | Vault: Vault entry |
+| Plugin | Supporting | Extending or replacing a part of Neha, and distributing what builders make | Plugin: Plugin (the Space's Skills), MCP server, Package index |
+| Model access | Generic | Choosing what a Bot thinks with | Model access: Provider, Model |
+| Client, CLI | Generic | Reaching a Space from anywhere | Delivery layer, not a context: no aggregates; conforms to the Command surface |
+
+A Grant is not one context's aggregate: each resource owns the Grants over it, and Identity supplies the Accounts and roles they name.
+
+### Relationships
+
+Each row reads from the downstream context to the one it depends on. Partners depend on each other both ways; a conformist takes the upstream model as is.
+
+| Downstream | Upstream | Relationship |
+| --- | --- | --- |
+| Every context | Space / Record | Depends on it for the Record |
+| Every context | Plugin | Defines the seams a Plugin may extend or replace; the Kernel is fixed |
+| Client, CLI, and a Bot's loop | Space / Record | Reach it through the Command surface; File bytes travel over HTTP and a Computer over its own channel |
+| Bot | Computer | Partners: a Bot's owner chooses its Computer; a Computer serves the Bots assigned to it |
+| Bot | Messaging | Partners: a Bot works in the Chats and Groups it is given; a Chat or Group opens on its Bots |
+| Bot | Model access | Depends: a Bot chooses a Model |
+| Bot | Vault | Depends: asks for and uses Vault entries |
+| Library | Bot, Space / Record, Messaging | Depends: the author, the bytes, the Page Card in a Message |
+| Computer | Identity | Depends: a Local Computer pairs with a local ticket or a pairing code |
+| Messaging | Space / Record | Depends: Record and File bytes |
+| Board | Messaging, Bot | Depends: a Task is a Card, and the Bots that claim them |
+| Vault | Space / Record, Identity | Depends: storage and the master key; the owner's Account |
+| Model access | Space / Record, Plugin | Depends: the Space holds Providers; an adapter is a Plugin |
+| Plugin | Space / Record, Vault | Depends: the Kernel defines the Event kinds it may write; MCP credentials |
+| Client, CLI | Identity | Holds a User's Session; a Bot's shell holds a Run token |
+| Client | Messaging | Depends: the Chat view |
+
+### Shared kernel
+
+Each domain type in the `neha` crate has one owning context and is used by the others: event, record, and surface belong to Space / Record; file to Messaging, which owns a File in a Chat or Group, while Space / Record stores its bytes and Library shows the delivered ones; folder to Computer for the Workspace write paths; memory to Bot; vault to Vault; role to Identity; usage to Model access. A term in the Language section is shared when several contexts use it; a term one context uses alone lives in that context's specification.
 
 ## Language
 
@@ -66,6 +113,10 @@ _Avoid_: regular user, participant, non-admin
 The party that runs a Space's deployment: supplies its machine and its origin, names its configuration, and can read its Record. A Local Space's Operator is its first User; a Hosted Space's Operator supplies its server, may hold no Account on the Space, and may be Neha.
 _Avoid_: sysadmin, system administrator, deployment owner
 
+**Grant**:
+A lasting permission a User gives over something the User owns, to a Bot, to a User, to every Bot acting for a User, or to every User in the Space: to use a Bot, to read a Page, to use a Vault entry, or to write in a folder. The owner may revoke it. Each resource owns its Grants. A Rule decides whether the Actions it covers ask for an Approval; a Grant decides whether a Bot or a User may touch something.
+_Avoid_: access (as the term), share (as the term)
+
 **Invitation**:
 A link that admits exactly one new User to a Space. The Space prints the first one at start while it has no User, and the User who completes sign-up with it becomes Space Owner; the Space Owner or an Admin makes the rest for Members. The Space shows an Invitation an Admin made once and stores only a hash of its secret.
 _Avoid_: invite, invite link, referral
@@ -95,7 +146,7 @@ A Computer the Space provides on its own machine, kept apart from the Record and
 _Avoid_: managed Computer, sandbox Computer, cloud Computer
 
 **Desktop**:
-A Hosted Computer backed by a Worker. It has a Screen, a Worker the Space starts and stops, and a per-User and per-Space quota; a Hosted Computer the Space runs in its own process is not a Desktop.
+A Hosted Computer backed by a Worker. It has a Screen, a Worker the Space starts and stops, and a per-User and per-Space quota; a Hosted Computer the Space runs in its own process is not a Desktop. The desktop app, the application a User installs, is not a Desktop either.
 _Avoid_: virtual machine, remote desktop, sandbox Computer
 
 **Space Computer**:
@@ -115,7 +166,7 @@ The actor holding a Screen's keyboard and mouse. It is a User who took control, 
 _Avoid_: owner, driver, holder
 
 **Watch**:
-To see a Screen without its keyboard and mouse.
+To see a Screen without its keyboard and mouse. The standing instruction that starts work when a condition is met is a Watcher, a different thing.
 _Avoid_: view, monitor, peek
 
 **Take control**:
@@ -275,7 +326,7 @@ A standing instruction that tells a Bot to start work at a time, once or repeate
 _Avoid_: routine, trigger, automation, cron, job
 
 **Watcher**:
-A standing instruction that tells a Bot to start work when a condition is met.
+A standing instruction that tells a Bot to start work when a condition is met; a Schedule names a time instead. It is not the Watch of a Screen.
 _Avoid_: routine, trigger, automation, job
 
 **Skill**:
@@ -291,5 +342,5 @@ The fixed part of Neha that Plugins attach to: Accounts and authority, the Recor
 _Avoid_: core, platform, foundation, system
 
 **Plugin**:
-The unit of replaceability and of distribution. Every part of Neha outside the Kernel — Model, tools, Bot loop, Group — is a Plugin, and a Plugin replaces any of them or adds to it. A Plugin a User installs is a package of tools, Skills, and Cards.
+The unit by which a part of Neha is extended or replaced, and by which builders distribute what they make. Every part of Neha outside the Kernel — Model, tools, Bot loop, Group — is a Plugin, and a Plugin adds to it or replaces any of them without touching the Kernel. A Plugin a User installs is a package of tools, Skills, and Cards.
 _Avoid_: extension, addon, integration, connector
