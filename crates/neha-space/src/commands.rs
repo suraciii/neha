@@ -19,12 +19,12 @@ use base64::engine::general_purpose::{
     URL_SAFE as BASE64_URL_SAFE, URL_SAFE_NO_PAD as BASE64_URL_SAFE_NO_PAD,
 };
 use neha::id::Id;
-use neha::memory::{MemoryKind, MemoryScope};
+use neha::memory::MemoryKind;
 use neha::record::{
     ActionStatus as RecordedActionStatus, ApprovalReason, ApprovalScope, Author, CardData, Caution,
-    Compacted, Event, EventDraft, EventKind, GroupMemberRef, MAX_PAGE_BYTES, McpTransport,
-    MemoryAnswered, PAGE_CARD_KIND, PAGE_MEDIA_TYPE, PageCardReference, PageCreated, PageSaved,
-    RuleEffect, RunPlanned, check_page_title,
+    Event, EventDraft, EventKind, GroupMemberRef, MAX_PAGE_BYTES, McpTransport, MemoryAnswered,
+    PAGE_CARD_KIND, PAGE_MEDIA_TYPE, PageCardReference, PageCreated, PageSaved, RuleEffect,
+    RunPlanned, check_page_title,
 };
 use neha::seq::Seq;
 use neha::surface::{
@@ -56,8 +56,7 @@ use crate::state::{
     VaultRequestView,
 };
 use crate::store::{
-    AppendRequest, AppendResult, CommandRecord, ContinuationWrite, Projection, Store,
-    VaultValueWrite,
+    AppendRequest, AppendResult, CommandRecord, Projection, Store, VaultValueWrite,
 };
 use crate::workers::WorkerRuntime;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -147,11 +146,12 @@ use providers::{
     provider_update,
 };
 pub(crate) use runs::McpCatalog;
+use runs::RunLog;
 #[cfg(test)]
 use runs::may_stop_run;
 use runs::{
     Compactor, KEPT_TEXT_PERCENT, MemoryWrite, PromptParts, bot_replied_since, plan_memory,
-    plan_remember, summary_message, system_prompt_with_skills,
+    summary_message, system_prompt_with_skills,
 };
 pub use runs::{
     ContinuePlan, Finished, PendingRun, RecoveryPlan, fail_denied_run, fail_queued_run, finish_run,
@@ -4307,238 +4307,6 @@ impl ComputerRuntime for RunRuntime {
     }
 }
 
-/// Where one run records what it does.
-#[derive(Clone)]
-struct RunLog<'a> {
-    store: &'a Store,
-    state: &'a Mutex<State>,
-    events: &'a tokio::sync::broadcast::Sender<Event>,
-    /// The queue whose per-Bot gate serializes this run's appends with a stop,
-    /// a start, and the run's own end.
-    runs: &'a RunQueue,
-    /// Where a picture an action made is stored for the record to name.
-    blobs: &'a Blobs,
-    /// Serializes a memory write's plan with its append: two calls that plan
-    /// against the same projection must not both write, or the record holds
-    /// an event the projection refuses on replay.
-    approvals: &'a tokio::sync::Mutex<()>,
-    bot: Id,
-    acting: Id,
-    run: Id,
-    /// The Chat the run works in.
-    chat: Id,
-    cwd: Option<String>,
-    /// The access this run's actions carry, pinned when it started.
-    access: crate::state::AccessView,
-    /// The events of each Card a tool made, waiting for the action's result.
-    ///
-    /// A Card's File and Message are recorded in the same append as the
-    /// action's result: an append that fails leaves no Card and no orphan.
-    cards: std::sync::Arc<Mutex<HashMap<Id, Vec<EventDraft>>>>,
-    /// Whether this run already attempted a compaction. A run attempts one
-    /// summary at most: a flush that wrote notes is not run again when the
-    /// summary that followed it failed.
-    attempted: std::sync::Arc<AtomicBool>,
-    /// The pieces of the prompt a silent note turn can change.
-    parts: PromptParts,
-}
-
-impl RunLog<'_> {
-    /// Whether the run still holds its Bot: `false` once its end is recorded.
-    fn is_active(&self) -> Result<bool, LoopError> {
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-
-        Ok(state.runs.get(&self.run).is_some_and(|run| {
-            matches!(
-                run.status,
-                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-            )
-        }))
-    }
-
-    /// The observation the run's current Model decision was bound to.
-    ///
-    /// It travels in the reply and in the events that park or start its calls,
-    /// so a restart resumes the same screen binding. `None` is a decision the
-    /// run had no picture for.
-    fn decision(&self) -> Option<u64> {
-        self.state
-            .lock()
-            .ok()
-            .and_then(|state| state.run_decision(self.run))
-    }
-
-    /// Whether the run owes a fresh screenshot after the action being
-    /// recorded.
-    ///
-    /// Dispatch sets the requirement when it refuses a stale screen input, and
-    /// the record carries it so a restart refuses every later input the same.
-    fn observation_required(&self) -> bool {
-        self.state
-            .lock()
-            .is_ok_and(|state| state.observation_required(self.run))
-    }
-
-    /// Appends one run command and streams its events to subscribers.
-    ///
-    /// The Bot's gate is held across the read of the run's status and the
-    /// append, so a stop that lands first is seen here and this event is not
-    /// recorded after the run ended. A run whose end is recorded writes
-    /// nothing more.
-    async fn record(&self, request: AppendRequest) -> Result<(), LoopError> {
-        let _gate = self.runs.gate(self.bot).await;
-        if !self.is_active()? {
-            return Err(LoopError::Cancelled);
-        }
-        let appended = self
-            .store
-            .append(request)
-            .await
-            .map_err(|error| LoopError::Record(error.to_string()))?;
-        if !appended.existing {
-            apply(self.state, &appended.events)
-                .map_err(|error| LoopError::Record(error.to_string()))?;
-        }
-        for event in appended.events {
-            let _ = self.events.send(event);
-        }
-
-        Ok(())
-    }
-
-    /// Appends the events of the run and streams them to subscribers.
-    async fn append(&self, drafts: Vec<EventDraft>) -> Result<(), LoopError> {
-        self.record_with_vault(drafts, Vec::new()).await
-    }
-
-    /// Appends events and Vault value changes in the same transaction.
-    async fn record_with_vault(
-        &self,
-        drafts: Vec<EventDraft>,
-        vault_writes: Vec<VaultValueWrite>,
-    ) -> Result<(), LoopError> {
-        let command = Id::new();
-        self.record(
-            AppendRequest::new(command, format!("run.record:{command}"), drafts)
-                .with_vault_writes(vault_writes),
-        )
-        .await
-    }
-
-    /// Appends the reply and the provider-native state in one transaction.
-    async fn append_reply(
-        &self,
-        drafts: Vec<EventDraft>,
-        step: u32,
-        continuation: Option<neha_loop::Continuation>,
-    ) -> Result<(), LoopError> {
-        let command = Id::new();
-        self.record(
-            AppendRequest::new(command, format!("run.record:{command}"), drafts).with_continuation(
-                ContinuationWrite {
-                    run: self.run,
-                    step,
-                    continuation,
-                },
-            ),
-        )
-        .await
-    }
-
-    /// Returns an event the Bot writes for the User it acts for.
-    fn bot_draft(&self, kind: EventKind, data: Value) -> EventDraft {
-        EventDraft::new(kind, Author::Bot(self.bot), data).acting(self.acting)
-    }
-
-    /// Keeps the events of a Card until the action that made it finishes.
-    fn stage_card(&self, action: Id, drafts: Vec<EventDraft>) {
-        if let Ok(mut cards) = self.cards.lock() {
-            cards.insert(action, drafts);
-        }
-    }
-
-    /// Takes the events of the Card one action made.
-    fn take_card(&self, action: Id) -> Vec<EventDraft> {
-        self.cards
-            .lock()
-            .ok()
-            .and_then(|mut cards| cards.remove(&action))
-            .unwrap_or_default()
-    }
-
-    /// Writes the notes a compaction's silent turn found.
-    ///
-    /// A note is the Bot's own record entry, written for the User it acts for:
-    /// it posts nothing in the Conversation and asks no approval. A capacity
-    /// refusal changes no entry, and a turn that failed to write one note
-    /// skips the rest instead of blocking the compaction.
-    async fn write_notes(&self, compactor: &Compactor<'_>, conversation: &[LoopMessage]) {
-        for text in compactor.flush(conversation).await {
-            let _write = self.approvals.lock().await;
-            let write = {
-                let Ok(state) = self.state.lock() else {
-                    return;
-                };
-                let Some(owner) = state.bots.get(&self.bot).map(|bot| bot.owner) else {
-                    return;
-                };
-                let scope = if self.acting == owner {
-                    MemoryScope::Owner
-                } else {
-                    MemoryScope::User
-                };
-                plan_remember(
-                    &state,
-                    self.bot,
-                    owner,
-                    self.acting,
-                    self.chat,
-                    self.run,
-                    MemoryKind::Note,
-                    scope,
-                    &text,
-                    &[],
-                )
-            };
-            let MemoryWrite::Add { entry, .. } = write else {
-                continue;
-            };
-            let Ok(data) = serde_json::to_value(&entry) else {
-                return;
-            };
-            if let Err(error) = self
-                .append(vec![self.bot_draft(EventKind::MemoryAdded, data)])
-                .await
-            {
-                tracing::warn!(
-                    target: "neha::store",
-                    event = "store.fail",
-                    operation = "record_compaction_note",
-                    error_message = scrub_error(&error.to_string()).as_str(),
-                    "cannot record a compaction note"
-                );
-                return;
-            }
-        }
-    }
-
-    /// Records the summary that replaces a span of the Chat's Messages.
-    async fn record_compaction(&self, up_to_seq: Seq, summary: String) -> Result<(), LoopError> {
-        let data = serde_json::to_value(Compacted {
-            chat: self.chat,
-            bot: self.bot,
-            up_to_seq,
-            summary,
-        })
-        .map_err(|error| LoopError::Record(error.to_string()))?;
-        self.append(vec![self.bot_draft(EventKind::ChatCompacted, data)])
-            .await
-    }
-}
-
 /// Records the steps and actions of one run.
 struct RunRecorder<'a> {
     log: RunLog<'a>,
@@ -6899,9 +6667,11 @@ mod tests {
     };
     use crate::store::{AppendRequest, Store};
     use neha::id::Id;
+    use neha::memory::MemoryKind;
+    #[cfg(test)]
+    use neha::memory::MemoryScope;
     #[cfg(test)]
     use neha::memory::MemorySourceKind;
-    use neha::memory::{MemoryKind, MemoryScope};
     use neha::record::{EventDraft, EventKind, RuleEffect};
     use neha::seq::Seq;
     use neha::surface::{CommandCall, McpSignInStart, VaultSet, VaultUpdate};
@@ -23771,7 +23541,9 @@ mod memory_pause {
     fn a_group_memory_tool_call_reads_and_changes_no_private_memory() {
         use crate::state::{ChatStatus, State};
         #[cfg(test)]
-        use neha::memory::{MemoryKind, MemoryScope};
+        use neha::memory::MemoryKind;
+        #[cfg(test)]
+        use neha::memory::MemoryScope;
         use neha::time::Timestamp;
         use neha_loop::tools::MemoryCall;
 
