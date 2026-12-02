@@ -510,3 +510,60 @@ async fn a_counter_passed_by_another_sign_in_does_not_sign_in_again() {
 
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_flood_cannot_displace_a_registration() {
+    let (_dir, running, invite) = public_space().await;
+    let cookie = join_from_public(&running, &invite).await;
+    let client = public_client();
+    let mut authenticator = SoftPasskey::new(true);
+    register(&client, &running, &cookie, &mut authenticator).await;
+
+    // The signed-in User starts adding a second passkey.
+    let started: Value = client
+        .post(format!("{}/api/passkey/register/start", running.url()))
+        .header("host", "chat.example.org")
+        .header("origin", "https://chat.example.org")
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let challenge = started["challenge"].as_str().unwrap().to_owned();
+    let options: CreationChallengeResponse =
+        serde_json::from_value(started["options"].clone()).unwrap();
+
+    // An anonymous caller fills the sign-in ceremonies for that name. Past
+    // the cap it is refused, and it never displaces the registration.
+    for _ in 0..neha_space::passkey::MAX_CEREMONIES_PER_ACCOUNT {
+        let _ = start_sign_in(&client, &running).await;
+    }
+    let refused = client
+        .post(format!("{}/api/passkey/login/start", running.url()))
+        .header("host", "chat.example.org")
+        .header("origin", "https://chat.example.org")
+        .json(&json!({"displayName": "Ada"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+
+    // The registration the User started still completes.
+    let credential = authenticator
+        .perform_register(ceremony_origin(), options.public_key, 60_000)
+        .expect("the software authenticator makes a credential");
+    let finished = client
+        .post(format!("{}/api/passkey/register/finish", running.url()))
+        .header("host", "chat.example.org")
+        .header("origin", "https://chat.example.org")
+        .header("cookie", &cookie)
+        .json(&json!({"challenge": challenge, "credential": credential}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(finished.status(), reqwest::StatusCode::OK);
+
+    running.shutdown().await;
+}

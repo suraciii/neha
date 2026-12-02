@@ -2300,23 +2300,25 @@ async fn passkey_register_finish(
     let credential_id = passkey.cred_id().to_vec();
     let state = serde_json::to_string(&passkey)
         .map_err(|_| ApiError::internal("the passkey cannot be stored"))?;
-    server
+    // The insert names the session that authorized the request, so a session
+    // revoked while the ceremony ran adds nothing, and it answers the
+    // timestamp the row holds.
+    let created_at = server
         .identity
-        .add_passkey(account.id, &credential_id, &state)
+        .add_passkey(account.id, session.id, &credential_id, &state)
         .await
         .map_err(|error| match error {
             IdentityError::PasskeyTaken => ApiError::conflict("that passkey is already registered"),
+            IdentityError::PasskeyLimit => {
+                ApiError::conflict("this account holds as many passkeys as it may")
+            }
+            IdentityError::SessionEnded => ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                ErrorCode::Unauthorized,
+                "this session was removed",
+            ),
             error => identity_error(error),
         })?;
-    let created_at = server
-        .identity
-        .passkeys(account.id)
-        .await
-        .map_err(identity_error)?
-        .into_iter()
-        .find(|(id, _, _)| id == &credential_id)
-        .map(|(_, _, created_at)| created_at)
-        .unwrap_or_default();
 
     Ok(Json(crate::passkey::PasskeyView {
         id: URL_SAFE_NO_PAD.encode(&credential_id),
@@ -2347,7 +2349,12 @@ async fn passkey_login_start(
     };
     let (challenge, options) = ceremonies
         .start_authentication(&account, &passkeys, &client)
-        .map_err(|_| sign_in_failed(&server, &request.display_name, source))?;
+        .map_err(|error| match error {
+            // A full table is capacity, not a wrong password: it spends no
+            // sign-in budget and says when to retry.
+            crate::passkey::PasskeyError::Busy => too_many_attempts(),
+            _ => sign_in_failed(&server, &request.display_name, source),
+        })?;
 
     Ok(Json(PasskeyOptions { challenge, options }))
 }
@@ -2389,29 +2396,7 @@ async fn passkey_login_finish(
     let token = server
         .identity
         .finish_passkey_sign_in(account.id, &credential_id, client, move |stored| {
-            let mut passkey: webauthn_rs::prelude::Passkey =
-                serde_json::from_str(stored).map_err(|_| IdentityError::Corrupt)?;
-            let seen = u64::from(result.counter());
-            let stored_counter = serde_json::from_str::<serde_json::Value>(stored)
-                .ok()
-                .and_then(|state| state["cred"]["counter"].as_u64())
-                .ok_or(IdentityError::Corrupt)?;
-            // A counterless credential, which a synced passkey reports, stays
-            // at zero and is accepted. Every other credential must move its
-            // counter past what the record already saw; an equal or lower one
-            // is a replayed or cloned assertion.
-            if seen < stored_counter || (seen == stored_counter && seen != 0) {
-                return Err(IdentityError::PasskeyReplayed);
-            }
-            if seen == stored_counter {
-                return Ok(None);
-            }
-            if passkey.update_credential(&result) != Some(true) {
-                return Err(IdentityError::PasskeyReplayed);
-            }
-            serde_json::to_string(&passkey)
-                .map(Some)
-                .map_err(|_| IdentityError::Corrupt)
+            settle_passkey(stored, &result)
         })
         .await
         .map_err(|error| match error {
@@ -2471,6 +2456,46 @@ async fn account_passkeys(
     Ok(Some((account, passkeys)))
 }
 
+/// Whether an assertion's counter may settle the credential it verified.
+///
+/// A credential that has only ever reported zero keeps reporting zero (a
+/// synced passkey), and is accepted. Any other credential must move past the
+/// counter the record already holds; an equal or lower one is a replay or a
+/// clone.
+fn counter_moved(stored: u64, seen: u64) -> bool {
+    stored == 0 && seen == 0 || seen > stored
+}
+
+/// Applies one verified assertion to the stored credential, answering the
+/// state to keep, or `None` when the record already holds it.
+///
+/// The library's update always runs, so a credential whose counter did not
+/// move but whose backup state changed keeps the new state. The counter policy
+/// decides whether the assertion may settle the credential at all.
+fn settle_passkey(
+    stored: &str,
+    result: &webauthn_rs::prelude::AuthenticationResult,
+) -> Result<Option<String>, IdentityError> {
+    let mut passkey: webauthn_rs::prelude::Passkey =
+        serde_json::from_str(stored).map_err(|_| IdentityError::Corrupt)?;
+    let seen = u64::from(result.counter());
+    let stored_counter = serde_json::from_str::<serde_json::Value>(stored)
+        .ok()
+        .and_then(|state| state["cred"]["counter"].as_u64())
+        .ok_or(IdentityError::Corrupt)?;
+    let changed = passkey.update_credential(result);
+    if !counter_moved(stored_counter, seen) {
+        return Err(IdentityError::PasskeyReplayed);
+    }
+    match changed {
+        None => Err(IdentityError::PasskeyMissing),
+        Some(false) => Ok(None),
+        Some(true) => serde_json::to_string(&passkey)
+            .map(Some)
+            .map_err(|_| IdentityError::Corrupt),
+    }
+}
+
 /// The refusal a sign-in that spent its budget earns.
 fn too_many_attempts() -> ApiError {
     ApiError::new(
@@ -2495,7 +2520,21 @@ fn passkey_error(error: crate::passkey::PasskeyError) -> ApiError {
             ErrorCode::Unauthorized,
             "the passkey did not verify",
         ),
-        PasskeyError::Record(message) => ApiError::internal(&message),
+        // A library failure names internals a client has no use for.
+        PasskeyError::Record(message) => {
+            tracing::warn!(
+                target: "neha::security",
+                event = "security.passkey.refused",
+                reason = sanitize_value(&message).as_str(),
+                "a passkey ceremony could not run"
+            );
+            ApiError::internal("the passkey ceremony could not run")
+        }
+        PasskeyError::Busy => ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            ErrorCode::RateLimited,
+            "too many passkey ceremonies",
+        ),
     }
 }
 
@@ -8469,6 +8508,112 @@ impl Running {
 
 #[cfg(test)]
 mod tests {
+    use super::{counter_moved, settle_passkey};
+    use crate::identity::IdentityError;
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use webauthn_authenticator_rs::AuthenticatorBackend;
+    use webauthn_authenticator_rs::softpasskey::SoftPasskey;
+    use webauthn_rs::prelude::{AuthenticationResult, Passkey, Url, Uuid, WebauthnBuilder};
+
+    #[test]
+    fn only_a_counter_that_can_settle_the_record_is_accepted() {
+        // A synced passkey reports zero for its whole life.
+        assert!(counter_moved(0, 0));
+        // The first assertion that moves a counter is a jump from zero.
+        assert!(counter_moved(0, 1));
+        assert!(counter_moved(4, 5));
+        // An equal or lower counter is a replay or a clone.
+        assert!(!counter_moved(4, 4));
+        assert!(!counter_moved(4, 3));
+        assert!(!counter_moved(4, 0));
+    }
+
+    /// Registers one credential with a software authenticator and answers the
+    /// passkey the record would hold.
+    fn registered() -> Passkey {
+        let origin = Url::parse("https://chat.example.org").unwrap();
+        let webauthn = WebauthnBuilder::new("chat.example.org", &origin)
+            .unwrap()
+            .build()
+            .unwrap();
+        let (options, state) = webauthn
+            .start_passkey_registration(Uuid::new_v4(), "Ada", "Ada", None)
+            .unwrap();
+        let mut authenticator = SoftPasskey::new(true);
+        let credential = authenticator
+            .perform_register(origin, options.public_key, 60_000)
+            .unwrap();
+
+        webauthn
+            .finish_passkey_registration(&credential, &state)
+            .unwrap()
+    }
+
+    /// A verified assertion, spelled the way the library reports one.
+    fn assertion(passkey: &Passkey, counter: u32, backup_state: bool) -> AuthenticationResult {
+        serde_json::from_value(serde_json::json!({
+            "cred_id": URL_SAFE_NO_PAD.encode(passkey.cred_id()),
+            "needs_update": true,
+            "user_verified": true,
+            "backup_state": backup_state,
+            // A credential cannot be backed up without being eligible; a
+            // synced passkey reports both.
+            "backup_eligible": backup_state,
+            "counter": counter,
+            "extensions": {},
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_zero_counter_sign_in_keeps_the_backup_state_it_reports() {
+        let passkey = registered();
+        let stored = serde_json::to_string(&passkey).unwrap();
+
+        // A synced passkey reports no counter, and this assertion says the
+        // credential is now backed up: the record has to change even though
+        // the counter never will.
+        let settled = settle_passkey(&stored, &assertion(&passkey, 0, true))
+            .unwrap()
+            .expect("a backup-state change is stored");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&settled).unwrap()["cred"]["backup_state"],
+            true
+        );
+
+        // The same assertion against an unchanged record keeps what it holds.
+        assert!(
+            settle_passkey(&stored, &assertion(&passkey, 0, false))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_counter_that_moved_is_kept_and_a_replay_is_refused() {
+        let passkey = registered();
+        let stored = serde_json::to_string(&passkey).unwrap();
+        let advanced = settle_passkey(&stored, &assertion(&passkey, 3, false))
+            .unwrap()
+            .expect("a counter that moved is stored");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&advanced).unwrap()["cred"]["counter"],
+            3
+        );
+        // The same assertion cannot settle the record twice.
+        assert!(matches!(
+            settle_passkey(&advanced, &assertion(&passkey, 3, false)),
+            Err(IdentityError::PasskeyReplayed)
+        ));
+        // Another credential's id admits nothing.
+        let other = registered();
+        assert!(matches!(
+            settle_passkey(&stored, &assertion(&other, 4, false)),
+            Err(IdentityError::PasskeyMissing)
+        ));
+    }
+
     use neha::id::Id;
     use neha::surface::{ClientFrame, CommandCall};
 

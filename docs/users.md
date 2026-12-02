@@ -105,7 +105,7 @@ On a Space that answers on a domain over HTTPS, or on the browser address of a S
 
 To sign in, type your display name on the sign-in page and choose Use a passkey, then confirm with the same authenticator. Settings lists your passkeys, and Remove ends one.
 
-Your password still works, so a lost device does not lock you out.
+Your password still works if the passkey is lost. If the same device also held your Authenticator code, an Admin has to reset that, so keep the code somewhere else.
 
 ## Sessions and passwords
 

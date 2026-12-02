@@ -32,7 +32,9 @@ A registration stores four things, and no private key: the credential's identifi
 
 A sign-in inserts the session the password path inserts, under the same lifetime. A failed assertion counts against the same display-name and source budgets as a failed password.
 
-Attestation is none. An authenticator that reports a zero counter is accepted. A User removes one passkey at a time from a signed-in session.
+A verified passkey completes the sign-in on its own; the Authenticator code stays the password path's second step. A registration adds a passkey while the account holds fewer than ten, and a User removes one at a time from a signed-in session.
+
+Attestation is none. A credential that has only ever reported zero is accepted; any other counter MUST move past the one the record holds.
 
 ## Sessions
 

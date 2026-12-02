@@ -111,6 +111,12 @@ export default function AuthView(props: AuthViewProps) {
         setStepNote(t("auth.passkey.cancelled"));
         return;
       }
+      // A passkey that earned nothing is named as one: the User typed no
+      // password for this attempt.
+      if (reason instanceof ApiError && reason.code === "unauthorized") {
+        setStepNote(t("auth.passkey.refused"));
+        return;
+      }
       setError(reason);
     } finally {
       setPending(false);

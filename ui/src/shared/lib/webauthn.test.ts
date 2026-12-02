@@ -13,10 +13,15 @@ describe("decodeOptions", () => {
       userVerification: "required",
     });
 
-    expect(options.challenge).toBeInstanceOf(Uint8Array);
-    expect((options.user as { id: unknown }).id).toBeInstanceOf(Uint8Array);
-    expect((options.allowCredentials as { id: unknown }[])?.[0]?.id).toBeInstanceOf(Uint8Array);
-    expect((options.excludeCredentials as { id: unknown }[])?.[0]?.id).toBeInstanceOf(Uint8Array);
+    // The exact bytes, so an empty or shifted decode cannot pass.
+    expect(Array.from(options.challenge as Uint8Array)).toEqual([1, 2, 3]);
+    expect(Array.from((options.user as { id: Uint8Array }).id)).toEqual([4, 5, 6]);
+    expect(Array.from((options.allowCredentials as { id: Uint8Array }[])?.[0]?.id ?? [])).toEqual([
+      7, 8, 9,
+    ]);
+    expect(Array.from((options.excludeCredentials as { id: Uint8Array }[])?.[0]?.id ?? [])).toEqual(
+      [10, 11, 12],
+    );
     // A relying party identifier is a domain, not bytes, and stays one.
     expect((options.rp as { id: unknown }).id).toBe("chat.example.org");
   });
