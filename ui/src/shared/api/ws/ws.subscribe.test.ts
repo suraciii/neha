@@ -118,7 +118,7 @@ describe("record subscription", () => {
 
     await commands.subscribe(handlers);
     const socket = FakeSocket.instances[0]!;
-    expect(PROTOCOL_VERSION).toBe(10);
+    expect(PROTOCOL_VERSION).toBe(11);
     expect(socket.sent.find((frame) => frame.type === "hello")).toEqual({
       type: "hello",
       version: SERVER_PROTOCOL_VERSION,

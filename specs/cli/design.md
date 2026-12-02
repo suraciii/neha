@@ -26,6 +26,6 @@ A Local Computer pairs with `neha computer pair` on the machine that `neha compu
 
 ## Group sends
 
-A Group send returns an immutable enqueue snapshot marked settled. Run completion does not replace it, and a retry returns the same snapshot. The snapshot belongs to the Account that sent it; another Account MUST NOT replay it, and the sender MAY replay it after losing Group access.
+A Group send returns a `MessageSendResult` naming every Run it queued or resumed. Run completion does not replace it, and a retry returns the same result. The result belongs to the Account that sent it; another Account MUST NOT replay it, and the sender MAY replay it after losing Group access.
 
-A Chat send that queues a Run returns its recorded enqueue snapshot and settles when the Message and its Run are recorded. The CLI follows Runs through their Events and `run_show` rather than treating a send snapshot as their final state.
+A Chat send that queues or resumes a Run returns the same result shape and settles when the Message and its targets are recorded. The CLI follows every target Run through its Events and `run_show` by default; `--no-wait` prints the recorded targets and returns.

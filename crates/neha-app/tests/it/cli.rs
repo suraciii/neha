@@ -9987,6 +9987,85 @@ fn finished_run_view(run: neha::id::Id, reply: neha::id::Id) -> serde_json::Valu
     })
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_no_wait_send_prints_its_targets_and_skips_the_run() {
+    use neha::surface::CommandCall;
+
+    let target_run = neha::id::Id::new();
+    let bot = neha::id::Id::new();
+    let chat = neha::id::Id::new();
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::MessageSend(_) => Ok(serde_json::json!({
+            "message": neha::id::Id::new(),
+            "sender": neha::id::Id::new(),
+            "targets": [{"kind": "queued", "bot": bot, "run": target_run, "position": 2}],
+        })),
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+    let output = run(
+        &home,
+        &credential,
+        &[
+            "chat",
+            "send",
+            "--no-wait",
+            "--chat",
+            &chat.to_string(),
+            "hello",
+        ],
+    );
+    assert!(output.contains("queued (position 2)"), "{output}");
+    let commands = commands.lock().unwrap();
+    assert_eq!(
+        commands.len(),
+        1,
+        "a no-wait send polls no Run: {commands:?}"
+    );
+    space.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_replays_a_pre_receipt_result() {
+    use neha::surface::CommandCall;
+
+    let target_run = neha::id::Id::new();
+    let chat = neha::id::Id::new();
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::MessageSend(_) => {
+            Ok(serde_json::json!({"run": target_run, "status": "succeeded"}))
+        }
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+    let output = run(
+        &home,
+        &credential,
+        &["chat", "send", "--chat", &chat.to_string(), "hello"],
+    );
+    assert!(
+        output.contains(&format!("run {target_run} (succeeded)")),
+        "{output}"
+    );
+    let commands = commands.lock().unwrap();
+    assert_eq!(
+        commands.len(),
+        1,
+        "the legacy result is terminal: {commands:?}"
+    );
+    space.abort();
+}
+
 // A terminal answers a Bot's takeover request: the Card's sentence, then
 // `n`, which the CLI sends as a declined decision, and the run continues.
 #[tokio::test(flavor = "multi_thread")]
@@ -10007,7 +10086,11 @@ async fn a_takeover_request_is_answered_not_now_on_a_terminal() {
     let (url, commands, space) = fake_space({
         let answered = Arc::clone(&answered);
         move |command| match command {
-            CommandCall::MessageSend(_) => Ok(serde_json::json!({"run": run, "status": "running"})),
+            CommandCall::MessageSend(_) => Ok(serde_json::json!({
+                "message": neha::id::Id::new(),
+                "sender": neha::id::Id::new(),
+                "targets": [{"kind": "steered", "bot": bot, "run": run}],
+            })),
             CommandCall::RunShow { .. } => {
                 if answered.load(Ordering::SeqCst) {
                     Ok(finished_run_view(run, reply))
@@ -10109,7 +10192,11 @@ async fn a_run_waiting_for_control_keeps_following() {
     let (url, commands, space) = fake_space({
         let polls = Arc::clone(&polls);
         move |command| match command {
-            CommandCall::MessageSend(_) => Ok(serde_json::json!({"run": run, "status": "running"})),
+            CommandCall::MessageSend(_) => Ok(serde_json::json!({
+                "message": neha::id::Id::new(),
+                "sender": neha::id::Id::new(),
+                "targets": [{"kind": "steered", "bot": bot, "run": run}],
+            })),
             CommandCall::RunShow { .. } => {
                 if polls.fetch_add(1, Ordering::SeqCst) == 0 {
                     Ok(waiting_run_view(

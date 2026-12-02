@@ -2773,9 +2773,7 @@ export class FakeCommands {
             return {
               message: message.id,
               sender: account.id,
-              status: runs.length > 0 ? "queued" : "sent",
-              runs,
-              settled: true,
+              targets: runs.map((queued) => ({ kind: "queued", ...queued })),
             } as T;
           }
           // A Message sent while the Chat works or waits redirects that Run:
@@ -2799,7 +2797,7 @@ export class FakeCommands {
             (known) => known.status === "queued" || known.status === "running",
           ).length;
           const position = active + 1;
-          space.messages.push({
+          const message: Message = {
             id: `m${space.messages.length + 1}`,
             chat: sent.chat,
             author: { kind: "user", id: "u1" },
@@ -2812,7 +2810,8 @@ export class FakeCommands {
             mentions: [],
             all_bots: false,
             file: sent.file ?? null,
-          });
+          };
+          space.messages.push(message);
           space.runs[run] = { status: "queued", position };
           space.runConversations[run] = sent.chat;
           space.runBots[run] = space.chat.id === sent.chat ? space.bot.id : space.otherBot.id;
@@ -2821,7 +2820,18 @@ export class FakeCommands {
             sendAckLost = null;
             throw lost;
           }
-          return { run, status: "queued", position } as T;
+          return {
+            message: message.id,
+            sender: account.id,
+            targets: [
+              {
+                kind: "queued",
+                bot: space.chat.id === sent.chat ? space.bot.id : space.otherBot.id,
+                run,
+                position,
+              },
+            ],
+          } as T;
         } finally {
           space.sendsDone += 1;
         }

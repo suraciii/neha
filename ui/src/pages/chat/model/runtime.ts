@@ -3013,26 +3013,17 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         ...(route?.allBots ? { all_bots: true } : {}),
         ...(route?.replyTo ? { reply_to: route.replyTo } : {}),
       });
-      // The Space accepted the Message. A Group names every Run it queued; a
-      // Chat keeps its original single-Run answer.
+      // The Space accepted the Message and named every Run it queued or
+      // resumed. A queued target carries its place; a resumed Run continues.
       if (!isCurrentChat(chat, generation)) return "sent";
-      if ("runs" in result) {
-        for (const queued of result.runs) {
-          noteRun(queued.run, chat.id, queued.bot);
-          holdRun(setChatState, chat.id, queued.run, "queued");
-          if (settledRuns.has(queued.run)) continue;
-          if (isFollowing(queued.run)) advanceRun(queued.run, "queued", queued.position);
-          else if (!followed) followRun(queued.run, "queued", queued.position);
-        }
-      } else {
-        noteRun(result.run, chat.id, chatState.activeBot?.id);
-        if (settledRuns.has(result.run)) {
-          queueRefresh();
-        } else if (isFollowing(result.run)) {
-          advanceRun(result.run, "queued", result.position);
-        } else {
-          followRun(result.run, "queued", result.position);
-        }
+      for (const target of result.targets) {
+        noteRun(target.run, chat.id, target.bot);
+        const position = target.kind === "queued" ? target.position : undefined;
+        if (target.kind === "queued") holdRun(setChatState, chat.id, target.run, "queued");
+        if (settledRuns.has(target.run)) continue;
+        if (isFollowing(target.run)) advanceRun(target.run, "queued", position);
+        else if (!followed || result.targets.length === 1)
+          followRun(target.run, "queued", position);
       }
       queueRefresh();
     } catch (reason) {

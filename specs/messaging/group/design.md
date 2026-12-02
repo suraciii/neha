@@ -53,13 +53,13 @@ A Handoff is a Bot-authored Message with a `handoff` projection: root Message, h
 
 The target queue never redirects another User's or the same User's Run.
 
-The Space writes one `neha.message.added` and one `neha.run.queued` per target Bot in the same transaction. The command result is the immutable enqueue snapshot; Run completion never replaces it.
+The Space writes one `neha.message.added` and one `neha.run.queued` per target Bot in the same transaction. The command result is a `MessageSendResult` whose `targets` name every queued or resumed Run; Run completion never replaces it.
 
 An unaddressed Message targets every Bot member whose response mode is `all`, unless it names a User. A silent success records `neha.run.finished` with no reply Message.
 
 A successful Handoff send permits the source Run to end with an empty final reply. The permission is derived from the recorded Handoff Message, so recovery keeps the same silent outcome without a separate flag.
 
-The snapshot is marked settled and bound to the sending Account. Only that Account MAY replay it, including after it leaves the Group.
+The result is settled when the Space confirms it and is bound to the sending Account. Only that Account MAY replay it, including after it leaves the Group.
 
 Commands that change membership or send to a Group take locks in one order: approval decisions when needed, Group locks by Group id, Bot admit locks by Bot id, redirect gates by Bot id, then the projection. The command re-reads membership and route after waiting and appends once.
 
