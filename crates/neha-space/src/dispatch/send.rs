@@ -1,36 +1,45 @@
-//! The User Message send: a thin coordination of Conversation and Run plans.
+//! The Message transactions: the User send and the Bot handoff.
 //!
-//! One send validates the caller against the Conversation, resolves its Bot
-//! targets, takes the Group and Bot locks in the order the queue expects,
+//! A User send validates the caller against the Conversation, resolves its
+//! Bot targets, takes the Group and Bot locks in the order the queue expects,
 //! plans the Runs it starts, and records the Message and those Runs in one
 //! transaction. The Conversation rules live in [`crate::conversation`]; the
-//! Run placement lives in [`crate::run::admission`]. This module owns the
-//! sequence the two must share.
+//! Run placement lives in [`crate::run::admission`].
 //!
-//! It still reaches the command shell for the append and replay seams and for
-//! the `CommandContext` the surface builds. The shell moves out of `commands`
-//! in a later stage; the Conversation and Run plans no longer do.
+//! A Bot handoff records one Bot Message that starts a Run for another Bot in
+//! the same Group. It keeps the token's two liveness checks, the Group and
+//! both Bot gates, the chain root/path/hop rules, and the silent finish a
+//! handing-off source may use.
+//!
+//! Both still reach the command shell for the append and replay seams and for
+//! the context the surface builds. The shell moves out of `commands` in a
+//! later stage; the Conversation and Run plans no longer do.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Mutex;
 
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind};
+use neha::record::{Author, EventDraft, EventKind, GroupMemberRef};
 use neha::surface::{MessageSend, MessageSendResult, MessageSendStatus, QueuedRun};
 use serde_json::{Value, json};
 
 use crate::commands::{
-    CommandContext, Outcome, RESULT_QUEUED, append_confirming, existing, existing_outcome,
-    json_error, message_bot, recorded_outcome, stop_end_events,
+    CommandContext, GroupLocks, Outcome, RESULT_QUEUED, append, append_confirming,
+    ensure_bot_token_live, existing, existing_outcome, json_error, message_bot, preflight_bot,
+    recorded_outcome, stop_end_events,
 };
 use crate::conversation::access::{
-    require_group_file, require_readable_conversation, require_reply,
+    require_group_bot_access, require_group_file, require_readable_conversation, require_reply,
 };
 use crate::conversation::drafts::MessageDraft;
 use crate::conversation::route::{GroupRoute, resolve_group_route};
 use crate::identity::Account;
 use crate::run::admission::{self, NewRun};
+use crate::runs::RunQueue;
+use crate::secrets::Secrets;
 use crate::server::ApiError;
 use crate::state::{QuestionView, RunStatus, RunView, State};
+use crate::store::Store;
 
 /// Sends one User Message to its Chat or Group and starts the Runs it names.
 pub(crate) async fn message_send(
@@ -512,4 +521,201 @@ fn pending_question_candidates(
         .collect();
     candidates.sort_by_key(|(question, _)| question.seq);
     candidates
+}
+
+/// Sends an ordinary Bot Message that hands work to another Bot in the same Group.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn bot_handoff_message(
+    store: &Store,
+    state: &Mutex<State>,
+    groups: &GroupLocks,
+    runs: &RunQueue,
+    secrets: &Secrets,
+    token: &crate::state::BotToken,
+    chat: Id,
+    to: Id,
+    text: String,
+    file: Option<Id>,
+    command: Id,
+) -> Result<Outcome, ApiError> {
+    if chat != token.chat {
+        return Err(ApiError::forbidden(
+            "a Bot's run token is bound to its own Conversation",
+        ));
+    }
+    if to == token.bot {
+        return Err(ApiError::invalid_argument(
+            "a Bot cannot hand work to itself",
+        ));
+    }
+    if text.trim().is_empty() && file.is_none() {
+        return Err(ApiError::invalid_argument("a handoff needs text or a File"));
+    }
+    let fingerprint = format!(
+        "bot.handoff:{}:{chat}:{to}:{}:{}",
+        token.run,
+        file.map_or_else(String::new, |file| file.to_string()),
+        text
+    );
+    if let Some(record) = existing(store, command, &fingerprint).await? {
+        let mut outcome = existing_outcome(store, command, record).await?;
+        outcome.queued = vec![to];
+        return Ok(outcome);
+    }
+    {
+        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        ensure_bot_token_live(&state, token)?;
+    }
+    let _group = groups.lock_many(&[chat]).await;
+    let _admit = runs.admit(to).await;
+    let bots = std::collections::BTreeSet::from([token.bot, to]);
+    let mut gates = Vec::new();
+    for bot in &bots {
+        gates.push(runs.gate(*bot).await);
+    }
+    {
+        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        ensure_bot_token_live(&state, token)?;
+    }
+    if let Some(record) = existing(store, command, &fingerprint).await? {
+        let mut outcome = existing_outcome(store, command, record).await?;
+        outcome.queued = vec![to];
+        return Ok(outcome);
+    }
+    let (message, target_run, handoff, position) = {
+        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        let run = state
+            .runs
+            .get(&token.run)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Run"))?;
+        if run.chat != chat || run.bot != token.bot || run.acting != token.acting {
+            return Err(ApiError::forbidden(
+                "the run token no longer names this Run",
+            ));
+        }
+        let group = state
+            .reads_group(chat, token.acting)
+            .ok_or_else(|| ApiError::not_found("no such Group"))?;
+        let has_bot = |bot: Id| {
+            group
+                .members
+                .iter()
+                .any(|member| member.member == GroupMemberRef::Bot { id: bot })
+        };
+        if !has_bot(token.bot) || !has_bot(to) {
+            return Err(ApiError::not_found("no such Group Bot"));
+        }
+        require_group_bot_access(&state, to, token.acting)?;
+        preflight_bot(
+            &state,
+            secrets,
+            state
+                .bots
+                .get(&to)
+                .cloned()
+                .ok_or_else(|| ApiError::not_found("no such Bot"))?,
+        )?;
+        if file.is_some_and(|file| state.file_of(chat, file).is_none()) {
+            return Err(ApiError::invalid_argument(
+                "a handoff File must belong to the same Group",
+            ));
+        }
+        let source = state
+            .messages
+            .iter()
+            .find(|message| message.id == run.message)
+            .cloned()
+            .ok_or_else(|| ApiError::internal("the source Message is gone"))?;
+        let (root, mut path, hop) = source.handoff.map_or_else(
+            || (source.id, vec![token.bot], 0),
+            |handoff| (handoff.root, handoff.path, handoff.hop),
+        );
+        if path.contains(&to) {
+            return Err(ApiError::invalid_argument(
+                "a handoff cannot return to a Bot on its path",
+            ));
+        }
+        let hop = hop
+            .checked_add(1)
+            .filter(|hop| *hop <= 4)
+            .ok_or_else(|| ApiError::invalid_argument("a request has at most four handoffs"))?;
+        path.push(to);
+        let position = u32::try_from(state.active_runs(to).len())
+            .ok()
+            .and_then(|active| active.checked_add(1))
+            .ok_or_else(|| ApiError::internal("too many Runs are active"))?;
+        let message = Id::new();
+        let target_run = Id::new();
+        let handoff = neha::record::Handoff {
+            root,
+            hop,
+            path,
+            command,
+        };
+        (message, target_run, handoff, position)
+    };
+    let mut message_draft = MessageDraft::handoff(
+        token.bot,
+        token.acting,
+        chat,
+        message,
+        text,
+        token.run,
+        handoff.clone(),
+    )
+    .target(target_run, to);
+    if let Some(file) = file {
+        message_draft = message_draft.file(file);
+    }
+    let allow_silent = state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .bots
+        .get(&to)
+        .is_some_and(|bot| bot.response_mode == neha::surface::BotResponseMode::All);
+    let drafts = vec![
+        message_draft.into_draft(),
+        admission::queued_draft(
+            &NewRun {
+                bot: to,
+                run: target_run,
+                chat,
+                message,
+                command,
+                acting: token.acting,
+                settles_command: false,
+            },
+            allow_silent,
+        ),
+    ];
+    let result = json!({
+        "message": message,
+        "run": target_run,
+        "bot": to,
+        "handoff": handoff,
+        "position": position,
+        "silent": true,
+    });
+    let appended = append(
+        store,
+        state,
+        command,
+        fingerprint,
+        drafts,
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        let mut outcome = recorded_outcome(store, command).await?;
+        outcome.queued = vec![to];
+        return Ok(outcome);
+    }
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: vec![to],
+        events: appended.events,
+    })
 }
