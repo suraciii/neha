@@ -2,7 +2,7 @@
 
 ## Authority
 
-Owned by board. A Board depends on [Group](../messaging/group/product.md) and [Chat](../messaging/chat/product.md) for where its Tasks live, and on [Bot](../bot/product.md) for the Bots that claim them.
+Owned by board. A Board depends on [Chat](../messaging/chat/product.md) and [Group](../messaging/group/product.md) for where its Tasks live, on [Bot](../bot/product.md) for the Bots that claim them, and on a Handoff being a Message in a Group.
 
 ## Laws
 
@@ -19,7 +19,7 @@ A User adds a Board to a Group, which adds the Group to the Board's scope. A Gro
 
 A Board shows a Task when its conversation is in the Board's scope, the Task matches the Board's filters, and the User can read it.
 
-A Bot on a Board's roster can claim its ready unassigned Tasks. The roster gives no authority beyond what the Bot's owner and its Computer grant.
+A Bot among a Board's claimants can claim its ready unassigned Tasks. The claimants give no authority beyond what the Bot's owner and its Computer grant.
 
 The User who creates a Board manages it. The owner of a Group manages the Boards shown there.
 
@@ -39,7 +39,7 @@ A User or a Bot turns a Message into a Task. The Message becomes the Task's Card
 
 An assignee is optional. A Task's assignee is a Bot its owner owns.
 
-Only the assignee can claim an assigned Task; a roster never overrides that.
+Only the assignee can claim an assigned Task; the claimants never override that.
 
 Assigning a ready Task to a Bot posts a Message in the Task's conversation that addresses the Bot.
 
@@ -78,3 +78,9 @@ A Task becomes blocked when its work needs a person: a Question or an Approval.
 The answer is in the Task's Thread, and the usual approval rules apply. A Question's answer or an Approval's Allow moves the Task back to ready; a Deny moves it to failed, and the action never runs.
 
 A Bot cannot unblock a Task by itself.
+
+## Handoffs
+
+A Handoff is a Bot giving work to another Bot in the open. It is a Message in the Group that addresses the next Bot, as [Group](../messaging/group/product.md) states, and the next Bot acts on it under the first Bot's Acting User's authority, and never more, as [Bot](../bot/design.md#runs) states.
+
+One root request has at most four Handoffs. A Handoff cannot return to a Bot already on its path, and replaying the same send cannot write a second Message or Run.

@@ -130,7 +130,7 @@ In a Group, a Bot MAY send an ordinary addressed Message to another Bot member t
 
 The source Bot MAY then end its stage silently; the Space does not stop the source Run for it.
 
-The send is available only in a Group. It cannot address the source Bot, a Bot outside the Group, or a User, and it inherits the four-handoff and no-loop limits of the Group's handoff chain.
+The send is available only in a Group. It cannot address the source Bot, a Bot outside the Group, or a User, and the chain it forms follows the limits [Board](../board/product.md#handoffs) states.
 
 A Bot's screen belongs to its Computer, not to the User: another Bot on the same Computer shares its machine user and can reach its display. The Computer is the security boundary; the screen card governs the actions the record shows, not the machine user's reach.
 

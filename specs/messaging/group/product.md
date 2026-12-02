@@ -48,11 +48,11 @@ A Bot set to `mentions` answers only an address or a Bot's request. Several Bots
 
 The Bot's owner sets its Group response mode to `mentions` or `all`; `mentions` is the default. The setting applies to every Group and leaves Chat behavior unchanged.
 
-A Bot's handoff to another Bot is a Message in the Group that addresses that Bot, and the addressed Bot acts on it.
+A Handoff is a Message in the Group that addresses the next Bot, and the addressed Bot acts on it.
 
 A Bot sends an ordinary Message to another Bot member through its run token's Message endpoint. The Space writes the Bot Message addressed to that Bot and queues its Run for the same acting User. The source Run is not stopped; the send result guides the source Bot to end its stage silently.
 
-One root request has at most four handoffs. A handoff cannot return to a Bot already on its path, and replaying the same send cannot write a second Message or Run.
+The Handoffs under one root request form a chain whose limits [Board](../../board/product.md#handoffs) states.
 
 A Bot works on one request at a time. Different Bots work in parallel. A Message from the Acting User MAY redirect that User's Run; a Message from another User waits in the Bot's queue.
 
