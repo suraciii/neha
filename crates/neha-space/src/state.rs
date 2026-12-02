@@ -1174,6 +1174,9 @@ pub struct BotToken {
     pub expires: Instant,
 }
 
+/// How long a run token stays accepted without being used.
+pub const BOT_TOKEN_TTL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
 impl State {
     /// Issues a token bound to one run and its Chat.
     pub fn issue_bot_token(&mut self, binding: BotToken) -> String {
@@ -1186,15 +1189,54 @@ impl State {
         token
     }
 
+    /// Issues a token for a run, or none when the run has ended.
+    ///
+    /// A start and a stop may cross: the stop applies the Run's end and
+    /// purges the tokens it finds, so a token minted afterwards would belong
+    /// to no run. The check and the mint hold one lock, so either the stop
+    /// wins and no token is made, or the token is made and the stop purges it.
+    pub fn issue_run_token(&mut self, binding: BotToken) -> Option<String> {
+        self.run_accepts_actions(binding.run)
+            .then(|| self.issue_bot_token(binding))
+    }
+
+    /// Returns whether a run can still act, so a credential is issued for it.
+    ///
+    /// A run that has not started yet can, because the environment is minted
+    /// as it starts; one that succeeded, failed, or was cancelled takes no
+    /// action, and neither does one the record lost.
+    pub fn run_accepts_actions(&self, run: Id) -> bool {
+        self.runs.get(&run).is_some_and(|run| {
+            matches!(
+                run.status,
+                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+            )
+        })
+    }
+
     /// Returns the binding of a token that is still valid.
+    ///
+    /// A token that acts is kept alive: a run's shell may work for longer
+    /// than one token lifetime, so each use that passes this check moves the
+    /// deadline an hour ahead and a token lapses only after an hour without
+    /// one.
     pub fn bot_token(&mut self, token: &str) -> Option<BotToken> {
-        let entry = self.bot_tokens.get(token)?.clone();
-        if entry.expires <= Instant::now() {
+        let now = Instant::now();
+        if self
+            .bot_tokens
+            .get(token)
+            .is_none_or(|entry| entry.expires <= now)
+        {
             self.bot_tokens.remove(token);
             return None;
         }
+        let entry = self
+            .bot_tokens
+            .get_mut(token)
+            .expect("the token was just found");
+        entry.expires = now + BOT_TOKEN_TTL;
 
-        Some(entry)
+        Some(entry.clone())
     }
 }
 
@@ -2740,8 +2782,8 @@ mod tests {
     use neha::vault::{VaultBots, VaultKind};
 
     use super::{
-        AFTER_CONTROL_NOTE, AccessView, ChatStatus, ChatView, FULL_ACCESS_CONSENT_VERSION,
-        PlanProgress, RunStatus, State, TAKEOVER_DECLINED_NOTE,
+        AFTER_CONTROL_NOTE, AccessView, BOT_TOKEN_TTL, BotToken, ChatStatus, ChatView,
+        FULL_ACCESS_CONSENT_VERSION, PlanProgress, RunStatus, State, TAKEOVER_DECLINED_NOTE,
     };
     use crate::store::Projection as _;
 
@@ -2828,6 +2870,164 @@ mod tests {
             ))
             .unwrap();
         bot
+    }
+
+    #[test]
+    fn a_run_token_lapses_only_after_an_hour_of_silence() {
+        let mut state = State::default();
+        let binding = BotToken {
+            bot: Id::new(),
+            chat: Id::new(),
+            run: Id::new(),
+            acting: Id::new(),
+            expires: std::time::Instant::now() + std::time::Duration::from_secs(120),
+        };
+        let token = state.issue_bot_token(binding.clone());
+
+        // A use keeps the token: the deadline moves an hour past it, so a
+        // shell that reaches the Space at intervals under an hour never holds
+        // a dead one. The bound is sampled around the call, so a descheduled
+        // test still asserts the same deadline.
+        let before = state.bot_tokens[&token].expires;
+        let earliest = std::time::Instant::now();
+        let used = state.bot_token(&token).expect("the token is valid");
+        let latest = std::time::Instant::now();
+        assert_eq!(
+            (used.bot, used.chat, used.run, used.acting),
+            (binding.bot, binding.chat, binding.run, binding.acting),
+            "the use answers the binding the run was issued"
+        );
+        let after = state.bot_tokens[&token].expires;
+        assert!(after > before, "a token in use is extended");
+        assert_eq!(used.expires, after, "the answer carries the new deadline");
+        assert!(
+            earliest + BOT_TOKEN_TTL <= after && after <= latest + BOT_TOKEN_TTL,
+            "the deadline is an hour past the use"
+        );
+
+        // A token nobody used for an hour is gone, binding and all.
+        state.bot_tokens.get_mut(&token).unwrap().expires = std::time::Instant::now();
+        assert!(state.bot_token(&token).is_none());
+        assert!(!state.bot_tokens.contains_key(&token));
+        assert!(state.bot_token("unknown").is_none());
+    }
+
+    #[test]
+    fn a_token_is_never_issued_for_an_ended_run() {
+        let owner = Id::new();
+        let mut state = State::default();
+        a_user(&mut state, owner, 1);
+        let bot = a_bot(&mut state, owner, 2);
+        let chat = Id::new();
+        state
+            .apply(&event(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+                3,
+            ))
+            .unwrap();
+        let run = Id::new();
+        state
+            .apply(&acted_event(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": Id::new(),
+                }),
+                4,
+            ))
+            .unwrap();
+        let binding = || BotToken {
+            bot,
+            chat,
+            run,
+            acting: owner,
+            expires: std::time::Instant::now() + BOT_TOKEN_TTL,
+        };
+
+        // A run that is still queued receives one.
+        let token = state.issue_run_token(binding()).expect("a queued run");
+        assert!(state.bot_tokens.contains_key(&token));
+
+        // A run the User stopped receives none, and no entry outlives it.
+        state
+            .apply(&event(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                serde_json::json!({"run": run, "status": "cancelled"}),
+                5,
+            ))
+            .unwrap();
+        assert!(state.issue_run_token(binding()).is_none());
+        assert!(
+            state.bot_tokens.is_empty(),
+            "a stopped run leaves no credential behind"
+        );
+    }
+
+    #[test]
+    fn only_a_live_run_receives_a_token() {
+        let owner = Id::new();
+        let mut state = State::default();
+        a_user(&mut state, owner, 1);
+        let bot = a_bot(&mut state, owner, 2);
+        let chat = Id::new();
+        state
+            .apply(&event(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+                3,
+            ))
+            .unwrap();
+        let run = Id::new();
+        let queued = serde_json::json!({
+            "run": run,
+            "chat": chat,
+            "bot": bot,
+            "command": Id::new(),
+            "message": Id::new(),
+        });
+        state
+            .apply(&acted_event(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                owner,
+                queued.clone(),
+                4,
+            ))
+            .unwrap();
+        // A run that has not started can still act: its environment is minted
+        // as it starts.
+        assert!(state.run_accepts_actions(run), "queued");
+        state
+            .apply(&acted_event(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                owner,
+                queued,
+                5,
+            ))
+            .unwrap();
+        assert!(state.run_accepts_actions(run), "running");
+
+        // A start that crosses a stop mints nothing: the run has ended.
+        state
+            .apply(&event(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                serde_json::json!({"run": run, "status": "cancelled"}),
+                6,
+            ))
+            .unwrap();
+        assert!(!state.run_accepts_actions(run), "cancelled");
+        assert!(!state.run_accepts_actions(Id::new()), "a record lost it");
     }
 
     #[test]

@@ -27,6 +27,8 @@ A Bot moves Files with its CLI, not with a tool: its shell can run `neha file ge
 
 A Bot authors Pages with its CLI too: `neha page save` reads the run token, records the Page and its Card, and needs no loop tool.
 
+A run token answers for one run, its Chat, and the User it acts for. Each attempt of the run holds one, and a token lapses an hour after the last request it authenticated, so an attempt that keeps reaching the Space keeps its credential.
+
 An outside harness is a loop that runs on the Bot's Computer. Its work lands in the record as any Bot's work does.
 
 The Bot's Computer can change, and a move changes only where its actions run.
