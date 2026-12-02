@@ -538,7 +538,8 @@ impl Identity {
                     sealed,
                 });
             }
-            let (token, _session) = issue_session_in(&mut connection, account.id, client).await?;
+            let (token, _session) =
+                issue_session_in(&mut connection, account.id, client, None).await?;
 
             Ok(Login::Session { account, token })
         }
@@ -2071,7 +2072,8 @@ impl Identity {
                     return Err(IdentityError::PasskeyMissing);
                 }
             }
-            let (token, _session) = issue_session_in(&mut transaction, account, client).await?;
+            let (token, _session) =
+                issue_session_in(&mut transaction, account, client, Some(credential_id)).await?;
 
             Ok(token)
         }
@@ -2100,21 +2102,46 @@ impl Identity {
             .collect()
     }
 
-    /// Removes one of the account's passkeys, answering whether it was there.
+    /// Removes one of the account's passkeys and ends the sessions it signed
+    /// in, answering those sessions, or `None` when the credential was gone.
+    ///
+    /// The credential and its sessions leave together, so a lost authenticator
+    /// stops acting at once instead of holding the sessions it made.
     pub async fn remove_passkey(
         &self,
         account: Id,
         credential_id: &[u8],
-    ) -> Result<bool, IdentityError> {
+    ) -> Result<Option<Vec<Id>>, IdentityError> {
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
         let removed =
             sqlx::query("DELETE FROM passkeys WHERE credential_id = ? AND account_id = ?")
                 .bind(credential_id)
                 .bind(account.to_string())
-                .execute(&self.pool)
+                .execute(&mut *transaction)
                 .await?
                 .rows_affected();
+        let ended = if removed == 1 {
+            sqlx::query_scalar::<_, String>(
+                "DELETE FROM sessions \
+                 WHERE account_id = ? AND passkey_id = ? \
+                 RETURNING id",
+            )
+            .bind(account.to_string())
+            .bind(credential_id)
+            .fetch_all(&mut *transaction)
+            .await?
+            .into_iter()
+            .map(|id| id.parse().map_err(|_| IdentityError::Corrupt))
+            .collect::<Result<Vec<Id>, IdentityError>>()?
+        } else {
+            Vec::new()
+        };
+        transaction.commit().await?;
 
-        Ok(removed == 1)
+        Ok((removed == 1).then_some(ended))
     }
 
     /// Returns the account a credential belongs to, if the Space holds it.
@@ -2324,7 +2351,8 @@ impl Identity {
             if consumed != 1 {
                 return Err(IdentityError::CodeUsed);
             }
-            let (token, _session) = issue_session_in(&mut connection, account, client).await?;
+            let (token, _session) =
+                issue_session_in(&mut connection, account, client, None).await?;
 
             Ok(token)
         }
@@ -2341,7 +2369,7 @@ impl Identity {
         client: SessionClient,
     ) -> Result<(String, Session), IdentityError> {
         let mut connection = self.pool.acquire().await?;
-        issue_session_in(&mut connection, account, client).await
+        issue_session_in(&mut connection, account, client, None).await
     }
 }
 
@@ -2350,6 +2378,7 @@ async fn issue_session_in(
     connection: &mut sqlx::SqliteConnection,
     account: Id,
     client: SessionClient,
+    passkey: Option<&[u8]>,
 ) -> Result<(String, Session), IdentityError> {
     let mut bytes = [0_u8; 32];
     rand::rng().fill_bytes(&mut bytes);
@@ -2368,8 +2397,9 @@ async fn issue_session_in(
         last_seen: created_at,
     };
     sqlx::query(
-        "INSERT INTO sessions (id, token_hash, account_id, kind, name, created_at, last_seen) \
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO sessions \
+             (id, token_hash, account_id, kind, name, created_at, last_seen, passkey_id) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(session.id.to_string())
     .bind(digest.as_slice())
@@ -2378,6 +2408,7 @@ async fn issue_session_in(
     .bind(&session.name)
     .bind(session.created_at)
     .bind(session.last_seen)
+    .bind(passkey)
     .execute(&mut *connection)
     .await?;
 

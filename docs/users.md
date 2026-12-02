@@ -103,7 +103,9 @@ Every member sees a Group Approval, but only the Acting User can answer it. Remo
 
 On a Space that answers on a domain over HTTPS, or on the browser address of a Space on the same machine, you can sign in without the password. Open Settings, then Account, choose Add a passkey, and let your fingerprint, face, or security key make one. The Space never receives the private key.
 
-To sign in, type your display name on the sign-in page and choose Use a passkey, then confirm with the same authenticator. Settings lists your passkeys, and Remove ends one.
+To sign in, type your display name on the sign-in page and choose Use a passkey, then confirm with the same authenticator. Settings lists your passkeys, and Remove ends one and the sessions it signed in.
+
+A client that signed in with your password first is its own session, so removing the passkey leaves it signed in. Sign out everywhere ends it. If someone signed in with this passkey before your Space started recording which passkey each session used, removing it leaves that session signed in. Use Sign out everywhere to end it.
 
 Your password still works if the passkey is lost. If the same device also held your Authenticator code, an Admin has to reset that, so keep the code somewhere else.
 

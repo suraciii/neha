@@ -1835,7 +1835,7 @@ async fn computer_socket(
 /// connection for the session. Watching and taking control are separate: the
 /// watcher's text frames say which one they do.
 async fn screen(
-    Authed { account, .. }: Authed,
+    Authed { account, session }: Authed,
     State(server): State<Arc<SpaceServer>>,
     axum::extract::Path(bot): axum::extract::Path<String>,
     ws: WebSocketUpgrade,
@@ -1854,8 +1854,10 @@ async fn screen(
         return Err(ApiError::not_found("no such Bot"));
     }
     // The session belongs to the account that signed in for the watch: only
-    // that account may take control through it.
+    // that account may take control through it, and the watch ends when that
+    // sign-in ends, wherever the removal came from.
     let account_id = account.id;
+    let login = session.id;
     // Count the accepted watch before axum spawns its upgrade task, so a stop
     // waits for it even when the runtime has not polled it yet.
     let live_socket = Arc::new(AcceptedSocket::enter(Arc::clone(&server)));
@@ -1925,7 +1927,7 @@ async fn screen(
                 }
                 let viewer = server.screens.open(computer, bot, account_id);
                 drop(_assignment);
-                serve_viewer(server, bot, viewer, socket).await;
+                serve_viewer(server, bot, viewer, socket, login).await;
                 // The stop waits for this handler to end before it returns.
                 drop(live_socket);
             }
@@ -1943,6 +1945,7 @@ async fn serve_viewer(
     bot: Id,
     viewer: crate::screens::Viewer,
     socket: WebSocket,
+    login: Id,
 ) {
     let (mut sink, mut stream) = socket.split();
     let crate::screens::Viewer {
@@ -1957,30 +1960,62 @@ async fn serve_viewer(
     } = viewer;
     // A Hosted worker may be asleep: watching it is the demand that wakes it,
     // so the Space waits for its channel rather than refusing the watch.
-    let Some(link) = wait_for_link(&server, computer, SCREEN_ATTACH_LIMIT, &mut cancelled).await
-    else {
-        // The wait ends on a timeout, a stop, or a move that cancelled the
-        // session. Only the Bot's assignment says which reason the viewer
-        // gets: a Bot that left is not an offline Computer.
-        let moved = {
-            let state = server.state.lock().expect("the state is not poisoned");
-            state.bots.get(&bot).map(|bot| bot.computer) != Some(computer)
-        };
-        let text = if moved {
-            serde_json::json!({
-                "error": "the Bot moved",
-                "code": "moved",
-            })
-        } else {
-            serde_json::json!({
-                "error": "the Computer is offline",
-                "code": "offline",
-            })
-        }
-        .to_string();
-        let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
+    let mut revocations = server.revocations.subscribe();
+    // Subscribing first means a sign-in that ended before this point is
+    // still caught, by the record rather than by the broadcast.
+    if !server
+        .identity
+        .session_is_live(account, login)
+        .await
+        .unwrap_or(false)
+    {
+        refuse_viewer(&mut sink, "this session was removed", Some("unauthorized")).await;
         end_session(&server, &session).await;
         return;
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pause_attach(bot).await;
+    let link = match wait_for_link(
+        &server,
+        computer,
+        SCREEN_ATTACH_LIMIT,
+        &mut cancelled,
+        account,
+        login,
+        &mut revocations,
+    )
+    .await
+    {
+        LinkWait::Linked(link) => link,
+        LinkWait::Removed => {
+            refuse_viewer(&mut sink, "this session was removed", Some("unauthorized")).await;
+            end_session(&server, &session).await;
+            return;
+        }
+        LinkWait::Unavailable => {
+            // The wait ends on a timeout, a stop, or a move that cancelled the
+            // session. Only the Bot's assignment says which reason the viewer
+            // gets: a Bot that left is not an offline Computer.
+            let moved = {
+                let state = server.state.lock().expect("the state is not poisoned");
+                state.bots.get(&bot).map(|bot| bot.computer) != Some(computer)
+            };
+            let text = if moved {
+                serde_json::json!({
+                    "error": "the Bot moved",
+                    "code": "moved",
+                })
+            } else {
+                serde_json::json!({
+                    "error": "the Computer is offline",
+                    "code": "offline",
+                })
+            }
+            .to_string();
+            let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
+            end_session(&server, &session).await;
+            return;
+        }
     };
     // The Bot may have moved while this watch waited for its Computer: the
     // last word on that belongs to the move's own lock, so the assignment, the
@@ -2057,6 +2092,26 @@ async fn serve_viewer(
     tokio::pin!(deadline);
     loop {
         tokio::select! {
+            revoked = revocations.recv() => {
+                let removed = match revoked {
+                    Ok(id) => id == login,
+                    // A burst can drop a message, so the record answers.
+                    Err(broadcast::error::RecvError::Lagged(_)) => !server
+                        .identity
+                        .session_is_live(account, login)
+                        .await
+                        .unwrap_or(false),
+                    Err(broadcast::error::RecvError::Closed) => false,
+                };
+                if removed {
+                    refuse_viewer(&mut sink, "this session was removed", Some("unauthorized"))
+                        .await;
+                    // The cleanup below ends the session and tells the
+                    // Computer, exactly as any other end of the watch does.
+                    break;
+                }
+                continue;
+            }
             message = stream.next() => match message {
                 Some(Ok(Message::Binary(bytes))) => {
                     // A Computer that stopped reading must not stall the loop:
@@ -2959,20 +3014,50 @@ async fn wait_for_link(
     computer: Id,
     limit: std::time::Duration,
     cancelled: &mut tokio::sync::watch::Receiver<bool>,
-) -> Option<Arc<crate::computer_link::ComputerLink>> {
+    account: Id,
+    login: Id,
+    revocations: &mut broadcast::Receiver<Id>,
+) -> LinkWait {
     let started = std::time::Instant::now();
     loop {
         if let Some(link) = server.links.link(computer) {
-            return Some(link);
+            return LinkWait::Linked(link);
         }
         if server.is_closed() || started.elapsed() > limit || *cancelled.borrow() {
-            return None;
+            return LinkWait::Unavailable;
         }
         tokio::select! {
-            _ = cancelled.changed() => return None,
+            _ = cancelled.changed() => return LinkWait::Unavailable,
+            // The sign-in that opened the watch can end while the Computer is
+            // still offline: the watch goes with it instead of waiting out
+            // the attach limit for a screen nobody may see.
+            revoked = revocations.recv() => {
+                let removed = match revoked {
+                    Ok(id) => id == login,
+                    Err(broadcast::error::RecvError::Lagged(_)) => !server
+                        .identity
+                        .session_is_live(account, login)
+                        .await
+                        .unwrap_or(false),
+                    Err(broadcast::error::RecvError::Closed) => false,
+                };
+                if removed {
+                    return LinkWait::Removed;
+                }
+            }
             () = tokio::time::sleep(std::time::Duration::from_millis(250)) => {}
         }
     }
+}
+
+/// How one viewer's wait for its Computer's channel ended.
+enum LinkWait {
+    /// The channel is there.
+    Linked(Arc<crate::computer_link::ComputerLink>),
+    /// The sign-in that opened the watch ended.
+    Removed,
+    /// The channel did not come: a timeout, a stop, or a cancelled session.
+    Unavailable,
 }
 
 /// Writes one message to a viewer, giving up when the viewer stopped reading
@@ -3534,6 +3619,43 @@ async fn pause_restate(computer: Id) {
         .expect("restate pause lock")
         .as_mut()
         .and_then(|pauses| pauses.remove(&computer));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// A pause installed right before a watch waits for its Computer's channel,
+/// for a test that ends the sign-in while the wait is the only thing running.
+#[cfg(any(test, feature = "test-support"))]
+type AttachPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+
+#[cfg(any(test, feature = "test-support"))]
+static ATTACH_PAUSES: Mutex<Option<HashMap<Id, AttachPause>>> = Mutex::new(None);
+
+/// Installs a pause before the attach wait; returns (reached, release).
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn pause_attach_for_test(bot: Id) -> AttachPause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    ATTACH_PAUSES
+        .lock()
+        .expect("attach pause lock")
+        .get_or_insert_with(HashMap::new)
+        .insert(bot, pause.clone());
+    pause
+}
+
+/// Waits at the attach boundary when a test installed a pause there.
+#[cfg(any(test, feature = "test-support"))]
+async fn pause_attach(bot: Id) {
+    let pause = ATTACH_PAUSES
+        .lock()
+        .expect("attach pause lock")
+        .as_mut()
+        .and_then(|pauses| pauses.remove(&bot));
     if let Some((reached, release)) = pause {
         reached.notify_one();
         release.notified().await;
@@ -5789,6 +5911,12 @@ pub mod test_support {
     /// control and before the Computer is told; returns (reached, release).
     pub fn pause_inherit_for_test(computer: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
         super::pause_inherit_for_test(computer)
+    }
+
+    /// Installs a pause right before a watch waits for its Computer's
+    /// channel; returns (reached, release).
+    pub fn pause_attach_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+        super::pause_attach_for_test(bot)
     }
 
     /// Installs a pause after a claim took one screen and before it records

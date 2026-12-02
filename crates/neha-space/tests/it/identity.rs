@@ -2431,3 +2431,90 @@ async fn an_account_holds_a_bounded_number_of_passkeys() {
         neha_space::MAX_PASSKEYS
     );
 }
+
+#[tokio::test]
+async fn a_passkey_removal_ends_the_sessions_it_signed_in() {
+    let (_dir, _home, identity) = identity().await;
+    let (account, password_token) = identity
+        .create_owner("Ada", "correct horse battery")
+        .await
+        .unwrap();
+    let password_session = identity
+        .authenticate_session(&password_token)
+        .await
+        .unwrap()
+        .expect("the owner's session is live");
+    identity
+        .add_passkey(
+            account.id,
+            password_session.session.id,
+            b"credential",
+            "{\"state\":\"first\"}",
+        )
+        .await
+        .unwrap();
+    let passkey_token = identity
+        .finish_passkey_sign_in(
+            account.id,
+            b"credential",
+            SessionClient::new("browser", "Chrome"),
+            |_| Ok(None),
+        )
+        .await
+        .unwrap();
+    assert!(
+        identity
+            .authenticate_session(&passkey_token)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    let ended = identity
+        .remove_passkey(account.id, b"credential")
+        .await
+        .unwrap()
+        .expect("the credential was there");
+
+    assert_eq!(ended.len(), 1);
+    assert!(
+        identity
+            .authenticate_session(&passkey_token)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // The session the passkey was added from signed in with the password, so
+    // it stays.
+    assert!(
+        identity
+            .authenticate_session(&password_token)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn removing_a_passkey_that_is_not_there_ends_nothing() {
+    let (_dir, _home, identity) = identity().await;
+    let (account, token) = identity
+        .create_owner("Ada", "correct horse battery")
+        .await
+        .unwrap();
+
+    assert!(
+        identity
+            .remove_passkey(account.id, b"never-registered")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        identity
+            .authenticate_session(&token)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}

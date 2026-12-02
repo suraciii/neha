@@ -41,7 +41,11 @@ The record holds at most one Space Owner. A transfer makes its receiver the Spac
 
 A User MAY add a passkey to their account on a Space that offers one, and a passkey then signs them in without the password. A password remains a way in wherever the Space offers one, so removing or losing every passkey leaves that sign-in as it was, with the code an Authenticator asks for.
 
-A signed-in client stays signed in until the User signs out, signs out everywhere, removes that client from the session list, changes the password the client signed in with, or its lifetime runs out.
+Removing a passkey ends the sessions it signed in. A session the Space cannot attribute to a passkey, such as one a password made on the same device, stays until it is signed out or its lifetime runs out.
+
+A signed-in client stays signed in until the User signs out, signs out everywhere, removes that client from the session list, or its lifetime runs out.
+
+Removing the passkey it signed in with, or changing the password it signed in with, ends it too.
 
 The lifetime ends a client that has not acted for thirty days, and one that signed in a hundred and eighty days ago or more whatever it did since. The Space refuses such a client before it acts again, and no longer lists it.
 

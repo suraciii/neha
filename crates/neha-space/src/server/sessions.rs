@@ -369,13 +369,18 @@ pub(super) async fn passkey_remove(
     let Ok(credential_id) = URL_SAFE_NO_PAD.decode(&id) else {
         return Err(ApiError::not_found("no such passkey"));
     };
-    if !server
+    let Some(ended) = server
         .identity
         .remove_passkey(account.id, &credential_id)
         .await
         .map_err(identity_error)?
-    {
+    else {
         return Err(ApiError::not_found("no such passkey"));
+    };
+    // The devices that signed in with this credential stop acting now, not
+    // when they next touch the Space.
+    for id in ended {
+        let _ = server.revocations.send(id);
     }
 
     Ok(StatusCode::NO_CONTENT)
