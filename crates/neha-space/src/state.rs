@@ -16,8 +16,9 @@ use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
     ActionStatus, ApprovalReason, ApprovalScope, Author, BotAccess, CardData, Caution,
-    ComputerSharing, Event, EventData, McpScope, McpTransport, PlanEntry, RuleEffect, RunReply,
-    RunResumeReason, RunWaitReason, ScreenControlAction, SkillLibrary, TakeoverAnswer,
+    ComputerSharing, Event, EventData, McpScope, McpTransport, PlanEntry, QuestionDecision,
+    QuestionInput, RuleEffect, RunReply, RunResumeReason, RunWaitReason, ScreenControlAction,
+    SkillLibrary, TakeoverAnswer,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -46,6 +47,7 @@ mod memory;
 mod pages;
 mod plugins;
 mod providers;
+mod questions;
 mod runs;
 mod skills;
 mod users;
@@ -864,6 +866,9 @@ pub struct RunView {
     /// The credential request the run waits to resume from, while its entry is
     /// saved and its tool call not yet answered.
     pub vault_request: Option<Id>,
+    /// The Question the run waits on, while it is undecided.
+    #[serde(default)]
+    pub question: Option<Id>,
     /// The directory the run works in, when it named one.
     pub cwd: Option<String>,
     /// Whether the User named that directory for this run, which makes it a
@@ -962,6 +967,12 @@ pub struct ApprovalView {
     pub cautions: Vec<Caution>,
     /// The answer, once the acting User gave one.
     pub decided: Option<bool>,
+    /// When an unattended run's request expires; absent for an attended run.
+    #[serde(default)]
+    pub expires_at: Option<Timestamp>,
+    /// Whether the request expired without an answer.
+    #[serde(default)]
+    pub expired: bool,
     /// Whether the waiting reply was made before a User held the screen.
     ///
     /// The resumed step does not run the Computer calls such a reply asked
@@ -1142,8 +1153,12 @@ pub struct VaultRequestView {
     pub saved: bool,
     /// Whether the User declined the request.
     pub declined: bool,
+    /// Whether the request expired without an answer.
+    pub expired: bool,
     /// Whether the Bot's tool call is answered.
     pub answered: bool,
+    /// When an unattended run's request expires; absent for an attended run.
+    pub expires_at: Option<Timestamp>,
     /// The cursor of `neha.vault.requested`.
     pub seq: Seq,
 }
@@ -1155,7 +1170,64 @@ impl VaultRequestView {
     /// is never pending even when its run still waits for the Bot's answer.
     #[must_use]
     pub fn pending(&self) -> bool {
-        !self.saved && !self.declined
+        !self.saved && !self.declined && !self.expired
+    }
+}
+
+/// One Question a Bot asked the acting User.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct QuestionView {
+    /// The Question.
+    pub question: Id,
+    /// The Bot Message that carries its Card.
+    pub message: Id,
+    /// The run that waits for the answer.
+    pub run: Id,
+    /// The Chat the card appears in.
+    pub chat: Id,
+    /// The Bot that asks.
+    pub bot: Id,
+    /// The User the Bot acts for; they answer.
+    pub acting: Id,
+    /// The step the request belongs to.
+    pub step: u32,
+    /// The call's position among the step's calls, from zero.
+    pub index: u32,
+    /// The tool-call identifier.
+    pub call: String,
+    /// What the User reads and may answer.
+    pub input: QuestionInput,
+    /// The answer, once the acting User gave one.
+    pub decision: Option<QuestionDecision>,
+    /// The User Message that carries the answer; absent when skipped or unanswered.
+    pub answer: Option<Id>,
+    /// Whether the Question expired without an answer.
+    pub expired: bool,
+    /// Whether the Run ended before the Question was answered.
+    #[serde(default)]
+    pub closed: bool,
+    /// When an unattended run's Question expires; absent for an attended run.
+    pub expires_at: Option<Timestamp>,
+    /// The cursor of `neha.question.requested`.
+    pub seq: Seq,
+}
+
+impl QuestionView {
+    /// Returns whether the User still has to answer the Question.
+    #[must_use]
+    pub fn pending(&self) -> bool {
+        self.decision.is_none() && !self.expired && !self.closed
+    }
+
+    /// Returns the exact text the Model reads for this Question.
+    #[must_use]
+    pub fn output(&self) -> Option<&str> {
+        if self.expired {
+            Some("expired")
+        } else {
+            self.decision.as_ref().and_then(QuestionDecision::output)
+        }
     }
 }
 
@@ -1331,6 +1403,9 @@ pub struct State {
     /// The credential requests, by identifier. A decided request stays so its
     /// run's answer can refer to it; a removed entry's request keeps no entry.
     pub vault_requests: HashMap<Id, VaultRequestView>,
+    /// The Questions, by identifier. Decided and expired Questions stay so a
+    /// client can read what became of their Cards.
+    pub questions: HashMap<Id, QuestionView>,
     /// The answers Vault tool calls gave, by run, step, and call. A replay
     /// returns the answer instead of asking for the credential again.
     pub vault_answers: HashMap<(Id, u32, String), String>,
@@ -1611,6 +1686,92 @@ impl State {
     #[must_use]
     pub fn approval(&self, approval: Id) -> Option<&ApprovalView> {
         self.approvals.iter().find(|view| view.approval == approval)
+    }
+
+    /// Returns whether a run's source Message was written by a User.
+    ///
+    /// Attendance is not stored state: a Bot-authored handoff is unattended,
+    /// and every other source is unattended too. This projection derivation is
+    /// the one authority for request expiry.
+    #[must_use]
+    pub fn attended(&self, run: &RunView) -> bool {
+        self.messages
+            .iter()
+            .find(|message| message.id == run.message)
+            .is_some_and(|message| matches!(message.author, Author::User(_)))
+    }
+
+    /// Returns a Question by identifier.
+    #[must_use]
+    pub fn question(&self, question: Id) -> Option<&QuestionView> {
+        self.questions.get(&question)
+    }
+
+    /// Returns the undecided Question one run waits on.
+    #[must_use]
+    pub fn pending_question_for(&self, run: Id) -> Option<&QuestionView> {
+        self.runs
+            .get(&run)
+            .and_then(|run| run.question)
+            .and_then(|question| {
+                self.questions
+                    .get(&question)
+                    .filter(|question| question.pending())
+            })
+    }
+
+    /// Returns the Question one run can resume from, answered or expired.
+    #[must_use]
+    pub fn resumable_question(&self, run: Id) -> Option<&QuestionView> {
+        self.questions
+            .values()
+            .filter(|question| {
+                question.run == run
+                    && !question.pending()
+                    && !self
+                        .runs
+                        .get(&run)
+                        .is_some_and(|run| run.steps.iter().any(|step| step.index == question.step))
+            })
+            .max_by_key(|question| question.seq)
+    }
+
+    /// Returns the exact answer recorded for one Question call.
+    #[must_use]
+    pub fn question_answer(&self, run: Id, step: u32, call: &str) -> Option<String> {
+        self.questions
+            .values()
+            .find(|question| question.run == run && question.step == step && question.call == call)
+            .and_then(|question| match &question.decision {
+                Some(QuestionDecision::Answered { text, .. }) => Some(
+                    question
+                        .answer
+                        .and_then(|answer| {
+                            self.messages.iter().find(|message| message.id == answer)
+                        })
+                        .map(|message| self.model_text(message))
+                        .unwrap_or_else(|| text.clone()),
+                ),
+                Some(QuestionDecision::Skipped) => Some("skipped".to_owned()),
+                None if question.expired => Some("expired".to_owned()),
+                None => None,
+            })
+    }
+
+    /// Returns every Question of one Conversation in record order, whatever its state.
+    ///
+    /// A Question is a Bot Message with a Card; the Message keeps the question
+    /// and this view keeps what became of it, so a client that opens the
+    /// Conversation later renders the Card's outcome.
+    #[must_use]
+    pub fn questions_in(&self, conversation: Id) -> Vec<&QuestionView> {
+        let mut views: Vec<&QuestionView> = self
+            .questions
+            .values()
+            .filter(|question| question.chat == conversation)
+            .collect();
+        views.sort_by_key(|question| question.seq);
+        views
     }
 
     /// Returns the approvals that still wait for their acting User.
@@ -1908,6 +2069,17 @@ impl State {
         self.vault_request_for(run)
     }
 
+    /// Returns the saved or expired credential request one run resumes from.
+    #[must_use]
+    pub fn resumable_vault_request(&self, run: Id) -> Option<&VaultRequestView> {
+        self.vault_requests
+            .values()
+            .filter(|view| {
+                view.run == run && !view.declined && !view.answered && (view.saved || view.expired)
+            })
+            .min_by_key(|view| view.seq)
+    }
+
     /// Returns the answer one Vault tool call recorded, when it has one.
     ///
     /// The answer is keyed by the run, the step, and the call's identifier, so
@@ -2072,10 +2244,10 @@ impl State {
         run.status == RunStatus::Running && self.recovered_runs.contains(&run.id)
     }
 
-    /// Returns whether a run may resume: its approval was allowed, the
-    /// approved action has not started, and the step it waits in has not
-    /// completed; or its credential request was saved and the record does not
-    /// hold the answer yet.
+    /// Returns whether a run may resume: its approval was allowed or expired,
+    /// the approved action has not started, and the step it waits in has not
+    /// completed; its credential request was saved or expired and the record
+    /// does not hold the answer yet; or its Question was answered or expired.
     ///
     /// An answer the run stood aside under no longer selects the approval
     /// path: the wait recorded its call as skipped, and the step's own record
@@ -2085,19 +2257,21 @@ impl State {
     #[must_use]
     pub fn is_resumable(&self, run: &RunView) -> bool {
         run.status == RunStatus::Running
-            && (self.saved_vault_request(run.id).is_some()
+            && (self.resumable_vault_request(run.id).is_some()
+                || self.resumable_question(run.id).is_some()
                 || self.latest_approval(run.id).is_some_and(|approval| {
-                    approval.decided == Some(true)
+                    (approval.decided == Some(true) || approval.expired)
                         && !run
                             .actions
                             .iter()
                             .any(|action| action.id == approval.action)
                         && !run.steps.iter().any(|step| step.index == approval.step)
-                        && !self.wait_skips.get(&run.id).is_some_and(|skipped| {
-                            skipped
-                                .iter()
-                                .any(|skip| skip.answers(approval.index, &approval.call))
-                        })
+                        && (approval.expired
+                            || !self.wait_skips.get(&run.id).is_some_and(|skipped| {
+                                skipped
+                                    .iter()
+                                    .any(|skip| skip.answers(approval.index, &approval.call))
+                            }))
                 }))
     }
 
@@ -2481,20 +2655,23 @@ impl State {
 
     /// Returns what the Model reads for one Message.
     pub(crate) fn model_text(&self, message: &MessageView) -> String {
-        let Some(file) = message
-            .file
-            .and_then(|file| self.files.iter().find(|view| view.id == file))
+        self.message_text(&message.text, message.file)
+    }
+
+    /// Renders Message text and an optional File the way the Model reads it.
+    pub(crate) fn message_text(&self, text: &str, file_id: Option<Id>) -> String {
+        let Some(file) = file_id.and_then(|file| self.files.iter().find(|view| view.id == file))
         else {
-            return message.text.clone();
+            return text.to_owned();
         };
         let line = format!(
             "[File id={} name={:?} type={} size={}]",
             file.id, file.name, file.media_type, file.size
         );
-        if message.text.trim().is_empty() {
+        if text.trim().is_empty() {
             line
         } else {
-            format!("{}\n\n{line}", message.text)
+            format!("{text}\n\n{line}")
         }
     }
 }
@@ -2732,6 +2909,7 @@ impl Projection for State {
             EventData::RunReply(data) => runs::apply_reply(self, event, data)?,
             EventData::ApprovalRequested(data) => approvals::apply_requested(self, event, data)?,
             EventData::ApprovalDecided(data) => approvals::apply_decided(self, event, data)?,
+            EventData::ApprovalExpired(data) => approvals::apply_expired(self, event, data)?,
             EventData::RuleAdded(data) => approvals::apply_rule_added(self, event, data)?,
             EventData::RuleRemoved(data) => approvals::apply_rule_removed(self, event, data)?,
             EventData::SkillAdded(data) => skills::apply_added(self, event, data)?,
@@ -2760,9 +2938,13 @@ impl Projection for State {
             EventData::VaultSaved(data) => vault::apply_saved(self, event, data)?,
             EventData::VaultAnswered(data) => vault::apply_answered(self, event, data)?,
             EventData::VaultDeclined(data) => vault::apply_declined(self, event, data)?,
+            EventData::CredentialExpired(data) => vault::apply_expired(self, event, data)?,
             EventData::VaultRemoved(data) => vault::apply_removed(self, event, data)?,
             EventData::VaultUsed(data) => vault::apply_used(self, event, data)?,
             EventData::VaultUpdated(data) => vault::apply_updated(self, event, data)?,
+            EventData::QuestionRequested(data) => questions::apply_requested(self, event, data)?,
+            EventData::QuestionDecided(data) => questions::apply_decided(self, event, data)?,
+            EventData::QuestionExpired(data) => questions::apply_expired(self, event, data)?,
         }
 
         Ok(())
@@ -8627,6 +8809,136 @@ mod tests {
                 seq,
             ))
             .unwrap();
+    }
+
+    #[test]
+    fn attendance_is_derived_from_the_source_message_author() {
+        let (mut state, owner, bot, chat) = vault_state();
+        let run = Id::new();
+        queue_run(&mut state, owner, bot, chat, run, 4);
+        let message = state.runs[&run].message;
+        state
+            .apply(&event(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "message": message,
+                    "chat": chat,
+                    "text": "start",
+                    "run": run,
+                }),
+                5,
+            ))
+            .unwrap();
+        assert!(state.attended(&state.runs[&run]));
+
+        state.messages.clear();
+        state
+            .apply(&acted_event(
+                EventKind::MessageAdded,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "message": message,
+                    "chat": chat,
+                    "text": "handoff",
+                    "run": run,
+                }),
+                5,
+            ))
+            .unwrap();
+        assert!(!state.attended(&state.runs[&run]));
+    }
+
+    #[test]
+    fn a_question_answer_message_must_belong_to_the_acting_user() {
+        let (mut state, owner, bot, chat) = vault_state();
+        let other = Id::new();
+        state
+            .apply(&event(
+                EventKind::UserJoined,
+                Author::User(other),
+                serde_json::json!({"display_name": "Other", "is_admin": false}),
+                1,
+            ))
+            .unwrap();
+        let run = Id::new();
+        queue_run(&mut state, owner, bot, chat, run, 2);
+        let question = Id::new();
+        let card_message = Id::new();
+        state
+            .apply(&acted_event(
+                EventKind::MessageAdded,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "message": card_message,
+                    "chat": chat,
+                    "text": "Continue?",
+                    "run": run,
+                    "card": {
+                        "kind": "question",
+                        "question": question,
+                        "input": {"text": "Continue?"},
+                    },
+                }),
+                3,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::QuestionRequested,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "question": question,
+                    "message": card_message,
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "acting": owner,
+                    "step": 1,
+                    "index": 0,
+                    "call": "call-1-0",
+                    "input": {"text": "Continue?"},
+                    "expires_at": null,
+                }),
+                4,
+            ))
+            .unwrap();
+        let answer = Id::new();
+        state
+            .apply(&event(
+                EventKind::MessageAdded,
+                Author::User(other),
+                serde_json::json!({
+                    "message": answer,
+                    "chat": chat,
+                    "text": "Not the acting User",
+                    "run": run,
+                }),
+                5,
+            ))
+            .unwrap();
+        let decided = serde_json::json!({
+            "question": question,
+            "run": run,
+            "user": owner,
+            "message": answer,
+            "decision": {"kind": "answered", "text": "Not the acting User"},
+        });
+        assert!(
+            state
+                .apply(&acted_event(
+                    EventKind::QuestionDecided,
+                    Author::User(owner),
+                    owner,
+                    decided,
+                    6,
+                ))
+                .is_err(),
+            "the projection refuses another User's answer Message"
+        );
     }
 
     /// One credential request as the record keeps it.

@@ -5,6 +5,7 @@ import type { AttentionEntry } from "@/shared/api";
 // the record orders what it holds.
 export function attentionId(entry: AttentionEntry): string {
   if (entry.kind === "approval") return entry.approval.approval;
+  if (entry.kind === "question") return entry.question.question;
   if (entry.kind === "credential") return entry.request.request;
   return entry.wait.request ?? entry.run;
 }

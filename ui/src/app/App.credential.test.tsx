@@ -5,7 +5,16 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
 import { space } from "@/test/fakeSpace";
-import { button, element, openChat, record, renderApp, useView, type View } from "@/test/view";
+import {
+  button,
+  drain,
+  element,
+  openChat,
+  record,
+  renderApp,
+  useView,
+  type View,
+} from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -57,6 +66,33 @@ function field(view: View): HTMLInputElement {
 }
 
 describe("App with credential requests", () => {
+  it("waits for the expired event when a Vault submit response races expiry", async () => {
+    waitingFor();
+    space.expiredCommands.push("vault_submit");
+    const view = await openChat();
+    fireEvent.input(field(view), { target: { value: "secret" } });
+    flush();
+    fireEvent.click(button(view, "Save"));
+    await waitFor(() => expect(space.vaultSubmits).toHaveLength(1));
+    await drain();
+    expect(card(view)).not.toContain("Saved in your Vault");
+    expect(view.container.querySelector(".chat__stop")).not.toBeNull();
+    record("neha.credential.expired", { request: "v1", run: "r1" });
+    await waitFor(() => expect(card(view)).toContain("Request expired"));
+  });
+
+  it("keeps an expiry that arrives before a delayed pending credential list", async () => {
+    waitingFor();
+    space.holdVaultList();
+    const view = renderApp();
+    await waitFor(() => expect(space.handlers).not.toBeNull());
+    await waitFor(() => expect(space.asked).toContain("vault_list"));
+    record("neha.credential.expired", { request: "v1", run: "r1" });
+    space.releaseVaultList();
+    await waitFor(() => expect(card(view)).toContain("Request expired"));
+    expect(view.container.querySelector(".credential form")).toBeNull();
+  });
+
   it("shows the request a Bot waits on when the Chat opens", async () => {
     waitingFor();
     const view = await openChat();

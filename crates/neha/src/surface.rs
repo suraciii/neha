@@ -10,14 +10,15 @@ use ts_rs::TS;
 use crate::error::ErrorCode;
 use crate::id::Id;
 use crate::record::{
-    Author, BotAccess, ComputerSharing, Event, GroupMemberRef, PageAccess, RuleEffect, SkillLibrary,
+    Author, BotAccess, ComputerSharing, Event, GroupMemberRef, PageAccess, QuestionDecision,
+    RuleEffect, SkillLibrary,
 };
 use crate::seq::Seq;
 use crate::time::Timestamp;
 use crate::vault::{VaultBots, VaultKind};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 7;
+pub const PROTOCOL_VERSION: u16 = 8;
 
 /// The largest frame a client or the Space accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -66,13 +67,19 @@ pub const SCREEN_CAPABILITY: &str = "screen";
 /// The capability a caller names to receive the Page event kinds.
 pub const PAGE_CAPABILITY: &str = "page";
 
+/// The capability a caller names to receive Question event kinds.
+pub const QUESTION_CAPABILITY: &str = "question";
+
+/// The capability a caller names to receive Approval and credential expiry.
+pub const EXPIRY_CAPABILITY: &str = "expiry";
+
 /// Returns the capability a caller must name to read one event kind the
 /// protocol version does not already carry.
 ///
 /// A kind this function does not name is one every caller of the current
 /// protocol version reads; the memory, compaction, plan, package-report, vault,
-/// vault-update, screen, and page kinds are the later Presentation kinds a
-/// capability admits.
+/// vault-update, screen, page, Question, and expiry kinds are the later
+/// Presentation kinds a capability admits.
 #[must_use]
 pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static str> {
     match kind {
@@ -97,6 +104,12 @@ pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static
         | crate::record::EventKind::PageRenamed
         | crate::record::EventKind::PageAccessChanged
         | crate::record::EventKind::PageDeleted => Some(PAGE_CAPABILITY),
+        crate::record::EventKind::QuestionRequested
+        | crate::record::EventKind::QuestionDecided
+        | crate::record::EventKind::QuestionExpired => Some(QUESTION_CAPABILITY),
+        crate::record::EventKind::ApprovalExpired | crate::record::EventKind::CredentialExpired => {
+            Some(EXPIRY_CAPABILITY)
+        }
         _ => None,
     }
 }
@@ -392,6 +405,18 @@ pub enum CommandCall {
         allow: bool,
         /// Whether the answer also makes a lasting rule.
         lasting: bool,
+    },
+    /// Answers or skips a Question.
+    QuestionDecide {
+        /// The Question.
+        question: Id,
+        /// The acting User's answer.
+        decision: QuestionDecision,
+    },
+    /// Lists the Questions of one Conversation the caller can read, with their state.
+    QuestionList {
+        /// The Chat or Group.
+        conversation: Id,
     },
     /// Answers a run's takeover request.
     TakeoverDecide {
@@ -2475,6 +2500,40 @@ mod tests {
         assert!(text.contains("\"allow\":true"), "{text}");
         assert!(text.contains("\"lasting\":false"), "{text}");
         assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), decide);
+    }
+
+    #[test]
+    fn question_decide_round_trips_its_tagged_decision() {
+        let question = Id::new();
+        for decision in [
+            crate::record::QuestionDecision::Answered {
+                text: "Use staging".to_owned(),
+                option: None,
+            },
+            crate::record::QuestionDecision::Answered {
+                text: "Staging".to_owned(),
+                option: Some(0),
+            },
+            crate::record::QuestionDecision::Skipped,
+        ] {
+            let command = CommandCall::QuestionDecide { question, decision };
+            let text = serde_json::to_string(&command).unwrap();
+            assert!(text.contains("\"name\":\"question_decide\""), "{text}");
+            assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
+        }
+    }
+
+    #[test]
+    fn question_list_round_trips_its_conversation() {
+        let list = CommandCall::QuestionList {
+            conversation: Id::new(),
+        };
+        let text = serde_json::to_string(&list).unwrap();
+        assert!(
+            text.starts_with("{\"name\":\"question_list\",\"args\":{\"conversation\":"),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), list);
     }
 
     #[test]

@@ -8,6 +8,10 @@ export function isRequestAnswered(request: VaultRequest): boolean {
   return request.saved === true || request.declined === true;
 }
 
+export function isRequestClosed(request: VaultRequest): boolean {
+  return isRequestAnswered(request) || request.expired === true;
+}
+
 // Credential requests arrive in order of their identifiers, which carry the
 // time.
 export function byRequest(left: VaultRequest, right: VaultRequest): number {
@@ -30,9 +34,14 @@ export function mergeCredentials(listed: VaultRequest[], shown: VaultRequest[]):
       continue;
     }
     // The answer this page watched is newer than the read's.
-    if (isRequestAnswered(current) && !isRequestAnswered(request)) continue;
+    if (isRequestClosed(current) && !isRequestClosed(request)) continue;
     // The Card answers the same way: keep the object the element is keyed by.
-    if (current.saved === request.saved && current.declined === request.declined) continue;
+    if (
+      current.saved === request.saved &&
+      current.declined === request.declined &&
+      (current.expired === true) === (request.expired === true)
+    )
+      continue;
     merged.set(request.request, request);
   }
   return [...merged.values()].sort(byRequest);
@@ -79,5 +88,7 @@ export function vaultRequested(event: RecordEvent): VaultRequest | null {
   // A null here is the Space saying that no entry is replaced, which is not the
   // same as saying nothing.
   if ("replace" in data) card.replace = text("replace");
+  if ("expires_at" in data) card.expires_at = text("expires_at");
+  card.expired = data.expired === true;
   return card;
 }

@@ -14,6 +14,8 @@ import type {
   Group,
   GroupApproval,
   MessageRoute,
+  QuestionDecision,
+  QuestionView,
   RunActivity,
   RunWait,
   SendOutcome,
@@ -61,7 +63,6 @@ export interface ChatPageProps {
   activity: Accessor<RunActivity | null>;
   stoppedActivity: Accessor<RunActivity | null>;
   shownActivity: Accessor<RunActivity | null>;
-  expiredApprovals: Accessor<Record<string, boolean>>;
   waitingOf: Accessor<RunWait | null>;
   waitingRunOf: Accessor<string | null>;
   errorText: Accessor<string | null>;
@@ -88,6 +89,7 @@ export interface ChatPageProps {
   deleteGroup: (group: Group) => Promise<string | null>;
   stopRun: () => Promise<void>;
   decideApproval: (approval: Approval, allow: boolean, lasting: boolean) => Promise<void>;
+  decideQuestion: (question: QuestionView, decision: QuestionDecision) => Promise<void>;
   saveCredential: (request: VaultRequest, value: string) => Promise<void>;
   declineCredential: (request: VaultRequest) => Promise<void>;
   allowAllApprovals: (cards: Approval[]) => Promise<void>;
@@ -117,7 +119,6 @@ export default function ChatPage(props: ChatPageProps) {
     activity,
     stoppedActivity,
     shownActivity,
-    expiredApprovals,
     waitingOf,
     waitingRunOf,
     errorText,
@@ -246,9 +247,21 @@ export default function ChatPage(props: ChatPageProps) {
             () => chat.answering,
             (values) => values.answering,
           );
-          const expired = shown(
-            () => expiredApprovals(),
-            (values) => values.expired,
+          const decidingQuestion = shown(
+            () => chat.decidingQuestion,
+            (values) => values.decidingQuestion,
+          );
+          const questions = shown(
+            () =>
+              Object.fromEntries(
+                Object.entries(chat.questions).filter(([, question]) => question.chat === pane.id),
+              ),
+            (values) =>
+              Object.fromEntries(
+                Object.entries(values.questions).filter(
+                  ([, question]) => question.chat === pane.id,
+                ),
+              ),
           );
           const waiting = shown(
             () => waitingOf(),
@@ -295,7 +308,7 @@ export default function ChatPage(props: ChatPageProps) {
                 files={files()}
                 approvals={approvals()}
                 credentials={credentials()}
-                expired={expired()}
+                questions={questions()}
                 submitting={submitting()}
                 stopping={stopping()}
                 status={status()}
@@ -316,6 +329,7 @@ export default function ChatPage(props: ChatPageProps) {
                 }}
                 deciding={deciding()}
                 answering={answering()}
+                decidingQuestion={decidingQuestion()}
                 error={error()}
                 draft={chat.drafts[pane.id] ?? ""}
                 edits={chat.draftEdits[pane.id] ?? 0}
@@ -336,6 +350,9 @@ export default function ChatPage(props: ChatPageProps) {
                 }}
                 onDecide={(approval, allow, lasting) => {
                   if (!retiring()) decideApproval(approval, allow, lasting);
+                }}
+                onDecideQuestion={(question, decision) => {
+                  if (!retiring()) void props.decideQuestion(question, decision);
                 }}
                 onSaveCredential={(request, value) => {
                   if (!retiring()) void saveCredential(request, value);

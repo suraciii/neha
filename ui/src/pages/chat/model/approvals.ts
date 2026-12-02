@@ -11,16 +11,6 @@ import type {
 } from "@/shared/api";
 import type { MessageKey } from "@/shared/i18n";
 
-// How long a waiting Approval's offer stands on this page. The record holds no
-// time, so the page keeps the moment it first saw a card; past the period the
-// Space allows an unattended request by default, the page closes the offer and
-// offers no answer for it.
-export const APPROVAL_EXPIRY_MS = 30 * 60 * 1_000;
-
-// How often the page looks at the cards it holds, so one that ran out of time
-// closes without anything else happening.
-export const EXPIRY_TICK_MS = 30 * 1_000;
-
 // Approvals arrive in order of their identifiers, which carry the time.
 export function byApproval(left: Approval, right: Approval): number {
   return left.approval.localeCompare(right.approval);
@@ -48,10 +38,18 @@ export function mergeGroupApprovals(
 ): GroupApproval[] {
   const merged = new Map<string, GroupApproval>();
   for (const card of shown) {
-    if (card.decided === true || card.decided === false) merged.set(card.approval, card);
+    if (card.decided === true || card.decided === false || card.expired === true)
+      merged.set(card.approval, card);
   }
   for (const card of listed) {
-    if (!merged.has(card.approval)) merged.set(card.approval, card);
+    const known = merged.get(card.approval);
+    if (!known) merged.set(card.approval, card);
+    else if (
+      isWaitingApproval(known) &&
+      known.expired !== true &&
+      (card.expired === true || !isWaitingApproval(card))
+    )
+      merged.set(card.approval, card);
   }
   return [...merged.values()].sort(byGroupApproval);
 }
@@ -61,10 +59,21 @@ export function mergeGroupApprovals(
 export function mergeApprovals(listed: Approval[], shown: Approval[]): Approval[] {
   const merged = new Map<string, Approval>();
   for (const approval of shown) {
-    if (!isWaitingApproval(approval)) merged.set(approval.approval, approval);
+    if (!isWaitingApproval(approval) || approval.expired === true)
+      merged.set(approval.approval, approval);
   }
   for (const approval of listed) {
-    if (!merged.has(approval.approval)) merged.set(approval.approval, approval);
+    const known = merged.get(approval.approval);
+    if (!known) merged.set(approval.approval, approval);
+    else if (isWaitingApproval(known) && known.expired !== true && !isWaitingApproval(approval))
+      merged.set(approval.approval, approval);
+    else if (
+      isWaitingApproval(known) &&
+      known.expired !== true &&
+      approval.expired === true &&
+      (!known.seq || !approval.seq || approval.seq > known.seq)
+    )
+      merged.set(approval.approval, approval);
   }
   return [...merged.values()].sort(byApproval);
 }
@@ -133,6 +142,8 @@ export function approvalRequested(event: RecordEvent): Approval | null {
   card.acting = text("acting");
   card.call = text("call");
   card.index = typeof data.index === "number" ? data.index : null;
+  if ("expires_at" in data) card.expires_at = text("expires_at");
+  card.expired = data.expired === true;
 
   return card;
 }

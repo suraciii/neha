@@ -500,6 +500,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
                 error: None,
                 approval: None,
                 vault_request: None,
+                question: None,
                 cwd: None,
                 cwd_writable: false,
                 once_grant: None,
@@ -690,6 +691,7 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
                 error: None,
                 approval: None,
                 vault_request: None,
+                question: None,
                 cwd: None,
                 cwd_writable: false,
                 once_grant: None,
@@ -876,6 +878,7 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
                 error: None,
                 approval: None,
                 vault_request: None,
+                question: None,
                 cwd: None,
                 cwd_writable: false,
                 once_grant: None,
@@ -18519,9 +18522,12 @@ async fn a_start_without_a_configuration_directory_has_nothing_to_overlap() {
 
 // ---- Approvals and lasting rules (PR7) ----
 
+mod question_expiry;
+
 /// A Bot on a paired local Computer whose daemon is connected.
 struct LocalBot {
     socket: Socket,
+    token: String,
     device: Socket,
     computer: Id,
     machine: String,
@@ -18531,13 +18537,14 @@ struct LocalBot {
 }
 
 async fn local_bot(running: &Running, invite: &str, script: Vec<ScriptedReply>) -> LocalBot {
-    let socket = admin_socket(running, invite).await;
-    local_bot_with(running, socket, machine_token_n(40), script).await
+    let (socket, token) = admin(running, invite).await;
+    local_bot_with(running, socket, token, machine_token_n(40), script).await
 }
 
 async fn local_bot_with(
     running: &Running,
     mut socket: Socket,
+    token: String,
     machine: String,
     script: Vec<ScriptedReply>,
 ) -> LocalBot {
@@ -18552,6 +18559,7 @@ async fn local_bot_with(
 
     LocalBot {
         socket,
+        token: token.clone(),
         device,
         computer,
         machine,
@@ -18567,8 +18575,22 @@ async fn local_bot_recording(
     invite: &str,
     script: Vec<ScriptedReply>,
 ) -> (LocalBot, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
-    let mut socket = admin_socket(running, invite).await;
-    let (base, provider_task, recorded) = scripted_provider_recording(script).await;
+    let (local, recorded, _gates) = local_bot_recording_gated(running, invite, script).await;
+    (local, recorded)
+}
+
+/// Runs one local Bot whose Provider records requests and exposes reply gates.
+async fn local_bot_recording_gated(
+    running: &Running,
+    invite: &str,
+    script: Vec<ScriptedReply>,
+) -> (
+    LocalBot,
+    std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    Vec<Gate>,
+) {
+    let (mut socket, token) = admin(running, invite).await;
+    let (base, provider_task, gates, recorded) = gated_provider(script).await;
     command(&mut socket, Id::new(), provider_add(base)).await;
     let (computer, machine) =
         paired_computer_with_token(&mut socket, running, &machine_token_n(44)).await;
@@ -18581,6 +18603,7 @@ async fn local_bot_recording(
     (
         LocalBot {
             socket,
+            token,
             device,
             computer,
             machine,
@@ -18589,6 +18612,7 @@ async fn local_bot_recording(
             provider_task,
         },
         recorded,
+        gates,
     )
 }
 
@@ -18935,6 +18959,7 @@ async fn a_denial_reaches_a_subscriber_in_record_order() {
     let mut local = local_bot_with(
         &running,
         socket,
+        token.clone(),
         machine_token_n(40),
         vec![
             tool("shell", json!({"command": "pwd"})),
@@ -19375,6 +19400,7 @@ async fn two_clients_cannot_answer_one_approval_twice() {
     let mut local = local_bot_with(
         &running,
         socket,
+        token.clone(),
         machine_token_n(40),
         vec![tool("shell", json!({"command": "pwd"})), text("done")],
     )
@@ -21041,6 +21067,7 @@ async fn a_bot_asks_for_a_credential_and_the_run_resumes_with_it() {
             "label": "Deploy key",
             "purpose": "Push the release",
             "replace": null,
+            "expires_at": null,
         })
     );
     assert!(matches!(requested.author, Author::Bot(id) if id == bot));
@@ -27691,6 +27718,7 @@ async fn a_revoke_waits_for_the_run_start_it_races() {
     let mut local = local_bot_with(
         &running,
         socket,
+        token.clone(),
         machine_token_n(40),
         vec![text("one"), text("two")],
     )

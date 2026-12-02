@@ -211,6 +211,8 @@ pub struct SpaceServer {
     /// Worker provisioning, when this Space runs Hosted Computers in containers.
     pub(crate) worker_runtime: Option<Arc<crate::workers::WorkerRuntime>>,
     pub(crate) runs: Arc<RunQueue>,
+    /// The clock and limit for unattended waiting requests.
+    pub(crate) expiry: crate::expiry::Expiry,
     uploads: Mutex<std::collections::HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
     ui: Option<PathBuf>,
     session_cookie: String,
@@ -386,11 +388,30 @@ impl SpaceServer {
     }
 
     async fn open_with_ui_workers(
+        home: Home,
+        ui: Option<PathBuf>,
+        tool_timeout: Duration,
+        public_url: Option<String>,
+        worker_config: Option<crate::workers::WorkerConfig>,
+    ) -> Result<Self, ServerError> {
+        Self::open_with_ui_workers_with_clock(
+            home,
+            ui,
+            tool_timeout,
+            public_url,
+            worker_config,
+            Arc::new(crate::expiry::SystemClock),
+        )
+        .await
+    }
+
+    async fn open_with_ui_workers_with_clock(
         mut home: Home,
         ui: Option<PathBuf>,
         tool_timeout: Duration,
         public_url: Option<String>,
         worker_config: Option<crate::workers::WorkerConfig>,
+        clock: Arc<dyn crate::expiry::Clock>,
     ) -> Result<Self, ServerError> {
         // One Space per home. Take the lock before anything under the home is
         // touched: a second server that replayed a stale projection would undo
@@ -497,6 +518,7 @@ impl SpaceServer {
             workers_running: AtomicU64::new(0),
             worker_runtime,
             runs: Arc::new(RunQueue::new()),
+            expiry: crate::expiry::Expiry::with_clock(clock, config.limits.unattended_expiry),
             uploads: Mutex::new(std::collections::HashMap::new()),
             ui,
             session_cookie,
@@ -702,6 +724,7 @@ pub struct Running {
     server: Arc<SpaceServer>,
     task: Option<JoinHandle<()>>,
     push_task: Option<JoinHandle<()>>,
+    expiry_task: Option<JoinHandle<()>>,
     worker_task: Option<JoinHandle<()>>,
 }
 
@@ -771,6 +794,10 @@ impl Running {
             push.abort();
             let _ = push.await;
         }
+        if let Some(expiry) = self.expiry_task.take() {
+            expiry.abort();
+            let _ = expiry.await;
+        }
         if let Some(worker) = self.worker_task.take() {
             worker.abort();
             let _ = worker.await;
@@ -801,6 +828,9 @@ impl Drop for Running {
         }
         if let Some(push) = &self.push_task {
             push.abort();
+        }
+        if let Some(expiry) = &self.expiry_task {
+            expiry.abort();
         }
         if let Some(worker) = &self.worker_task {
             worker.abort();
@@ -934,6 +964,24 @@ pub async fn start_with_worker_config(
     .await
 }
 
+/// Starts a test Space with an explicit clock for unattended expiry.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn start_with_clock(
+    home: Home,
+    port: u16,
+    clock: Arc<dyn crate::expiry::Clock>,
+) -> Result<Running, ServerError> {
+    let startup = prepare_start_with(port, None, None).await?;
+    start_prepared_with_clock(
+        home,
+        None,
+        neha_computer::local::DEFAULT_TIMEOUT,
+        startup,
+        clock,
+    )
+    .await
+}
+
 /// A validated start with its listener already bound.
 ///
 /// Prepare it before opening a home: an invalid public origin, proxy list, or
@@ -1038,6 +1086,23 @@ async fn start_prepared(
     tool_timeout: Duration,
     startup: Startup,
 ) -> Result<Running, ServerError> {
+    start_prepared_with_clock(
+        home,
+        ui,
+        tool_timeout,
+        startup,
+        Arc::new(crate::expiry::SystemClock),
+    )
+    .await
+}
+
+async fn start_prepared_with_clock(
+    home: Home,
+    ui: Option<PathBuf>,
+    tool_timeout: Duration,
+    startup: Startup,
+    clock: Arc<dyn crate::expiry::Clock>,
+) -> Result<Running, ServerError> {
     crate::diagnostics::install_propagator();
     let _ = crate::metrics::install();
     if let Some(reason) = crate::metrics::token_problem() {
@@ -1061,9 +1126,15 @@ async fn start_prepared(
         trusted_proxies,
         worker_config,
     } = startup;
-    let mut server =
-        SpaceServer::open_with_ui_workers(home, ui, tool_timeout, public_url, worker_config)
-            .await?;
+    let mut server = SpaceServer::open_with_ui_workers_with_clock(
+        home,
+        ui,
+        tool_timeout,
+        public_url,
+        worker_config,
+        clock,
+    )
+    .await?;
     server.trusted_proxies = trusted_proxies;
     // A ceremony names the origin the browser loaded, which includes the
     // port a Space on port zero learns only after its listener is bound.
@@ -1136,6 +1207,9 @@ async fn start_prepared(
     // and can notify the runs recovery just failed. `wake_all` runs after this
     // spawn, and the task's catch-up covers the window before its subscription.
     let push_task = crate::push::spawn(Arc::clone(&server), push_cursor);
+    let expiry_task = crate::expiry::spawn(Arc::clone(&server))
+        .await
+        .map_err(ServerError::Expiry)?;
     let worker_task = server
         .worker_runtime
         .clone()
@@ -1181,6 +1255,7 @@ async fn start_prepared(
         server,
         task: Some(task),
         push_task: Some(push_task),
+        expiry_task: Some(expiry_task),
         worker_task,
     })
 }
@@ -1406,6 +1481,7 @@ impl SpaceServer {
             library: &self.library,
             roles: &self.roles,
             runs: &self.runs,
+            expiry: self.expiry.clone(),
             events: &self.events,
             revocations: &self.revocations,
             catalog: &self.catalog,
@@ -4645,7 +4721,7 @@ fn visibility(server: &SpaceServer, account: Id) -> Visibility {
             approval_conversations: HashMap::new(),
             run_conversations: HashMap::new(),
             readable_pages: HashSet::new(),
-            readable_chats_known: true,
+            readable_chats_known: false,
         },
     }
 }
@@ -4672,6 +4748,14 @@ fn conversation_of_event(event: &neha::record::Event, view: &Visibility) -> Opti
                 .and_then(Value::as_str)
                 .and_then(|approval| approval.parse::<Id>().ok())
                 .and_then(|approval| view.approval_conversations.get(&approval).copied())
+        })
+        .or_else(|| {
+            event
+                .data
+                .get("run")
+                .and_then(Value::as_str)
+                .and_then(|run| run.parse::<Id>().ok())
+                .and_then(|run| view.run_conversations.get(&run).copied())
         })
 }
 
@@ -4768,6 +4852,10 @@ fn visible_to(account: Id, event: &neha::record::Event, view: &Visibility) -> bo
     // replies name work the reader only follows while the Chat is readable.
     // The event carries the Run, and the projection maps it to that Chat.
     if view.readable_chats_known
+        && !matches!(
+            event.kind,
+            EventKind::QuestionDecided | EventKind::QuestionExpired
+        )
         && let Some(run) = event
             .data
             .get("run")
@@ -4776,6 +4864,18 @@ fn visible_to(account: Id, event: &neha::record::Event, view: &Visibility) -> bo
         && !view.readable_runs.contains(&run)
     {
         return false;
+    }
+    if matches!(
+        event.kind,
+        EventKind::QuestionDecided | EventKind::QuestionExpired
+    ) {
+        return conversation_of_event(event, view).is_some_and(|conversation| {
+            if view.known_groups.contains(&conversation) {
+                view.readable_groups.contains(&conversation)
+            } else {
+                view.readable_chats.contains(&conversation)
+            }
+        });
     }
     // The invitation change belongs to the account's current role, not to the
     // author: a demoted Admin stops seeing it, including changes it made.
@@ -5447,6 +5547,9 @@ pub enum ServerError {
     /// The trusted proxy list cannot be used.
     #[error("trusted proxy error: {0}")]
     TrustedProxies(String),
+    /// The startup expiry scan cannot complete.
+    #[error("expiry error: {0}")]
+    Expiry(String),
     /// A listener beyond this machine has no TLS proxy in front.
     #[error("listener error: {0}")]
     UnencryptedListener(String),
@@ -5475,6 +5578,8 @@ pub mod test_support {
     use crate::secrets::Secrets;
     use crate::state::State;
     use crate::store::{Store, StoreReader};
+
+    pub use super::start_with_clock;
 
     /// The longest machine name or workspace a pairing request may carry.
     pub const MAX_PAIRING_FIELD_BYTES: usize = super::MAX_PAIRING_FIELD_BYTES;
@@ -5658,6 +5763,11 @@ pub mod test_support {
     /// run while the pump waits.
     pub fn pause_work_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
         crate::runs::pause_work_for_test(bot)
+    }
+
+    /// Wakes one Bot's pump so an installed test pause can reach its barrier.
+    pub fn wake_for_test(running: &Running, bot: neha::id::Id) {
+        running.server.runs.enqueue(&running.server, bot);
     }
 
     /// Installs a pause before the Computer's next Action is written.
@@ -6064,6 +6174,71 @@ mod tests {
             serde_json::json!({"bot": bot, "access": {"kind": "owner_only"}}),
         );
         assert!(super::visible_to(account, &changed, &revoked));
+    }
+
+    #[test]
+    fn a_group_spectator_reads_question_results_but_not_run_details() {
+        use neha::record::{Author, EventKind};
+        use std::collections::{HashMap, HashSet};
+
+        let account = Id::new();
+        let owner = Id::new();
+        let bot = Id::new();
+        let group = Id::new();
+        let run = Id::new();
+        let view = super::Visibility {
+            readable_groups: HashSet::from([group]),
+            known_groups: HashSet::from([group]),
+            run_conversations: HashMap::from([(run, group)]),
+            readable_chats_known: true,
+            ..Default::default()
+        };
+        for kind in [EventKind::QuestionDecided, EventKind::QuestionExpired] {
+            let event = event(
+                kind,
+                Author::Bot(bot),
+                Some(owner),
+                serde_json::json!({"question": Id::new(), "run": run}),
+            );
+            assert!(super::visible_to(account, &event, &view), "{kind:?}");
+        }
+        let decided = event(
+            EventKind::QuestionDecided,
+            Author::Bot(bot),
+            Some(owner),
+            serde_json::json!({"question": Id::new(), "run": run}),
+        );
+        assert!(
+            !super::visible_to(
+                account,
+                &decided,
+                &super::Visibility {
+                    readable_chats_known: true,
+                    ..Default::default()
+                },
+            ),
+            "a missing conversation mapping never exposes a Question answer"
+        );
+        assert!(
+            !super::visible_to(
+                account,
+                &decided,
+                &super::Visibility {
+                    run_conversations: HashMap::from([(run, group)]),
+                    known_groups: HashSet::from([group]),
+                    readable_chats_known: true,
+                    ..Default::default()
+                },
+            ),
+            "a non-member never exposes a Question answer"
+        );
+        let reply = event(
+            EventKind::RunReply,
+            Author::Bot(bot),
+            Some(owner),
+            serde_json::json!({"run": run, "content": "private", "calls": []}),
+        );
+        assert!(!super::visible_to(account, &reply, &view));
     }
 
     #[test]

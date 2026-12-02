@@ -10,6 +10,7 @@ pub mod commands;
 pub mod computer_link;
 pub mod config;
 pub mod diagnostics;
+mod expiry;
 pub mod home;
 pub mod identity;
 pub mod mcp;
@@ -41,12 +42,12 @@ pub use home::{Home, HomeError, HomeLock, HomeLockError, SCHEMA_VERSION};
 pub use identity::{Account, Identity, IdentityError, MAX_PASSKEYS};
 pub use model::{ChatMessage, ChatReply, ChatRole, ModelClient, ModelError, Usage};
 pub use secrets::{Secrets, SecretsError};
-#[cfg(feature = "test-support")]
-pub use server::start_with_worker_config;
 pub use server::{
     Running, ServerError, SpaceServer, Startup, prepare_start, start, start_with_ui,
     start_with_ui_prepared, start_with_ui_public,
 };
+#[cfg(feature = "test-support")]
+pub use server::{start_with_clock, start_with_worker_config};
 pub use skills::{SkillDocument, SkillError};
 pub use state::{
     BotView, ChatStatus, ChatView, ComputerView, FileView, MessageView, ModelView, ProviderView,
@@ -62,4 +63,9 @@ pub mod test_support {
     pub use super::commands::test_support as commands;
     pub use super::identity::test_support as identity;
     pub use super::server::test_support as server;
+
+    /// The clock seam used by expiry integration tests.
+    pub mod expiry {
+        pub use super::super::expiry::{Clock, ManualClock};
+    }
 }

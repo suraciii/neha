@@ -1,11 +1,6 @@
 import { uuidv7 } from "@/shared/lib/uuid";
 import type { CommandCall, RecordEvent } from "../wire";
-
-/**
- * The protocol version this client speaks. It states the version in its hello
- * frame, and the Space refuses a session that greets with another version.
- */
-export const PROTOCOL_VERSION = 7;
+import { PROTOCOL_VERSION } from "../wire";
 
 export class ProtocolError extends Error {
   readonly code: string;
@@ -140,7 +135,9 @@ const ARGUMENT_COMMAND_NAMES = [
   "run_show",
   "run_stop",
   "approval_list",
+  "question_list",
   "approval_decide",
+  "question_decide",
   "takeover_decide",
   "model_default",
   "model_thinking_set",
@@ -409,6 +406,8 @@ export class Commands {
               "vault",
               "vault_update",
               "page",
+              "question",
+              "expiry",
             ],
           }),
         );

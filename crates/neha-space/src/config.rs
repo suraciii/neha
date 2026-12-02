@@ -9,6 +9,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde::Deserialize;
 use thiserror::Error;
@@ -30,6 +31,8 @@ pub struct Config {
     /// Where the Space may install a package from, and which package indexes
     /// it may read.
     pub plugins: PluginsConfig,
+    /// Limits for work that waits without its User.
+    pub limits: LimitsConfig,
 }
 
 /// The package sources and indexes a Space may read.
@@ -51,6 +54,21 @@ pub struct SkillsConfig {
     /// Whether the Space treats skills as instructions only, so the scripts of
     /// a skill never reach a Computer.
     pub instructions_only: bool,
+}
+
+/// Limits for unattended work.
+#[derive(Clone, Copy, Debug)]
+pub struct LimitsConfig {
+    /// How long an unattended Approval, credential request, or Question waits.
+    pub unattended_expiry: Duration,
+}
+
+impl Default for LimitsConfig {
+    fn default() -> Self {
+        Self {
+            unattended_expiry: Duration::from_secs(30 * 60),
+        }
+    }
 }
 
 /// The models.dev catalog.
@@ -95,6 +113,7 @@ impl Config {
                 instructions_only: document.skills.instructions_only.unwrap_or(false),
             },
             plugins: document.plugins.into_plugins()?,
+            limits: document.limits.into_limits()?,
         })
     }
 }
@@ -155,6 +174,8 @@ struct Document {
     skills: SkillsSettings,
     #[serde(default)]
     plugins: PluginsSettings,
+    #[serde(default)]
+    limits: LimitsSettings,
 }
 
 /// The `[plugins]` section.
@@ -222,6 +243,71 @@ impl PluginsSettings {
 struct SkillsSettings {
     /// Whether skills are instructions only, so their scripts never run.
     instructions_only: Option<bool>,
+}
+
+/// The `[limits]` section, before its duration is checked.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LimitsSettings {
+    unattended_expiry: Option<String>,
+}
+
+impl LimitsSettings {
+    fn into_limits(self) -> Result<LimitsConfig, ConfigError> {
+        let unattended_expiry = match self.unattended_expiry {
+            Some(text) => parse_unattended_expiry(&text).ok_or_else(|| {
+                ConfigError::Invalid(
+                    "limits.unattended_expiry must be a duration from 1 minute to 30 days"
+                        .to_owned(),
+                )
+            })?,
+            None => LimitsConfig::default().unattended_expiry,
+        };
+
+        Ok(LimitsConfig { unattended_expiry })
+    }
+}
+
+/// Parses a compact duration such as `30m`, `1h30m`, or `2 days`.
+fn parse_unattended_expiry(text: &str) -> Option<Duration> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    let mut total = Duration::ZERO;
+    while at < bytes.len() {
+        while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+            at += 1;
+        }
+        let start = at;
+        while at < bytes.len() && bytes[at].is_ascii_digit() {
+            at += 1;
+        }
+        if start == at {
+            return None;
+        }
+        let amount = text[start..at].parse::<u64>().ok()?;
+        while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+            at += 1;
+        }
+        let start = at;
+        while at < bytes.len() && bytes[at].is_ascii_alphabetic() {
+            at += 1;
+        }
+        let seconds = match &text[start..at] {
+            "s" | "sec" | "secs" | "second" | "seconds" => amount,
+            "m" | "min" | "mins" | "minute" | "minutes" => amount.checked_mul(60)?,
+            "h" | "hr" | "hrs" | "hour" | "hours" => amount.checked_mul(60 * 60)?,
+            "d" | "day" | "days" => amount.checked_mul(24 * 60 * 60)?,
+            _ => return None,
+        };
+        total = total.checked_add(Duration::from_secs(seconds))?;
+    }
+    (Duration::from_secs(60)..=Duration::from_secs(30 * 24 * 60 * 60))
+        .contains(&total)
+        .then_some(total)
 }
 
 /// The `[catalog]` section, before its values are checked against each other.
@@ -428,6 +514,8 @@ fn position(text: &str, offset: usize) -> (usize, usize) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::{Config, ConfigError, PluginsConfig, Storage};
     use crate::home::Home;
 
@@ -629,6 +717,46 @@ mod tests {
         assert_eq!(config.catalog.url, crate::catalog::DEFAULT_URL);
         assert_eq!(config.catalog.refresh_hours, 24);
         assert_eq!(Config::default().catalog.url, crate::catalog::DEFAULT_URL);
+    }
+
+    #[test]
+    fn unattended_expiry_defaults_to_thirty_minutes_and_accepts_durations() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        assert_eq!(
+            Config::load(&home).unwrap().limits.unattended_expiry,
+            Duration::from_secs(30 * 60)
+        );
+        for (text, seconds) in [
+            ("1m", 60),
+            ("90 minutes", 90 * 60),
+            ("1h30m", 90 * 60),
+            ("2 days", 2 * 24 * 60 * 60),
+            ("30d", 30 * 24 * 60 * 60),
+        ] {
+            let (_dir, home) = home_with(&format!("[limits]\nunattended_expiry = \"{text}\"\n"));
+            assert_eq!(
+                Config::load(&home).unwrap().limits.unattended_expiry,
+                Duration::from_secs(seconds),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn unattended_expiry_rejects_unknown_keys_and_out_of_range_durations() {
+        for text in ["59s", "31d", "0m", "daily", "1.5h", "-1m", "1w"] {
+            let (_dir, home) = home_with(&format!("[limits]\nunattended_expiry = \"{text}\"\n"));
+            assert!(
+                matches!(Config::load(&home), Err(ConfigError::Invalid(_))),
+                "{text}"
+            );
+        }
+        let (_dir, home) = home_with("[limits]\nunattended_expiry_seconds = 60\n");
+        assert!(matches!(
+            Config::load(&home),
+            Err(ConfigError::Parse { .. })
+        ));
     }
 
     #[test]

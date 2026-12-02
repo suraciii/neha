@@ -6,7 +6,8 @@
 //! the Run state the record describes, including Group authority.
 
 use neha::record::{
-    ApprovalDecided, ApprovalReason, ApprovalRequested, Author, Event, RuleAdded, RuleRemoved,
+    ApprovalDecided, ApprovalExpired, ApprovalReason, ApprovalRequested, Author, Event, RuleAdded,
+    RuleRemoved,
 };
 
 use super::{ApprovalView, RuleView, RunStatus, State};
@@ -80,6 +81,8 @@ pub(super) fn apply_requested(
         cwd,
         cautions: data.cautions,
         decided: None,
+        expires_at: data.expires_at,
+        expired: false,
         handoff: data.handoff,
         seq: event.seq,
     });
@@ -95,6 +98,55 @@ pub(super) fn apply_requested(
     Ok(())
 }
 
+/// Expires one unattended Approval without running its action.
+pub(super) fn apply_expired(
+    state: &mut State,
+    event: &Event,
+    data: ApprovalExpired,
+) -> Result<(), String> {
+    let position = state
+        .approvals
+        .iter()
+        .position(|view| view.approval == data.approval)
+        .ok_or("an expired approval must have been requested")?;
+    let approval = &state.approvals[position];
+    if approval.decided.is_some() || approval.expired {
+        return Err("an approval expires only while it is undecided".to_owned());
+    }
+    if approval.run != data.run {
+        return Err("an expired approval must name its run".to_owned());
+    }
+    if !matches!(event.author, Author::Bot(bot) if bot == approval.bot)
+        || event.acting != Some(approval.acting)
+    {
+        return Err("an approval expires as its run's Bot".to_owned());
+    }
+    let run = state
+        .runs
+        .get(&data.run)
+        .ok_or("an expired approval must belong to a started run")?;
+    if run.status != RunStatus::Waiting || run.approval != Some(data.approval) {
+        return Err("an approval expires only while its run waits for it".to_owned());
+    }
+    state.approvals[position].expired = true;
+    let run = state
+        .runs
+        .get_mut(&data.run)
+        .ok_or("an expired approval must belong to a started run")?;
+    run.approval = None;
+    run.status = RunStatus::Running;
+    // The action never ran. Its resumed step reads this exact tool result and
+    // records the call as skipped, so no replay can execute it later.
+    let skip = neha::record::SkippedCall {
+        call: state.approvals[position].call.clone(),
+        text: "expired".to_owned(),
+        index: Some(state.approvals[position].index),
+    };
+    state.wait_skips.entry(data.run).or_default().push(skip);
+    state.follow_run(data.run);
+    Ok(())
+}
+
 /// Applies the acting User's answer to one Approval.
 pub(super) fn apply_decided(
     state: &mut State,
@@ -106,7 +158,7 @@ pub(super) fn apply_decided(
         .iter()
         .position(|view| view.approval == data.approval)
         .ok_or("a decided approval must have been requested")?;
-    if state.approvals[position].decided.is_some() {
+    if state.approvals[position].decided.is_some() || state.approvals[position].expired {
         return Err("an approval is decided once".to_owned());
     }
     if state.approvals[position].run != data.run {

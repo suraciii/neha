@@ -31,6 +31,9 @@ import type {
   Preview,
   Provider,
   ProviderProtocol,
+  QuestionDecision,
+  QuestionDecisionResult,
+  QuestionView,
   RecordEvent,
   ResponseMode,
   Rule,
@@ -65,12 +68,10 @@ import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { readCursor, saveCursor } from "@/shared/lib/session";
 import {
-  APPROVAL_EXPIRY_MS,
   approvalAudience,
   approvalConversation,
   approvalRequested,
   byGroupApproval,
-  EXPIRY_TICK_MS,
   isAudienceApproval,
   isWaitingApproval,
   mergeApprovals,
@@ -84,6 +85,13 @@ import { isPageEvent } from "./pages";
 import { emptyMemories } from "./panels";
 import type { ChatPane, FrozenChat } from "./panes";
 import { CHAT_HANDOFF_MS } from "./panes";
+import {
+  applyQuestionEvent,
+  mergeQuestions,
+  type QuestionEvent,
+  questionDecision,
+  questionRequested,
+} from "./questions";
 import { LIVE_CARD_LIMIT, LIVE_CHAT_LIMIT, LIVE_MESSAGE_LIMIT, liveRetained } from "./reads";
 import type { RunOutcome, RunStep } from "./runs";
 import {
@@ -104,11 +112,15 @@ import type { ChatState } from "./store";
 import {
   adoptChatCredentials,
   answerApproval,
+  expireApproval,
+  expireQuestion,
+  expireRequest,
   forgetAttention,
   forgetRunAttention,
   holdRun,
   markUnread,
   mergeFiles,
+  decideQuestion as recordQuestion,
   releaseRuns,
   rememberAttention,
   rememberRequest,
@@ -117,6 +129,7 @@ import {
   setWait,
   showApproval,
   showCredential,
+  showQuestion,
 } from "./store";
 import { uploadFailure } from "./uploads";
 
@@ -248,15 +261,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // The Card the User asked to see, an approval or a credential request, so its
   // Chat scrolls to it and gives it focus.
   const [focus, setFocus] = createSignal<string | null>(null);
-  // The moment each waiting Approval first reached this page, and the clock the
-  // page reads, so a card that outlives the period closes itself. The record
-  // holds no time, so the page keeps the moment it saw the card; the Space never
-  // hears about it.
-  const approvalSeen = new Map<string, number>();
-  const [expiryClock, setExpiryClock] = createSignal(Date.now());
-  const expiryTimer = window.setInterval(() => setExpiryClock(Date.now()), EXPIRY_TICK_MS);
-  onCleanup(() => window.clearInterval(expiryTimer));
-
   // The Bot's screen, open beside the Messages of the Chat on screen.
   const [screenOpen, setScreenOpen] = createSignal(false);
   // The User accepted a takeover request: the panel claims the screen once its
@@ -301,6 +305,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // sent before the answer describes the record as it was then, so an answer
   // that lists one again must not put it back.
   const answeredRequests = new Set<string>();
+  // Terminal events can arrive before their Card's list read. Keep the event
+  // until the Card appears, then apply it over any older pending projection.
+  const questionEvents = new Map<string, QuestionEvent>();
+  const approvalEvents = new Map<string, { seq: string; decided?: boolean; expired?: boolean }>();
+  const requestEvents = new Map<
+    string,
+    { seq: string; answer?: "saved" | "declined"; expired?: boolean }
+  >();
   // The Chat each Run this page heard about works in, from the events that name
   // both. A Run's end names no Chat, so the page remembers it here.
   const runChats = new Map<string, string>();
@@ -386,6 +398,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // state it is closing.
       files: chatState.files,
       approvals: [...chatState.approvals],
+      questions: { ...chatState.questions },
       credentials: [...chatState.credentials],
       submitting: chatState.submitting,
       stopping: chatState.stopping,
@@ -397,7 +410,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       stopped: stoppedActivity(),
       deciding: chatState.deciding,
       answering: chatState.answering,
-      expired: expiredApprovals(),
+      decidingQuestion: chatState.decidingQuestion,
       waiting: waitingOf(),
       waitingRun: waitingRunOf(),
       takeoverPending: chatState.takeover !== null,
@@ -818,6 +831,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       draft.runs[chat] = runs;
       delete runs.active[run];
       runs.last = outcome.failed ? "failed" : outcome.stopped ? "stopped" : "succeeded";
+      for (const question of Object.values(draft.questions)) {
+        if (question.run === run && !question.decision && !question.expired) question.closed = true;
+      }
     });
     // A snapshot names one Run for a Chat. Now that it ended, the Space's word
     // is read once more before the page decides the Chat has nothing left. The
@@ -1261,6 +1277,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           );
         }
       });
+      applyApprovalEvents();
       if (vault) {
         adoptVault(vault);
         // The Space's answer is the authority: a request it no longer lists is
@@ -1272,6 +1289,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
             if (!waiting.has(id)) delete draft.requests[id];
           }
         });
+        applyRequestEvents();
       }
       // The Chat on screen takes the Space's word about itself over the copy it
       // holds: the header, the badge and the composer read the same projection,
@@ -1381,9 +1399,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           draft.groupApprovals[group] ?? [],
         );
       });
+      applyApprovalEvents();
     } catch {
       // A failed Approval read leaves the Cards the record already sent.
     }
+  }
+
+  async function refreshGroupQuestions(group: string) {
+    const questions = await readQuestions(group);
+    if (questions) adoptQuestions(questions);
   }
 
   // Membership events are authority events. The owner is implicit in created;
@@ -1486,6 +1510,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (typeof data.group === "string") {
         void refreshGroups();
         void refreshGroupApprovals(data.group);
+        void refreshGroupQuestions(data.group);
       }
       return;
     }
@@ -1629,6 +1654,41 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // empty reply, it must not create an empty row or an unread mark.
       if (text === "" && carried === null && card === null) return;
       const id = typeof data.message === "string" ? data.message : null;
+      if (card?.kind === "question" && card.question && id && event.author.kind === "bot" && run) {
+        const input = card.input as { text?: unknown; options?: unknown; detail?: unknown } | null;
+        if (input && typeof input.text === "string") {
+          showQuestion(setChatState, {
+            question: card.question,
+            answer: null,
+            message: id,
+            run,
+            chat,
+            bot: event.author.id,
+            acting: event.acting ?? "",
+            step: typeof data.step === "number" ? data.step : 0,
+            index: typeof data.index === "number" ? data.index : 0,
+            call: typeof data.call === "string" ? data.call : "",
+            input: {
+              text: input.text,
+              ...(Array.isArray(input.options)
+                ? {
+                    options: input.options.filter(
+                      (option): option is string => typeof option === "string",
+                    ),
+                  }
+                : {}),
+              ...(typeof input.detail === "string" ? { detail: input.detail } : {}),
+            },
+            decision: null,
+            expired: false,
+            expires_at: null,
+            closed: false,
+            // The Message precedes the Question request. Its placeholder must
+            // not outrank the request's recorded outcome in a later read.
+            seq: "",
+          });
+        }
+      }
       const runs = Array.isArray(data.runs)
         ? data.runs.filter((value): value is string => typeof value === "string")
         : run
@@ -1790,6 +1850,58 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       else if (run === newestRequestRun(chatState.messages)) queueRefresh();
       return;
     }
+    if (event.kind === "neha.question.requested") {
+      const question = questionRequested(event);
+      if (!question) return;
+      noteRun(question.run, question.chat, question.bot);
+      holdRun(setChatState, question.chat, question.run, "waiting");
+      showQuestion(setChatState, question);
+      applyQuestionEvents();
+      if (activeId() !== question.chat) return;
+      if (isFollowing(question.run)) advanceRun(question.run, "waiting");
+      else if (!followed) followRun(question.run, "waiting");
+      return;
+    }
+    if (event.kind === "neha.question.decided") {
+      const id = typeof data.question === "string" ? data.question : null;
+      const decision = questionDecision(data.decision);
+      if (!id || !decision || !run) return;
+      questionEvents.set(id, { seq: event.seq, decision });
+      recordQuestion(setChatState, id, decision, event.seq);
+      applyQuestionEvents();
+      if (isFollowing(run)) resumeRun(run);
+      return;
+    }
+    if (event.kind === "neha.question.expired") {
+      const id = typeof data.question === "string" ? data.question : null;
+      if (!id || !run) return;
+      questionEvents.set(id, { seq: event.seq, expired: true });
+      expireQuestion(setChatState, id, event.seq);
+      applyQuestionEvents();
+      if (isFollowing(run)) resumeRun(run);
+      return;
+    }
+    if (event.kind === "neha.approval.expired") {
+      const id = typeof data.approval === "string" ? data.approval : null;
+      if (!id) return;
+      approvalEvents.set(id, { seq: event.seq, expired: true });
+      expireApproval(setChatState, id, event.seq);
+      applyApprovalEvents();
+      forgetAttention(setChatState, id);
+      if (isGroupConversation(chat ?? "")) void refreshGroups();
+      return;
+    }
+    if (event.kind === "neha.credential.expired") {
+      const id = typeof data.request === "string" ? data.request : null;
+      if (!id) return;
+      requestEvents.set(id, { seq: event.seq, expired: true });
+      expireRequest(setChatState, id, event.seq);
+      applyRequestEvents();
+      setChatState((draft) => {
+        delete draft.requests[id];
+      });
+      return;
+    }
     if (event.kind === "neha.approval.requested") {
       const audience = approvalAudience(event);
       if (audience) {
@@ -1804,8 +1916,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // Every approval that waits is its own entry, wherever it runs.
       rememberAttention(setChatState, approval);
       if (isGroupConversation(approval.chat)) showGroupApproval(approval);
+      applyApprovalEvents();
       if (activeId() !== approval.chat) return;
       if (!isGroupConversation(approval.chat)) showApproval(setChatState, approval);
+      applyApprovalEvents();
       // The Run stops here until the User answers, and no longer holds a place.
       if (isFollowing(approval.run)) advanceRun(approval.run, "waiting");
       else if (!followed) followRun(approval.run, "waiting");
@@ -1814,13 +1928,17 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (event.kind === "neha.approval.decided") {
       const approval = typeof data.approval === "string" ? data.approval : null;
       const conversation = typeof data.conversation === "string" ? data.conversation : null;
+      if (approval && typeof data.decided === "boolean") {
+        approvalEvents.set(approval, { seq: event.seq, decided: data.decided });
+        applyApprovalEvents();
+      }
       if (approval && conversation && typeof data.decided === "boolean") {
         answerGroupApproval(approval, data.decided);
         void refreshGroups();
         if (activeId() === conversation) queueRefresh();
         return;
       }
-      if (approval && run) applyDecision(approval, run, data.allow === true);
+      if (approval && run) applyDecision(approval, run, data.allow === true, event.seq);
       // A granted approval lets its Run work again, wherever it runs; a denied
       // one ends it. Either way the approval no longer waits for the User.
       if (run) {
@@ -1907,8 +2025,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       holdRun(setChatState, request.chat, request.run, "waiting");
       // Every credential request that waits is its own entry, wherever it runs.
       rememberRequest(setChatState, request);
+      applyRequestEvents();
       if (request.chat !== chatState.activeChat?.id) return;
       showCredential(setChatState, request);
+      applyRequestEvents();
       // The Run stops here until the User answers, and no longer holds a place.
       if (isFollowing(request.run)) advanceRun(request.run, "waiting");
       else if (!followed) followRun(request.run, "waiting");
@@ -1923,14 +2043,23 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         void refreshVault();
         return;
       }
-      applyCredentialAnswer(request, "saved");
+      requestEvents.set(request, { seq: event.seq, answer: "saved" });
+      applyCredentialAnswer(request, "saved", null, event.seq);
+      applyRequestEvents();
       void refreshVault();
       return;
     }
     if (event.kind === "neha.vault.declined") {
       const request = typeof data.request === "string" ? data.request : null;
       if (request === null) return;
-      applyCredentialAnswer(request, "declined", typeof data.run === "string" ? data.run : null);
+      requestEvents.set(request, { seq: event.seq, answer: "declined" });
+      applyCredentialAnswer(
+        request,
+        "declined",
+        typeof data.run === "string" ? data.run : null,
+        event.seq,
+      );
+      applyRequestEvents();
       return;
     }
     if (event.kind === "neha.vault.removed") {
@@ -1984,50 +2113,72 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
-  // Keeps one moment per card the page shows: a card that still waits keeps
-  // the moment it first arrived, and one that left the page is forgotten. The
-  // compute phase reads the cards within tracking; the effect phase keeps the
-  // plain identifiers and the clock.
-  createEffect(
-    () => [
-      ...chatState.approvals.map((card) => card.approval),
-      ...(chatState.activeGroup
-        ? (chatState.groupApprovals[chatState.activeGroup.id] ?? []).map((card) => card.approval)
-        : []),
-    ],
-    (ids) => {
-      const shown = new Set(ids);
-      for (const id of ids) if (!approvalSeen.has(id)) approvalSeen.set(id, Date.now());
-      for (const id of [...approvalSeen.keys()]) if (!shown.has(id)) approvalSeen.delete(id);
-    },
-  );
-
-  // The approvals whose offer ended without an answer. The page waited the
-  // period and no answer came, so the stream shows the outcome in place of the
-  // actions and takes none. The header still reads the record: the Space keeps
-  // the Run waiting until it answers for the request itself.
-  function expiredApprovals(): Record<string, boolean> {
-    const now = expiryClock();
-    const expired: Record<string, boolean> = {};
-    const cards = chatState.activeGroup
-      ? (chatState.groupApprovals[chatState.activeGroup.id] ?? [])
-      : chatState.approvals;
-    for (const card of cards) {
-      if (!isWaitingApproval(card)) continue;
-      const seen = approvalSeen.get(card.approval);
-      if (seen !== undefined && now - seen >= APPROVAL_EXPIRY_MS) expired[card.approval] = true;
-    }
-    return expired;
-  }
-
   // Applies a decision the page heard about. A granted approval lets the Run
   // work again; a denied one is over for this page, and the record finishes it.
-  function applyDecision(approval: string, run: string, allowed: boolean) {
-    answerApproval(setChatState, approval, allowed);
+  function applyDecision(approval: string, run: string, allowed: boolean, seq?: string) {
+    answerApproval(setChatState, approval, allowed, seq);
     answerGroupApproval(approval, allowed);
     if (!isFollowing(run)) return;
     if (allowed) resumeRun(run);
     else clearFollowed();
+  }
+
+  function applyQuestionEvents() {
+    if (questionEvents.size === 0) return;
+    setChatState((draft) => {
+      for (const [id, event] of questionEvents) applyQuestionEvent(draft.questions, id, event);
+    });
+  }
+
+  function adoptQuestions(questions: QuestionView[]) {
+    setChatState((draft) => {
+      draft.questions = mergeQuestions(questions, draft.questions);
+      for (const [id, event] of questionEvents) applyQuestionEvent(draft.questions, id, event);
+    });
+  }
+
+  function applyApprovalEvents() {
+    if (approvalEvents.size === 0) return;
+    setChatState((draft) => {
+      for (const [id, event] of approvalEvents) {
+        const apply = (card: Approval) => {
+          if (event.seq < (card.seq ?? "")) return;
+          if (event.decided !== undefined) card.decided = event.decided;
+          if (event.expired) card.expired = true;
+          card.seq = event.seq;
+        };
+        for (const card of draft.approvals) if (card.approval === id) apply(card);
+        for (const cards of Object.values(draft.groupApprovals))
+          for (const card of cards)
+            if (card.approval === id) {
+              if ("run" in card) apply(card);
+              else if (event.expired) card.expired = true;
+            }
+        const pending = draft.pending[id];
+        if (pending) apply(pending);
+      }
+    });
+  }
+
+  function applyRequestEvents() {
+    if (requestEvents.size === 0) return;
+    setChatState((draft) => {
+      for (const [id, event] of requestEvents) {
+        const apply = (card: VaultRequest) => {
+          if (event.seq < (card.seq ?? "")) return;
+          if (event.answer) {
+            card.saved = event.answer === "saved";
+            card.declined = event.answer === "declined";
+          }
+          if (event.expired) card.expired = true;
+          card.seq = event.seq;
+        };
+        for (const card of draft.credentials) if (card.request === id) apply(card);
+        const pending = draft.requests[id];
+        if (pending) apply(pending);
+        delete draft.requests[id];
+      }
+    });
   }
 
   // Answers one approval. The card waits for the Space and keeps the verdict.
@@ -2043,11 +2194,31 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         lasting: isGroupConversation(approval.chat) ? false : lasting,
       });
       if (generation !== runGeneration) return;
-      applyDecision(decision.approval, decision.run, decision.status === "allowed");
+      if (decision.status === "expired") forgetAttention(setChatState, decision.approval);
+      else applyDecision(decision.approval, decision.run, decision.status === "allowed");
     } catch (reason) {
       if (generation === runGeneration) updateShell({ error: reason });
     } finally {
       if (generation === runGeneration) updateChat({ deciding: null });
+    }
+  }
+
+  // Sends one Question answer. The Record's decision event updates the Card;
+  // the page does not invent an answer while the command is in flight.
+  async function decideQuestion(question: QuestionView, decision: QuestionDecision) {
+    if (chatState.decidingQuestion) return;
+    const generation = runGeneration;
+    updateChat({ decidingQuestion: question.question });
+    updateShell({ error: null });
+    try {
+      await commands.command<QuestionDecisionResult>("question_decide", {
+        question: question.question,
+        decision,
+      });
+    } catch (reason) {
+      if (generation === runGeneration) updateShell({ error: reason });
+    } finally {
+      if (generation === runGeneration) updateChat({ decidingQuestion: null });
     }
   }
 
@@ -2100,6 +2271,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
+  // Every Question in one Conversation, including its recorded outcome. An old
+  // Space has no such read, so its live Question events remain the only source.
+  async function readQuestions(conversation: string): Promise<QuestionView[] | null> {
+    try {
+      return await commands.command<QuestionView[]>("question_list", { conversation });
+    } catch {
+      return null;
+    }
+  }
+
   // Takes the Space's word about the Vault: the entries, and the credential
   // requests that still wait. The read says nothing about a request this page
   // already watched being answered, so that one stays away; the Cards of the
@@ -2112,6 +2293,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setChatState((draft) => {
       for (const request of waiting) draft.requests[request.request] = { ...request };
     });
+    applyRequestEvents();
   }
 
   // Reads the Vault again after the record says an entry or a request changed.
@@ -2126,6 +2308,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     request: string,
     answer: "saved" | "declined",
     run?: string | null,
+    seq?: string,
   ) {
     const known = chatState.requests[request];
     answeredRequests.add(request);
@@ -2135,6 +2318,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (!card) return;
       card.saved = answer === "saved";
       card.declined = answer === "declined";
+      if (seq) card.seq = seq;
     });
     const held = run ?? known?.run ?? null;
     if (!held) return;
@@ -2162,8 +2346,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         value,
       });
       if (generation !== runGeneration) return;
-      applyCredentialAnswer(answer.request, "saved", answer.run);
-      void refreshVault();
+      if (answer.status === "expired") {
+        setChatState((draft) => {
+          delete draft.requests[answer.request];
+        });
+      } else {
+        applyCredentialAnswer(answer.request, "saved", answer.run);
+        void refreshVault();
+      }
     } catch (reason) {
       if (generation === runGeneration) updateShell({ error: reason });
     } finally {
@@ -2182,7 +2372,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         request: request.request,
       });
       if (generation !== runGeneration) return;
-      applyCredentialAnswer(answer.request, "declined", answer.run);
+      if (answer.status === "expired") {
+        setChatState((draft) => {
+          delete draft.requests[answer.request];
+        });
+      } else applyCredentialAnswer(answer.request, "declined", answer.run);
     } catch (reason) {
       if (generation === runGeneration) updateShell({ error: reason });
     } finally {
@@ -2316,7 +2510,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const requestedApproval = query.get("approval");
       const requestedMessage = query.get("message");
       const requestedCredential = query.get("credential");
-      if (requested || requestedApproval || requestedMessage || requestedCredential) {
+      const requestedQuestion = query.get("question");
+      if (
+        requested ||
+        requestedApproval ||
+        requestedMessage ||
+        requestedCredential ||
+        requestedQuestion
+      ) {
         history.replaceState(history.state, "", `${location.pathname}${location.hash}`);
       }
       const active = activeConversation()
@@ -2349,7 +2550,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (target) {
         await selectConversation(
           target,
-          requestedApproval ?? requestedCredential,
+          requestedQuestion ?? requestedApproval ?? requestedCredential,
           requestedMessage,
         );
       }
@@ -2489,30 +2690,35 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       let files: FileSummary[] = [];
       let bot: BotResult | null = null;
       let vault: VaultList | null = null;
+      let questions: QuestionView[] | null = null;
       if (isGroup(conversation)) {
-        const [read, cards, shown, listed] = await Promise.all([
+        const [read, cards, shown, listed, asked] = await Promise.all([
           commands.command<Message[]>("conversation_read", { conversation: conversation.id }),
           commands.command<GroupApproval[]>("approval_list", { chat: conversation.id }),
           commands.command<Group>("group_show", { group: conversation.id }),
           commands.command<FileSummary[]>("file_list", { chat: conversation.id }),
+          readQuestions(conversation.id),
         ]);
         messages = read;
         approvals = cards;
         answered = { ...conversation, ...shown };
         files = listed;
+        questions = asked;
       } else {
-        const [read, listed, cards, known, credentials] = await Promise.all([
+        const [read, listed, cards, known, credentials, asked] = await Promise.all([
           commands.command<Message[]>("chat_read", { chat: conversation.id }),
           commands.command<FileSummary[]>("file_list", { chat: conversation.id }),
           commands.command<GroupApproval[]>("approval_list", { chat: conversation.id }),
           commands.command<BotResult>("bot_show", { bot: conversation.bot }),
           readChatVault(conversation.id),
+          readQuestions(conversation.id),
         ]);
         messages = read;
         files = listed;
         approvals = cards;
         bot = known;
         vault = credentials;
+        questions = asked;
         answered = bot.chat ? { ...conversation, ...bot.chat } : conversation;
       }
       if (generation !== runGeneration) return;
@@ -2520,6 +2726,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // about what that Chat does: the page takes it over the list's copy, so
       // the header, the badge and the composer all read the same projection.
       const shown = withCards(conversation.id, messages);
+      if (questions) adoptQuestions(questions);
       updateChat({
         ...(isGroup(answered) ? { activeGroup: answered } : { activeChat: answered }),
         messages: shown,
@@ -2532,6 +2739,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         activeBot: bot?.bot ?? null,
         activeComputer: bot?.computer ?? null,
       });
+      applyApprovalEvents();
+      applyRequestEvents();
       if (isGroup(answered)) {
         setChatState((draft) => {
           draft.groupApprovals[answered.id] = mergeGroupApprovals(
@@ -2544,7 +2753,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
             : [...draft.groups, answered];
         });
       }
-      if (vault) adoptChatCredentials(setChatState, vault.requests);
+      if (vault) {
+        adoptChatCredentials(setChatState, vault.requests);
+        applyRequestEvents();
+      }
       // The Cards are mounted now. A focus a link or notification named was set
       // before this Chat's reads answered, so ask for it again while the Cards
       // are here: a Card that was not in the stream at the first ask still
@@ -2709,7 +2921,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         ]);
       }
       if (!isCurrentChat(chat, generation)) return;
-      if (vault) adoptChatCredentials(setChatState, vault.requests);
+      if (vault) {
+        adoptChatCredentials(setChatState, vault.requests);
+        applyRequestEvents();
+      }
       const shown = withCards(chat.id, messages);
       // A refresh that answers with the same record must not remount its rows:
       // the rows keep their identity, and an open app's frame keeps its state.
@@ -3699,6 +3914,27 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // User is reading stays listed until its answer is sent; a takeover leaves
   // when it is answered or the claim takes the screen.
   const attentionEntries = createMemo<AttentionEntry[]>(() => {
+    const questions: AttentionEntry[] = Object.values(chatState.questions)
+      .filter(
+        (question) =>
+          question.acting === account()?.id &&
+          !question.decision &&
+          !question.expired &&
+          question.closed !== true,
+      )
+      .flatMap((question): AttentionEntry[] => {
+        const chat = chatState.chats.find((known) => known.id === question.chat);
+        if (!chat) return [];
+        return [
+          {
+            kind: "question",
+            question,
+            chat,
+            botName: chatState.bots.find((bot) => bot.id === chat.bot)?.name ?? "Bot",
+            detail: t("chat.waiting.question"),
+          },
+        ];
+      });
     const approvals: AttentionEntry[] = Object.values(chatState.pending)
       .sort((left, right) => left.approval.localeCompare(right.approval))
       .flatMap((approval): AttentionEntry[] => {
@@ -3750,7 +3986,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           },
         ];
       });
-    return [...approvals, ...requests, ...takeovers].sort((left, right) =>
+    return [...approvals, ...questions, ...requests, ...takeovers].sort((left, right) =>
       attentionId(left).localeCompare(attentionId(right)),
     );
   });
@@ -3879,11 +4115,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     changeGroupMember,
     deleteGroup,
     decideApproval,
+    decideQuestion,
     decideTakeover,
     declineCredential,
     dispose,
     dropGrant,
-    expiredApprovals,
     finishChatRetire,
     focus,
     focusMessage,

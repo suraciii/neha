@@ -17,7 +17,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
-use neha::record::{ApprovalRequested, Event, EventKind, RunFinished, RunStatus, VaultRequested};
+use neha::record::{
+    ApprovalRequested, Event, EventKind, QuestionRequested, RunFinished, RunStatus, VaultRequested,
+};
 use neha::seq::Seq;
 use p256::PublicKey;
 use sad_web_push::request_builder::try_build_request;
@@ -362,6 +364,7 @@ impl Push {
             EventKind::RunFinished => finished(event, state, acting),
             EventKind::ApprovalRequested => approval(event, state, acting),
             EventKind::VaultRequested => credential(event, state, acting),
+            EventKind::QuestionRequested => question(event, state, acting),
             _ => None,
         }
     }
@@ -765,6 +768,28 @@ fn credential(event: &Event, state: &State, acting: Id) -> Option<Notice> {
     })
 }
 
+/// A Question the acting User answers in the Chat.
+fn question(event: &Event, state: &State, acting: Id) -> Option<Notice> {
+    let data: QuestionRequested = serde_json::from_value(event.data.clone()).ok()?;
+    if data.acting != acting || !state.reads_conversation(data.chat, acting) {
+        return None;
+    }
+    state.can_use_bot(data.bot, acting)?;
+    let title = state
+        .bots
+        .get(&data.bot)
+        .map(|bot| bot.name.clone())
+        .unwrap_or_else(|| "Neha".to_owned());
+
+    Some(Notice {
+        account: acting,
+        title,
+        kind: "question",
+        url: format!("/?chat={}&question={}", data.chat, data.question),
+        tag: format!("chat-{}", data.chat),
+    })
+}
+
 fn validate_subscription(endpoint: &str, p256dh: &str, auth: &str) -> Result<(), SubscribeError> {
     if endpoint.len() > MAX_ENDPOINT_BYTES {
         return Err(SubscribeError::Invalid("the endpoint is too long"));
@@ -1001,6 +1026,7 @@ mod tests {
                 error: None,
                 approval: None,
                 vault_request: None,
+                question: None,
                 cwd: None,
                 cwd_writable: false,
                 once_grant: None,
@@ -1483,6 +1509,63 @@ mod tests {
             .unwrap();
         assert_eq!(notice.kind, "approval");
         assert_eq!(notice.url, format!("/?chat={chat}&approval={approval}"));
+    }
+
+    #[test]
+    fn a_group_question_notices_its_acting_member() {
+        let (mut state, user, bot, chat, _) = state();
+        state.chats.clear();
+        state.groups.insert(
+            chat,
+            crate::state::GroupView {
+                id: chat,
+                owner: user,
+                name: "Team".to_owned(),
+                created: Timestamp::UNIX_EPOCH,
+                members: vec![crate::state::GroupMemberView {
+                    member: neha::record::GroupMemberRef::User { id: user },
+                    added_by: None,
+                }],
+                status: crate::state::ChatStatus::Idle,
+                active_runs: Vec::new(),
+                deleted_bots: Vec::new(),
+            },
+        );
+        let (_directory, push) = push();
+        push.subscribe(
+            user,
+            Id::new(),
+            "https://push.example.com/a".to_owned(),
+            P256DH.to_owned(),
+            AUTH.to_owned(),
+            None,
+        )
+        .unwrap();
+        let question = Id::new();
+        let notice = push
+            .notice(
+                &event(
+                    EventKind::QuestionRequested,
+                    user,
+                    serde_json::json!({
+                        "question": question,
+                        "message": Id::new(),
+                        "run": Id::new(),
+                        "chat": chat,
+                        "bot": bot,
+                        "acting": user,
+                        "step": 1,
+                        "index": 0,
+                        "call": "call",
+                        "input": {"text": "Continue?"},
+                        "expires_at": null,
+                    }),
+                ),
+                &state,
+            )
+            .unwrap();
+        assert_eq!(notice.kind, "question");
+        assert_eq!(notice.url, format!("/?chat={chat}&question={question}"));
     }
 
     #[test]

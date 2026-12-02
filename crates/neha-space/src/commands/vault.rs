@@ -69,6 +69,8 @@ struct VaultListRequest {
     replace: Option<Id>,
     saved: bool,
     declined: bool,
+    expired: bool,
+    expires_at: Option<neha::time::Timestamp>,
 }
 
 /// The record-backed part of one Vault listing.
@@ -130,6 +132,8 @@ pub(super) fn vault_listing(state: &State, viewer: Id, chat: Option<Id>) -> Vaul
             replace: request.replace,
             saved: request.saved,
             declined: request.declined,
+            expired: request.expired,
+            expires_at: request.expires_at,
         })
         .collect();
 
@@ -205,6 +209,8 @@ pub(super) async fn vault_list_json(
                 "replace": request.replace,
                 "saved": request.saved,
                 "declined": request.declined,
+                "expired": request.expired,
+                "expires_at": request.expires_at,
             })
         })
         .collect();
@@ -336,7 +342,7 @@ pub(super) async fn vault_set(
                 "the Vault already holds an entry under that name",
             ));
         }
-    }
+    };
     let entry = Id::new();
     let sealed = Id::new();
     let ciphertext = context
@@ -654,7 +660,7 @@ pub(super) async fn vault_submit(
         if state.can_use_bot(request.bot, account.id).is_none() {
             return Err(ApiError::not_found("no such credential request"));
         }
-        if request.saved || request.declined {
+        if !request.pending() {
             return Err(ApiError::conflict(
                 "the credential request is already answered",
             ));
@@ -707,7 +713,7 @@ pub(super) async fn vault_submit(
     // gate: a stop that ended the run first is seen here, and the answer
     // never resumes a stopped run.
     let _gate = context.runs.gate(request.bot).await;
-    {
+    let due = {
         let state = context
             .state
             .lock()
@@ -716,7 +722,7 @@ pub(super) async fn vault_submit(
             .vault_requests
             .get(&request.request)
             .ok_or_else(|| ApiError::not_found("no such credential request"))?;
-        if current.saved || current.declined {
+        if !current.pending() {
             return Err(ApiError::conflict(
                 "the credential request is already answered",
             ));
@@ -729,6 +735,39 @@ pub(super) async fn vault_submit(
                 "the run that asked for the credential is no longer waiting",
             ));
         }
+        crate::expiry::due_request(
+            &state,
+            &context.expiry,
+            crate::expiry::ExpiryKind::Credential,
+            request.request,
+        )
+    };
+    if let Some(due) = due {
+        let result = json!({
+            "request": request.request,
+            "run": request.run,
+            "user": account.id,
+            "status": "expired",
+        });
+        let appended = append(
+            context.store,
+            context.state,
+            command_id,
+            fingerprint,
+            vec![crate::expiry::expiry_draft(due)],
+            Some(result.clone()),
+            None,
+        )
+        .await?;
+        if appended.existing {
+            return recorded_outcome(context.store, command_id).await;
+        }
+        return Ok(Outcome {
+            committed: appended.events.last().map(|event| event.seq),
+            result,
+            queued: vec![request.bot],
+            events: appended.events,
+        });
     }
     check_value(&value).map_err(vault_refusal)?;
     // The request is the entry: the record already names it, so the sealed
@@ -828,7 +867,7 @@ pub(super) async fn vault_decline(
     }
     // Taking the Bot's access away takes the right to answer for its Run.
     can_use_bot_or_not_found(context, request.bot, account.id)?;
-    if request.saved || request.declined {
+    if !request.pending() {
         return Err(ApiError::conflict(
             "the credential request is already answered",
         ));
@@ -837,7 +876,7 @@ pub(super) async fn vault_decline(
     // stop that ended the run first is seen here, and the decline never writes
     // a second end for a stopped run.
     let _gate = context.runs.gate(request.bot).await;
-    let (request, run) = {
+    let (request, run, due) = {
         let state = context
             .state
             .lock()
@@ -847,7 +886,7 @@ pub(super) async fn vault_decline(
             .get(&request.request)
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such credential request"))?;
-        if request.saved || request.declined {
+        if !request.pending() {
             return Err(ApiError::conflict(
                 "the credential request is already answered",
             ));
@@ -864,8 +903,41 @@ pub(super) async fn vault_decline(
             ));
         }
 
-        (request, run)
+        let due = crate::expiry::due_request(
+            &state,
+            &context.expiry,
+            crate::expiry::ExpiryKind::Credential,
+            request.request,
+        );
+        (request, run, due)
     };
+    if let Some(due) = due {
+        let result = json!({
+            "request": request.request,
+            "run": request.run,
+            "user": account.id,
+            "status": "expired",
+        });
+        let appended = append(
+            context.store,
+            context.state,
+            command_id,
+            fingerprint,
+            vec![crate::expiry::expiry_draft(due)],
+            Some(result.clone()),
+            None,
+        )
+        .await?;
+        if appended.existing {
+            return recorded_outcome(context.store, command_id).await;
+        }
+        return Ok(Outcome {
+            committed: appended.events.last().map(|event| event.seq),
+            result,
+            queued: vec![request.bot],
+            events: appended.events,
+        });
+    }
     let text = "I asked you for a credential and you declined, so I stopped.";
     let reply = Id::new();
     let usage = known_usage(context.state, run.id);

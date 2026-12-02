@@ -14,6 +14,8 @@ Owned by bot. A Bot's work depends on [Computer](../computer/product.md) for whe
 4. A Bot does only what Neha can enforce on its Computer, at an MCP server, or in the record.
 5. A run stops between two of its actions and never inside one.
 6. A Question or an Approval of one run does not affect a pending card of another run. Each card keeps its own decision.
+7. The Space alone expires an unattended Run's Approval, Question, or Credential request. The expiry is an Event in the Record, and replay gives the same result.
+8. The Space derives an unattended Run from the author of its initiating Message or other start Event, never from who is present.
 
 ## Where work runs
 
@@ -85,7 +87,7 @@ Before each ordinary run step request, the current Plan enters the system prompt
 
 A loop stops a run when the Bot's Computer goes offline and resumes it when the Computer is back. A Message sent to an offline Computer waits in the record.
 
-A run stops between two actions when it waits for an Approval or an answer, when its Computer goes offline, or when a User takes control of its screen. It resumes after the last recorded action, and a recorded action never runs again.
+A run stops between two actions when it waits for an Approval, a Question, or a Credential request, when its Computer goes offline, or when a User takes control of its screen. It resumes after the last recorded action, and a recorded action never runs again.
 
 A run resumes after the User submits a Credential request, replaying recorded answers and never running an action twice.
 
@@ -136,9 +138,21 @@ A run whose record names a working directory the Space never marked writable doe
 
 A failed run does not resume; the Bot says so as a Message. A run never resumes a Model stream; [Model](../model/design.md) covers that.
 
+## Questions
+
+A Question is a Bot Message with a `question` Card. The Record holds the Question, its state, and its outcome.
+
+An answered Question names the User Message that answered it. A skipped or expired Question names no answer Message.
+
+A replay returns the Question's recorded outcome and writes no second Card or answer Message.
+
+The Space refuses a second pending Question for the same Run.
+
 ## Stopping
 
 A User's Message that arrives while a run works or waits redirects the Chat's oldest active Run in record order: the Space records its stopped end and queues the Message's run in one transaction. A stop command records the same end.
+
+A Message that answers the Bot's open Question settles it instead: the Run resumes with the answer, and no new Run starts for that Bot.
 
 The redirect stops a waiting Run older than a working sibling, and the new Run joins the queue behind the sibling. If the target ends between the redirect's read and the gate that ends it, the redirect stops nothing and the Message joins the queue.
 
@@ -146,7 +160,7 @@ The stopped end is one Event, and the command that started the run settles with 
 
 The loop checks for a stop before each step and before each Model request. A Model request already in flight MAY answer, but the loop records no reply, step, or action after the end, and a write for the ended run is refused.
 
-A stopped run's Approval or Credential request stops waiting: a client listing requests omits it, and a client answering it is refused. The record keeps the request and any answer it already carries.
+A stopped run's waiting request stops waiting: a client listing requests omits it, and a client answering it is refused. The Record keeps the request and any answer it already carries.
 
 A run that only waits in the queue has no work to stop, so a Message sent to the Chat joins the queue and the Chat offers no Stop control for it. A stop for a run that already ended is refused. Sending the same stop again answers the run's stopped end, so the command runs once.
 
@@ -211,6 +225,8 @@ The approval records the Computer when the action runs on one, otherwise the MCP
 A Deny fails the run, and the Bot says why.
 
 A run that waits for an approval keeps no place in the Bot's queue, so runs already queued behind it go on. A Message sent while it waits redirects it instead: its end is recorded and the new request takes its place. A Space restart keeps an undecided approval waiting, resumes an allowed one, and fails a denied one.
+
+An unattended Approval's expiry is recorded with `expired` as the call's result. A replay returns that result, and the Run continues.
 
 ## Instructions and data
 
@@ -329,9 +345,11 @@ A `request_credential` call stops the run in Waiting. The Chat shows a Credentia
 
 On a save, the Space records the entry and the run resumes from the record. The call's answer says that the entry is saved and that its value never enters the conversation. On a decline, the run fails and the Bot says that the User declined.
 
+An expired Credential request records `expired` as the call's result. The Run resumes without saving a value, and a replay returns the same result.
+
 The loop writes `neha.vault.requested` to ask and `neha.vault.answered` with a tool's answer. A save writes `neha.vault.saved`, an edit or a value replacement writes `neha.vault.updated`, a decline writes `neha.vault.declined`, a removal writes `neha.vault.removed`, and an action records one `neha.vault.used` for each secret it carries.
 
-An action that never runs records no use. [Space](../space/design.md#vault-events) owns the seven kinds.
+An action that never runs records no use. [Space](../space/design.md#vault-events) owns the kinds.
 
 A `secret` entry reaches a Bot's actions when the Acting User owns the entry and the entry's `bots` field admits the Bot. That field is `all` or `chosen` with the Bots that MAY use it.
 
@@ -363,7 +381,7 @@ A secret is a convenience for a Bot, not a boundary against it: the Bot's shell 
 
 On a Computer, a Bot does what that Computer's owner granted. The User a Bot acts for approves each action that needs an approval.
 
-An approval covers one action of one run, and Neha checks it again when the action runs. It ends when that User leaves the conversation, when the Computer is revoked, or when the run is cancelled.
+An approval covers one action of one run, and Neha checks it again when the action runs. It ends when that User leaves the conversation, when the Computer is revoked, or when the run is cancelled. An unattended Approval also ends at its recorded expiry.
 
 A lasting rule from a User does not cover an action the Computer's owner requires asking for.
 
@@ -382,6 +400,6 @@ A handoff from one Bot to another carries the authority of the User the first Bo
 ## Gaps
 
 - The Model does not ask for an approval on its own; only a built-in trigger or a lasting Ask rule asks.
-- Cancelling an approval and an unattended approval's expiry are not yet available.
+- Cancelling an approval is not yet available.
 - An independent reviewer of approvals is not yet specified.
 - A Group conversation does not compact yet.

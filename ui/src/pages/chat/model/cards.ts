@@ -197,6 +197,9 @@ export function readCard(value: unknown): Card | null {
     input: record.input,
     result: record.result,
     csp: typeof record.csp === "string" ? record.csp : null,
+    ...(record.kind === "question" && typeof record.question === "string"
+      ? { question: record.question }
+      : {}),
   };
 }
 

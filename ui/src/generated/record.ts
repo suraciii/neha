@@ -169,6 +169,19 @@ user: string,
 rule: string | null, };
 
 /**
+ * The data of `neha.approval.expired`.
+ */
+export type ApprovalExpired = { 
+/**
+ * The approval that expired.
+ */
+approval: string, 
+/**
+ * The run that waited for it.
+ */
+run: string, };
+
+/**
  * Why a run asks its acting User for an approval.
  */
 export type ApprovalReason = "first_use_local" | "first_screen_use" | "rule" | "grant" | "first_script_run" | "first_mcp_call";
@@ -300,7 +313,11 @@ handoff: boolean,
  * same binding. Absent when the run had no picture, and in a record
  * written before the field existed.
  */
-decision?: number | null, };
+decision?: number | null, 
+/**
+ * When an unattended run's request expires; absent for an attended run.
+ */
+expires_at: string | null, };
 
 /**
  * What an "Always allow" would cover.
@@ -537,7 +554,11 @@ result?: unknown,
 /**
  * The Content Security Policy a client applies to an `app` Card.
  */
-csp?: string | null, };
+csp?: string | null, 
+/**
+ * The Question a `question` Card asks.
+ */
+question?: string | null, };
 
 /**
  * A caution the User reads before allowing an action.
@@ -664,6 +685,19 @@ computer: string,
 sharing: ComputerSharing, };
 
 /**
+ * The data of `neha.credential.expired`.
+ */
+export type CredentialExpired = { 
+/**
+ * The credential request that expired.
+ */
+request: string, 
+/**
+ * The run that waited for it.
+ */
+run: string, };
+
+/**
  * A recorded event.
  */
 export type Event = { 
@@ -703,7 +737,7 @@ data: Record<string, unknown>, };
 /**
  * The kinds of event the record carries.
  */
-export type EventKind = "neha.user.joined" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.space.updated" | "neha.space.quotas_updated" | "neha.provider.added" | "neha.provider.models_updated" | "neha.provider.key_replaced" | "neha.provider.removed" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.bot.deleted" | "neha.computer.created" | "neha.computer.updated" | "neha.computer.renamed" | "neha.computer.deleted" | "neha.chat.created" | "neha.group.created" | "neha.group.member_added" | "neha.group.member_removed" | "neha.group.deleted" | "neha.group.state_changed" | "neha.message.added" | "neha.file.added" | "neha.page.created" | "neha.page.saved" | "neha.page.renamed" | "neha.page.access.changed" | "neha.page.deleted" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.approval.requested" | "neha.approval.decided" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed";
+export type EventKind = "neha.user.joined" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.space.updated" | "neha.space.quotas_updated" | "neha.provider.added" | "neha.provider.models_updated" | "neha.provider.key_replaced" | "neha.provider.removed" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.bot.deleted" | "neha.computer.created" | "neha.computer.updated" | "neha.computer.renamed" | "neha.computer.deleted" | "neha.chat.created" | "neha.group.created" | "neha.group.member_added" | "neha.group.member_removed" | "neha.group.deleted" | "neha.group.state_changed" | "neha.message.added" | "neha.file.added" | "neha.page.created" | "neha.page.saved" | "neha.page.renamed" | "neha.page.access.changed" | "neha.page.deleted" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.approval.requested" | "neha.approval.decided" | "neha.approval.expired" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.credential.expired" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed" | "neha.question.requested" | "neha.question.decided" | "neha.question.expired";
 
 /**
  * The data of `neha.file.added`.
@@ -1251,6 +1285,123 @@ export type ProviderRemoved = {
  * The Provider that was removed.
  */
 provider: string, };
+
+/**
+ * The data of `neha.question.decided`.
+ */
+export type QuestionDecided = { 
+/**
+ * The Question that was answered or skipped.
+ */
+question: string, 
+/**
+ * The run that waited for it.
+ */
+run: string, 
+/**
+ * The User who answered.
+ */
+user: string, 
+/**
+ * The User Message that carries the answer; absent when the User skipped.
+ */
+message: string | null, 
+/**
+ * The answer.
+ */
+decision: QuestionDecision, };
+
+/**
+ * The acting User's answer to a Question.
+ */
+export type QuestionDecision = { "kind": "answered", 
+/**
+ * The answer text; an option's text when only an option was picked.
+ */
+text: string, 
+/**
+ * The zero-based option index, when the User picked one.
+ */
+option?: number | null, } | { "kind": "skipped" };
+
+/**
+ * The data of `neha.question.expired`.
+ */
+export type QuestionExpired = { 
+/**
+ * The Question that expired.
+ */
+question: string, 
+/**
+ * The run that waited for it.
+ */
+run: string, };
+
+/**
+ * The content one `ask_user` call asks the acting User.
+ */
+export type QuestionInput = { 
+/**
+ * The Question the User reads.
+ */
+text: string, 
+/**
+ * The choices the User may pick, when the Question offers any.
+ */
+options?: Array<string> | null, 
+/**
+ * Optional detail shown with the Question.
+ */
+detail?: string | null, };
+
+/**
+ * The data of `neha.question.requested`.
+ */
+export type QuestionRequested = { 
+/**
+ * The Question.
+ */
+question: string, 
+/**
+ * The Bot Message that carries the Question's Card.
+ */
+message: string, 
+/**
+ * The run that waits for the answer.
+ */
+run: string, 
+/**
+ * The Chat the card appears in.
+ */
+chat: string, 
+/**
+ * The Bot that asks.
+ */
+bot: string, 
+/**
+ * The User the Bot acts for; they answer.
+ */
+acting: string, 
+/**
+ * The step the request belongs to.
+ */
+step: number, 
+/**
+ * The call's position among the step's calls, from zero.
+ */
+index: number, 
+/**
+ * The tool-call identifier.
+ */
+call: string, 
+/**
+ * What the User reads and may answer.
+ */
+input: QuestionInput, 
+/**
+ * When an unattended run's Question expires; absent for an attended run.
+ */
+expires_at: string | null, };
 
 /**
  * One tool call the Model asked for in one step.
@@ -1889,7 +2040,11 @@ purpose: string,
 /**
  * The entry this request replaces, when the name is taken.
  */
-replace?: string | null, };
+replace?: string | null, 
+/**
+ * When an unattended run's request expires; absent for an attended run.
+ */
+expires_at?: string | null, };
 
 /**
  * The data of `neha.vault.saved`.

@@ -310,10 +310,9 @@ describe("ApprovalCard", () => {
   it("shows an offer that ended as expired and takes no answer", () => {
     const screen = render(() => (
       <ApprovalCard
-        approval={firstUse}
+        approval={{ ...firstUse, expired: true }}
         botName="Scout"
         pending={false}
-        expired={true}
         onDecide={() => undefined}
       />
     ));

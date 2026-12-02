@@ -22,6 +22,8 @@ import type {
   GroupApproval,
   Message,
   MessageRoute,
+  QuestionDecision,
+  QuestionView,
   RunActivity,
   RunProgress,
   RunWait,
@@ -50,6 +52,7 @@ import GroupMembers from "./GroupMembers";
 import "./ChatView.css";
 import PageCard from "./PageCard";
 import PageViewer from "./PageViewer";
+import QuestionCard from "./QuestionCard";
 import type { ScreenPanelProps } from "./ScreenPanel";
 import TakeoverCard from "./TakeoverCard";
 
@@ -84,9 +87,7 @@ interface ChatViewProps {
   // The Chat's credential request cards: those still waiting and the ones
   // answered here.
   credentials: VaultRequest[];
-  // The approvals whose offer ended without an answer, by identifier. A card
-  // in this map shows its outcome and takes no answer.
-  expired: Record<string, boolean>;
+  questions: Record<string, QuestionView>;
   // A command is in flight; the composer waits for its answer.
   submitting: boolean;
   // What the Chat is doing, from the merged projection of its Runs. The
@@ -137,6 +138,7 @@ interface ChatViewProps {
   deciding: string | null;
   // The credential request whose answer is on its way to the Space.
   answering: string | null;
+  decidingQuestion: string | null;
   error: string | null;
   // The draft the composer holds for this Chat. The page keeps one per Chat, so
   // a Chat the User returns to shows the text they left in it.
@@ -161,6 +163,7 @@ interface ChatViewProps {
   ) => Promise<string | null>;
   onGroupAction?: (action: GroupAction) => Promise<string | null>;
   onDecide: (approval: Approval, allow: boolean, lasting: boolean) => void;
+  onDecideQuestion: (question: QuestionView, decision: QuestionDecision) => void;
   // Saves the value the User typed for one request. The value leaves with the
   // command and is never kept on this page.
   onSaveCredential: (request: VaultRequest, value: string) => void;
@@ -411,16 +414,12 @@ export default function ChatView(props: ChatViewProps) {
   const approvalCards = (): GroupApproval[] =>
     props.group ? (props.groupApprovals ?? []) : props.approvals;
   const waiting = createMemo(() =>
-    approvalCards().filter(
-      (approval) => isWaitingApproval(approval) && props.expired[approval.approval] !== true,
-    ),
+    approvalCards().filter((approval) => isWaitingApproval(approval) && approval.expired !== true),
   );
   // The cards the stream shows in its place: the answered ones and the expired
   // ones, in the order they arrived. They keep their outcome and no actions.
   const ended = createMemo(() =>
-    approvalCards().filter(
-      (approval) => !isWaitingApproval(approval) || props.expired[approval.approval] === true,
-    ),
+    approvalCards().filter((approval) => !isWaitingApproval(approval) || approval.expired === true),
   );
 
   // The waiting card the reader stands on. A card the reader answered leaves
@@ -450,7 +449,11 @@ export default function ChatView(props: ChatViewProps) {
   // not answer for the one picked. The cards arrive with the Chat's reads, so
   // the ask also waits for their count.
   createEffect(
-    () => ({ card: props.focus, count: approvalCards().length + props.credentials.length }),
+    () => ({
+      card: props.focus,
+      count:
+        approvalCards().length + props.credentials.length + Object.keys(props.questions).length,
+    }),
     ({ card: wanted }) => {
       if (!wanted) return;
       const at = waiting().findIndex((approval) => approval.approval === wanted);
@@ -463,7 +466,9 @@ export default function ChatView(props: ChatViewProps) {
       // stream before it holds the card.
       queueMicrotask(() => {
         const card =
-          findAttribute("data-approval", wanted) ?? findAttribute("data-request", wanted);
+          findAttribute("data-approval", wanted) ??
+          findAttribute("data-request", wanted) ??
+          findAttribute("data-question", wanted);
         if (!card) return;
         if (typeof card.scrollIntoView !== "function") return;
         card.scrollIntoView({ block: "center" });
@@ -481,13 +486,20 @@ export default function ChatView(props: ChatViewProps) {
   // Cards stay in the stream, so the Card to bring into view is the live one.
   function jumpToWait() {
     const approval = current();
+    const question = Object.values(props.questions).find(
+      (known) =>
+        known.acting === props.account.id && !known.decision && !known.expired && !known.closed,
+    );
     const request = props.credentials.find(
       (known) => known.saved !== true && known.declined !== true,
     );
-    const wanted = approval?.approval ?? request?.request ?? null;
+    const wanted = question?.question ?? approval?.approval ?? request?.request ?? null;
     if (wanted === null) return;
     queueMicrotask(() => {
-      const card = findAttribute("data-approval", wanted) ?? findAttribute("data-request", wanted);
+      const card =
+        findAttribute("data-approval", wanted) ??
+        findAttribute("data-request", wanted) ??
+        findAttribute("data-question", wanted);
       if (!card) return;
       if (typeof card.scrollIntoView === "function") card.scrollIntoView({ block: "center" });
       card.focus();
@@ -740,24 +752,39 @@ export default function ChatView(props: ChatViewProps) {
   const approvalWaiting = () =>
     approvalCards().some((approval) => approval.decided !== true && approval.decided !== false);
   const credentialWaiting = () =>
-    props.credentials.some((request) => request.saved !== true && request.declined !== true);
+    props.credentials.some((request) => !request.saved && !request.declined && !request.expired);
+  const questionWaiting = () =>
+    Object.values(props.questions).some(
+      (question) => !question.decision && !question.expired && !question.closed,
+    );
+  const myQuestionWaiting = () =>
+    Object.values(props.questions).some(
+      (question) =>
+        question.acting === props.account.id &&
+        !question.decision &&
+        !question.expired &&
+        !question.closed,
+    );
   // The wait the header names. An approval it holds comes first; a credential
   // request the page has not read yet still reads as the approval wait the
   // header has always named.
   const waitingLabel = () =>
-    props.group
-      ? props.groupWaitingOn === props.account.id
-        ? t("group.waiting.you")
-        : props.groupWaitingOn
-          ? t("group.waiting.other", { name: userNameOf(props.groupWaitingOn) })
-          : t("group.waiting.another")
-      : waitingForAnswer() && !approvalWaiting() && credentialWaiting()
-        ? t("chat.waiting.credential")
-        : t("chat.waiting");
+    waitingForAnswer() && questionWaiting()
+      ? t("chat.waiting.question")
+      : props.group
+        ? props.groupWaitingOn === props.account.id
+          ? t("group.waiting.you")
+          : props.groupWaitingOn
+            ? t("group.waiting.other", { name: userNameOf(props.groupWaitingOn) })
+            : t("group.waiting.another")
+        : waitingForAnswer() && !approvalWaiting() && credentialWaiting()
+          ? t("chat.waiting.credential")
+          : t("chat.waiting");
 
   // What the composer says while the Run works or waits: a screen wait names the
   // screen, and every other send redirects the Run instead of joining a queue.
   const redirectReason = () => {
+    if (myQuestionWaiting()) return t("chat.composer.question", { name: title() });
     if (waitingReason() === "control") return t("chat.composer.control", { name: title() });
     if (waitingReason() === "takeover") return t("chat.composer.takeover", { name: title() });
     return t("chat.composer.redirect", { name: title() });
@@ -777,7 +804,6 @@ export default function ChatView(props: ChatViewProps) {
           botName={bot?.name ?? t("group.member")}
           botPicture={bot?.picture ?? undefined}
           waitingName={userNameOf(approval.waiting_on)}
-          expired={props.expired[approval.approval] === true}
         />
       );
     }
@@ -788,7 +814,6 @@ export default function ChatView(props: ChatViewProps) {
         botPicture={bot?.picture ?? props.bot?.picture ?? undefined}
         group={!!props.group}
         pending={false}
-        expired={props.expired[approval.approval] === true}
         onDecide={props.onDecide}
       />
     );
@@ -831,7 +856,6 @@ export default function ChatView(props: ChatViewProps) {
             botName={bot()?.name ?? t("group.member")}
             botPicture={bot()?.picture ?? undefined}
             waitingName={userNameOf(card().waiting_on)}
-            expired={props.expired[card().approval] === true}
             position={position()}
             total={waiting().length}
             onNavigate={show}
@@ -1305,6 +1329,46 @@ export default function ChatView(props: ChatViewProps) {
                                 pageEvents={props.pageEvents}
                                 onOpen={showPage}
                               />
+                            </Match>
+                            <Match
+                              when={card().kind === "question" ? (card().question ?? null) : null}
+                            >
+                              {(id) => {
+                                const question = () =>
+                                  props.questions[id()] ?? {
+                                    question: id(),
+                                    answer: null,
+                                    message: message.id,
+                                    run: message.run ?? "",
+                                    chat: message.chat,
+                                    bot: message.author.kind === "bot" ? message.author.id : "",
+                                    acting: message.acting ?? "",
+                                    step: 0,
+                                    index: 0,
+                                    call: "",
+                                    input: (card().input ?? {
+                                      text: message.text,
+                                    }) as QuestionView["input"],
+                                    decision: null,
+                                    expired: false,
+                                    expires_at: null,
+                                    closed: false,
+                                    seq: message.seq,
+                                  };
+                                return (
+                                  <QuestionCard
+                                    question={question()}
+                                    text={message.text}
+                                    botName={botOf(question().bot)?.name ?? botName()}
+                                    botPicture={props.bot?.picture ?? undefined}
+                                    viewer={props.account.id}
+                                    actingName={userNameOf(question().acting)}
+                                    pending={props.decidingQuestion === question().question}
+                                    closed={question().closed === true}
+                                    onDecide={props.onDecideQuestion}
+                                  />
+                                );
+                              }}
                             </Match>
                           </Switch>
                         )}

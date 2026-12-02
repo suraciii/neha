@@ -25,9 +25,11 @@ On the roster row Waiting takes precedence over Working, and Working over Unread
 
 ## Waiting
 
-A Run waits for the User when a Question, an Approval, or a Credential request lands, when a Bot asks the User to take control of its screen, or when the User takes control. [Bot](../bot/product.md#asking-before-an-action) states when a Bot asks, and [Bot design](../bot/design.md) records each wait and its reason.
+A Run waits for the User when a Question, an Approval, or a Credential request lands, when a Bot asks the User to take control of its screen, or when the User takes control. [Bot Questions](../bot/product.md#questions) owns Questions, [Bot asking](../bot/product.md#asking-before-an-action) owns Approvals, and [Bot design](../bot/design.md) records each wait and its reason.
 
-An answer ends the waiting Card: an Allow or a saved value lets the Run continue, and a Deny or a decline ends it. A stop or a new Message ends it as well. [Bot](../bot/product.md#asking-before-an-action) and [Chat](chat/product.md#stopping) state each.
+An answer ends the waiting Card: an Allow or a saved value lets the Run continue, and a Deny or a decline ends it. A Question's answer or Skip lets the Run continue, and Skip writes no Message. An expired Approval, Question, or Credential request takes no answer, and the Run continues.
+
+A new Message redirects a waiting Run unless it answers an open Question. [Bot Questions](../bot/product.md#questions) states the exception.
 
 A Run that waited for the screen resumes when the User gives it back, when the User cannot take over, or when no client watches the screen for a while. A request also ends when the User leaves the conversation, the Computer is revoked, or the Run is cancelled.
 
@@ -40,7 +42,7 @@ A Card has a kind. [Message](message/product.md) states how a Message carries a 
 | Kind | What it holds | What the User does with it | Owner |
 | --- | --- | --- | --- |
 | Approval | An action and its details | Allows, always allows, or denies | [Bot](../bot/product.md#asking-before-an-action) |
-| Question | A question and its options | Answers | [Bot](../bot/product.md) |
+| `question` | A question, optional options, and optional supporting text | Answers or skips | [Bot](../bot/product.md#questions) |
 | Takeover request | A Bot's ask for the User to take control | Takes control or declines | [Computer](../computer/product.md) |
 | Task | A state, an owner, an assignee, tags, and dependencies | Creates, assigns, or cancels by its condition; a Bot claims it | [Board](../board/product.md) |
 | Page Card | A Page and the version its Message showed | Opens it | [Library](../library/product.md#page-card) |

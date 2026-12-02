@@ -28,6 +28,8 @@ import type {
   PageCardReference,
   PlanEntry,
   PlanState,
+  QuestionDecision,
+  QuestionInput,
   RunStatus,
   RunWaitReason,
   TakeoverAnswer,
@@ -59,6 +61,7 @@ import type {
   StepView,
   UserView,
   CreatedInvitation as WireCreatedInvitation,
+  QuestionView as WireQuestionView,
 } from "@/generated/state";
 import type {
   BotPicture,
@@ -85,6 +88,8 @@ import type {
   MessageSendResult as WireMessageSendResult,
 } from "@/generated/surface";
 import type { Usage } from "@/generated/usage";
+
+export { PROTOCOL_VERSION } from "@/generated/surface";
 
 export type {
   Account,
@@ -127,6 +132,8 @@ export type {
   PlanState,
   ProviderProtocol,
   ProviderView as Provider,
+  QuestionDecision,
+  QuestionInput,
   Role,
   RunStatus,
   RunWaitReason,
@@ -295,6 +302,7 @@ export type Message = Omit<MessageView, "runs" | "mentions" | "all_bots" | "hand
   handoff?: Handoff;
 };
 export type Card = CardData;
+export type QuestionView = WireQuestionView & { closed?: boolean };
 
 // Chat and Group are distinct Conversation kinds. The tag is optional because
 // the Chat and Group read commands answer the untagged view shapes.
@@ -304,7 +312,7 @@ export const isGroup = (conversation: Conversation): conversation is Group =>
 
 // A Group Approval is complete only for its Acting User. Every other member
 // receives the bounded audience projection and can never answer it.
-export type GroupApproval = Approval | ApprovalAudienceView;
+export type GroupApproval = Approval | (ApprovalAudienceView & { expired?: boolean });
 export type GroupSendResult = WireMessageSendResult;
 
 // The record's event kinds, generated from the Rust definitions.
@@ -356,6 +364,9 @@ export interface Approval {
   index?: number | null;
   call?: string | null;
   decided?: boolean | null;
+  // The Space-recorded offer deadline and outcome. Absent on an old Space.
+  expires_at?: string | null;
+  expired?: boolean;
   // The folder a grant answer covers, when the reason is a grant.
   grant_folder?: string | null;
   // The cursor of `approval.requested`.
@@ -418,6 +429,10 @@ export interface VaultRequest {
   // carries the answers, so the Card shows a verdict instead of the form.
   saved: boolean;
   declined: boolean;
+  expires_at?: string | null;
+  expired?: boolean;
+  // The cursor of the request or outcome event the page last applied.
+  seq?: string;
 }
 
 // The answer of `vault_list`: the caller's entries and credential requests. A
@@ -429,18 +444,18 @@ export interface VaultList {
   requests: VaultRequest[];
 }
 
-// The answer of `vault_submit`: the request it answers, the entry it saved, and
-// the Run it lets work again.
-export interface VaultSubmitResult {
-  request: string;
-  entry: string;
-  run: string;
-}
-// The answer of `vault_decline`: the request it answers, and the Run it ends.
-export interface VaultDeclineResult {
-  request: string;
-  run: string;
-}
+// A successful answer may race the request's expiry. `expired` writes no
+// saved/declined outcome; the Record's expired event supplies the Card's state.
+export type VaultSubmitResult =
+  | { request: string; entry: string; run: string; status?: "saved" }
+  | { request: string; run: string; status: "expired" };
+export type VaultDeclineResult =
+  | { request: string; run: string; status?: "declined" }
+  | { request: string; run: string; status: "expired" };
+
+export type QuestionDecisionResult =
+  | { question: string; run: string; status?: "answered" | "skipped" }
+  | { question: string; run: string; status: "expired" };
 
 // The answer of `vault_update`: the entry it changed and the User whose Vault
 // holds it. The entry's metadata is read back with `vault_list`, never from
@@ -461,6 +476,13 @@ export interface VaultReplaceResult {
 // pending credential request, or a takeover request. Each is its own entry, so a
 // Chat with two of them needs two answers.
 export type AttentionEntry =
+  | {
+      kind: "question";
+      question: QuestionView;
+      chat: ChatView;
+      botName: string;
+      detail: string;
+    }
   | {
       kind: "approval";
       approval: Approval;
@@ -608,7 +630,7 @@ export interface ApiErrorBody {
 export interface Decision {
   approval: string;
   run: string;
-  status: "allowed" | "denied";
+  status: "allowed" | "denied" | "expired";
 }
 
 // What a stop answers: the Run it ended and the end it recorded.
@@ -705,6 +727,7 @@ export interface RunView {
   position?: number;
   // The approval a waiting run stops for.
   approval?: string | null;
+  question?: string | null;
   // The directory the run works in, when it named one.
   cwd?: string | null;
   // The write folder allowed for the next action, when an answered grant set one.

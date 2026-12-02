@@ -15,9 +15,9 @@ pub use model::{
     Continuation, Message, Model, ModelFailure, ModelReply, ModelRequest, Role, ToolCall, ToolSpec,
 };
 pub use run::{
-    Authorization, Compaction, Decision, Dispatched, LoopError, McpIdentity, RecordedCall,
-    Recorder, Resume, RunOutcome, RunRequest, Runtime, ScriptIdentity, VaultAnswer, Waiting,
-    WaitingApproval, WaitingCredential, Yield, call_id, chars_of, context_threshold,
-    estimate_tokens, message_chars, run,
+    Authorization, Compaction, Decision, Dispatched, LoopError, McpIdentity, QuestionAnswer,
+    RecordedCall, Recorder, Resume, RunOutcome, RunRequest, Runtime, ScriptIdentity, VaultAnswer,
+    Waiting, WaitingApproval, WaitingCredential, WaitingQuestion, Yield, call_id, chars_of,
+    context_threshold, estimate_tokens, message_chars, run,
 };
 pub use tools::SpaceCall;

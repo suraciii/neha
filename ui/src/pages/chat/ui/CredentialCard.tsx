@@ -23,6 +23,8 @@ export default function CredentialCard(props: CredentialCardProps) {
   const [value, setValue] = createSignal("");
   const saved = () => props.request.saved === true;
   const declined = () => props.request.declined === true;
+  const expired = () => props.request.expired === true;
+  const waiting = () => !saved() && !declined() && !expired();
   // A value of spaces may be a real secret, so the page does not trim it; it
   // only refuses to send nothing.
   const blank = () => value() === "";
@@ -30,7 +32,7 @@ export default function CredentialCard(props: CredentialCardProps) {
   function save(event: SubmitEvent) {
     event.preventDefault();
     const typed = value();
-    if (props.pending || typed === "") return;
+    if (props.pending || typed === "" || !waiting()) return;
     // The field clears as soon as the value leaves, so nothing on this page
     // holds it again: the Space seals the only copy it gets.
     setValue("");
@@ -70,14 +72,18 @@ export default function CredentialCard(props: CredentialCardProps) {
       </p>
       <p class="credential__warning">{t("chat.credential.warning", { name: props.botName })}</p>
       <Show
-        when={!saved() && !declined()}
+        when={waiting()}
         fallback={
           <p
-            class={`approval__outcome ${declined() ? "approval__outcome--denied" : ""}`}
+            class={`approval__outcome ${declined() && !expired() ? "approval__outcome--denied" : ""} ${expired() ? "approval__outcome--expired" : ""}`}
             role="status"
           >
-            <Icon name={saved() ? "check" : "x"} size="sm" />
-            {saved() ? t("chat.credential.saved") : t("chat.credential.declined")}
+            <Icon name={expired() ? "clock" : saved() ? "check" : "x"} size="sm" />
+            {expired()
+              ? t("chat.credential.expired")
+              : saved()
+                ? t("chat.credential.saved")
+                : t("chat.credential.declined")}
           </p>
         }
       >
@@ -101,7 +107,7 @@ export default function CredentialCard(props: CredentialCardProps) {
             <button
               class="btn btn--quiet"
               type="button"
-              disabled={props.pending}
+              disabled={props.pending || !waiting()}
               onClick={() => props.onDecline(props.request)}
             >
               {t("chat.credential.notNow")}

@@ -8,7 +8,7 @@ use sqlx::{Connection, Row, SqliteConnection};
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 24;
+pub const SCHEMA_VERSION: i64 = 25;
 
 /// The statements that create the tables of schema version 1.
 ///
@@ -223,6 +223,9 @@ const VERSION_TWENTY_FOUR_STATEMENTS: [&str; 2] = [
     "CREATE INDEX IF NOT EXISTS passkeys_account ON passkeys(account_id)",
 ];
 
+/// Version 25 carries Questions and unattended request expiry in the record vocabulary.
+const VERSION_TWENTY_FIVE_STATEMENTS: [&str; 0] = [];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -255,6 +258,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_TWENTY_TWO_STATEMENTS,
     &VERSION_TWENTY_THREE_STATEMENTS,
     &VERSION_TWENTY_FOUR_STATEMENTS,
+    &VERSION_TWENTY_FIVE_STATEMENTS,
 ];
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
@@ -1238,5 +1242,56 @@ mod tests {
         assert_eq!(owner, "owner");
         assert_eq!(sealed, "sealed");
         assert_eq!(ciphertext, vec![0, 1]);
+    }
+
+    #[tokio::test]
+    async fn upgrades_a_version_twenty_four_database_for_questions_and_expiry() {
+        use neha::id::Id;
+
+        let mut connection = SqliteConnection::connect(":memory:").await.unwrap();
+        migrate(&mut connection).await.unwrap();
+        let author = serde_json::json!({"kind": "user", "id": Id::new()}).to_string();
+        sqlx::query(
+            "INSERT INTO events \
+             (seq, kind, class, version, at, author, acting, command, data) \
+             VALUES (1, 'neha.user.joined', 'authority', 1, 0, ?, NULL, NULL, \
+             '{\"display_name\":\"Ada\",\"is_admin\":true}')",
+        )
+        .bind(author)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO passkeys \
+             (credential_id, account_id, passkey, created_at) \
+             VALUES (?, ?, ?, 0)",
+        )
+        .bind(vec![1_u8, 2, 3])
+        .bind("account")
+        .bind("passkey")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        sqlx::query("PRAGMA user_version = 24")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+
+        migrate(&mut connection).await.unwrap();
+
+        assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+        let data: String = sqlx::query_scalar("SELECT data FROM events WHERE seq = 1")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+        let decoded = neha::record::EventKind::UserJoined
+            .decode(&serde_json::from_str(&data).unwrap())
+            .unwrap();
+        assert!(matches!(decoded, neha::record::EventData::UserJoined(_)));
+        let passkey: String = sqlx::query_scalar("SELECT passkey FROM passkeys")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(passkey, "passkey");
     }
 }

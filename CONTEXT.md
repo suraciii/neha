@@ -193,8 +193,12 @@ _Avoid_: home, volume, sandbox disk
 One pass of a Bot's loop, from a request to a reply or a failure. A Run holds Steps and the Actions the Bot took.
 _Avoid_: turn, job, execution
 
+**Unattended Run**:
+A Run that no User's Message started, including a Run started by a Bot's Message or another non-User source.
+_Avoid_: background Run, headless Run
+
 **Acting User**:
-The User a Run acts for and whose authority it holds. Approvals go to the Acting User, and a Page the Bot authors in the Run belongs to them.
+The User a Run acts for and whose authority it holds. Approvals and Questions go to the Acting User, and a Page the Bot authors in the Run belongs to them.
 _Avoid_: requester, initiator
 
 **Step**:
@@ -220,6 +224,14 @@ _Avoid_: internal action, loop action
 **Approval**:
 A request from a Bot's loop to the Acting User, asking whether one Action may run. The User answers Allow, Always allow, or Deny.
 _Avoid_: permission, consent, confirmation (as the term)
+
+**Question**:
+A Bot's single question to the Acting User within a Run, shown as one Question Card. An answer becomes a User Message; Skip produces none.
+_Avoid_: prompt, survey
+
+**Request expiry**:
+The Space-recorded end of an unattended Run's Approval, Question, or Credential request when its configured time limit elapses.
+_Avoid_: timeout, offer expiry
 
 **Rule**:
 A lasting choice by a User that a kind of Action always asks (Ask) or allows (Allow). Also called an Ask rule or an Allow rule, to tell it from a Memory rule.

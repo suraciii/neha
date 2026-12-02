@@ -413,6 +413,7 @@ async fn work(
                         &server.approvals,
                         &run,
                         &server.runs,
+                        &server.expiry,
                     )
                     .instrument(run_span.clone())
                     .await
@@ -563,6 +564,7 @@ async fn work(
                         &server.approvals,
                         pending,
                         &server.runs,
+                        &server.expiry,
                     )
                     .instrument(run_span.clone())
                     .await;

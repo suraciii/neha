@@ -146,11 +146,11 @@ export default function App() {
     createGroup,
     deleteGroup,
     decideApproval,
+    decideQuestion,
     decideTakeover,
     declineCredential,
     dispose,
     dropGrant,
-    expiredApprovals,
     finishChatRetire,
     focus,
     focusMessage,
@@ -536,7 +536,6 @@ export default function App() {
                   activity={activity}
                   stoppedActivity={stoppedActivity}
                   shownActivity={shownActivity}
-                  expiredApprovals={expiredApprovals}
                   waitingOf={waitingOf}
                   waitingRunOf={waitingRunOf}
                   errorText={errorText}
@@ -573,6 +572,7 @@ export default function App() {
                   deleteGroup={deleteGroup}
                   stopRun={stopRun}
                   decideApproval={decideApproval}
+                  decideQuestion={decideQuestion}
                   saveCredential={saveCredential}
                   declineCredential={declineCredential}
                   allowAllApprovals={allowAllApprovals}

@@ -18,9 +18,6 @@ interface ApprovalCardProps {
   botPicture?: { shape: BotShape; colour: BotColour; value?: number | null };
   // The answer for this approval is on its way to the Space.
   pending: boolean;
-  // The offer ended without an answer, so the card shows that outcome and takes
-  // no answer. The page decides this: the record holds no time.
-  expired?: boolean;
   // The cards the Chat still waits on, and where this one stands among them.
   // The stream shows one at a time, so the card names the place and the way to
   // the others.
@@ -99,8 +96,8 @@ function scopeText(scope: ApprovalScope | string): string {
 
 // Whether the card still takes an answer: it waits, and its offer has not
 // ended.
-function isAnswerable(approval: Approval, expired: boolean): boolean {
-  return !expired && isWaitingApproval(approval);
+function isAnswerable(approval: Approval): boolean {
+  return approval.expired !== true && isWaitingApproval(approval);
 }
 
 // One action a Bot waits to run until the User answers.
@@ -203,15 +200,16 @@ export default function ApprovalCard(props: ApprovalCardProps) {
 
   // What the answer was. The card shows the outcome in place of its actions.
   const outcome = () => {
+    if (props.approval.expired) return t("approval.outcome.expired");
     if (props.approval.decided === true) return t("approval.outcome.allowed");
     if (props.approval.decided === false) return t("approval.outcome.denied");
-    if (props.expired) return t("approval.outcome.expired");
     return null;
   };
 
   // What the outcome's mark says: a check for an allow, an x for a deny, and a
   // clock for an offer that ended. The word beside it carries the meaning.
   const outcomeMark = () => {
+    if (props.approval.expired) return "clock";
     if (props.approval.decided === false) return "x";
     if (props.approval.decided === true) return "check";
     return "clock";
@@ -224,7 +222,12 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   const stacked = () => total() > 1 && outcome() === null;
 
   return (
-    <article class="approval" aria-live="polite" data-approval={props.approval.approval}>
+    <article
+      class="approval"
+      aria-live="polite"
+      data-approval={props.approval.approval}
+      tabindex={-1}
+    >
       <header class="approval__head">
         <BotAvatar
           name={props.botName}
@@ -281,7 +284,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
         when={outcome() === null}
         fallback={
           <p
-            class={`approval__outcome ${props.approval.decided === false ? "approval__outcome--denied" : ""} ${props.expired ? "approval__outcome--expired" : ""}`}
+            class={`approval__outcome ${props.approval.decided === false ? "approval__outcome--denied" : ""} ${props.approval.expired ? "approval__outcome--expired" : ""}`}
             role="status"
           >
             <Icon name={outcomeMark()} size="sm" />
@@ -293,7 +296,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
           <button
             class="btn btn--primary"
             type="button"
-            disabled={props.pending || !isAnswerable(props.approval, props.expired === true)}
+            disabled={props.pending || !isAnswerable(props.approval)}
             onClick={() => props.onDecide(props.approval, true, false)}
           >
             {t("chat.approval.allowOnce")}
@@ -302,7 +305,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
             <button
               class="btn btn--quiet"
               type="button"
-              disabled={props.pending || !isAnswerable(props.approval, props.expired === true)}
+              disabled={props.pending || !isAnswerable(props.approval)}
               onClick={() => props.onDecide(props.approval, true, true)}
             >
               {t("chat.approval.alwaysAllow")}
@@ -311,7 +314,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
           <button
             class="btn btn--danger"
             type="button"
-            disabled={props.pending || !isAnswerable(props.approval, props.expired === true)}
+            disabled={props.pending || !isAnswerable(props.approval)}
             onClick={() => props.onDecide(props.approval, false, false)}
           >
             {t("chat.approval.deny")}

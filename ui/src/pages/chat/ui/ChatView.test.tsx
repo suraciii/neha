@@ -109,7 +109,6 @@ interface Overrides {
   computer?: Computer | null;
   messages?: Message[];
   approvals?: Approval[];
-  expired?: Record<string, boolean>;
   status?: ChatStatus;
   busy?: boolean;
   canStop?: boolean;
@@ -142,7 +141,8 @@ function view(overrides: Overrides = {}) {
     files: {},
     approvals: overrides.approvals ?? [],
     credentials: [],
-    expired: overrides.expired ?? {},
+    questions: {},
+    decidingQuestion: null,
     answering: null,
     onSaveCredential: () => undefined,
     onDeclineCredential: () => undefined,
@@ -161,6 +161,7 @@ function view(overrides: Overrides = {}) {
     deciding: null,
     error: null,
     onDecide: overrides.onDecide ?? (() => undefined),
+    onDecideQuestion: () => undefined,
     onAllowAll: overrides.onAllowAll ?? (() => undefined),
     onBack: () => undefined,
     onBot: overrides.onBot ?? (() => undefined),
@@ -667,8 +668,11 @@ describe("ChatView", () => {
 
   it("keeps an answered card's outcome and shows an ended offer as expired", () => {
     const screen = view({
-      approvals: [{ ...firstUse, decided: true }, { ...secondUse, decided: false }, firstUse],
-      expired: { a1: true },
+      approvals: [
+        { ...firstUse, decided: true },
+        { ...secondUse, decided: false },
+        { ...firstUse, expired: true },
+      ],
     });
 
     expect(texts(screen.container, ".approval__outcome")).toEqual([
@@ -759,7 +763,8 @@ describe("ChatView", () => {
           files={{}}
           approvals={[]}
           credentials={[]}
-          expired={{}}
+          questions={{}}
+          decidingQuestion={null}
           answering={null}
           submitting={false}
           status="idle"
@@ -778,6 +783,7 @@ describe("ChatView", () => {
           onSaveCredential={() => undefined}
           onDeclineCredential={() => undefined}
           onDecide={() => undefined}
+          onDecideQuestion={() => undefined}
           onAllowAll={() => undefined}
           onBack={() => undefined}
           onBot={() => undefined}

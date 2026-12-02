@@ -120,7 +120,7 @@ pub(super) async fn approval_decide(
             ));
         }
     }
-    if view.decided.is_some() {
+    if view.decided.is_some() || view.expired {
         return Err(ApiError::invalid_argument(
             "the approval is already decided",
         ));
@@ -144,7 +144,7 @@ pub(super) async fn approval_decide(
     // run first is seen here: a stopped run never resumes from an answer that
     // landed after it.
     let _gate = context.runs.gate(view.bot).await;
-    {
+    let due = {
         let state = context
             .state
             .lock()
@@ -163,12 +163,45 @@ pub(super) async fn approval_decide(
         }
         if state
             .approval(approval)
-            .is_some_and(|view| view.decided.is_some())
+            .is_some_and(|view| view.decided.is_some() || view.expired)
         {
             return Err(ApiError::invalid_argument(
                 "the approval is already decided",
             ));
         }
+        crate::expiry::due_request(
+            &state,
+            &context.expiry,
+            crate::expiry::ExpiryKind::Approval,
+            approval,
+        )
+    };
+    if let Some(due) = due {
+        let result = json!({
+            "approval": approval,
+            "run": view.run,
+            "user": account.id,
+            "status": "expired",
+        });
+        let appended = append(
+            context.store,
+            context.state,
+            command_id,
+            fingerprint,
+            vec![crate::expiry::expiry_draft(due)],
+            Some(result.clone()),
+            None,
+        )
+        .await?;
+        if appended.existing {
+            return recorded_outcome(context.store, command_id).await;
+        }
+        return Ok(Outcome {
+            committed: appended.events.last().map(|event| event.seq),
+            result,
+            queued: vec![view.bot],
+            events: appended.events,
+        });
     }
 
     // A lasting answer records the derived rule in the same transaction, and

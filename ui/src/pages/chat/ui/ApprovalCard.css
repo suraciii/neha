@@ -202,6 +202,74 @@
   }
 }
 
+/* A Question uses the same raised shell as an Approval. Its text and choices
+   stay in the Message's reading measure, with one quiet status for its outcome. */
+.question__detail,
+.question__waiting,
+.question__time,
+.question__answer {
+  margin: 8px 0 0;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.question__waiting,
+.question__time {
+  color: var(--ink-3);
+}
+
+.question__answer {
+  white-space: pre-wrap;
+}
+
+.question__form {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.question__options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.question__options legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.question__option {
+  min-height: 40px;
+  padding: 0 12px;
+  text-align: left;
+}
+
+.question__text {
+  min-height: 64px;
+  resize: vertical;
+}
+
+.question:focus {
+  outline: 2px solid var(--attention);
+  outline-offset: 2px;
+}
+
 /* A credential request shares the Approval Card's shell and title: the entry's
    name is the heading, the purpose and the warning are the body, and the field
    and its two answers close the card. */
@@ -251,7 +319,7 @@
 
 /* A notification opens the Chat at its Card, which takes focus: the ring says
    which Card the User landed on. */
-.credential:focus {
+.approval:focus {
   outline: 2px solid var(--attention);
   outline-offset: 2px;
 }

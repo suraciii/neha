@@ -70,6 +70,7 @@ mod oauth_sign_in;
 mod page;
 mod plugins;
 mod providers;
+mod questions;
 mod runs;
 mod search;
 mod skill;
@@ -135,6 +136,7 @@ use providers::{
     provider_add, provider_connect, provider_list, provider_refresh, provider_remove,
     provider_update,
 };
+use questions::question_decide;
 #[cfg(test)]
 use runs::ExposedMcpTool;
 pub(crate) use runs::McpCatalog;
@@ -311,6 +313,8 @@ pub struct CommandContext<'a> {
     /// start's read and event: the record's order then decides which access a
     /// run pins.
     pub runs: &'a crate::runs::RunQueue,
+    /// The clock and limit for unattended waiting requests.
+    pub expiry: crate::expiry::Expiry,
     /// The live event stream a command may broadcast on.
     pub events: &'a tokio::sync::broadcast::Sender<Event>,
     /// Tells the sockets a command ended their session.
@@ -628,6 +632,28 @@ pub async fn execute(
             )
             .await
         }
+        CommandCall::QuestionDecide { question, decision } => {
+            question_decide(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                question,
+                decision,
+            )
+            .await
+        }
+        CommandCall::QuestionList { conversation } => read(context.state, |state| {
+            if !state.reads_conversation(conversation, account.id) {
+                return Err(ApiError::not_found("no such Conversation"));
+            }
+            let views = state
+                .questions_in(conversation)
+                .into_iter()
+                .map(|view| serde_json::to_value(view).map_err(json_error))
+                .collect::<Result<Vec<_>, _>>()?;
+            serde_json::to_value(views).map_err(json_error)
+        }),
         CommandCall::TakeoverDecide {
             run,
             request,
@@ -1953,6 +1979,7 @@ pub async fn bot_page_save(
             ),
             result: None,
             csp: None,
+            question: None,
         };
         drafts.push(EventDraft::new(
             EventKind::MessageAdded,
@@ -2319,6 +2346,11 @@ fn is_vault_call(call: &neha::record::RecordedCall) -> bool {
     call.server.is_none() && neha_loop::tools::is_vault(&call.tool)
 }
 
+/// Returns whether a recorded call asks the User a Question.
+fn is_question_call(call: &neha::record::RecordedCall) -> bool {
+    call.server.is_none() && neha_loop::tools::is_question(&call.tool)
+}
+
 /// Returns the answer the Model reads for one replayed plan call.
 ///
 /// A successful plan call's answer is derived from the list the record keeps.
@@ -2388,6 +2420,19 @@ fn replayed_vault_answer(
         .map(str::to_owned)
         .or_else(|| call.refused.clone())
         .unwrap_or_else(|| REPLAYED_VAULT_RESULT.to_owned())
+}
+
+/// Returns the answer the Model reads for one replayed Question call.
+fn replayed_question_answer(
+    state: &State,
+    run: Id,
+    step: u32,
+    call: &neha::record::RecordedCall,
+) -> String {
+    state
+        .question_answer(run, step, &call.call)
+        .or_else(|| call.refused.clone())
+        .unwrap_or_else(|| "the Question has no recorded answer".to_owned())
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -2645,7 +2690,7 @@ async fn append_request(
     Ok(appended)
 }
 
-fn apply(state: &Mutex<State>, events: &[Event]) -> Result<(), ApiError> {
+pub(crate) fn apply(state: &Mutex<State>, events: &[Event]) -> Result<(), ApiError> {
     let mut state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
     for event in events {
         state.apply(event).map_err(ApiError::internal)?;
@@ -2893,6 +2938,7 @@ mod tests {
         library: tokio::sync::Mutex<()>,
         roles: tokio::sync::Mutex<()>,
         runs: RunQueue,
+        expiry: crate::expiry::Expiry,
         events: tokio::sync::broadcast::Sender<Event>,
         revocations: tokio::sync::broadcast::Sender<Id>,
         catalog: CatalogStore,
@@ -2936,6 +2982,10 @@ mod tests {
                 library: tokio::sync::Mutex::new(()),
                 roles: tokio::sync::Mutex::new(()),
                 runs: RunQueue::new(),
+                expiry: crate::expiry::Expiry::with_clock(
+                    std::sync::Arc::new(crate::expiry::SystemClock),
+                    std::time::Duration::from_secs(30 * 60),
+                ),
                 events,
                 revocations,
                 catalog,
@@ -2970,6 +3020,7 @@ mod tests {
                 library: &self.library,
                 roles: &self.roles,
                 runs: &self.runs,
+                expiry: self.expiry.clone(),
                 events: &self.events,
                 revocations: &self.revocations,
                 catalog: &self.catalog,
@@ -3461,6 +3512,7 @@ mod tests {
             error: None,
             approval: None,
             vault_request: None,
+            question: None,
             cwd: None,
             cwd_writable: false,
             once_grant: None,
@@ -17855,6 +17907,7 @@ mod tests {
             runs: &space.runs,
             blobs: &space.blobs,
             approvals: &space.approvals,
+            expiry: space.expiry.clone(),
             bot,
             acting: owner,
             run,
@@ -19018,6 +19071,7 @@ mod tests {
             runs: &space.runs,
             blobs: &space.blobs,
             approvals: &space.approvals,
+            expiry: space.expiry.clone(),
             bot,
             acting: owner,
             run,
@@ -19327,6 +19381,7 @@ mod tests {
             runs: &space.runs,
             blobs: &space.blobs,
             approvals: &space.approvals,
+            expiry: space.expiry.clone(),
             bot,
             acting: owner,
             run,
@@ -19407,6 +19462,41 @@ mod tests {
         let state = space.state.lock().unwrap();
         let view = state.runs.get(&run).unwrap();
         assert_eq!(view.actions[0].image.as_deref(), Some(digest.as_str()));
+    }
+}
+
+#[cfg(feature = "test-support")]
+mod question_pause {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use neha::id::Id;
+    use tokio::sync::Notify;
+
+    type QuestionPause = (Arc<Notify>, Arc<Notify>);
+    static QUESTION_PAUSES: Mutex<Option<HashMap<Id, QuestionPause>>> = Mutex::new(None);
+
+    /// Installs a pause before a Message takes a candidate Question's Bot gate.
+    pub(crate) fn pause_for_test(bot: Id) -> QuestionPause {
+        let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        QUESTION_PAUSES
+            .lock()
+            .expect("question pause lock")
+            .get_or_insert_with(HashMap::new)
+            .insert(bot, pause.clone());
+        pause
+    }
+
+    /// Waits before the gate is taken, so another device can decide first.
+    pub(crate) async fn before_gate(bot: Id) {
+        let pause = QUESTION_PAUSES
+            .lock()
+            .ok()
+            .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&bot)));
+        if let Some((reached, release)) = pause {
+            reached.notify_one();
+            release.notified().await;
+        }
     }
 }
 
@@ -20001,6 +20091,16 @@ pub mod test_support {
         std::sync::Arc<tokio::sync::Notify>,
     ) {
         super::redirect_pause::pause_for_test(bot)
+    }
+
+    /// Installs a pause before a Message takes a candidate Question's Bot gate.
+    pub fn pause_question_for_test(
+        bot: Id,
+    ) -> (
+        std::sync::Arc<tokio::sync::Notify>,
+        std::sync::Arc<tokio::sync::Notify>,
+    ) {
+        super::question_pause::pause_for_test(bot)
     }
 
     /// Installs a pause after one Bot's next memory write commits; returns

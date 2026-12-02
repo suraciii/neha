@@ -261,6 +261,7 @@ The machine ends the command it was running when the channel drops, so no action
 | An older record uses `real` or `managed` | An old `real` Computer reads as Local and an old `managed` one as Hosted. No action is needed. |
 | `pair` or `computer run` reports the workspace is inside the configuration directory | The configuration directory is `~/.config/neha` by default, and a Workspace root inside it is refused. Pair again with `--workspace` outside that directory. |
 | `chat send` stops with a run waiting for approval | Answer the card in a terminal, or use `neha approval allow <approval-id>` from the ids it printed. [Approvals](approvals.md) covers it. |
+| `chat send` stops with a run waiting for a Question | Send another Message in that Chat or Group to answer it, or use `neha question answer <question-id>`. `neha question skip <question-id>` continues without an answer Message. |
 | The ticket is not valid | A ticket lasts one pairing and one Space start. Restart the Space, then run `neha computer pair` again; a signed-in CLI can also ask for a ticket when no ticket file is present. |
 | A read reports the path is hidden from this Computer | The path is inside the Computer's configuration directory, which granted mode hides from Bots. A Bot with full access reads it; turn full access off to hide it again. |
 | A Bot's folder is refused | The daemon reports `it contains a hard link`, `it contains a symlink`, or `it contains a special file`, or `it is a symlink` or `it is not a directory` when the folder itself is the problem, or the folder exceeds its scan limits (about 10,000 entries and 8 levels deep). Delete those entries from `~/.neha/workspaces/<bot-id>`, or from your `--workspace` folder, then start `computer run` again. |
@@ -281,7 +282,7 @@ The machine ends the command it was running when the channel drops, so no action
 - There is no client command to start, stop, or delete a Hosted Computer, and no on-demand stop for a process-local one. A worker-backed Hosted Computer wakes and stops from its work and idle settings; the Supervisor is internal. A provider-backed Hosted machine is not specified yet.
 - A worker-backed Hosted Computer has a screen and a browser of its own, which its User can watch and take control of ([screen](screen.md)); a process-local one has neither, and no Hosted Computer has a Vault credential yet.
 - A Hosted Computer asks before only the first use of its screen; [Approvals](approvals.md) covers the gate for an action it runs.
-- An approval of a run no User is with does not expire yet. A Question and an independent reviewer are not available.
+- An independent reviewer of approvals is not available.
 - The screen and process streams are not shown or carried by this channel yet.
 - A Local Computer runs on Linux under bubblewrap. On Windows it runs as a
   managed Bot folder: file tools stay inside that folder, but commands run with
