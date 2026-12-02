@@ -17,6 +17,7 @@ pub mod metrics;
 pub mod model;
 pub use model::catalog;
 pub mod oauth;
+pub mod passkey;
 pub mod plugin_index;
 pub mod plugins;
 mod proxy;

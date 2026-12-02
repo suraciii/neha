@@ -24,7 +24,7 @@ use neha_space::{
     start_with_worker_config,
 };
 
-async fn running() -> (tempfile::TempDir, Running, String) {
+pub(crate) async fn running() -> (tempfile::TempDir, Running, String) {
     let dir = tempfile::tempdir().unwrap();
     let home = test_home(dir.path());
     let running = crate::start(home, 0).await.unwrap();
@@ -52,7 +52,12 @@ fn s3_config(storage: &S3Storage) -> String {
     )
 }
 
-async fn join(running: &Running, invite: &str, name: &str, password: &str) -> serde_json::Value {
+pub(crate) async fn join(
+    running: &Running,
+    invite: &str,
+    name: &str,
+    password: &str,
+) -> serde_json::Value {
     let secret = invite.split_once('#').unwrap().1;
     reqwest::Client::new()
         .post(format!("{}/api/join", running.url()))
@@ -13295,7 +13300,7 @@ async fn expect_answer(socket: &mut Socket, id: Id) -> Result<Value, (ErrorCode,
 }
 
 /// Opens a home whose local ticket stays inside this test's directory.
-fn test_home(root: &std::path::Path) -> Home {
+pub(crate) fn test_home(root: &std::path::Path) -> Home {
     test_home_in(root, &root.join("config"))
 }
 

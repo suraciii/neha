@@ -17,6 +17,23 @@ Owned by identity. [CLI](../cli/product.md) and [Computer](../computer/product.m
 6. A client that loads the Space's own pages keeps its token only in an HttpOnly cookie. Any other client sends its token in the Authorization header.
 7. An invitation admits one User, and the Space stores only a hash of its secret.
 
+## Passkey
+
+A Space offers a passkey when its browser origin is one a browser treats as secure: HTTPS, or the loopback `.localhost` address a Local Space serves. Both ceremonies use that origin as their expected origin, and the RP ID is its exact DNS hostname.
+
+Each ceremony starts with a challenge the Space holds for five minutes and binds to one account and one purpose; a challenge authorizes one completion, so two responses with one challenge earn one result.
+
+| Ceremony | Starts with | Accepted when |
+| --- | --- | --- |
+| Registration | a signed-in User asks | the response covers the challenge, matches the origin and the relying party, and shows user verification |
+| Sign-in | a display name asks | the credential belongs to that account, the response covers the challenge and matches origin and relying party, its signature verifies with the stored key, and user verification is present |
+
+A registration stores four things, and no private key: the credential's identifier, its public key, the account it belongs to, and the counter the authenticator reports. The Space never receives a private key, so the record cannot sign anything.
+
+A sign-in inserts the session the password path inserts, under the same lifetime. A failed assertion counts against the same display-name and source budgets as a failed password.
+
+Attestation is none. An authenticator that reports a zero counter is accepted. A User removes one passkey at a time from a signed-in session.
+
 ## Sessions
 
 A signed-in client is one row of the `sessions` table: an identifier the wire carries, the digest of its token, its account, the kind of client, the name the client gave, when it signed in, and when it last acted. The table replaces the older token table, and an upgrade copies its rows as sessions of an unknown client.

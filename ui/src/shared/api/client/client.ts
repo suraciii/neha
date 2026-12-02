@@ -27,6 +27,18 @@ export interface LoginChallenge {
 
 export type LoginResult = Account | LoginChallenge;
 
+/** One ceremony the Space started: its identifier and the options to run. */
+export interface PasskeyOptions {
+  challenge: string;
+  options: unknown;
+}
+
+/** A passkey the account holds, as Settings lists it. */
+export interface PasskeyView {
+  id: string;
+  createdAt: number;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     credentials: "same-origin",
@@ -43,6 +55,23 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(response.status, body.code, body.message);
   }
   return (await response.json()) as T;
+}
+
+async function requestVoid(path: string, init?: RequestInit): Promise<void> {
+  const response = await fetch(path, {
+    credentials: "same-origin",
+    headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
+    ...init,
+  });
+  if (!response.ok) {
+    let body: ApiErrorBody = { code: "http_error", message: `Request failed (${response.status})` };
+    try {
+      body = (await response.json()) as ApiErrorBody;
+    } catch {
+      // A refusal without a body still carries its status.
+    }
+    throw new ApiError(response.status, body.code, body.message);
+  }
 }
 
 export const api = {
@@ -68,6 +97,26 @@ export const api = {
     request<Account>("/api/login", {
       method: "POST",
       body: JSON.stringify({ display_name: displayName, challenge, totp }),
+    }),
+  passkeys: () => request<PasskeyView[]>("/api/passkey"),
+  removePasskey: (id: string) =>
+    requestVoid(`/api/passkey/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  passkeyRegisterStart: () =>
+    request<PasskeyOptions>("/api/passkey/register/start", { method: "POST" }),
+  passkeyRegisterFinish: (challenge: string, credential: unknown) =>
+    request<PasskeyView>("/api/passkey/register/finish", {
+      method: "POST",
+      body: JSON.stringify({ challenge, credential }),
+    }),
+  passkeyLoginStart: (displayName: string) =>
+    request<PasskeyOptions>("/api/passkey/login/start", {
+      method: "POST",
+      body: JSON.stringify({ displayName }),
+    }),
+  passkeyLoginFinish: (displayName: string, challenge: string, credential: unknown) =>
+    request<Account>("/api/passkey/login/finish", {
+      method: "POST",
+      body: JSON.stringify({ displayName, challenge, credential }),
     }),
   // The bytes are the body; the name and media type ride in the query.
   uploadFile: async (

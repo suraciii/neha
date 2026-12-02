@@ -49,6 +49,7 @@ prometheus.workspace = true
 tracing-opentelemetry.workspace = true
 sad-web-push = { version = "0.12", default-features = false }
 p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
+webauthn-rs = { version = "0.6.2", default-features = false, features = ["danger-allow-state-serialisation"] }
 
 [target.'cfg(unix)'.dependencies]
 # The stdio sandbox's working-directory walk binds each step to an opened
@@ -67,6 +68,7 @@ tracing-subscriber.workspace = true
 tempfile = "3"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tokio-tungstenite = "0.30"
+webauthn-authenticator-rs = { version = "0.6.2", default-features = false, features = ["softpasskey"] }
 
 # The Space's integration tests, one binary.
 [[test]]

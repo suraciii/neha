@@ -30,6 +30,7 @@ import type { SettingsSection } from "../model/settings";
 import type { AdminComputer, DesktopCapability } from "../model/store";
 import { sameVaultBots } from "../model/vault";
 import AccountAuthenticator from "./AccountAuthenticator";
+import AccountPasskeys from "./AccountPasskeys";
 import ModelSection from "./ModelSection";
 import QrCode from "./QrCode";
 
@@ -2067,6 +2068,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   <p class="settings-section__meta">
                     {props.account.display_name} · {roleLabel(props.account.role)}
                   </p>
+
+                  <AccountPasskeys />
 
                   <AccountAuthenticator
                     userId={props.account.id}

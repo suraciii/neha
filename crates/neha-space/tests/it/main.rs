@@ -4,6 +4,7 @@ mod browser_client;
 mod commands;
 mod identity;
 mod multiuser;
+mod passkey;
 mod search;
 mod server;
 mod workers;

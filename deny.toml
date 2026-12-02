@@ -21,6 +21,9 @@ allow = [
   "ISC",
   "MIT",
   "MIT-0",
+  # The WebAuthn verifier reaches the attestation CA helper this crate
+  # carries; file-level copyleft, and the Space links it without changes.
+  "MPL-2.0",
   "Unicode-3.0",
   "Unlicense",
   "Zlib",

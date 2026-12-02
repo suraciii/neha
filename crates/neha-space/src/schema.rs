@@ -8,7 +8,7 @@ use sqlx::{Connection, Row, SqliteConnection};
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 23;
+pub const SCHEMA_VERSION: i64 = 24;
 
 /// The statements that create the tables of schema version 1.
 ///
@@ -214,6 +214,15 @@ const VERSION_TWENTY_TWO_STATEMENTS: [&str; 0] = [];
 /// Version 23 carries Bot deletion and Group tombstones in the record vocabulary.
 const VERSION_TWENTY_THREE_STATEMENTS: [&str; 0] = [];
 
+/// Version 24 holds a passkey: the credential the authenticator made, the
+/// account it belongs to, and the state the Space verifies with.
+const VERSION_TWENTY_FOUR_STATEMENTS: [&str; 2] = [
+    "CREATE TABLE IF NOT EXISTS passkeys (\
+        credential_id BLOB PRIMARY KEY, account_id TEXT NOT NULL, \
+        passkey TEXT NOT NULL, created_at INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS passkeys_account ON passkeys(account_id)",
+];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -245,6 +254,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_TWENTY_ONE_STATEMENTS,
     &VERSION_TWENTY_TWO_STATEMENTS,
     &VERSION_TWENTY_THREE_STATEMENTS,
+    &VERSION_TWENTY_FOUR_STATEMENTS,
 ];
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
@@ -371,7 +381,7 @@ mod tests {
     use sqlx::sqlite::SqliteConnectOptions;
     use sqlx::{Connection, SqliteConnection};
 
-    const TABLES: [&str; 14] = [
+    const TABLES: [&str; 15] = [
         "meta",
         "events",
         "commands",
@@ -386,6 +396,7 @@ mod tests {
         "device_logins",
         "authenticators",
         "vault_values",
+        "passkeys",
     ];
 
     async fn connection() -> SqliteConnection {

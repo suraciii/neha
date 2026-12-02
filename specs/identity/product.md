@@ -39,6 +39,8 @@ The record holds at most one Space Owner. A transfer makes its receiver the Spac
 | An external provider | An Admin has added one as a Plugin |
 | An Authenticator code | The User has added an Authenticator |
 
+A User MAY add a passkey to their account on a Space that offers one, and a passkey then signs them in without the password. A password remains a way in wherever the Space offers one, so removing or losing every passkey leaves that sign-in as it was, with the code an Authenticator asks for.
+
 A signed-in client stays signed in until the User signs out, signs out everywhere, removes that client from the session list, changes the password the client signed in with, or its lifetime runs out.
 
 The lifetime ends a client that has not acted for thirty days, and one that signed in a hundred and eighty days ago or more whatever it did since. The Space refuses such a client before it acts again, and no longer lists it.

@@ -26,7 +26,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{any, get, post};
+use axum::routing::{any, delete, get, post};
 use axum::{Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -64,7 +64,7 @@ use crate::computer_link::{self, AccessCapabilities, ComputerLinks};
 use crate::config::{Config, ConfigError, Storage};
 use crate::diagnostics::{sanitize_value, scrub_error, storage_kind};
 use crate::home::{Home, HomeLock};
-use crate::identity::{Account, Identity, IdentityError, Login, PairingState};
+use crate::identity::{Account, Identity, IdentityError, Login, PairingState, SessionClient};
 use crate::model::{ModelClient, ModelError};
 use crate::proxy::{self, TrustedProxies};
 
@@ -80,7 +80,7 @@ use crate::state::State as SpaceState;
 use crate::store::{AppendRequest, Projection, Store, StoreError, StoreReader};
 use crate::ticket::{self, PairLimiter, TicketError};
 
-const LOGIN_ATTEMPTS: usize = 5;
+pub const LOGIN_ATTEMPTS: usize = 5;
 const SOURCE_ATTEMPTS: usize = 20;
 const LOGIN_WINDOW: Duration = Duration::from_secs(15 * 60);
 const LOGIN_NAMES: usize = 1024;
@@ -129,6 +129,9 @@ pub struct SpaceServer {
     joins: Mutex<LoginLimiter>,
     /// The sign-in second steps waiting for an Authenticator code.
     authenticators: crate::authenticator::Challenges,
+    /// The passkey ceremonies, when the Space answers on a public HTTPS
+    /// origin a browser will perform one on.
+    passkeys: Option<crate::passkey::Passkeys>,
     pub(crate) state: Mutex<SpaceState>,
     pub(crate) secrets: Secrets,
     /// The models.dev catalog and its cache.
@@ -447,6 +450,7 @@ impl SpaceServer {
             login: Mutex::new(LoginLimiter::default()),
             joins: Mutex::new(LoginLimiter::default()),
             authenticators: crate::authenticator::Challenges::default(),
+            passkeys: None,
             state: Mutex::new(state),
             secrets,
             catalog,
@@ -585,6 +589,15 @@ impl SpaceServer {
             .route("/metrics", any(metrics))
             .route("/api/join", post(join))
             .route("/api/login", post(login))
+            .route("/api/passkey", get(passkey_list))
+            .route("/api/passkey/{id}", delete(passkey_remove))
+            .route("/api/passkey/register/start", post(passkey_register_start))
+            .route(
+                "/api/passkey/register/finish",
+                post(passkey_register_finish),
+            )
+            .route("/api/passkey/login/start", post(passkey_login_start))
+            .route("/api/passkey/login/finish", post(passkey_login_finish))
             .route("/api/me", get(me))
             .route("/api/diagnostics", get(diagnostics))
             .route("/api/logout", post(logout))
@@ -1040,6 +1053,16 @@ async fn start_prepared(
         SpaceServer::open_with_ui_workers(home, ui, tool_timeout, public_url, worker_config)
             .await?;
     server.trusted_proxies = trusted_proxies;
+    // A ceremony names the origin the browser loaded, which includes the
+    // port a Space on port zero learns only after its listener is bound.
+    let browser_origin = match &server.public_url {
+        Some(public) => public.clone(),
+        None => format!("http://{}:{}", server.browser_host, addr.port()),
+    };
+    server.passkeys = browser_origin
+        .parse::<crate::passkey::Origin>()
+        .ok()
+        .and_then(|origin| crate::passkey::Passkeys::new(&origin).ok());
     let server = Arc::new(server);
     validate_client_directory(&server).await?;
     let browser_authority = match &server.public_url {
@@ -2814,6 +2837,329 @@ async fn login(
             Err(sign_in_failed(&server, &request.display_name, source))
         }
         Err(error) => Err(identity_error(error)),
+    }
+}
+
+/// The Space's passkey ceremonies, or the answer a Space without a public
+/// HTTPS origin gives: a browser performs no ceremony on any other origin.
+fn passkeys(server: &SpaceServer) -> Result<&crate::passkey::Passkeys, ApiError> {
+    server
+        .passkeys
+        .as_ref()
+        .ok_or_else(|| ApiError::not_found("this Space offers no passkey"))
+}
+
+/// The client a browser request names, as the session records it.
+fn browser_session_client(session: &crate::identity::Session) -> SessionClient {
+    SessionClient::new(&session.kind, &session.name)
+}
+
+/// Lists the passkeys the caller's account holds.
+async fn passkey_list(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { account, .. }: Authed,
+) -> Result<Json<Vec<crate::passkey::PasskeyView>>, ApiError> {
+    let rows = server
+        .identity
+        .passkeys(account.id)
+        .await
+        .map_err(identity_error)?;
+
+    Ok(Json(
+        rows.into_iter()
+            .map(|(id, _, created_at)| crate::passkey::PasskeyView {
+                id: URL_SAFE_NO_PAD.encode(id),
+                created_at,
+            })
+            .collect(),
+    ))
+}
+
+/// Removes one of the caller's passkeys.
+async fn passkey_remove(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { account, .. }: Authed,
+    PathParams(id): PathParams<String>,
+) -> Result<StatusCode, ApiError> {
+    let Ok(credential_id) = URL_SAFE_NO_PAD.decode(&id) else {
+        return Err(ApiError::not_found("no such passkey"));
+    };
+    if !server
+        .identity
+        .remove_passkey(account.id, &credential_id)
+        .await
+        .map_err(identity_error)?
+    {
+        return Err(ApiError::not_found("no such passkey"));
+    }
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PasskeyOptions<T> {
+    /// What the browser names this ceremony by when it answers.
+    challenge: String,
+    /// The options the browser hands to the authenticator.
+    options: T,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PasskeyRegisterFinish {
+    challenge: String,
+    credential: webauthn_rs::prelude::RegisterPublicKeyCredential,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PasskeyLoginStart {
+    display_name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PasskeyLoginFinish {
+    // The challenge names the account, so the body carries none: a sign-in
+    // costs the same whichever name a client claims.
+    challenge: String,
+    credential: webauthn_rs::prelude::PublicKeyCredential,
+}
+
+/// Starts adding a passkey to the caller's account.
+async fn passkey_register_start(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { account, session }: Authed,
+) -> Result<Json<PasskeyOptions<webauthn_rs::prelude::CreationChallengeResponse>>, ApiError> {
+    let ceremonies = passkeys(&server)?;
+    let rows = server
+        .identity
+        .passkeys(account.id)
+        .await
+        .map_err(identity_error)?;
+    let existing: Vec<Vec<u8>> = rows.into_iter().map(|(id, _, _)| id).collect();
+    let (challenge, options) = ceremonies
+        .start_registration(&account, &browser_session_client(&session), &existing)
+        .map_err(passkey_error)?;
+
+    Ok(Json(PasskeyOptions { challenge, options }))
+}
+
+/// Stores the credential the authenticator made.
+async fn passkey_register_finish(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { account, session }: Authed,
+    Json(request): Json<PasskeyRegisterFinish>,
+) -> Result<Json<crate::passkey::PasskeyView>, ApiError> {
+    let ceremonies = passkeys(&server)?;
+    let passkey = ceremonies
+        .finish_registration(
+            &request.challenge,
+            account.id,
+            &browser_session_client(&session),
+            &request.credential,
+        )
+        .map_err(passkey_error)?;
+    let credential_id = passkey.cred_id().to_vec();
+    let state = serde_json::to_string(&passkey)
+        .map_err(|_| ApiError::internal("the passkey cannot be stored"))?;
+    server
+        .identity
+        .add_passkey(account.id, &credential_id, &state)
+        .await
+        .map_err(|error| match error {
+            IdentityError::PasskeyTaken => ApiError::conflict("that passkey is already registered"),
+            error => identity_error(error),
+        })?;
+    let created_at = server
+        .identity
+        .passkeys(account.id)
+        .await
+        .map_err(identity_error)?
+        .into_iter()
+        .find(|(id, _, _)| id == &credential_id)
+        .map(|(_, _, created_at)| created_at)
+        .unwrap_or_default();
+
+    Ok(Json(crate::passkey::PasskeyView {
+        id: URL_SAFE_NO_PAD.encode(&credential_id),
+        created_at,
+    }))
+}
+
+/// Starts signing an account in with one of its passkeys.
+async fn passkey_login_start(
+    State(server): State<Arc<SpaceServer>>,
+    ConnectInfo(source): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(request): Json<PasskeyLoginStart>,
+) -> Result<Json<PasskeyOptions<webauthn_rs::prelude::RequestChallengeResponse>>, ApiError> {
+    let ceremonies = passkeys(&server)?;
+    let source = proxy::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
+    if !server
+        .login
+        .lock()
+        .expect("login lock")
+        .allows(&request.display_name, source)
+    {
+        return Err(too_many_attempts());
+    }
+    let client = session_client(browser_request(&server, &headers), &headers, None, None);
+    let Some((account, passkeys)) = account_passkeys(&server, &request.display_name).await? else {
+        return Err(sign_in_failed(&server, &request.display_name, source));
+    };
+    let (challenge, options) = ceremonies
+        .start_authentication(&account, &passkeys, &client)
+        .map_err(|_| sign_in_failed(&server, &request.display_name, source))?;
+
+    Ok(Json(PasskeyOptions { challenge, options }))
+}
+
+/// Signs the account in when the authenticator's assertion verifies.
+async fn passkey_login_finish(
+    State(server): State<Arc<SpaceServer>>,
+    ConnectInfo(source): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(request): Json<PasskeyLoginFinish>,
+) -> Result<Response, ApiError> {
+    let ceremonies = passkeys(&server)?;
+    let source = proxy::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
+    // The ceremony names the account, so the budget is charged to that
+    // account whichever name the request carries. A challenge nobody issued
+    // is refused without charging anything: there is no account to charge.
+    let Some(account) = ceremonies.peek(&request.challenge) else {
+        return Err(challenge_not_usable());
+    };
+    // An assertion started before the budget ran out is still refused here:
+    // the finishing step spends the same budget the starting step checked.
+    if !server
+        .login
+        .lock()
+        .expect("login lock")
+        .allows(&account.display_name, source)
+    {
+        return Err(too_many_attempts());
+    }
+    let client = session_client(browser_request(&server, &headers), &headers, None, None);
+    let result = ceremonies
+        .finish_authentication(&request.challenge, account.id, &client, &request.credential)
+        .map_err(|_| sign_in_failed(&server, &account.display_name, source))?;
+    // The assertion was checked against the credential the ceremony started
+    // with, so the record is re-read inside the transaction that issues the
+    // session: a credential removed while the ceremony ran admits nothing,
+    // and a counter that another sign-in already passed admits nothing.
+    let credential_id = result.cred_id().to_vec();
+    let token = server
+        .identity
+        .finish_passkey_sign_in(account.id, &credential_id, client, move |stored| {
+            let mut passkey: webauthn_rs::prelude::Passkey =
+                serde_json::from_str(stored).map_err(|_| IdentityError::Corrupt)?;
+            let seen = u64::from(result.counter());
+            let stored_counter = serde_json::from_str::<serde_json::Value>(stored)
+                .ok()
+                .and_then(|state| state["cred"]["counter"].as_u64())
+                .ok_or(IdentityError::Corrupt)?;
+            // A counterless credential, which a synced passkey reports, stays
+            // at zero and is accepted. Every other credential must move its
+            // counter past what the record already saw; an equal or lower one
+            // is a replayed or cloned assertion.
+            if seen < stored_counter || (seen == stored_counter && seen != 0) {
+                return Err(IdentityError::PasskeyReplayed);
+            }
+            if seen == stored_counter {
+                return Ok(None);
+            }
+            if passkey.update_credential(&result) != Some(true) {
+                return Err(IdentityError::PasskeyReplayed);
+            }
+            serde_json::to_string(&passkey)
+                .map(Some)
+                .map_err(|_| IdentityError::Corrupt)
+        })
+        .await
+        .map_err(|error| match error {
+            // A credential that left or moved since the ceremony verified
+            // earns the same refusal a failed assertion does, recorded
+            // against the attempt.
+            IdentityError::PasskeyMissing | IdentityError::PasskeyReplayed => {
+                sign_in_failed(&server, &account.display_name, source)
+            }
+            error => identity_error(error),
+        })?;
+    tracing::info!(
+        target: "neha::security",
+        event = "security.passkey.signed_in",
+        account = %account.id,
+        "a User signed in with a passkey"
+    );
+
+    Ok(session_answer(
+        &server,
+        account,
+        token,
+        browser_request(&server, &headers),
+    ))
+}
+
+/// Returns the account and the passkeys it holds, or `None` for a name the
+/// Space does not know or an account with no passkey.
+async fn account_passkeys(
+    server: &SpaceServer,
+    display_name: &str,
+) -> Result<Option<(Account, Vec<webauthn_rs::prelude::Passkey>)>, ApiError> {
+    let Some(account) = server
+        .identity
+        .account_by_name(display_name)
+        .await
+        .map_err(identity_error)?
+    else {
+        return Ok(None);
+    };
+    let rows = server
+        .identity
+        .passkeys(account.id)
+        .await
+        .map_err(identity_error)?;
+    let mut passkeys = Vec::with_capacity(rows.len());
+    for (_, state, _) in rows {
+        match serde_json::from_str::<webauthn_rs::prelude::Passkey>(&state) {
+            Ok(passkey) => passkeys.push(passkey),
+            Err(_) => return Err(ApiError::internal("a stored passkey cannot be read")),
+        }
+    }
+    if passkeys.is_empty() {
+        return Ok(None);
+    }
+
+    Ok(Some((account, passkeys)))
+}
+
+/// The refusal a sign-in that spent its budget earns.
+fn too_many_attempts() -> ApiError {
+    ApiError::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        ErrorCode::RateLimited,
+        "too many sign-in attempts",
+    )
+}
+
+/// Answers the refusal a passkey ceremony earns.
+fn passkey_error(error: crate::passkey::PasskeyError) -> ApiError {
+    use crate::passkey::PasskeyError;
+    match error {
+        PasskeyError::Unavailable => ApiError::not_found("this Space offers no passkey"),
+        PasskeyError::Expired | PasskeyError::Mismatch => ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            ErrorCode::ChallengeExpired,
+            "the passkey challenge is no longer usable",
+        ),
+        PasskeyError::Malformed | PasskeyError::Refused => ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            ErrorCode::Unauthorized,
+            "the passkey did not verify",
+        ),
+        PasskeyError::Record(message) => ApiError::internal(&message),
     }
 }
 
