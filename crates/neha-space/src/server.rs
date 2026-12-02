@@ -38,6 +38,7 @@ use crate::commands::PendingSignIn;
 use crate::commands::{SIGN_IN_EXPIRED, SIGN_IN_INCOMPLETE, SIGN_IN_TTL, SignInStatus};
 use crate::computer_link::ComputerLinks;
 use crate::config::{Config, ConfigError, Storage};
+use crate::conversation::drafts::MessageDraft;
 use crate::diagnostics::storage_kind;
 use crate::home::{Home, HomeLock};
 use crate::identity::{Account, Identity, IdentityError};
@@ -1967,12 +1968,8 @@ async fn fail_interrupted(
     let error = format!("the Space stopped before the run finished: {reason}");
     let usage = commands::known_usage(state, run.id);
     let drafts = vec![
-        EventDraft::new(
-            EventKind::MessageAdded,
-            Author::Bot(run.bot),
-            serde_json::json!({"message": message, "chat": run.chat, "text": text, "run": run.id}),
-        )
-        .acting(run.acting),
+        MessageDraft::bot_reply(run.bot, run.acting, run.chat, message, text.clone(), run.id)
+            .into_draft(),
         EventDraft::new(
             EventKind::RunFinished,
             Author::Bot(run.bot),
