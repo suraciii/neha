@@ -29,33 +29,50 @@ use tracing::Instrument as _;
 mod lifecycle;
 mod recorder;
 mod recovery;
+mod runtime;
 
 pub use lifecycle::{
     ContinuePlan, PendingRun, RecoveryPlan, fail_denied_run, fail_queued_run, resume_pending,
     start_run,
 };
-pub(crate) use lifecycle::{fail_resume, fail_run, known_usage, run_is_active};
+pub(crate) use lifecycle::{fail_resume, fail_run, known_usage};
 #[cfg(test)]
 pub(crate) use lifecycle::{pinned_access, resumed_access};
 #[cfg(feature = "test-support")]
 pub(crate) use recorder::memory_pause;
-pub(crate) use recorder::{
-    Compactor, ExposedMcpTool, KEPT_TEXT_PERCENT, McpCatalog, PromptParts, PromptPartsSystem,
-    RunLog, RunRecorder, bot_replied_since, summary_message,
-};
+pub(crate) use recorder::{Compactor, McpCatalog, PromptParts, RunLog};
+#[cfg(test)]
+pub(crate) use recorder::{ExposedMcpTool, RunRecorder};
 #[cfg(test)]
 pub(crate) use recorder::{
     MAX_TOOL_NAME_BYTES, mcp_call_identity_matches, plan_credential_request,
 };
 #[cfg(test)]
 pub(crate) use recovery::{
-    REPLAYED_MEMORY_RESULT, a_write_can_be_verified, append_replay, is_memory_call, is_plan_call,
-    recorded_model_name,
+    REPLAYED_MEMORY_RESULT, a_write_can_be_verified, allows_silent, append_replay, is_memory_call,
+    is_plan_call, recorded_model_name,
 };
 pub(crate) use recovery::{
-    RecordedToolNames, RecoveryInput, allows_silent, prepare_recovery as plan_recovery,
+    RecordedToolNames, RecoveryInput, prepare_recovery as plan_recovery,
     prepare_resume as plan_resume,
 };
+pub use runtime::Finished;
+pub(crate) use runtime::{
+    ActionScrubber, OfferedTools, RunActionRuntime, RunExecution, RunMcpCapabilities,
+    RunRecoveryPlanner, RunRuntime, bot_environment, build_history, compact_history,
+    discover_tools, execute_run, finish_completion, finish_recovered_final,
+    history_messages_for_run, load_resume_continuation, maybe_settle_legacy_command,
+    replay_pictures, run_access, screens_offered,
+};
+#[cfg(test)]
+pub(crate) use runtime::{
+    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, MemoryPrompt, compaction_span,
+    declaration_carries, history_messages, mcp_declaration_fits, memory_prompt, model_message,
+    record_recovered_action, recorded_pictures, screens_offered_in, system_prompt,
+    unrecoverable_action_reply,
+};
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use runtime::{pause_wait_before_record_for_test, verify_recovered_action};
 
 use crate::blobs::Blobs;
 use crate::commands;

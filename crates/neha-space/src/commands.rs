@@ -88,6 +88,7 @@ mod vault;
 use crate::plugins::PackageView;
 #[cfg(test)]
 use crate::runs::ExposedMcpTool;
+pub use crate::runs::Finished;
 pub(crate) use crate::runs::McpCatalog;
 #[cfg(test)]
 use crate::runs::RunLog;
@@ -96,6 +97,7 @@ use crate::runs::RunRecorder;
 #[cfg(test)]
 pub(crate) use crate::runs::allows_silent;
 pub(crate) use crate::runs::known_usage;
+pub(crate) use crate::runs::maybe_settle_legacy_command;
 #[cfg(test)]
 use crate::runs::{Compactor, PromptParts};
 pub use crate::runs::{
@@ -185,7 +187,6 @@ pub(crate) use runs::prepare_recovery;
 #[cfg(test)]
 use runs::prepare_resume;
 pub(crate) use runs::stop_end_events;
-pub use runs::{Finished, finish_run, resume_run};
 #[cfg(test)]
 use runs::{
     MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, declaration_carries, mcp_declaration_fits,
@@ -213,6 +214,7 @@ use runs::{
 use runs::{carries_credential, content_carries_vault, scrubbed_app_card, serialized_redacted};
 #[cfg(test)]
 use runs::{distinct_forms, percent_encoded, redaction_spans};
+pub use runs::{finish_run, resume_run};
 #[cfg(test)]
 use runs::{history_messages, memory_prompt, system_prompt};
 #[cfg(test)]
@@ -2338,20 +2340,6 @@ pub(crate) async fn existing(
     Ok(Some(record))
 }
 
-/// Returns the confirmation a historical Run still writes for its command.
-///
-/// A record written before the Chat sends stopped settling their commands has
-/// `settles_command: true`; a new send writes `false` and settles at append.
-/// Keeping the old path here lets an in-flight old command drain without
-/// blocking a retry.
-pub(crate) fn maybe_settle_legacy_command(
-    settles_command: bool,
-    command: Id,
-    confirmation: Value,
-) -> Option<(Id, Value)> {
-    settles_command.then_some((command, confirmation))
-}
-
 pub(crate) async fn existing_outcome(
     store: &Store,
     command_id: Id,
@@ -2644,38 +2632,11 @@ type WaitPause = (
     std::sync::Arc<tokio::sync::Notify>,
 );
 
-#[cfg(any(test, feature = "test-support"))]
-static WAIT_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, WaitPause>>> =
-    std::sync::Mutex::new(None);
-
 /// Installs a pause after a run stood aside and before its wait is recorded;
 /// returns (reached, release).
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn pause_wait_before_record_for_test(bot: Id) -> WaitPause {
-    let pause = (
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-    );
-    WAIT_PAUSES
-        .lock()
-        .expect("wait pause lock")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(bot, pause.clone());
-    pause
-}
-
-/// Waits before a run records its wait, when a test installed a pause.
-#[cfg(any(test, feature = "test-support"))]
-async fn pause_wait_before_record(bot: Id) {
-    let pause = WAIT_PAUSES
-        .lock()
-        .expect("wait pause lock")
-        .as_mut()
-        .and_then(|pauses| pauses.remove(&bot));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    crate::runs::pause_wait_before_record_for_test(bot)
 }
 
 #[cfg(test)]
