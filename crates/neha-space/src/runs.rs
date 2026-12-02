@@ -32,11 +32,11 @@ mod recorder;
 mod recovery;
 mod runtime;
 
+pub(crate) use lifecycle::start_run;
 pub use lifecycle::{
     ContinuePlan, PendingRun, RecoveryPlan, fail_denied_run, fail_queued_run, resume_pending,
-    start_run,
 };
-pub(crate) use lifecycle::{fail_resume, fail_run, known_usage};
+pub(crate) use lifecycle::{fail_resume, fail_run, known_usage, run_is_active};
 #[cfg(test)]
 pub(crate) use lifecycle::{pinned_access, resumed_access};
 #[cfg(test)]
@@ -44,11 +44,11 @@ pub(crate) use prompt::{
     MemoryPrompt, compaction_span, history_messages, memory_prompt, model_message, system_prompt,
 };
 pub(crate) use prompt::{build_history, history_messages_for_run};
+#[cfg(test)]
+pub(crate) use recorder::ExposedMcpTool;
 #[cfg(feature = "test-support")]
 pub(crate) use recorder::memory_pause;
-pub(crate) use recorder::{Compactor, McpCatalog, PromptParts, RunLog};
-#[cfg(test)]
-pub(crate) use recorder::{ExposedMcpTool, RunRecorder};
+pub(crate) use recorder::{Compactor, McpCatalog, PromptParts, RunLog, RunRecorder};
 #[cfg(test)]
 pub(crate) use recorder::{
     MAX_TOOL_NAME_BYTES, mcp_call_identity_matches, plan_credential_request,
@@ -113,6 +113,7 @@ pub(crate) struct RunDeps {
     pub(crate) provider_commit: Arc<tokio::sync::Mutex<()>>,
     pub(crate) runs: Arc<RunQueue>,
     pub(crate) expiry: Expiry,
+    pub(crate) standing: Arc<crate::standing::StandingControl>,
     pub(crate) closed: Arc<AtomicBool>,
 }
 
@@ -564,6 +565,7 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                         &run,
                         &deps.runs,
                         &deps.expiry,
+                        &deps.standing,
                     )
                     .instrument(run_span.clone())
                     .await
@@ -653,8 +655,16 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                         drop(admit);
                         continue;
                     }
-                    match start_run(&deps.store, &deps.state, &deps.events, &pending, &deps.runs)
-                        .await
+                    match start_run(
+                        &deps.store,
+                        &deps.state,
+                        &deps.events,
+                        &pending,
+                        &deps.runs,
+                        &deps.expiry,
+                        &deps.standing,
+                    )
+                    .await
                     {
                         // The run was stopped before it could start; the pump
                         // keeps working the queue behind it.
@@ -696,25 +706,49 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                             "a run started"
                         );
                     });
-                    let outcome = commands::finish_run(
-                        &deps.store,
-                        &deps.state,
-                        &deps.home,
-                        &deps.blobs,
-                        deps.instructions_only,
-                        &deps.secrets,
-                        &deps.model,
-                        &deps.events,
-                        deps.tool_timeout,
-                        &deps.links,
-                        &deps.screens,
-                        &deps.approvals,
-                        pending,
-                        &deps.runs,
-                        &deps.expiry,
-                    )
-                    .instrument(run_span.clone())
-                    .await;
+                    let outcome = if pending.quiet {
+                        commands::finish_quiet_run(
+                            &deps.store,
+                            &deps.state,
+                            &deps.home,
+                            &deps.blobs,
+                            deps.instructions_only,
+                            &deps.secrets,
+                            &deps.model,
+                            &deps.events,
+                            deps.tool_timeout,
+                            &deps.links,
+                            &deps.screens,
+                            &deps.approvals,
+                            pending,
+                            &deps.runs,
+                            &deps.expiry,
+                            &deps.standing,
+                        )
+                        .instrument(run_span.clone())
+                        .await
+                    } else {
+                        commands::finish_run(
+                            &deps.store,
+                            &deps.state,
+                            &deps.home,
+                            &deps.blobs,
+                            deps.instructions_only,
+                            &deps.secrets,
+                            &deps.model,
+                            &deps.events,
+                            deps.tool_timeout,
+                            &deps.links,
+                            &deps.screens,
+                            &deps.approvals,
+                            pending,
+                            &deps.runs,
+                            &deps.expiry,
+                            &deps.standing,
+                        )
+                        .instrument(run_span.clone())
+                        .await
+                    };
                     match outcome {
                         Ok(commands::Finished::Completed(events)) => {
                             log_run_finish(&deps, &run, started_at, &run_span);
@@ -891,7 +925,7 @@ fn next_resumable(
 ///
 /// A queued run may not name a Computer yet: the Bot's assignment decides,
 /// which is also the assignment `next_queued` read when it selected the run.
-fn bot_computer_online(
+pub(crate) fn bot_computer_online(
     state: &crate::state::State,
     links: &crate::computer_link::ComputerLinks,
     bot: Id,

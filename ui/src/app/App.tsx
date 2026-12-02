@@ -487,6 +487,18 @@ export default function App() {
                     onRuleAdd={(rule) => addRule(rule)}
                     onRuleRemove={(rule) => removeRule(rule)}
                     onMemoryRemove={(memory) => removeMemory(memory)}
+                    standing={chatState.standing}
+                    onStandingLoad={() => {
+                      const bot = chatState.pageBot;
+                      if (bot) void chatRuntime.loadStandingWork(bot.id);
+                    }}
+                    onStandingHistory={(work) => void chatRuntime.loadStandingHistory(work)}
+                    onStandingPause={(work, paused) =>
+                      void chatRuntime.setStandingPaused(work, paused)
+                    }
+                    onStandingRun={(work) => void chatRuntime.runStandingWork(work)}
+                    onStandingRemove={(work) => void chatRuntime.removeStandingWork(work)}
+                    onStandingEdit={(work, field) => void chatRuntime.editStandingWork(work, field)}
                     notificationMuted={notificationMuted}
                     notificationBusy={notificationBusy}
                     onNotificationMute={setNotificationMuted}

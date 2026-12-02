@@ -69,6 +69,8 @@ pub(crate) struct RunLog<'a> {
     /// The queue whose per-Bot gate serializes this run's appends with a stop,
     /// a start, and the run's own end.
     pub(crate) runs: &'a RunQueue,
+    /// The live Computer channels used by Standing Work admission.
+    pub(crate) links: &'a crate::computer_link::ComputerLinks,
     /// Where a picture an action made is stored for the record to name.
     pub(crate) blobs: &'a Blobs,
     /// Serializes a memory write's plan with its append: two calls that plan
@@ -77,6 +79,8 @@ pub(crate) struct RunLog<'a> {
     pub(crate) approvals: &'a tokio::sync::Mutex<()>,
     /// The clock and limit used when this run asks an unattended request.
     pub(crate) expiry: Expiry,
+    /// Standing Work limits and serialized firing decisions.
+    pub(crate) standing: &'a crate::standing::StandingControl,
     pub(crate) bot: Id,
     pub(crate) acting: Id,
     pub(crate) run: Id,
@@ -953,6 +957,22 @@ impl Recorder for RunRecorder<'_> {
         })
     }
 
+    async fn budget_exceeded(&mut self) -> bool {
+        let Ok(state) = self.log.state.lock() else {
+            return false;
+        };
+        let Some(run) = state.runs.get(&self.log.run) else {
+            return false;
+        };
+        if run.origin != neha::record::RunOrigin::StandingWork {
+            return false;
+        }
+        run.actions.len() >= self.log.standing.limits.standing_work_max_actions as usize
+            || run
+                .budget_deadline
+                .is_some_and(|deadline| self.log.expiry.clock().now() >= deadline)
+    }
+
     async fn instruction(&mut self) -> Result<Option<String>, LoopError> {
         // The prompt is rebuilt from the record for every request, so a plan
         // or memory write between two steps changes what the next one reads.
@@ -1039,6 +1059,12 @@ impl Recorder for RunRecorder<'_> {
         // Loading a skill reads what the Space holds; it touches no Computer
         // and asks nobody.
         if call.tool == neha_loop::tools::SKILL {
+            return Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            ));
+        }
+        // Standing Work is a record operation authorized at its entry point.
+        if neha_loop::tools::is_standing_work(&call.tool) {
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),
             ));
@@ -1468,6 +1494,7 @@ impl Recorder for RunRecorder<'_> {
                 "output": output.text,
                 "truncated": output.truncated,
                 "omitted_bytes": output.omitted_bytes,
+                "shell": output.shell,
                 "error": error,
                 "image": image,
                 "observation_required": self.log.observation_required(),

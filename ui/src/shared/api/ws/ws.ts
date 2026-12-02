@@ -27,6 +27,7 @@ interface Pending {
 
 interface Frame {
   type: string;
+  version?: number;
   id?: string;
   result?: unknown;
   code?: string;
@@ -191,6 +192,11 @@ const ARGUMENT_COMMAND_NAMES = [
   "vault_set",
   "notification_mute",
   "presence_report",
+  "standing_work_list",
+  "standing_work_update",
+  "standing_work_remove",
+  "standing_work_run",
+  "standing_work_history",
 ] as const satisfies readonly ArgumentVariantName[];
 
 /** A command whose frame carries no `args` object. */
@@ -265,6 +271,14 @@ export class Commands {
   onConnectionChange: ((connected: boolean) => void) | null = null;
 
   private connected = false;
+  // The protocol the Space answered with. Standing Work belongs to the current
+  // protocol; the hello capability below admits its commands and events.
+  private serverVersion: number | null = null;
+
+  /** Whether this Space speaks the Standing Work protocol. */
+  supportsStandingWork(): boolean {
+    return this.serverVersion !== null && this.serverVersion >= PROTOCOL_VERSION;
+  }
 
   private setConnected(connected: boolean): void {
     if (this.connected === connected) return;
@@ -426,6 +440,7 @@ export class Commands {
             "expiry",
             "notification_mute",
             "presence",
+            "standing_work",
           ],
         };
         const timeZone = browserTimeZone();
@@ -438,6 +453,7 @@ export class Commands {
             if (frame?.type === "hello") {
               socket.removeEventListener("message", onHello);
               greeted = true;
+              this.serverVersion = frame.version ?? null;
               helloResolve();
             } else if (frame?.type === "protocol_error") {
               socket.removeEventListener("message", onHello);

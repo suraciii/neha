@@ -35,7 +35,9 @@ pub mod resident;
 pub mod screen;
 pub mod screen_driver;
 
-pub use action::{Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, ToolOutput};
+pub use action::{
+    Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, ShellOutput, ToolOutput,
+};
 pub use channel::{
     CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame, MAX_CHANNEL_FRAME_BYTES,
     MAX_SCREEN_FRAME_BYTES, SCREEN_CHANGED_WHILE_READY, WireAction, WirePicture,

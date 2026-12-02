@@ -46,6 +46,7 @@ export default function SettingsPage(props: SettingsPageProps) {
   const { commands, setState, account, open, section, mobile } = props;
   const settings = createSettings({
     commands,
+    state: props.state,
     setState,
     account,
     setAccount: props.setAccount,
@@ -74,6 +75,7 @@ export default function SettingsPage(props: SettingsPageProps) {
         users={props.state.users}
         invitations={props.state.invitations}
         welcomeBot={props.state.welcomeBot}
+        standingWorkPaused={props.state.standingWorkPaused}
         computersCapability={props.state.computersCapability}
         adminComputers={props.state.adminComputers}
         sessions={props.state.sessions}
@@ -113,6 +115,7 @@ export default function SettingsPage(props: SettingsPageProps) {
         onSetRole={settings.setUserRole}
         onTransfer={settings.transferSpace}
         onWelcomeBot={settings.setWelcomeBot}
+        onStandingWorkPaused={settings.setStandingWorkPaused}
         onAuthenticatorStart={settings.startAuthenticator}
         onAuthenticatorConfirm={settings.confirmAuthenticator}
         onAuthenticatorRemove={settings.removeAuthenticator}

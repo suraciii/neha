@@ -83,6 +83,7 @@ mod questions;
 mod runs;
 mod search;
 mod skill;
+mod standing;
 mod vault;
 #[cfg(test)]
 use crate::plugins::PackageView;
@@ -102,7 +103,6 @@ pub(crate) use crate::runs::maybe_settle_legacy_command;
 use crate::runs::{Compactor, PromptParts};
 pub use crate::runs::{
     ContinuePlan, PendingRun, RecoveryPlan, fail_denied_run, fail_queued_run, resume_pending,
-    start_run,
 };
 #[cfg(test)]
 use crate::runs::{
@@ -214,7 +214,7 @@ use runs::{
 use runs::{carries_credential, content_carries_vault, scrubbed_app_card, serialized_redacted};
 #[cfg(test)]
 use runs::{distinct_forms, percent_encoded, redaction_spans};
-pub use runs::{finish_run, resume_run};
+pub(crate) use runs::{finish_quiet_run, finish_run, resume_run};
 #[cfg(test)]
 use runs::{history_messages, memory_prompt, system_prompt};
 #[cfg(test)]
@@ -226,6 +226,10 @@ use runs::{record_recovered_action, run_access, unrecoverable_action_reply};
 use runs::{run_show, run_stop};
 use search::search;
 use skill::{bot_skill, skill_add, skill_remove, skills_list};
+use standing::{
+    history as standing_history, list as standing_list, remove as standing_remove,
+    run_now as standing_run, update as standing_update,
+};
 #[cfg(test)]
 use vault::vault_entry_readable;
 use vault::{
@@ -346,6 +350,8 @@ pub struct CommandContext<'a> {
     pub runs: &'a crate::runs::RunQueue,
     /// The clock and limit for unattended waiting requests.
     pub expiry: crate::expiry::Expiry,
+    /// Standing Work limits and serialized firing decisions.
+    pub(crate) standing: &'a crate::standing::StandingControl,
     /// The live event stream a command may broadcast on.
     pub events: &'a tokio::sync::broadcast::Sender<Event>,
     /// Tells the sockets a command ended their session.
@@ -460,6 +466,19 @@ pub async fn execute(
             active,
             conversation,
         } => presence_report(context, account, active, conversation),
+        CommandCall::StandingWorkList { bot } => standing_list(context, account.id, bot),
+        CommandCall::StandingWorkUpdate(arguments) => {
+            standing_update(context, account, command_id, fingerprint, arguments).await
+        }
+        CommandCall::StandingWorkRemove { work } => {
+            standing_remove(context, account, command_id, fingerprint, work).await
+        }
+        CommandCall::StandingWorkRun { work } => {
+            standing_run(context, account, command_id, fingerprint, work).await
+        }
+        CommandCall::StandingWorkHistory { work, limit } => {
+            standing_history(context, account.id, work, limit)
+        }
         CommandCall::ProviderAdd(arguments) => {
             if !account.is_admin {
                 return Err(ApiError::forbidden("only the Admin connects a Provider"));
@@ -634,7 +653,15 @@ pub async fn execute(
             serde_json::to_value(search(state, account.id, &arguments)?).map_err(json_error)
         }),
         CommandCall::MessageSend(arguments) => {
-            message_send(context, account, command_id, fingerprint, arguments).await
+            message_send(
+                context,
+                account,
+                session.id,
+                command_id,
+                fingerprint,
+                arguments,
+            )
+            .await
         }
         CommandCall::RunStop { run } => {
             run_stop(context, account, command_id, fingerprint, run).await
@@ -955,8 +982,19 @@ pub async fn execute(
             .await
         }
         CommandCall::SpaceSettings => space_settings(context),
-        CommandCall::SpaceUpdate { welcome_bot } => {
-            space_update(context, account, command_id, fingerprint, welcome_bot).await
+        CommandCall::SpaceUpdate {
+            welcome_bot,
+            standing_work_paused,
+        } => {
+            space_update(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                welcome_bot,
+                standing_work_paused,
+            )
+            .await
         }
         CommandCall::SpaceQuotasUpdate {
             desktops_per_user,

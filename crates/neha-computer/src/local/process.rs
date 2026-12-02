@@ -19,6 +19,7 @@ use crate::output::{HEAD_BYTES, TAIL_BYTES};
 /// The time a shell command may run before its process group is killed.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
+const MAX_SHELL_STDOUT_BYTES: usize = 1024 * 1024;
 
 /// Runs one spawned shell child and collects its bounded result.
 ///
@@ -79,6 +80,7 @@ pub(super) async fn run(mut child: Child, slot: &AtomicU32, timeout: Duration) -
         &stderr,
         &code,
         timed_out,
+        stdout_lost,
         stdout_lost || stderr_lost,
     );
     if timed_out {
@@ -140,11 +142,24 @@ impl Drop for InFlight<'_> {
     }
 }
 
-#[derive(Default)]
+impl Default for Bounded {
+    fn default() -> Self {
+        Self {
+            head: Vec::new(),
+            tail: std::collections::VecDeque::new(),
+            total: 0,
+            raw: Vec::new(),
+            raw_complete: true,
+        }
+    }
+}
+
 struct Bounded {
     head: Vec<u8>,
     tail: std::collections::VecDeque<u8>,
     total: u64,
+    raw: Vec<u8>,
+    raw_complete: bool,
 }
 
 impl Bounded {
@@ -152,6 +167,10 @@ impl Bounded {
         let mut bytes = self.head.clone();
         bytes.extend(self.tail.iter().copied());
         bytes
+    }
+
+    fn raw(&self) -> &[u8] {
+        &self.raw
     }
 
     fn prefix(&self, length: usize) -> Vec<u8> {
@@ -184,8 +203,22 @@ fn render_shell_output(
     stderr: &Bounded,
     code: &str,
     timed_out: bool,
+    stdout_lost: bool,
     drain_lost: bool,
 ) -> ToolOutput {
+    let exit_code = code.parse::<i32>().ok();
+    let shell =
+        (!timed_out && !stdout_lost && stdout.raw_complete && exit_code.is_some()).then(|| {
+            Box::new(crate::action::ShellOutput {
+                exit_code,
+                // The Space redacts the complete stdout and computes this digest;
+                // the Computer never records or hashes plaintext itself.
+                stdout_sha256: String::new(),
+                stdout: String::from_utf8_lossy(stdout.raw()).into_owned(),
+                stdout_truncated: stdout.total > (HEAD_BYTES + TAIL_BYTES) as u64,
+                stdout_complete: stdout.raw_complete,
+            })
+        });
     let total = stdout.total.saturating_add(stderr.total);
     let mut text = String::new();
     if timed_out {
@@ -211,6 +244,7 @@ fn render_shell_output(
             text,
             truncated: false,
             omitted_bytes: 0,
+            shell,
         };
     }
 
@@ -250,6 +284,7 @@ fn render_shell_output(
         text,
         truncated: true,
         omitted_bytes: omitted,
+        shell,
     }
 }
 
@@ -262,6 +297,14 @@ async fn read_bounded(mut reader: impl tokio::io::AsyncRead + Unpin) -> std::io:
             break;
         }
         bounded.total = bounded.total.saturating_add(read as u64);
+        if bounded.raw_complete {
+            if bounded.raw.len().saturating_add(read) > MAX_SHELL_STDOUT_BYTES {
+                bounded.raw_complete = false;
+                bounded.raw.clear();
+            } else {
+                bounded.raw.extend_from_slice(&buffer[..read]);
+            }
+        }
         let mut rest = &buffer[..read];
         if bounded.head.len() < HEAD_BYTES {
             let room = HEAD_BYTES - bounded.head.len();
@@ -424,4 +467,53 @@ fn process_parent_and_start(pid: u32) -> Option<(u32, u64)> {
 #[cfg(target_os = "linux")]
 fn process_start_time(pid: u32) -> Option<u64> {
     process_parent_and_start(pid).map(|(_, start_time)| start_time)
+}
+
+#[cfg(test)]
+mod shell_result_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_nonzero_exit_is_a_structured_normal_result() {
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = crate::local::LocalRuntime::new(directory.path()).unwrap();
+        let result = runtime.shell("printf same; exit 1").await;
+        assert_eq!(result.status, ActionStatus::Failed);
+        let shell = result
+            .output
+            .shell
+            .expect("a returned shell has structured output");
+        assert_eq!(shell.exit_code, Some(1));
+        assert_eq!(shell.stdout, "same");
+        assert!(!shell.stdout_truncated);
+        assert!(shell.stdout_complete);
+        assert!(shell.stdout_sha256.is_empty());
+    }
+
+    #[test]
+    fn a_signal_exit_is_not_a_valid_check_baseline() {
+        let stdout = Bounded::default();
+        let stderr = Bounded::default();
+        let output = render_shell_output(&stdout, &stderr, "none", false, false, false);
+        assert!(output.shell.is_none());
+    }
+
+    #[test]
+    fn the_complete_stdout_stream_is_kept_for_space_redaction() {
+        let mut first = Bounded::default();
+        let mut second = Bounded::default();
+        let left = vec![b'a'; HEAD_BYTES + TAIL_BYTES + 10];
+        let mut right = left.clone();
+        right[HEAD_BYTES + 2] = b'b';
+        first.total = left.len() as u64;
+        second.total = right.len() as u64;
+        first.head.extend_from_slice(&left[..HEAD_BYTES]);
+        second.head.extend_from_slice(&right[..HEAD_BYTES]);
+        first.raw = left;
+        second.raw = right;
+        assert_eq!(first.full(), second.full());
+        assert_ne!(first.raw(), second.raw());
+        assert!(first.raw_complete && second.raw_complete);
+    }
 }

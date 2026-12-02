@@ -8,12 +8,11 @@ An installed browser client can tell you when a Bot finishes or fails work or wa
 | --- | --- |
 | A Bot completes or fails work in a Chat | The User the Bot acts for |
 | You address a Bot in a Group, and it completes or fails that request | You |
+| [Standing Work](standing-work.md) produces a result | The User who created the Standing Work |
 | A Bot posts a Question, Approval, or Credential request Card | The User the Bot acts for |
 | Someone addresses you with `@` | You |
 | Someone uses `@all` | Every User member, including the sender when the sender is a User |
 | A Bot posts ordinarily in a Group without addressing anyone | Nobody |
-
-Standing Work is unavailable; its result recipient is defined in the [Notification contract](../specs/messaging/notification/product.md#what-starts-a-notification).
 
 Progress, steps, stopped runs, and ordinary Group posts send no notification. A waiting request also shows on the roster row and in the Chat header; its notification opens the request Card, including a Question Card in a Group.
 

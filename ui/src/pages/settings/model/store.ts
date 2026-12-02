@@ -47,6 +47,8 @@ export interface SettingsState {
   // Whether a User who joins receives My Bot. Every User reads it; only the
   // Space Owner or an Admin changes it.
   welcomeBot: boolean;
+  // Whether an Admin paused all Standing Work for every User in this Space.
+  standingWorkPaused: boolean;
   // Whether this Space runs managed Desktops and how many the caller may hold.
   computersCapability: DesktopCapability;
   // Every Hosted Computer, for the Space Owner or an Admin.
@@ -69,6 +71,7 @@ export function emptySettingsState(): SettingsState {
     users: [],
     invitations: [],
     welcomeBot: true,
+    standingWorkPaused: false,
     computersCapability: {
       desktops: false,
       limit: 0,

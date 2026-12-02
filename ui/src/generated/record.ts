@@ -44,6 +44,10 @@ truncated: boolean,
  */
 omitted_bytes: number, 
 /**
+ * Structured shell output, when the action was a normally returned shell.
+ */
+shell?: ShellOutput | null, 
+/**
  * The failure, when it failed.
  */
 error: string | null, 
@@ -737,7 +741,7 @@ data: Record<string, unknown>, };
 /**
  * The kinds of event the record carries.
  */
-export type EventKind = "neha.user.joined" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.space.updated" | "neha.space.quotas_updated" | "neha.provider.added" | "neha.provider.models_updated" | "neha.provider.key_replaced" | "neha.provider.removed" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.bot.deleted" | "neha.computer.created" | "neha.computer.updated" | "neha.computer.renamed" | "neha.computer.deleted" | "neha.chat.created" | "neha.group.created" | "neha.group.member_added" | "neha.group.member_removed" | "neha.group.deleted" | "neha.group.state_changed" | "neha.message.added" | "neha.file.added" | "neha.page.created" | "neha.page.saved" | "neha.page.renamed" | "neha.page.access.changed" | "neha.page.deleted" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.approval.requested" | "neha.approval.decided" | "neha.approval.expired" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.credential.expired" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed" | "neha.question.requested" | "neha.question.decided" | "neha.question.expired" | "neha.notification.muted";
+export type EventKind = "neha.user.joined" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.space.updated" | "neha.space.quotas_updated" | "neha.provider.added" | "neha.provider.models_updated" | "neha.provider.key_replaced" | "neha.provider.removed" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.bot.deleted" | "neha.computer.created" | "neha.computer.updated" | "neha.computer.renamed" | "neha.computer.deleted" | "neha.chat.created" | "neha.group.created" | "neha.group.member_added" | "neha.group.member_removed" | "neha.group.deleted" | "neha.group.state_changed" | "neha.message.added" | "neha.file.added" | "neha.page.created" | "neha.page.saved" | "neha.page.renamed" | "neha.page.access.changed" | "neha.page.deleted" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.approval.requested" | "neha.approval.decided" | "neha.approval.expired" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.credential.expired" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed" | "neha.question.requested" | "neha.question.decided" | "neha.question.expired" | "neha.standing_work.added" | "neha.standing_work.updated" | "neha.standing_work.removed" | "neha.standing_work.fired" | "neha.standing_work.fingerprint" | "neha.standing_work.auto_paused" | "neha.notification.muted";
 
 /**
  * The data of `neha.file.added`.
@@ -1612,6 +1616,11 @@ usage: Usage | null,
 error: string | null, };
 
 /**
+ * Where a run came from.
+ */
+export type RunOrigin = "user" | "standing_work";
+
+/**
  * The data of `neha.run.planned`.
  *
  * A Bot replaced the whole plan of one run. The entries are the list as the
@@ -1667,7 +1676,47 @@ settles_command: boolean,
 /**
  * Whether an empty final reply is a silent success.
  */
-allow_silent: boolean, };
+allow_silent: boolean, 
+/**
+ * The run's source. Older records came from a User or Bot handoff.
+ */
+origin: RunOrigin, 
+/**
+ * The Standing Work that owns this run, when it has one.
+ */
+standing_work?: string | null, 
+/**
+ * Whether this is a quiet Watcher check: no Message, Working state, or push.
+ */
+quiet?: boolean, 
+/**
+ * The exact Watcher command captured when a quiet check was queued.
+ */
+standing_command?: string | null, 
+/**
+ * The Watcher interval captured with that command.
+ */
+standing_interval?: number | null, 
+/**
+ * The Standing Work configuration generation that dispatched the check.
+ */
+standing_generation?: number | null, 
+/**
+ * The original Standing Work occurrence this run serves.
+ */
+standing_scheduled_at?: string | null, 
+/**
+ * Whether this run was requested by Run now rather than a due occurrence.
+ */
+standing_manual?: boolean, 
+/**
+ * The Space-assembled Standing Work context, kept for replay.
+ */
+standing_instruction?: string | null, 
+/**
+ * The creating session's IANA time zone, when the run came from a User.
+ */
+session_time_zone?: string | null, };
 
 /**
  * The data of `neha.run.reply`.
@@ -1727,7 +1776,11 @@ command: string,
 /**
  * The Message that started it.
  */
-message: string, };
+message: string, 
+/**
+ * The Standing Work wall-clock deadline, when this run has one.
+ */
+budget_deadline?: string | null, };
 
 /**
  * Where a run is: waiting, working, or how it ended.
@@ -1845,6 +1898,35 @@ action: ScreenControlAction, };
 export type ScreenControlAction = "claimed" | "released" | "expired" | "moved";
 
 /**
+ * The structured result of a shell command.
+ *
+ * The display text remains bounded, while `stdout_sha256` covers every byte
+ * the process printed. Standing Work compares the exit code and this digest,
+ * so stderr and display truncation cannot change its fingerprint.
+ */
+export type ShellOutput = { 
+/**
+ * The process exit code; absent when the process did not return normally.
+ */
+exit_code: number | null, 
+/**
+ * SHA-256 of the complete stdout after the Space redacts secrets.
+ */
+stdout_sha256: string, 
+/**
+ * The stdout sent to the Space; the record keeps its bounded, redacted display.
+ */
+stdout: string, 
+/**
+ * Whether the stdout display omitted bytes.
+ */
+stdout_truncated: boolean, 
+/**
+ * Whether the Computer delivered the complete stdout stream for redaction.
+ */
+stdout_complete: boolean, };
+
+/**
  * The libraries that hold skills.
  */
 export type SkillLibrary = "space" | "bot";
@@ -1897,7 +1979,241 @@ export type SpaceUpdated = {
 /**
  * Whether a User who joins receives their first Bot.
  */
-welcome_bot: boolean, };
+welcome_bot: boolean, 
+/**
+ * Whether all Standing Work is paused by the Space's administrator.
+ */
+standing_work_paused: boolean, };
+
+/**
+ * A local wall-clock time in the Standing Work's saved IANA time zone.
+ */
+export type StandingDaily = { 
+/**
+ * The local time, `HH:MM` from `00:00` through `23:59`.
+ */
+time: string, };
+
+/**
+ * A monthly local schedule.
+ */
+export type StandingMonthly = { 
+/**
+ * The day of the month, 1 through 31. A short month uses its last day.
+ */
+day: number, 
+/**
+ * The local time, `HH:MM`.
+ */
+time: string, };
+
+/**
+ * What became of one due Standing Work.
+ */
+export type StandingOutcome = { "kind": "started", 
+/**
+ * The normal run.
+ */
+run: string, 
+/**
+ * The quiet Watcher check that saw the change; absent for a Schedule.
+ */
+check?: string | null, } | { "kind": "skipped", 
+/**
+ * Why it did not start.
+ */
+reason: StandingSkipReason, } | { "kind": "checked", 
+/**
+ * The quiet check run.
+ */
+run: string, };
+
+/**
+ * The schedule half of a Standing Work trigger.
+ *
+ * Exactly one of `at`, `every_seconds`, `daily`, `weekly`, or `monthly` is
+ * present. The wire shape stays `{kind:"schedule", ...}`.
+ */
+export type StandingSchedule = { 
+/**
+ * A one-time absolute instant.
+ */
+at?: string | null, 
+/**
+ * A fixed interval in seconds, at least 300.
+ */
+every_seconds?: number | null, 
+/**
+ * A daily local time.
+ */
+daily?: StandingDaily | null, 
+/**
+ * A weekly local schedule.
+ */
+weekly?: StandingWeekly | null, 
+/**
+ * A monthly local schedule.
+ */
+monthly?: StandingMonthly | null, };
+
+/**
+ * Why a due Standing Work did not start a normal run.
+ */
+export type StandingSkipReason = "active" | "paused" | "stale" | "throttled";
+
+/**
+ * What makes a Standing Work due.
+ */
+export type StandingTrigger = { "kind": "schedule" } & StandingSchedule | { "kind": "watch" } & StandingWatch;
+
+/**
+ * The Watcher half of a Standing Work trigger.
+ */
+export type StandingWatch = { 
+/**
+ * The shell command the Bot's Computer checks.
+ */
+command: string, 
+/**
+ * The interval between checks, at least 300 seconds.
+ */
+every_seconds: number, };
+
+/**
+ * The weekdays a weekly Standing Work may name.
+ */
+export type StandingWeekday = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+
+/**
+ * A weekly local schedule.
+ */
+export type StandingWeekly = { 
+/**
+ * The weekdays, nonempty and without duplicates.
+ */
+weekdays: Array<StandingWeekday>, 
+/**
+ * The local time, `HH:MM`.
+ */
+time: string, };
+
+/**
+ * The data of `neha.standing_work.added`.
+ */
+export type StandingWorkAdded = { 
+/**
+ * The Standing Work identifier.
+ */
+work: string, 
+/**
+ * The Bot that performs it.
+ */
+bot: string, 
+/**
+ * The Chat or Group its results return to.
+ */
+conversation: string, 
+/**
+ * The User who created it and receives its results.
+ */
+creator: string, 
+/**
+ * Its short display name.
+ */
+name: string, 
+/**
+ * Its schedule or Watcher.
+ */
+trigger: StandingTrigger, 
+/**
+ * The instruction a normal run receives.
+ */
+prompt: string, 
+/**
+ * The creator's IANA time zone at creation.
+ */
+time_zone: string, };
+
+/**
+ * The data of `neha.standing_work.auto_paused`.
+ */
+export type StandingWorkAutoPaused = { 
+/**
+ * The Standing Work.
+ */
+work: string, 
+/**
+ * The consecutive failure count that paused it.
+ */
+failures: number, };
+
+/**
+ * The data of `neha.standing_work.fingerprint`.
+ */
+export type StandingWorkFingerprint = { 
+/**
+ * The Standing Work.
+ */
+work: string, 
+/**
+ * The SHA-256 of the checked stdout and exit code.
+ */
+fingerprint: string, };
+
+/**
+ * The data of `neha.standing_work.fired`.
+ */
+export type StandingWorkFired = { 
+/**
+ * The Standing Work.
+ */
+work: string, 
+/**
+ * The original scheduled instant, also the idempotency key.
+ */
+scheduled_at: string, 
+/**
+ * Whether this was an immediate Run now request rather than a due occurrence.
+ */
+manual?: boolean, 
+/**
+ * What became of the occurrence.
+ */
+outcome: StandingOutcome, };
+
+/**
+ * The data of `neha.standing_work.removed`.
+ */
+export type StandingWorkRemoved = { 
+/**
+ * The Standing Work that left.
+ */
+work: string, };
+
+/**
+ * The partial update shared by the command and Bot tool.
+ */
+export type StandingWorkUpdate = { 
+/**
+ * The Standing Work to change.
+ */
+work: string, 
+/**
+ * A new display name; absent keeps the recorded name.
+ */
+name?: string | null, 
+/**
+ * A new schedule or Watcher; absent keeps the recorded trigger.
+ */
+trigger?: StandingTrigger | null, 
+/**
+ * A new instruction; absent keeps the recorded prompt.
+ */
+prompt?: string | null, 
+/**
+ * Whether the work is paused; absent keeps its state.
+ */
+paused?: boolean | null, };
 
 /**
  * What the acting User answered a takeover request.

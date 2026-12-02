@@ -19,6 +19,7 @@ Contracts live in [../specs/](../specs/). Domain terms live in [../CONTEXT.md](.
 - [Let a Bot work on its Computer](tools.md) — the shell and file tools, the Bot's directory inside its Workspace, and their limits.
 - [Watch and control a Bot's screen](screen.md) — watch a Hosted Bot's desktop, take control, and answer its takeover requests.
 - [Approvals](approvals.md) — when a Bot asks before an action, how to answer, and lasting Ask and Allow rules.
+- [Standing Work](standing-work.md) — give a Bot one-time or repeating work, watch a command for changes, and manage its Firings.
 - [Skills](skills.md) — give a Bot a skill, load its instructions, and run the scripts it carries.
 - [MCP servers](mcp.md) — connect an MCP server, give its tools to a Bot, and answer their first call.
 - [Plugins](plugins.md) — install an Agent Plugins package from an allowed source, and manage what it brought.

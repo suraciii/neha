@@ -43,6 +43,21 @@ pub(super) fn apply_queued(
     {
         return Err("a handoff Run keeps its Message, target, and command".to_owned());
     }
+    if state.runs.contains_key(&data.run) {
+        return Err("a run is queued once".to_owned());
+    }
+    if data.origin == neha::record::RunOrigin::StandingWork {
+        let transfers_check_slot = data.standing_work.is_some_and(|work| {
+            state.runs.values().any(|run| {
+                run.quiet
+                    && run.standing_work == Some(work)
+                    && run.standing_scheduled_at == data.standing_scheduled_at
+            })
+        });
+        if !transfers_check_slot {
+            state.standing_admissions.push((data.run, event.at));
+        }
+    }
     state.runs.insert(
         data.run,
         RunView {
@@ -53,10 +68,21 @@ pub(super) fn apply_queued(
             command: data.command,
             settles_command: data.settles_command,
             allow_silent: data.allow_silent,
+            origin: data.origin,
+            standing_work: data.standing_work,
+            quiet: data.quiet,
+            standing_command: data.standing_command,
+            standing_interval: data.standing_interval,
+            standing_generation: data.standing_generation,
+            standing_scheduled_at: data.standing_scheduled_at,
+            standing_manual: data.standing_manual,
+            standing_instruction: data.standing_instruction,
+            session_time_zone: data.session_time_zone,
             message: data.message,
             seq: event.seq,
             started: None,
             status: RunStatus::Queued,
+            budget_deadline: None,
             reply: None,
             usage: None,
             error: None,
@@ -91,6 +117,7 @@ pub(super) fn apply_started(
             run.get_mut().status = RunStatus::Running;
             run.get_mut().started = Some(event.seq);
             run.get_mut().computer = computer;
+            run.get_mut().budget_deadline = data.budget_deadline;
         }
         // A record this version wrote before it queued runs holds only
         // the start event; it still creates the run it started.
@@ -103,10 +130,21 @@ pub(super) fn apply_started(
                 command: data.command,
                 settles_command: true,
                 allow_silent: false,
+                origin: neha::record::RunOrigin::User,
+                standing_work: None,
+                quiet: false,
+                standing_command: None,
+                standing_interval: None,
+                standing_generation: None,
+                standing_scheduled_at: None,
+                standing_manual: false,
+                standing_instruction: None,
+                session_time_zone: None,
                 message: data.message,
                 seq: event.seq,
                 started: Some(event.seq),
                 status: RunStatus::Running,
+                budget_deadline: data.budget_deadline,
                 reply: None,
                 usage: None,
                 error: None,
@@ -192,6 +230,7 @@ pub(super) fn apply_finished(
     run.status = data.status;
     run.reply = data.reply;
     run.usage = data.usage;
+    let error = data.error.clone();
     run.error = data.error;
     run.approval = None;
     run.vault_request = None;
@@ -213,6 +252,7 @@ pub(super) fn apply_finished(
         }
     }
     state.resume_notes.remove(&data.run);
+    standing::apply_run_finished(state, data.run, data.status, error.as_deref());
     state.handoff_runs.remove(&data.run);
     state.handoff_since.remove(&data.run);
     state.handoff_observed.remove(&data.run);
@@ -296,6 +336,7 @@ pub(super) fn apply_action_started(
         finished: false,
         status: ActionStatus::Unknown,
         output: String::new(),
+        shell: None,
         truncated: false,
         omitted_bytes: 0,
         error: None,
@@ -336,6 +377,7 @@ pub(super) fn apply_action_finished(
         .ok_or("a finished action must have started")?;
     action.finished = true;
     action.status = data.status;
+    action.shell = data.shell;
     action.output = data.output;
     action.truncated = data.truncated;
     action.omitted_bytes = data.omitted_bytes;

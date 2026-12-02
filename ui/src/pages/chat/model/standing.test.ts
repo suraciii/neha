@@ -1,0 +1,140 @@
+import { describe, expect, it } from "vitest";
+import type { RecordEvent, StandingWorkView } from "@/shared/api";
+import { applyStandingWorkEvent, standingNext, standingRelative, standingWhen } from "./standing";
+
+function work(overrides: Partial<StandingWorkView> = {}): StandingWorkView {
+  return {
+    work: "sw1",
+    bot: "b1",
+    conversation: "h1",
+    creator: "u1",
+    name: "Report",
+    trigger: { kind: "schedule", daily: { time: "09:00" } },
+    prompt: "Write it.",
+    time_zone: "UTC",
+    paused: false,
+    done: false,
+    next_due: null,
+    failures: 0,
+    seq: "1",
+    ...overrides,
+  };
+}
+
+function event(kind: RecordEvent["kind"], data: Record<string, unknown>): RecordEvent {
+  return {
+    kind,
+    data,
+    seq: "2",
+    version: 1,
+    at: "2026-01-08T09:00:01.000Z",
+    author: { kind: "user", id: "u1" },
+    acting: "u1",
+  };
+}
+
+describe("Standing Work formatting", () => {
+  it("words every trigger in the creation time zone", () => {
+    expect(standingWhen({ kind: "schedule", daily: { time: "09:00" } }, "UTC", "en-US")).toBe(
+      "Every day at 09:00",
+    );
+    expect(
+      standingWhen(
+        { kind: "schedule", weekly: { weekdays: ["mon", "wed", "fri"], time: "08:30" } },
+        "UTC",
+        "en-US",
+      ),
+    ).toBe("Every Monday, Wednesday and Friday at 08:30");
+    expect(
+      standingWhen({ kind: "schedule", monthly: { day: 31, time: "17:45" } }, "UTC", "en-US"),
+    ).toBe("On day 31 of every month at 17:45");
+    expect(standingWhen({ kind: "schedule", every_seconds: 900 }, "UTC", "en-US")).toBe(
+      "Every 15 minutes",
+    );
+    expect(standingWhen({ kind: "schedule", every_seconds: 5_400 }, "UTC", "en-US")).toBe(
+      "Every 90 minutes",
+    );
+    expect(standingWhen({ kind: "schedule", every_seconds: 3_600 }, "UTC", "en-US")).toBe(
+      "Every hour",
+    );
+    expect(standingWhen({ kind: "schedule", every_seconds: 10_800 }, "UTC", "en-US")).toBe(
+      "Every 3 hours",
+    );
+    expect(
+      standingWhen(
+        { kind: "schedule", at: "2026-01-05T14:30:00.000Z" },
+        "America/New_York",
+        "en-US",
+      ),
+    ).toContain("09:30");
+    expect(
+      standingWhen(
+        { kind: "watch", command: "git status --short", every_seconds: 900 },
+        "UTC",
+        "en-US",
+      ),
+    ).toBe("Every 15 minutes, watching git status --short");
+    expect(standingWhen({ kind: "schedule" }, "UTC", "en-US")).toBe("");
+  });
+
+  it("shows relative and absolute next-run times deterministically", () => {
+    const now = Date.parse("2026-01-08T00:00:00.000Z");
+    expect(standingRelative("2026-01-08T02:00:00.000Z", now, "en-US")).toBe("in 2 hours");
+    const text = standingNext("2026-01-08T02:00:00.000Z", "UTC", "en-US", now);
+    expect(text).toContain("in 2 hours");
+    expect(text).toContain("02:00");
+  });
+});
+
+describe("Standing Work events", () => {
+  it("adds, updates, auto-pauses, and removes the matching row", () => {
+    const added = applyStandingWorkEvent(
+      [],
+      event("neha.standing_work.added", {
+        work: "sw1",
+        bot: "b1",
+        conversation: "h1",
+        creator: "u1",
+        name: "Report",
+        trigger: { kind: "schedule", daily: { time: "09:00" } },
+        prompt: "Write it.",
+        time_zone: "UTC",
+      }),
+    );
+    expect(added).toHaveLength(1);
+    expect(added[0]?.next_due).toBeNull();
+
+    const updated = applyStandingWorkEvent(
+      added,
+      event("neha.standing_work.updated", { work: "sw1", name: "Daily report", paused: true }),
+    );
+    expect(updated[0]).toMatchObject({ name: "Daily report", paused: true, next_due: null });
+
+    const paused = applyStandingWorkEvent(
+      updated,
+      event("neha.standing_work.auto_paused", { work: "sw1", failures: 5 }),
+    );
+    expect(paused[0]).toMatchObject({ paused: true, failures: 5 });
+
+    const removed = applyStandingWorkEvent(
+      paused,
+      event("neha.standing_work.removed", { work: "sw1" }),
+    );
+    expect(removed).toEqual([]);
+  });
+
+  it("finishes a one-time row when its Firing arrives", () => {
+    const rows = [
+      work({ trigger: { kind: "schedule", at: "2026-01-08T09:00:00.000Z" }, next_due: "later" }),
+    ];
+    const next = applyStandingWorkEvent(
+      rows,
+      event("neha.standing_work.fired", {
+        work: "sw1",
+        scheduled_at: "2026-01-08T09:00:00.000Z",
+        outcome: { kind: "started", run: "sr1" },
+      }),
+    );
+    expect(next[0]).toMatchObject({ done: true, next_due: null });
+  });
+});

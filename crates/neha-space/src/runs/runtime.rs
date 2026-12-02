@@ -476,7 +476,11 @@ fn final_message_draft(
     let message = Id::new();
     let mentions = {
         let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-        if state.groups.contains_key(&chat) {
+        let standing = state
+            .runs
+            .get(&run)
+            .is_some_and(|run| run.origin == neha::record::RunOrigin::StandingWork);
+        if state.groups.contains_key(&chat) && !standing {
             resolve_message_mentions(&state, chat, text)?
         } else {
             Vec::new()

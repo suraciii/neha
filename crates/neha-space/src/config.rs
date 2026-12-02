@@ -61,12 +61,30 @@ pub struct SkillsConfig {
 pub struct LimitsConfig {
     /// How long an unattended Approval, credential request, or Question waits.
     pub unattended_expiry: Duration,
+    /// How many Standing Work items one Bot may hold.
+    pub standing_work_per_bot: u32,
+    /// How many Standing Work runs one Space may run at once.
+    pub standing_work_concurrent: u32,
+    /// How many Standing Work firings one Space may record per hour.
+    pub standing_work_per_hour: u32,
+    /// The wall-clock budget of one Standing Work run.
+    pub standing_work_wall_clock: Duration,
+    /// The Action budget of one Standing Work run.
+    pub standing_work_max_actions: u32,
+    /// How many consecutive failed normal runs pause Standing Work.
+    pub standing_work_auto_pause_failures: u32,
 }
 
 impl Default for LimitsConfig {
     fn default() -> Self {
         Self {
             unattended_expiry: Duration::from_secs(30 * 60),
+            standing_work_per_bot: 50,
+            standing_work_concurrent: 3,
+            standing_work_per_hour: 60,
+            standing_work_wall_clock: Duration::from_secs(60 * 60),
+            standing_work_max_actions: 200,
+            standing_work_auto_pause_failures: 5,
         }
     }
 }
@@ -250,6 +268,12 @@ struct SkillsSettings {
 #[serde(deny_unknown_fields)]
 struct LimitsSettings {
     unattended_expiry: Option<String>,
+    standing_work_per_bot: Option<u32>,
+    standing_work_concurrent: Option<u32>,
+    standing_work_per_hour: Option<u32>,
+    standing_work_wall_clock: Option<String>,
+    standing_work_max_actions: Option<u32>,
+    standing_work_auto_pause_failures: Option<u32>,
 }
 
 impl LimitsSettings {
@@ -263,8 +287,62 @@ impl LimitsSettings {
             })?,
             None => LimitsConfig::default().unattended_expiry,
         };
+        let default = LimitsConfig::default();
+        let standing_work_wall_clock = match self.standing_work_wall_clock {
+            Some(text) => parse_unattended_expiry(&text).ok_or_else(|| {
+                ConfigError::Invalid(
+                    "limits.standing_work_wall_clock must be a duration from 1 minute to 30 days"
+                        .to_owned(),
+                )
+            })?,
+            None => default.standing_work_wall_clock,
+        };
+        let standing_work_per_bot = self
+            .standing_work_per_bot
+            .unwrap_or(default.standing_work_per_bot);
+        let standing_work_concurrent = self
+            .standing_work_concurrent
+            .unwrap_or(default.standing_work_concurrent);
+        let standing_work_per_hour = self
+            .standing_work_per_hour
+            .unwrap_or(default.standing_work_per_hour);
+        let standing_work_max_actions = self
+            .standing_work_max_actions
+            .unwrap_or(default.standing_work_max_actions);
+        let standing_work_auto_pause_failures = self
+            .standing_work_auto_pause_failures
+            .unwrap_or(default.standing_work_auto_pause_failures);
+        for (key, value, max) in [
+            ("standing_work_per_bot", standing_work_per_bot, 1_000),
+            ("standing_work_concurrent", standing_work_concurrent, 100),
+            ("standing_work_per_hour", standing_work_per_hour, 100_000),
+            (
+                "standing_work_max_actions",
+                standing_work_max_actions,
+                100_000,
+            ),
+            (
+                "standing_work_auto_pause_failures",
+                standing_work_auto_pause_failures,
+                1_000,
+            ),
+        ] {
+            if value == 0 || value > max {
+                return Err(ConfigError::Invalid(format!(
+                    "limits.{key} is from 1 through {max}"
+                )));
+            }
+        }
 
-        Ok(LimitsConfig { unattended_expiry })
+        Ok(LimitsConfig {
+            unattended_expiry,
+            standing_work_per_bot,
+            standing_work_concurrent,
+            standing_work_per_hour,
+            standing_work_wall_clock,
+            standing_work_max_actions,
+            standing_work_auto_pause_failures,
+        })
     }
 }
 
@@ -757,6 +835,46 @@ mod tests {
             Config::load(&home),
             Err(ConfigError::Parse { .. })
         ));
+    }
+
+    #[test]
+    fn standing_work_limits_have_bounded_defaults_and_strict_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let limits = Config::load(&home).unwrap().limits;
+        assert_eq!(limits.standing_work_per_bot, 50);
+        assert_eq!(limits.standing_work_concurrent, 3);
+        assert_eq!(limits.standing_work_per_hour, 60);
+        assert_eq!(
+            limits.standing_work_wall_clock,
+            Duration::from_secs(60 * 60)
+        );
+        assert_eq!(limits.standing_work_max_actions, 200);
+        assert_eq!(limits.standing_work_auto_pause_failures, 5);
+
+        let (_dir, home) = home_with(
+            "[limits]\nstanding_work_per_bot = 10\nstanding_work_concurrent = 2\nstanding_work_per_hour = 30\nstanding_work_wall_clock = \"2h\"\nstanding_work_max_actions = 20\nstanding_work_auto_pause_failures = 3\n",
+        );
+        let limits = Config::load(&home).unwrap().limits;
+        assert_eq!(limits.standing_work_per_bot, 10);
+        assert_eq!(limits.standing_work_concurrent, 2);
+        assert_eq!(limits.standing_work_per_hour, 30);
+        assert_eq!(
+            limits.standing_work_wall_clock,
+            Duration::from_secs(2 * 60 * 60)
+        );
+        assert_eq!(limits.standing_work_max_actions, 20);
+        assert_eq!(limits.standing_work_auto_pause_failures, 3);
+
+        for document in [
+            "[limits]\nstanding_work_per_bot = 0\n",
+            "[limits]\nstanding_work_concurrent = 101\n",
+            "[limits]\nstanding_work_wall_clock = \"30s\"\n",
+            "[limits]\nstanding_work_limits = 3\n",
+        ] {
+            let (_dir, home) = home_with(document);
+            assert!(Config::load(&home).is_err(), "{document}");
+        }
     }
 
     #[test]

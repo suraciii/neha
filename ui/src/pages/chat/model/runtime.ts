@@ -41,6 +41,8 @@ import type {
   SendOutcome,
   SendResult,
   Skill,
+  StandingWorkFireView,
+  StandingWorkView,
   TakeoverDecision,
   ThinkingLevel,
   ToolAction,
@@ -113,6 +115,14 @@ import {
   ownGroupRun,
   projectRuns,
 } from "./selectors";
+import {
+  applyStandingWorkEvent,
+  emptyStandingWork,
+  firingFromEvent,
+  isStandingWorkEvent,
+  type StandingWorkState,
+  standingFailure,
+} from "./standing";
 import type { ChatState } from "./store";
 import {
   adoptChatCredentials,
@@ -130,6 +140,7 @@ import {
   rememberAttention,
   rememberRequest,
   seedRun,
+  setDraft,
   setPreview,
   setWait,
   showApproval,
@@ -315,6 +326,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // moves, so a File the Bot delivers while the Library is open appears
   // without polling; the open Chat keeps refreshing as it always did.
   const [fileEvents, setFileEvents] = createSignal(0);
+  // Standing Work reads follow the same rule as memory: a later read wins, and
+  // an event that lands while one is in flight asks for one more authoritative
+  // answer so `next_due` never comes from a stale snapshot. The generation
+  // belongs to the Standing Work surface now that Bot page reads live in
+  // createBotPage.
+  let standingReads = 0;
+  let standingPageGen = 0;
+  let standingStale = false;
+  const standingHistoryReads: Record<string, number> = {};
   // The Card the User asked to see, an approval or a credential request, so its
   // Chat scrolls to it and gives it focus.
   const [focus, setFocus] = createSignal<string | null>(null);
@@ -358,6 +378,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // Runs the record already reported finished: a late command result or answer
   // must not revive them.
   const settledRuns = new Set<string>();
+  // Quiet Watcher checks named by RunQueued or RunView. Their later started,
+  // Message, and finished events stay out of Chat state and unread marks.
+  const quietRuns = new Set<string>();
   // The credential requests this page watched being answered. A read the Space
   // sent before the answer describes the record as it was then, so an answer
   // that lists one again must not put it back.
@@ -1047,6 +1070,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // Applies one record answer about the followed Run. The caller always asks
   // about that Run, so a finished answer settles the Chat.
   function applyRunView(view: RunView, sent?: PlanRead) {
+    if (view.quiet) {
+      quietRuns.add(view.id);
+      if (expectedRun === view.id) expectRun(null);
+      forgetPlan(view.id);
+      return;
+    }
     if (view.status === "queued") advanceRun(view.id, "queued", view.position);
     else if (view.status === "running") advanceRun(view.id, "running");
     else if (view.status === "waiting") advanceRun(view.id, "waiting");
@@ -1146,6 +1175,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       presence.start();
       await notifications.loadMutes();
       mutesLoaded = true;
+      setChatState((draft) => {
+        draft.standing.supported = commands.supportsStandingWork();
+      });
     } catch (reason) {
       following = false;
       updateShell({ error: reason });
@@ -1548,6 +1580,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       event.kind === "neha.space.updated" ||
       event.kind === "neha.space.quotas_updated"
     ) {
+      if (typeof data.standing_work_paused === "boolean") {
+        patchStanding({ spacePaused: data.standing_work_paused });
+      }
       setPeopleEvents((count) => count + 1);
       return;
     }
@@ -1608,6 +1643,44 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       botPage.memoryChanged(changed);
       return;
     }
+    if (isStandingWorkEvent(event.kind)) {
+      const opened = pageBotId();
+      if (opened === null) return;
+      const work = typeof data.work === "string" ? data.work : null;
+      const before =
+        work === null ? undefined : chatState.standing.rows.find((row) => row.work === work);
+      const bot = typeof data.bot === "string" ? data.bot : (before?.bot ?? null);
+      // The panel is one Bot's surface. An added event for another Bot must not
+      // append a row the reader cannot manage under the Bot currently open.
+      if (bot !== opened) return;
+      const rows = applyStandingWorkEvent(chatState.standing.rows, event);
+      const fired =
+        typeof data.outcome === "object" && data.outcome !== null
+          ? firingFromEvent(event, data.outcome as StandingWorkFireView["outcome"])
+          : null;
+      const history =
+        fired && work !== null
+          ? {
+              ...chatState.standing.history,
+              [work]: [
+                fired,
+                ...(chatState.standing.history[work] ?? []).filter(
+                  (entry) => entry.scheduled_at !== fired.scheduled_at,
+                ),
+              ].slice(0, 20),
+            }
+          : chatState.standing.history;
+      setChatState((draft) => {
+        draft.standing.rows = rows;
+        draft.standing.history = history;
+      });
+      standingStale = true;
+      void loadStandingWork(bot, true);
+      if (work !== null && chatState.standing.history[work] !== undefined) {
+        void loadStandingHistory(work, true);
+      }
+      return;
+    }
     if (event.kind === "neha.provider.models_updated") {
       setProviderEvents((count) => count + 1);
       return;
@@ -1628,6 +1701,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (isLibraryEvent(event.kind)) setLibraryEvents((count) => count + 1);
     const run = typeof data.run === "string" ? data.run : null;
     if (event.kind === "neha.message.added" && chat) {
+      if (data.quiet === true || (run !== null && quietRuns.has(run))) return;
       const text = typeof data.text === "string" ? data.text : "";
       const carried = typeof data.file === "string" ? data.file : null;
       // A tool's Card arrives with the Message that carries it; keep it for the
@@ -1747,6 +1821,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (event.kind === "neha.run.queued") {
+      if (data.quiet === true) {
+        if (run) quietRuns.add(run);
+        return;
+      }
       if (run && chat) {
         noteRun(run, chat, typeof data.bot === "string" ? data.bot : null);
         holdRun(setChatState, chat, run, "queued");
@@ -1756,6 +1834,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (event.kind === "neha.run.started") {
+      if (data.quiet === true || (run !== null && quietRuns.has(run))) return;
       if (!run || !chat) return;
       noteRun(run, chat, typeof data.bot === "string" ? data.bot : null);
       setWait(setChatState, run, null);
@@ -1793,6 +1872,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // The event names no Chat: the page keys the plan by Run, and a Chat's row
       // reads it from the Run that Chat works on.
       if (!run) return;
+      if (quietRuns.has(run)) return;
       const entries = planEntriesOf(data);
       if (!entries) return;
       notePlan(run, entries);
@@ -1818,6 +1898,24 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // RunFinished carries no Chat, so the page looks up the Chat it remembered
       // for the Run. Only the followed Run may settle the Chat on screen.
       if (!run) return;
+      // A Standing Work history row keeps its Run's later result. Refresh any
+      // loaded history that contains this Run, including a quiet Watcher check.
+      for (const [work, history] of Object.entries(chatState.standing.history)) {
+        if (
+          history.some(
+            (entry) =>
+              (entry.outcome.kind === "started" || entry.outcome.kind === "checked") &&
+              entry.outcome.run === run,
+          )
+        ) {
+          void loadStandingHistory(work, true);
+        }
+      }
+      if (data.quiet === true || quietRuns.has(run)) {
+        quietRuns.delete(run);
+        forgetPlan(run);
+        return;
+      }
       const outcome = outcomeFrom(data);
       if (isFollowing(run)) {
         finishFollowing(run, outcome);
@@ -1903,7 +2001,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const approval = approvalRequested(event);
       if (!approval) return;
       noteRun(approval.run, approval.chat, approval.bot);
-      holdRun(setChatState, approval.chat, approval.run, "waiting");
+      // A quiet Watcher check still shows an Approval the User must answer, but
+      // it does not put the Chat into Working or Waiting state.
+      if (!quietRuns.has(approval.run)) {
+        holdRun(setChatState, approval.chat, approval.run, "waiting");
+      }
       // Every approval that waits is its own entry, wherever it runs.
       rememberAttention(setChatState, approval);
       if (isGroupConversation(approval.chat)) showGroupApproval(approval);
@@ -1912,9 +2014,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (!isGroupConversation(approval.chat)) showApproval(setChatState, approval);
       applyApprovalEvents();
       // The Run stops here until the User answers, and no longer holds a place.
-      if (isFollowing(approval.run)) advanceRun(approval.run, "waiting");
-      else if (!followed) followRun(approval.run, "waiting");
-      else if (followed.step === "queued") void refreshRunPlace(followed.run);
+      if (!quietRuns.has(approval.run)) {
+        if (isFollowing(approval.run)) advanceRun(approval.run, "waiting");
+        else if (!followed) followRun(approval.run, "waiting");
+        else if (followed.step === "queued") void refreshRunPlace(followed.run);
+      }
     }
     if (event.kind === "neha.approval.decided") {
       const approval = typeof data.approval === "string" ? data.approval : null;
@@ -1934,7 +2038,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // one ends it. Either way the approval no longer waits for the User.
       if (run) {
         const owner = runChats.get(run);
-        if (owner) {
+        if (owner && !quietRuns.has(run)) {
           if (data.allow === true) holdRun(setChatState, owner, run, "running");
           else endRun(owner, run, { failed: true, stopped: false, error: null });
         }
@@ -2846,6 +2950,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (followVersion !== sent) return;
       if (expectedRun !== run) return;
       if (followed && followed.run !== run) return;
+      if (view.quiet) {
+        quietRuns.add(run);
+        if (expectedRun === run) expectRun(null);
+        forgetPlan(run);
+        return;
+      }
       if (holds) applyRunView(view, planRead);
       else restoreActivity(view, view.status === "failed" ? (view.error ?? null) : null, planRead);
       // A Run that answered is over: the Chat reads the record again for the
@@ -3390,13 +3500,193 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     });
     if (pageBotId() === bot || chatState.pageBot?.id === bot) {
       setView("chats");
-      botPage.closeBotPage();
+      closeBotPage();
     }
     if (chatState.activeChat?.bot === bot) backToList();
     // Pages authored by the Bot are gone. Every open Card and viewer re-reads
     // through its access-checked route and settles on the private/closed state.
     setPageEvents((count) => count + 1);
     await Promise.all([refreshBots(), refreshGroups()]);
+  }
+
+  function patchStanding(patch: Partial<StandingWorkState>) {
+    setChatState((draft) => {
+      Object.assign(draft.standing, patch);
+    });
+  }
+
+  // Reads the Standing Work the caller may manage for one Bot. The tab asks for
+  // this only when it opens; an event asks again so the row and its next due
+  // instant follow the record without polling.
+  async function loadStandingWork(bot: string, force = false): Promise<void> {
+    if (!commands.supportsStandingWork()) {
+      patchStanding({ supported: false, loaded: true, loading: false, rows: [], botId: bot });
+      return;
+    }
+    if (!force && chatState.standing.loaded && chatState.standing.botId === bot) return;
+    const read = ++standingReads;
+    standingStale = false;
+    patchStanding({ supported: true, botId: bot, loading: true, error: null });
+    try {
+      const [rows, space] = await Promise.all([
+        commands.command<StandingWorkView[]>("standing_work_list", { bot }),
+        commands.command<{ standing_work_paused: boolean }>("space_settings"),
+      ]);
+      if (read !== standingReads || pageBotId() !== bot) return;
+      patchStanding({
+        rows,
+        spacePaused: space.standing_work_paused,
+        loaded: true,
+        loading: false,
+      });
+      for (const row of rows) void loadStandingHistory(row.work);
+      if (standingStale) void loadStandingWork(bot, true);
+    } catch (reason) {
+      if (read !== standingReads || pageBotId() !== bot) return;
+      patchStanding({ loading: false, loaded: false, error: standingFailure(reason) });
+    }
+  }
+
+  // One Standing Work's recent 20 Firings, newest first. A later read wins; a
+  // failed refresh keeps the history already on screen and shows its error.
+  async function loadStandingHistory(work: string, force = false): Promise<void> {
+    if (!force && chatState.standing.history[work] !== undefined) return;
+    const read = (standingHistoryReads[work] ?? 0) + 1;
+    standingHistoryReads[work] = read;
+    const gen = standingPageGen;
+    patchStanding({
+      historyLoading: { ...chatState.standing.historyLoading, [work]: true },
+      historyErrors: { ...chatState.standing.historyErrors, [work]: null },
+    });
+    try {
+      const history = await commands.command<StandingWorkFireView[]>("standing_work_history", {
+        work,
+        limit: 20,
+      });
+      if (read !== standingHistoryReads[work] || gen !== standingPageGen) return;
+      patchStanding({
+        history: { ...chatState.standing.history, [work]: history },
+        historyLoading: { ...chatState.standing.historyLoading, [work]: false },
+      });
+    } catch (reason) {
+      if (read !== standingHistoryReads[work] || gen !== standingPageGen) return;
+      patchStanding({
+        historyLoading: { ...chatState.standing.historyLoading, [work]: false },
+        historyErrors: { ...chatState.standing.historyErrors, [work]: standingFailure(reason) },
+      });
+    }
+  }
+
+  async function setStandingPaused(work: string, paused: boolean): Promise<void> {
+    if (chatState.standing.busy !== null) return;
+    const previous = chatState.standing.rows.find((row) => row.work === work);
+    if (!previous) return;
+    patchStanding({
+      busy: work,
+      error: null,
+      rows: chatState.standing.rows.map((row) =>
+        row.work === work ? { ...row, paused, next_due: paused ? null : row.next_due } : row,
+      ),
+    });
+    try {
+      const answer = await commands.command<{ work: StandingWorkView }>("standing_work_update", {
+        work,
+        paused,
+      });
+      // The answer is the complete row, not a new list. Replace only this work
+      // so a concurrent event or read for another row is never overwritten.
+      patchStanding({
+        rows: chatState.standing.rows.map((row) => (row.work === work ? answer.work : row)),
+      });
+    } catch (reason) {
+      patchStanding({
+        rows: chatState.standing.rows.map((row) => (row.work === work ? previous : row)),
+        error: standingFailure(reason),
+      });
+    } finally {
+      patchStanding({ busy: null });
+    }
+  }
+
+  async function runStandingWork(work: string): Promise<void> {
+    if (chatState.standing.busy !== null) return;
+    patchStanding({ busy: work, error: null });
+    try {
+      await commands.command("standing_work_run", { work });
+      if (pageBotId() === chatState.standing.botId && chatState.standing.botId !== null) {
+        void loadStandingWork(chatState.standing.botId, true);
+      }
+      void loadStandingHistory(work, true);
+    } catch (reason) {
+      patchStanding({ error: standingFailure(reason) });
+    } finally {
+      patchStanding({ busy: null });
+    }
+  }
+
+  async function removeStandingWork(work: string): Promise<void> {
+    if (chatState.standing.busy !== null) return;
+    const at = chatState.standing.rows.findIndex((row) => row.work === work);
+    const previous = chatState.standing.rows[at];
+    if (!previous) return;
+    patchStanding({
+      busy: work,
+      error: null,
+      rows: chatState.standing.rows.filter((row) => row.work !== work),
+    });
+    try {
+      await commands.command("standing_work_remove", { work });
+      const history = { ...chatState.standing.history };
+      delete history[work];
+      patchStanding({ history });
+    } catch (reason) {
+      const rows = [...chatState.standing.rows];
+      rows.splice(Math.min(at, rows.length), 0, previous);
+      patchStanding({ rows, error: standingFailure(reason) });
+    } finally {
+      patchStanding({ busy: null });
+    }
+  }
+
+  // Edit is a Chat request, never a form in the panel. The draft names the
+  // Standing Work by its display name so the Bot can find it without an id.
+  async function editStandingWork(
+    work: StandingWorkView,
+    field: "schedule" | "prompt",
+  ): Promise<void> {
+    const bot = chatState.pageBot;
+    if (!bot) return;
+    const text = t(field === "prompt" ? "bot.standing.edit.prompt" : "bot.standing.edit.schedule", {
+      name: work.name,
+    });
+    await openBotChat(bot, {
+      leaveSettingsTo: (chat) => setDraft(setChatState, chat.id, text, true),
+    });
+    queueMicrotask(() =>
+      document
+        .querySelector<HTMLTextAreaElement>(".chat-pane:not(.chat-pane--retiring) .composer__input")
+        ?.focus(),
+    );
+  }
+
+  // Opens one Bot's page through main's Bot page boundary. Standing Work is a
+  // separate tab with its own read generation, so each opening starts it empty
+  // and rejects answers from the Bot page the User left.
+  async function selectPageBot(bot: Bot) {
+    invalidateStandingReads();
+    updateChat({
+      standing: {
+        ...emptyStandingWork(),
+        supported: commands.supportsStandingWork(),
+      },
+    });
+    await botPage.selectPageBot(bot);
+  }
+
+  function invalidateStandingReads(): void {
+    standingReads += 1;
+    standingPageGen += 1;
+    standingStale = false;
   }
 
   async function renameBot(name: string) {
@@ -3515,7 +3805,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       section: null,
       bot: bot.id,
     });
-    void botPage.selectPageBot(bot);
+    void selectPageBot(bot);
     setView("bots");
   }
 
@@ -3583,7 +3873,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     presence.stop();
     mutesLoaded = false;
     following = false;
-    botPage.invalidateBotReads();
+    invalidateBotReads();
     runGeneration += 1;
     followed = null;
     expectedRun = null;
@@ -3591,6 +3881,22 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     calibrateEvents = null;
     vendorsRead = false;
     setVendors([]);
+  }
+
+  function invalidateBotReads(): void {
+    botPage.invalidateBotReads();
+    invalidateStandingReads();
+  }
+
+  function closeBotPage(): void {
+    botPage.closeBotPage();
+    invalidateStandingReads();
+    updateChat({
+      standing: {
+        ...emptyStandingWork(),
+        supported: commands.supportsStandingWork(),
+      },
+    });
   }
 
   function dispose(): void {
@@ -3617,7 +3923,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     chatProgress,
     chatStates,
     chatStatus,
-    closeBotPage: botPage.closeBotPage,
+    closeBotPage,
     closeChat,
     connectVendor,
     connectProvider,
@@ -3632,6 +3938,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     declineCredential,
     dispose,
     dropGrant,
+    editStandingWork,
     finishChatRetire,
     focus,
     focusMessage,
@@ -3640,10 +3947,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     groupStates,
     groupWaitingOn,
     handleRecordEvent,
-    invalidateBotReads: botPage.invalidateBotReads,
+    invalidateBotReads,
     loadVendors,
     leavingChat,
     loadWorkspace,
+    loadStandingHistory,
+    loadStandingWork,
     loadMutes: notifications.loadMutes,
     moveBotTo: botPage.moveBotTo,
     notificationBusy: notifications.busy,
@@ -3659,15 +3968,17 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     refreshVault,
     removeMemory: botPage.removeMemory,
     removeRule: botPage.removeRule,
+    removeStandingWork,
     renameBot,
     resetSession,
     resetWorkspace,
     saveBotModel,
     saveCredential,
+    runStandingWork,
     screenOpen,
     selectChat,
     selectGroup,
-    selectPageBot: botPage.selectPageBot,
+    selectPageBot,
     sendMessage,
     leaveGroup,
     setFocus,
@@ -3675,6 +3986,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setFullAccess,
     setPageBotId: botPage.setPageBotId,
     setResponseMode,
+    setStandingPaused,
     setScreenOpen,
     setTakeoverClaim,
     shownActivity,

@@ -1531,5 +1531,6 @@ fn join_head_and_tail(head: &[u8], tail: &[u8], length: u64) -> ToolOutput {
         text,
         truncated: true,
         omitted_bytes: omitted,
+        shell: None,
     }
 }

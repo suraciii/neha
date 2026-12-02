@@ -31,8 +31,12 @@ import type {
   PlanState,
   QuestionDecision,
   QuestionInput,
+  RunOrigin,
   RunStatus,
   RunWaitReason,
+  StandingOutcome,
+  StandingTrigger,
+  StandingWorkUpdate,
   TakeoverAnswer,
   VaultBots,
   VaultKind,
@@ -59,6 +63,8 @@ import type {
   RuleView,
   RunWaitView,
   SessionView,
+  StandingWorkFireView,
+  StandingWorkView,
   StepView,
   UserView,
   CreatedInvitation as WireCreatedInvitation,
@@ -137,6 +143,7 @@ export type {
   QuestionDecision,
   QuestionInput,
   Role,
+  RunOrigin,
   RunStatus,
   RunWaitReason,
   RunWaitView as RunWait,
@@ -147,6 +154,11 @@ export type {
   SearchResults,
   ServerFrame,
   SessionView as Session,
+  StandingOutcome,
+  StandingTrigger,
+  StandingWorkFireView,
+  StandingWorkUpdate,
+  StandingWorkView,
   StepView as RunStepView,
   TakeoverAnswer,
   ThinkingLevel,
@@ -715,6 +727,8 @@ export interface RunView {
   command: string;
   message: string;
   status: RunStatus;
+  // Quiet Watcher checks stay out of Chat state and the roster.
+  quiet: boolean;
   seq: string;
   // The run's place in its Bot's queue; only a queued run has one.
   position?: number;

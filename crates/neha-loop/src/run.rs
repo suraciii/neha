@@ -535,6 +535,13 @@ pub trait Recorder {
     fn cancelled(&mut self) -> impl Future<Output = bool> + Send {
         std::future::ready(false)
     }
+
+    /// Returns whether a Standing Work run reached its wall-clock or Action
+    /// budget. The loop asks at each safe step boundary and stops with an
+    /// explanation rather than starting another Model request or Action.
+    fn budget_exceeded(&mut self) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
 }
 
 /// What one compaction replaces in the loop's projection.
@@ -722,6 +729,13 @@ where
         // A stop that landed before this step starts runs none of it.
         if recorder.cancelled().await {
             return Ok(RunOutcome::Cancelled);
+        }
+        if recorder.budget_exceeded().await {
+            return Ok(RunOutcome::Reply {
+                text: "I stopped this Standing Work at its next safe point because it reached its wall-clock or Action limit.".to_owned(),
+                usage,
+                succeeded: false,
+            });
         }
         let (
             calls,
@@ -1530,6 +1544,33 @@ mod tests {
     use crate::tools::{self, MemoryCall, SpaceCall};
     use neha::memory::{MemoryKind, MemoryScope};
 
+    #[tokio::test]
+    async fn an_exhausted_standing_work_budget_stops_before_the_model() {
+        let model = FakeModel::with(Vec::new());
+        let mut recorder = TestRecorder {
+            over_budget: true,
+            ..TestRecorder::default()
+        };
+        let outcome = run(
+            &FakeRuntime::default(),
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await
+        .unwrap();
+        match outcome {
+            RunOutcome::Reply {
+                text, succeeded, ..
+            } => {
+                assert!(!succeeded);
+                assert!(text.contains("safe point"));
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+        assert!(model.requests.lock().unwrap().is_empty());
+    }
+
     #[derive(Default)]
     struct FakeModel {
         replies: Mutex<VecDeque<Result<ModelReply, ModelFailure>>>,
@@ -1726,6 +1767,8 @@ mod tests {
         instructions: VecDeque<Option<String>>,
         /// The answers `cancelled` returns, in order; `false` once it runs out.
         stops: VecDeque<bool>,
+        /// Whether the Standing Work budget is already exhausted.
+        over_budget: bool,
         /// The method that fails, named by its entry in `order`.
         fail_at: Option<&'static str>,
         order: Vec<&'static str>,
@@ -1752,6 +1795,10 @@ mod tests {
     impl Recorder for TestRecorder {
         async fn cancelled(&mut self) -> bool {
             self.stops.pop_front().unwrap_or(false)
+        }
+
+        async fn budget_exceeded(&mut self) -> bool {
+            self.over_budget
         }
 
         async fn instruction(&mut self) -> Result<Option<String>, LoopError> {
