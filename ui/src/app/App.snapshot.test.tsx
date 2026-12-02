@@ -500,7 +500,7 @@ describe("App with a Chat the Space already knows", () => {
     await waitFor(() => expect(space.runShows).toContain("r2"));
 
     // r1 still works, so the Chat is busy. Its composer stays live: a Message
-    // sent now redirects a Run.
+    // sent now queues behind a Run.
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
 
     // The User turns r2 down. Its Run failed, but r1 still works: the failure
@@ -658,7 +658,7 @@ describe("App with a Chat the Space already knows", () => {
     expect(badges(view)).toEqual([]);
   });
 
-  it("keeps the composer live and says a Message redirects a working Run", async () => {
+  it("keeps the composer live and says a Message queues behind a working Run", async () => {
     space.statuses["h1"] = "working";
     space.activeRuns["h1"] = "r1";
     space.runs["r1"] = { status: "running" };
@@ -668,8 +668,8 @@ describe("App with a Chat the Space already knows", () => {
     // The Run works, so the Stop control is shown, the composer stays live,
     // and the composer says what a Message sent now does.
     await waitFor(() =>
-      expect(element(view, ".composer__redirect").textContent).toBe(
-        "Sending a Message redirects Scout.",
+      expect(element(view, ".composer__pending").textContent).toBe(
+        "Sending a Message queues another request for Scout.",
       ),
     );
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);

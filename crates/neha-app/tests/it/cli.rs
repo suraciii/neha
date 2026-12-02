@@ -2870,7 +2870,7 @@ async fn a_download_needs_a_space_name_only_when_the_destination_is_implicit() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_second_message_redirects_the_run_in_progress_and_prints_its_place() {
+async fn a_second_message_queues_behind_the_run_in_progress_and_prints_its_place() {
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path().join("home");
     let credential: PathBuf = directory.path().join("session").join("credential.json");
@@ -2903,30 +2903,27 @@ async fn a_second_message_redirects_the_run_in_progress_and_prints_its_place() {
     let mut first_output = String::new();
     read_until(&first_lines, &mut first_output, "running");
     // `running` only says the Run's start is recorded. Wait until it has asked
-    // the Provider: a redirect can otherwise cancel the Run at its pre-request
-    // check, before the held reply is in flight.
+    // the Provider so the held reply is in flight.
     wait_until("the first run to ask the Provider", || {
         script.requests() >= 1
     });
 
-    // A Message sent while the Run works redirects it: the Run in progress
-    // ends stopped, and the new Message takes its place.
+    // A Message sent while the Run works queues behind it without stopping it.
     let (second, second_lines, _) = spawn_cli(&home, &credential, &["chat", "send", "second"]);
     let mut second_output = String::new();
-    read_until(&second_lines, &mut second_output, "queued (position 1)");
-    // The first Run's held reply lands and is discarded; the pump starts the
-    // redirected Run, and the test waits until that Run has asked the Provider
-    // before redirecting it: `running` alone only says its start is recorded.
+    read_until(&second_lines, &mut second_output, "queued (position 2)");
+    // The first Run keeps its held reply and answers before the second starts.
     script.release();
+    read_until(&first_lines, &mut first_output, "First reply.");
     read_until(&second_lines, &mut second_output, "running");
     wait_until("the second run to ask the Provider", || {
         script.requests() >= 2
     });
 
-    // A third Message redirects the second Run the same way.
+    // A third Message queues behind the second Run the same way.
     let (third, third_lines, _) = spawn_cli(&home, &credential, &["chat", "send", "third"]);
     let mut third_output = String::new();
-    read_until(&third_lines, &mut third_output, "queued (position 1)");
+    read_until(&third_lines, &mut third_output, "queued (position 2)");
     script.release();
 
     let (first_ok, first_output) = finish(first, first_lines, first_output);
@@ -2934,18 +2931,9 @@ async fn a_second_message_redirects_the_run_in_progress_and_prints_its_place() {
     let (third_ok, third_output) = finish(third, third_lines, third_output);
 
     assert!(first_ok, "the first send failed:\n{first_output}");
-    // The first Run was stopped before it could answer, and the command says
-    // so without failing.
-    assert!(
-        first_output.contains("The run was stopped before it finished."),
-        "{first_output}"
-    );
-    assert!(first_output.contains("(cancelled)"), "{first_output}");
+    assert!(first_output.contains("First reply."), "{first_output}");
     assert!(second_ok, "the second send failed:\n{second_output}");
-    assert!(
-        second_output.contains("The run was stopped before it finished."),
-        "{second_output}"
-    );
+    assert!(second_output.contains("Second reply."), "{second_output}");
     assert!(third_ok, "the third send failed:\n{third_output}");
     assert!(third_output.contains("Third reply."), "{third_output}");
     assert_eq!(
@@ -5030,15 +5018,15 @@ async fn an_offline_local_computer_does_not_block_another_bot() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_local_computers_messages_redirect_and_queue_in_order() {
+async fn a_local_computers_messages_queue_in_order() {
     if !local_computer_ready() {
         return;
     }
     let (base, script, provider_task) = scripted_provider().await;
     let directory = tempfile::tempdir().unwrap();
     let computer = local_computer(directory, &base, &script);
-    // Each run holds its reply open: the working Run is redirected by the
-    // second Message, and the third queues behind the second.
+    // Each Run holds its reply open: the second and third Messages queue
+    // behind the working Run in order.
     script.hold("First reply.");
     script.hold("Second reply.");
     script.hold("Third reply.");
@@ -5054,33 +5042,30 @@ async fn a_local_computers_messages_redirect_and_queue_in_order() {
     let mut first_output = String::new();
     read_until(&first_lines, &mut first_output, "running");
     // `running` only says the Run's start is recorded. Wait until it has asked
-    // the Provider: a redirect can otherwise cancel the Run at its pre-request
-    // check, before the held reply is in flight.
+    // the Provider so the held reply is in flight.
     wait_until("the first run to ask the Provider", || {
         script.requests() > fixture_requests
     });
-    // The second Message redirects the working Run: it takes the first place
-    // in the queue, and the redirected Run's reply is discarded.
+    // The second Message queues behind the working Run, which keeps its reply.
     let (second, second_lines, _stderr) = spawn_cli(
         &computer.home,
         &computer.credential,
         &["chat", "send", "--chat", &computer.chat, "second"],
     );
     let mut second_output = String::new();
-    read_until(&second_lines, &mut second_output, "queued (position 1)");
-    // The third Message finds a queued Run first, so it joins the queue behind
-    // it instead of redirecting anything.
+    read_until(&second_lines, &mut second_output, "queued (position 2)");
+    // The third Message joins the queue behind the second.
     let (mut third, third_lines, _stderr) = spawn_cli(
         &computer.home,
         &computer.credential,
         &["chat", "send", "--chat", &computer.chat, "third"],
     );
     let mut third_output = String::new();
-    read_until(&third_lines, &mut third_output, "queued (position 2)");
+    read_until(&third_lines, &mut third_output, "queued (position 3)");
 
-    // The redirected Run's held reply lands and is thrown away; the second Run
-    // starts with the third still queued behind it.
+    // The first Run's held reply lands; the second starts with the third queued.
     script.release();
+    read_until(&first_lines, &mut first_output, "First reply.");
     read_until(&second_lines, &mut second_output, "running");
     assert!(
         third.try_wait().unwrap().is_none(),
@@ -5094,18 +5079,12 @@ async fn a_local_computers_messages_redirect_and_queue_in_order() {
     let (first_ok, first_output) = finish(first, first_lines, first_output);
     let (second_ok, second_output) = finish(second, second_lines, second_output);
     let (third_ok, third_output) = finish(third, third_lines, third_output);
-    assert!(first_ok, "the redirected send failed:\n{first_output}");
+    assert!(first_ok, "the first send failed:\n{first_output}");
     assert!(second_ok, "the second send failed:\n{second_output}");
     assert!(third_ok, "the third send failed:\n{third_output}");
 
-    // The first Run was stopped before it answered, so its held reply never
-    // reaches the Chat; the queued Messages run in the order they were sent.
-    assert!(
-        first_output.contains("The run was stopped before it finished."),
-        "{first_output}"
-    );
-    assert!(first_output.contains("(cancelled)"), "{first_output}");
-    assert!(!first_output.contains("First reply."), "{first_output}");
+    // Every Run keeps its own reply; queued Messages run in their send order.
+    assert!(first_output.contains("First reply."), "{first_output}");
     assert!(second_output.contains("Second reply."), "{second_output}");
     assert!(third_output.contains("Third reply."), "{third_output}");
 
@@ -5118,13 +5097,14 @@ async fn a_local_computers_messages_redirect_and_queue_in_order() {
         .lines()
         .filter(|line| line.contains("] Bot: "))
         .collect();
-    assert_eq!(replies.len(), 3, "{read}");
+    assert_eq!(replies.len(), 4, "{read}");
     assert!(
         replies[0].ends_with("Bot: The first use is approved."),
         "{read}"
     );
-    assert!(replies[1].ends_with("Bot: Second reply."), "{read}");
-    assert!(replies[2].ends_with("Bot: Third reply."), "{read}");
+    assert!(replies[1].ends_with("Bot: First reply."), "{read}");
+    assert!(replies[2].ends_with("Bot: Second reply."), "{read}");
+    assert!(replies[3].ends_with("Bot: Third reply."), "{read}");
 
     let first_shown = run(
         &computer.home,
@@ -5132,7 +5112,7 @@ async fn a_local_computers_messages_redirect_and_queue_in_order() {
         &["run", "show", &first_word(&field(&first_output, "run "))],
     );
     assert!(
-        first_shown.starts_with("Run ") && first_shown.contains(": cancelled"),
+        first_shown.starts_with("Run ") && first_shown.contains(": succeeded"),
         "{first_shown}"
     );
 
@@ -6447,7 +6427,7 @@ async fn an_ask_rule_matches_only_its_command_prefix() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_waiting_run_is_redirected_by_the_next_message() {
+async fn a_waiting_run_keeps_working_after_the_next_message_queues() {
     if !local_computer_ready() {
         return;
     }
@@ -6470,10 +6450,10 @@ async fn a_waiting_run_is_redirected_by_the_next_message() {
             "printf",
         ],
     );
-    // The first run asks before its action; the second Message redirects it
-    // and takes the next reply as its own work.
+    // The first Run asks before its action; the second Message queues behind it.
     script.call("shell", serde_json::json!({"command": "printf one"}));
     script.say("The second one finished.");
+    script.say("The first one finished.");
     let first = run(
         &computer.home,
         &computer.credential,
@@ -6481,15 +6461,36 @@ async fn a_waiting_run_is_redirected_by_the_next_message() {
     );
     let (first_run, approval) = waiting_run(&first);
 
-    // A Message sent while the Run waits redirects it: the first ends stopped
-    // and its approval stops waiting, and the second Message's Run answers.
-    let second = run(
+    // A Message sent while the Run waits leaves its approval pending.
+    let (second, second_lines, _stderr) = spawn_cli(
         &computer.home,
         &computer.credential,
         &["chat", "send", "--chat", &computer.chat, "second"],
     );
-    assert!(second.contains("The second one finished."), "{second}");
-    let second_run = first_word(&field(&second, "run "));
+    let mut second_output = String::new();
+    read_until(&second_lines, &mut second_output, "queued (position 1)");
+    let waiting = run(
+        &computer.home,
+        &computer.credential,
+        &["run", "show", &first_run],
+    );
+    assert!(
+        waiting.starts_with(&format!("Run {first_run}: waiting")),
+        "the first run must keep waiting:\n{waiting}"
+    );
+    let allowed = cli(
+        &computer.home,
+        &computer.credential,
+        &["approval", "allow", &approval],
+    );
+    assert!(
+        allowed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+    let (second_ok, second_output) = finish(second, second_lines, second_output);
+    assert!(second_ok, "the second send failed:\n{second_output}");
+    let second_run = first_word(&field(&second_output, "run "));
     let shown = run(
         &computer.home,
         &computer.credential,
@@ -6500,47 +6501,22 @@ async fn a_waiting_run_is_redirected_by_the_next_message() {
         "{shown}"
     );
 
-    // The redirected Run is stopped, writes no reply, and its approval can no
-    // longer be answered.
-    let stopped = run(
-        &computer.home,
-        &computer.credential,
-        &["run", "show", &first_run],
-    );
-    assert!(
-        stopped.starts_with(&format!("Run {first_run}: cancelled")),
-        "the redirected run must end stopped:\n{stopped}"
-    );
-    assert!(!stopped.contains("  reply "), "{stopped}");
-    let refused = cli(
-        &computer.home,
-        &computer.credential,
-        &["approval", "allow", &approval],
-    );
-    assert!(
-        !refused.status.success(),
-        "an approval of a stopped run must be refused:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&refused.stdout),
-        String::from_utf8_lossy(&refused.stderr)
-    );
-    assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("no longer waits"),
-        "the refusal must say the run no longer waits: {}",
-        String::from_utf8_lossy(&refused.stderr)
-    );
-
-    // The record keeps the Chat's order: the stopped Run left no reply, so the
-    // second Run's answer follows the User's two requests.
+    // The first Run resumes and answers after its action.
+    wait_until("the first run to finish", || {
+        run(
+            &computer.home,
+            &computer.credential,
+            &["run", "show", &first_run],
+        )
+        .contains(": succeeded")
+    });
     let read = run(
         &computer.home,
         &computer.credential,
         &["chat", "read", &computer.chat],
     );
     assert!(read.contains("Bot: The second one finished."), "{read}");
-    assert!(
-        !read.contains("The first one finished."),
-        "a stopped run leaves no reply:\n{read}"
-    );
+    assert!(read.contains("Bot: The first one finished."), "{read}");
 
     drop(computer);
     provider_task.abort();

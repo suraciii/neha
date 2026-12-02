@@ -327,9 +327,9 @@ A draft is the client's own state, and the Space record holds none. A File picke
 
 A Message the Space refused, or that never left the composer, leaves its draft in the composer. The composer puts the sent text back only while the User has written none since. A Message whose delivery the client cannot confirm is not put back.
 
-While a Run is active, the Chat shows that the Bot is working and its composer stays live. A caption above the composer says that sending a Message redirects the Bot's work, except when the Run waits for a Question.
+While a Run is active, the Chat shows that the Bot is working and its composer stays live. A caption above the composer says that sending a Message queues behind the Bot's work, except when the Run waits for a Question.
 
-Sending a Message while the Bot works, or while it waits for an Approval or Credential request, redirects it: the request in progress stops and the new Message becomes the Bot's next work. The new Run MAY wait in the queue for that request's in-flight Model answer to land.
+Sending a Message while the Bot works, or while it waits for an Approval or Credential request, queues a new Run behind the active Runs. The existing Run keeps working or waiting, and the Chat follows the new queued Run.
 
 Sending a Message while the Bot waits for a Question answers that Question instead. The same Run continues.
 

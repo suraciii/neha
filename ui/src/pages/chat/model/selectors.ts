@@ -142,6 +142,7 @@ export interface ChatSelectorInputs {
   activeConversation: Accessor<Conversation | null>;
   activeId: Accessor<string | null>;
   activity: Accessor<RunActivity | null>;
+  queuedPredecessor: Accessor<string | null>;
   chatState: ChatState;
   followed: Accessor<FollowedRun | null>;
   groupActivities: Accessor<Record<string, RunActivity>>;
@@ -154,6 +155,7 @@ export function createChatSelectors({
   activeConversation,
   activeId,
   activity,
+  queuedPredecessor,
   chatState,
   followed,
   groupActivities,
@@ -356,6 +358,10 @@ export function createChatSelectors({
     // Run it follows is holding.
     const shown = activity();
     if (!followed()) return chatStatus() === "failed" ? shown : null;
+    if (followedStep() === "queued") {
+      const run = queuedPredecessor();
+      return run ? (groupActivities()[run] ?? null) : null;
+    }
     return followedStep() === "running" ? shown : null;
   };
   const shownActivities = (): RunActivity[] => {
@@ -366,20 +372,19 @@ export function createChatSelectors({
   };
 
   // The Chat on screen works or waits for an approval: a Message sent now
-  // redirects that Run instead of waiting for it.
+  // queues behind its active Runs.
   const busyChat = () => holdsChat(chatStatus()) || chatState.queue !== null;
 
-  // A Run can be stopped while it works or waits. A queued Run has done nothing
-  // to stop, and a Run that ended has nothing left; neither shows a Stop.
+  // The working or waiting target can be stopped. A queue with no predecessor
+  // still working has nothing to stop.
   const canStop = () => {
-    // Read a signal first: the followed Run lives outside one, so a control
-    // that only read it would never hear the Run arrive. The Chat's projection
-    // and the live card move whenever the follow does.
     const id = activeId();
     const runs = id ? chatState.runs[id] : undefined;
     const live = activity();
     const step = followedStep();
-    return !!runs && !!live && (step === "running" || step === "waiting");
+    if (runs && live && (step === "running" || step === "waiting")) return true;
+    const predecessor = queuedPredecessor();
+    return step === "queued" && predecessor !== null && !!groupActivities()[predecessor];
   };
 
   return {

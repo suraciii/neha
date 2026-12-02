@@ -90,12 +90,12 @@ export function createChatStatus(props: ChatStatusProps, identity: ChatIdentity)
   };
 
   // What the composer says while the Run works or waits: a screen wait names the
-  // screen, and every other send redirects the Run instead of joining a queue.
-  const redirectReason = () => {
+  // screen, and every other send joins the queue without stopping the Run.
+  const sendReason = () => {
     if (myQuestionWaiting()) return t("chat.composer.question", { name: title() });
     if (waitingReason() === "control") return t("chat.composer.control", { name: title() });
     if (waitingReason() === "takeover") return t("chat.composer.takeover", { name: title() });
-    return t("chat.composer.redirect", { name: title() });
+    return t("chat.composer.queued", { name: title() });
   };
 
   // How many requests a waiting Run has ahead. A running Run shows the Bot
@@ -125,7 +125,7 @@ export function createChatStatus(props: ChatStatusProps, identity: ChatIdentity)
     waitingReason,
     attention,
     takeover,
-    redirectReason,
+    sendReason,
     queueLabel,
   };
 }

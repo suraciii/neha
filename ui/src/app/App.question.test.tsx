@@ -110,14 +110,14 @@ describe("App with Questions", () => {
       rule: null,
     });
     const view = await openChat();
-    expect(element(view, ".composer__redirect").textContent).toContain("answers");
+    expect(element(view, ".composer__pending").textContent).toContain("answers");
     const rows = view.container.querySelectorAll<HTMLButtonElement>(".roster__row");
     const second = rows[1];
     if (!second) throw new Error("no second Chat");
     fireEvent.click(second);
     await waitFor(() => expect(element(view, '[data-approval="a2"]')).toBeTruthy());
     expect(element(view, ".chat__head").textContent).not.toContain("Bot has a question");
-    expect(element(view, ".composer__redirect").textContent).not.toContain("answers");
+    expect(element(view, ".composer__pending").textContent).not.toContain("answers");
     Object.defineProperty(Element.prototype, "scrollIntoView", {
       configurable: true,
       value: vi.fn(),

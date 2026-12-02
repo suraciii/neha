@@ -2502,48 +2502,6 @@ pub(crate) mod question_pause {
     }
 }
 
-/// A test seam: a test pauses one Bot's next redirect after it takes the
-/// Bot's gate and before its one transaction, so the Run's own writer can be
-/// interleaved deterministically.
-#[cfg(feature = "test-support")]
-pub(crate) mod redirect_pause {
-    use std::collections::HashMap;
-    use std::sync::{Arc, Mutex};
-
-    use neha::id::Id;
-    use tokio::sync::Notify;
-
-    pub(crate) type RedirectPause = (Arc<Notify>, Arc<Notify>);
-
-    static REDIRECT_PAUSES: Mutex<Option<HashMap<Id, RedirectPause>>> = Mutex::new(None);
-
-    /// Installs a pause for one Bot's next redirect, after it takes the Bot's
-    /// gate and before its one transaction; returns (reached, release). The
-    /// redirect holds the gate while it waits.
-    pub(crate) fn pause_for_test(bot: Id) -> RedirectPause {
-        let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-        REDIRECT_PAUSES
-            .lock()
-            .expect("redirect pause lock")
-            .get_or_insert_with(HashMap::new)
-            .insert(bot, pause.clone());
-
-        pause
-    }
-
-    /// Waits for the test to release a redirect that holds the Bot's gate.
-    pub(crate) async fn before_append(bot: Id) {
-        let pause = REDIRECT_PAUSES
-            .lock()
-            .ok()
-            .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&bot)));
-        if let Some((reached, release)) = pause {
-            reached.notify_one();
-            release.notified().await;
-        }
-    }
-}
-
 #[cfg(any(test, feature = "test-support"))]
 type ReleasePause = (
     std::sync::Arc<tokio::sync::Notify>,
@@ -3030,18 +2988,6 @@ pub mod test_support {
         std::sync::Arc<tokio::sync::Notify>,
     ) {
         super::memory_pause::pause_for_test(bot)
-    }
-
-    /// Installs a pause for one Bot's next redirect, after it takes the Bot's
-    /// gate and before its one transaction; returns (reached, release). The
-    /// redirect holds the gate while it waits.
-    pub fn pause_redirect_for_test(
-        bot: Id,
-    ) -> (
-        std::sync::Arc<tokio::sync::Notify>,
-        std::sync::Arc<tokio::sync::Notify>,
-    ) {
-        super::redirect_pause::pause_for_test(bot)
     }
 
     /// Installs a pause before a Message takes a candidate Question's Bot gate.

@@ -51,7 +51,7 @@ The route records every target Bot once, in Bot-id order. A target that is not a
 
 A Handoff is a Bot-authored Message with a `handoff` projection: root Message, hop, Bot path, and send command. The existing Bot Message endpoint takes the Group lock, then the source and target Bot gates in id order, rechecks membership and Access, and appends the Message and target Run together.
 
-The target queue never redirects another User's or the same User's Run.
+The target queue never stops another User's or the same User's Run.
 
 The Space writes one `neha.message.added` and one `neha.run.queued` per target Bot in the same transaction. The command result is a `MessageSendResult` whose `targets` name every queued or resumed Run; Run completion never replaces it.
 
@@ -61,13 +61,13 @@ A successful Handoff send permits the source Run to end with an empty final repl
 
 The result is settled when the Space confirms it and is bound to the sending Account. Only that Account MAY replay it, including after it leaves the Group.
 
-Commands that change membership or send to a Group take locks in one order: approval decisions when needed, Group locks by Group id, Bot admit locks by Bot id, redirect gates by Bot id, then the projection. The command re-reads membership and route after waiting and appends once.
+Commands that change membership or send to a Group take locks in one order: approval decisions when needed, Group locks by Group id, Bot admit locks by Bot id, Bot gates by Bot id, then the projection. The command re-reads membership and route after waiting and appends once.
 
 ## Runs and control
 
 Each Bot keeps its existing serial queue. Different Bots run in parallel. A Run names its Conversation, Bot, acting User, and source Message.
 
-A new Message redirects only a Running or Waiting Run in the same Conversation whose acting User sent it. Another User's Message joins the queue. A Waiting Run holds no execution place.
+A new Message queues a Run behind the target Bot's active Runs without stopping any of them. This applies to Messages from every User. A Waiting Run holds no execution place.
 
 The acting User MAY stop the Run. A Bot's owner MAY stop it only after that User loses Bot Access, as the Bot contract already states.
 

@@ -991,9 +991,6 @@ export const space = {
   runShows: [] as string[],
   // The Runs the page stopped, in order.
   stoppedRuns: [] as string[],
-  // When true, a redirect records the stopped Run's end only when the test
-  // fires the event itself, the way a Space may answer the command first.
-  holdRedirectFinish: false,
   // A run_show answer can be held open, so a test can act while it is in flight.
   runHolds: {} as Record<
     string,
@@ -1243,7 +1240,6 @@ export const space = {
     space.runs = {};
     space.runShows = [];
     space.stoppedRuns = [];
-    space.holdRedirectFinish = false;
     space.runHolds = {};
     space.sendsDone = 0;
     space.sends = 0;
@@ -2791,21 +2787,8 @@ export class FakeCommands {
               targets: runs.map((queued) => ({ kind: "queued", ...queued })),
             } as T;
           }
-          // A Message sent while the Chat works or waits redirects that Run:
-          // the Space records the stopped end and the new Run follows it.
-          for (const [id, known] of Object.entries(space.runs)) {
-            if (known.status !== "running" && known.status !== "waiting") continue;
-            known.status = "cancelled";
-            if (!space.holdRedirectFinish) {
-              emit("neha.run.finished", {
-                run: id,
-                status: "cancelled",
-                reply: null,
-                usage: null,
-                error: null,
-              });
-            }
-          }
+          // A send never stops existing Runs. The new Run joins the back of
+          // the Bot's active queue, while working and waiting Runs continue.
           const run = `r${space.sends}`;
           // The place sits behind every Run its Bot has not finished.
           const active = Object.values(space.runs).filter(

@@ -636,9 +636,9 @@ describe("App with approvals", () => {
     // saying that the one that still waits waits.
     expect(element(view, ".roster__state").textContent).toContain("Waiting on you");
     // The Run that was allowed works. The composer stays live, so a Message
-    // sent now redirects that Run.
+    // sent now queues behind that Run.
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
-    expect(view.container.querySelector(".composer__redirect")).toBeTruthy();
+    expect(view.container.querySelector(".composer__pending")).toBeTruthy();
     expect(view.container.querySelector(".composer__queue")).toBeNull();
   });
 

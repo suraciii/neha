@@ -263,11 +263,11 @@ A full read, a reload, and a live update show the one mark after the current bou
 
 Each is an Authority Event because it changes who MAY read or act. A Group is rebuilt from these Events and holds no second authoritative membership table.
 
-## Redirects
+## Message admission
 
-A redirect writes one command's Events in one transaction: the redirected Run's stopped end, the new Message, and the new Run's place. An action still in flight gets its end first. A crash leaves the old Run working or the new request recorded.
+A send writes the new Message and its Run queue places in one transaction. It records no end for an existing Run. A crash leaves either the old state or the complete new request.
 
-The redirect reads the Run, then takes the Bot's gate and reads it again. A Run that ended between the two reads is not stopped: the Message's Run joins the queue as it would have if the Message arrived later.
+The send takes the Bot's gate and reads the active Runs before it records the new queue place. Existing Runs continue their own work.
 
 ## Event visibility
 

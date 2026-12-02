@@ -395,8 +395,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   let calibrateEvents: RecordEvent[] | null = null;
   // The followed Run's tool activity, while it has any.
   const [activity, setActivity] = createSignal<RunActivity | null>(null);
-  // A Group can work on several Runs at once. The followed Run still owns Stop
-  // and the composer's redirect, while every Run keeps its own activity row.
+  // A send follows its new queued Run while the Chat's previous Run keeps
+  // working. Its activity stays in the same per-Run map as Group activity.
+  let queuedPredecessor: string | null = null;
+  // A Group can work on several Runs at once. The followed Run still owns Stop,
+  // while every Run keeps its own activity row.
   const [groupActivities, setGroupActivities] = createSignal<Record<string, RunActivity>>({});
   // Updates one Run without making it the followed Run. Group members may see
   // several Bots work at once; only the Acting User's followed Run is stoppable.
@@ -404,8 +407,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     run: string,
     update: (current: RunActivity | null) => RunActivity | null,
   ) {
-    const group = chatState.activeGroup;
-    if (!group || runChats.get(run) !== group.id) return;
+    if (!activeId() || runChats.get(run) !== activeId()) return;
     setGroupActivities((current) => {
       const next = update(current[run] ?? null);
       const changed = { ...current };
@@ -881,6 +883,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // A Run the page heard about ended. The Chat keeps whatever else holds it:
   // a Run still waiting or working outranks one that ended.
   function endRun(chat: string | undefined, run: string, outcome: RunOutcome) {
+    if (queuedPredecessor === run) queuedPredecessor = null;
     if (!chat) return;
     setWait(setChatState, run, null);
     setChatState((draft) => {
@@ -892,6 +895,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         if (question.run === run && !question.decision && !question.expired) question.closed = true;
       }
     });
+    updateGroupActivity(run, () => null);
     // A snapshot names one Run for a Chat. Now that it ended, the Space's word
     // is read once more before the page decides the Chat has nothing left. The
     // write above is staged, not committed, so the page reads the projection
@@ -916,6 +920,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   function followRun(run: string, step: RunStep, position?: number) {
     if (settledRuns.has(run)) return;
     expectRun(run);
+    const previous = followed;
     followed = { run, step };
     setChatState((draft) => {
       draft.queue = step === "queued" ? { status: "queued", position } : null;
@@ -935,6 +940,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       files: [],
       error: null,
     };
+    if (step !== "queued") queuedPredecessor = null;
+    else if (previous?.run !== run && previous?.step === "running")
+      queuedPredecessor = previous.run;
     setActivity((current) => (current?.run === run ? current : initial));
     updateGroupActivity(run, (current) => current ?? initial);
   }
@@ -1028,8 +1036,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         return next;
       });
     }
+    const current = activity()?.run === run ? activity() : (groupActivities()[run] ?? activity());
     updateChat({ queue: null });
-    const current = activity();
     // A failed Run keeps one line in the stream, with its reason behind it; a
     // stopped Run keeps a quiet line that says so; a Run that answered leaves
     // its reply Message in place.
@@ -2080,14 +2088,19 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // and the approvals it waited for no longer need attention.
   function settleChat(chat: string | undefined, run: string, outcome: RunOutcome) {
     if (!chat) return;
+    const previous = groupActivities()[run] ?? null;
     endRun(chat, run, outcome);
     forgetRunAttention(setChatState, run);
     // A Chat on screen keeps a stopped Run's quiet row even when the page
-    // follows the Run that replaced it: a redirect may answer before its
-    // predecessor's end arrives, and the end is the only trace of the work.
+    // follows a newer queued Run: a stop's end may arrive after the send's
+    // answer, and the end is the only trace of the work.
     if (activeId() !== chat) return;
     if (outcome.stopped) {
-      setStoppedActivity(stopActivity(activity(), run, planOf(run)));
+      const source =
+        activity()?.run === run
+          ? activity()
+          : (previous ?? (stoppedActivity()?.run === run ? stoppedActivity() : activity()));
+      setStoppedActivity(stopActivity(source, run, planOf(run)));
       return;
     }
     // A failure stays in the header and as one line in the stream, but only
@@ -2208,14 +2221,26 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
-  // Stops the followed Run. The record ends the Run as cancelled and settles
-  // the command that started it; a stop is never an approval answer, so it goes
-  // through its own command.
+  // The Run Stop ends: the followed work, or the predecessor still working
+  // while the page follows a newly queued Run.
+  function stopTarget(): string | null {
+    if (!followed) return null;
+    const currentChat = activeId();
+    const step = currentChat ? chatState.runs[currentChat]?.active[followed.run] : undefined;
+    if (step === "running" || step === "waiting") return followed.run;
+    if (step !== "queued" || !queuedPredecessor) return null;
+    const predecessorChat = runChats.get(queuedPredecessor);
+    const predecessor = predecessorChat
+      ? chatState.runs[predecessorChat]?.active[queuedPredecessor]
+      : undefined;
+    return predecessor === "running" || predecessor === "waiting" ? queuedPredecessor : null;
+  }
+
+  // Stops the target Run. The record ends it as cancelled; a stop is never an
+  // approval answer, so it goes through its own command.
   async function stopRun() {
-    const run = followed?.run;
+    const run = stopTarget();
     if (!run || chatState.stopping) return;
-    const step = followedStep();
-    if (step !== "running" && step !== "waiting") return;
     const generation = runGeneration;
     updateChat({ stopping: true });
     updateShell({ error: null });
@@ -3554,7 +3579,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     chatProgress,
     chatStates,
     chatStatus,
-    followedStep,
     groupProgress,
     groupStates,
     groupWaitingOn,
@@ -3568,6 +3592,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     activeConversation,
     activeId,
     activity,
+    queuedPredecessor: () => queuedPredecessor,
     chatState,
     followed: () => followed,
     groupActivities,

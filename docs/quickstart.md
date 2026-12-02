@@ -152,7 +152,7 @@ A Bot can also write files, read them back, and run shell commands in its own di
 
 ## A Bot does one thing at a time
 
-A Bot works on one request at a time. A Message that arrives while the Bot works, or while it waits for your approval or credential answer, redirects the work: the request in progress stops and the new Message becomes the Bot's work. The earlier request ends stopped, not failed.
+A Bot works on one request at a time. A Message that arrives while the Bot works, or while it waits for your approval or credential answer, queues behind the active Runs. The earlier request keeps working or waiting.
 
 A Message that answers an open Question settles it instead, and the same run continues.
 
@@ -162,7 +162,7 @@ Send a request that keeps the Bot busy, such as a shell command that waits:
 target/debug/neha chat send "Run 'sleep 5' in the shell, then tell me the exit code."
 ```
 
-Wait until that terminal prints `running`, then send another request from a second terminal. The second send redirects the first: the first terminal prints that the run was stopped and exits normally, and the second terminal prints the new run and the Bot's reply.
+Wait until that terminal prints `running`, then send another request from a second terminal. The second send prints its queue place. After the first run answers, the second run starts and prints the Bot's reply.
 
 A Message that arrives while earlier requests wait in the queue joins that queue instead. A request waits in the queue when the Bot cannot start it yet, such as a Local Computer that is offline, or another client's request already queued ahead. The browser client shows the waiting request and how many requests are ahead of it, and the CLI prints its place, such as `queued (position 2)`.
 

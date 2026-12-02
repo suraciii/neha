@@ -136,7 +136,7 @@ describe("the takeover Card", () => {
     expect(element(view, ".chat__attention").textContent).toContain("You have the screen");
     // The composer stays live, and says the Bot is paused while the User has
     // the screen.
-    expect(element(view, ".composer__redirect").textContent).toContain(
+    expect(element(view, ".composer__pending").textContent).toContain(
       "paused while you use its screen",
     );
   });

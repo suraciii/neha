@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 
 use crate::commands::{
     CommandContext, GroupLocks, Outcome, append, append_confirming, ensure_bot_token_live,
-    existing, existing_outcome, json_error, message_bot, recorded_outcome, stop_end_events,
+    existing, existing_outcome, json_error, message_bot, recorded_outcome,
 };
 use crate::conversation::access::{
     require_group_bot_access, require_group_file, require_readable_conversation, require_reply,
@@ -277,36 +277,17 @@ pub(crate) async fn message_send(
         .collect();
 
     let mut drafts = Vec::new();
-    let mut confirmations = Vec::new();
     let mut positions = BTreeMap::new();
     let mut question_answers = Vec::new();
     let mut queue_bots = Vec::new();
     for bot in &routing_bots {
-        let redirect = {
-            let state = context
-                .state
-                .lock()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            admission::redirected_run(&state, arguments.chat, *bot, account.id)
-        };
         queue_bots.push(*bot);
-        if let Some(run) = &redirect {
-            let (mut ended, confirmation) = stop_end_events(context, run)?;
-            confirmations.extend(crate::commands::maybe_settle_legacy_command(
-                run.settles_command,
-                run.command,
-                confirmation,
-            ));
-            drafts.append(&mut ended);
-            #[cfg(feature = "test-support")]
-            crate::commands::redirect_pause::before_append(run.bot).await;
-        }
         let position = {
             let state = context
                 .state
                 .lock()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            admission::queue_position(&state, *bot, redirect.as_ref())?
+            admission::queue_position(&state, *bot)?
         };
         positions.insert(*bot, position);
     }
@@ -452,7 +433,7 @@ pub(crate) async fn message_send(
         fingerprint,
         drafts,
         Some(result.clone()),
-        confirmations,
+        Vec::new(),
     )
     .await?;
     if appended.existing {

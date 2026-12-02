@@ -688,7 +688,7 @@
 /* ------------------------------------------------------------ composer --- */
 
 /* The composer is the reference's single-line pill: attach on the left, the
-   field, and a circular send control on the right. A redirect or a queue place
+    field, and a circular send control on the right. A queue place or send caption
    shows as a small caption above it, only while there is something to say. It
    sits in the same column as the stream's rows: the narrow block changes
    `--chat-gutter` on `.chat` once, and both the stream's padding and this width
@@ -701,7 +701,7 @@
 }
 
 .composer__queue,
-.composer__redirect {
+.composer__pending {
   margin: 0 6px 6px;
   color: var(--ink-4);
   font-size: var(--text-sm);
@@ -1246,7 +1246,7 @@
   }
 
   .composer__queue,
-  .composer__redirect {
+  .composer__pending {
     margin: 0 8px 6px;
   }
 

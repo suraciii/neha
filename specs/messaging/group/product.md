@@ -54,9 +54,9 @@ A Bot sends an ordinary Message to another Bot member through its run token's Me
 
 The Handoffs under one root request form a chain whose limits [Board](../../board/product.md#handoffs) states.
 
-A Bot works on one request at a time. Different Bots work in parallel. A Message from the Acting User MAY redirect that User's Run; a Message from another User waits in the Bot's queue.
+A Bot works on one request at a time. Different Bots work in parallel. A Message queues behind the Bot's active Runs without stopping them.
 
-Only the Acting User MAY stop or redirect a Run. Group membership gives no other User that authority.
+Only the Acting User MAY stop a Run. Group membership gives no other User that authority.
 
 ## State and approvals
 

@@ -2617,8 +2617,7 @@ impl State {
     /// Returns the runs of a Chat that still hold it: queued, running, or
     /// waiting, in the record's order.
     ///
-    /// A finished or stopped run holds nothing. A send that redirects a Chat
-    /// reads this list to find the work in progress and the queue behind it.
+    /// A finished or stopped run holds nothing.
     #[must_use]
     pub fn chat_active_runs(&self, chat: Id) -> Vec<&RunView> {
         let mut runs: Vec<&RunView> = self

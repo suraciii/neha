@@ -10923,7 +10923,7 @@ async fn two_clients_on_one_chat_take_turns() {
 
     // Hold the pump before it takes the Bot's admit lock, so both concurrent
     // Messages are admitted and recorded before the Bot works: the second Run
-    // joins the queue instead of redirecting a Run that already started. The
+    // joins the queue without stopping the Run that already started. The
     // Messages take the same admit lock, so the pause must be before it; the
     // timeout fails the test instead of hanging if that ordering regresses.
     let (reached, release) = neha_space::test_support::server::pause_work_for_test(bot);
@@ -11012,7 +11012,7 @@ async fn a_second_request_waits_for_the_first() {
         paired_queued_bot(&mut socket, &running, machine_token_n(41), base).await;
 
     // With the Computer offline the pump starts nothing, so both requests
-    // queue without the second one redirecting the first.
+    // queue without the second one stopping the first.
     take_offline(&mut socket, device, computer).await;
     let first = submit(&mut socket, chat, "first", None).await;
     assert_eq!(first["status"], "queued");
@@ -11327,7 +11327,7 @@ async fn concurrent_requests_keep_their_recorded_order() {
         paired_queued_bot(&mut admin, &running, machine_token_n(41), base).await;
 
     // The offline Computer keeps every arrival in the queue, so the burst
-    // takes its places without any later request redirecting an earlier one.
+    // takes its places without any later request stopping an earlier one.
     take_offline(&mut admin, device, computer).await;
     let mut sockets = Vec::new();
     for _ in 0..8 {
@@ -11508,7 +11508,7 @@ async fn a_replayed_command_does_not_hold_the_queue() {
     });
 
     // The Bot still takes a new request: the replay holds no place, and the
-    // new Message redirects the run it finds working.
+    // new Message queues behind the run it finds working.
     let mut next_socket = open_socket(&running, &token).await;
     let next = tokio::time::timeout(
         std::time::Duration::from_secs(2),
@@ -11531,18 +11531,15 @@ async fn a_replayed_command_does_not_hold_the_queue() {
     .await
     .expect("a replay must not hold the Bot's queue");
     assert_eq!(next["status"], "queued");
-    assert_eq!(next["position"], 1);
+    assert_eq!(next["position"], 2);
 
     gates[0].open();
     // The replay answered from the settled enqueue snapshot and did not hold
-    // the Bot's queue through the redirect.
+    // the Bot's queue through the send.
     let replayed = replay.await.unwrap();
     assert_eq!(replayed["targets"][0]["kind"], "queued");
     assert_eq!(replayed["targets"][0]["run"], first["run"]);
-    assert_eq!(
-        wait_status(&mut admin, first_run, "cancelled").await["status"],
-        "cancelled"
-    );
+    assert_eq!(wait_run(&mut admin, first_run).await["status"], "succeeded");
     assert_eq!(
         wait_run(&mut admin, run_of(&next)).await["status"],
         "succeeded"
@@ -19999,7 +19996,7 @@ async fn a_waiting_run_lets_the_next_run_finish_then_resumes_once() {
     .await;
 
     // The Computer goes away before the queue forms, so the second request
-    // queues behind the first instead of redirecting it.
+    // queues behind the first instead of stopping it.
     local.device.close(None).await.unwrap();
     wait_offline(&mut local.socket, local.computer).await;
     let waiting = submit(&mut local.socket, local.chat, "run pwd", None).await;
@@ -27842,7 +27839,7 @@ async fn a_resumed_run_rebuilds_the_history_it_first_saw() {
     wait_online(&mut socket, computer).await;
 
     // The Computer goes away before the queue forms, so A, B, and C queue in
-    // the record rather than redirecting each other.
+    // the record rather than stopping each other.
     device.close(None).await.unwrap();
     wait_offline(&mut socket, computer).await;
     let a = run_of(&submit(&mut socket, chat, "A task", None).await);
@@ -41064,61 +41061,60 @@ async fn a_second_stop_answers_cancelled_and_a_stop_after_the_end_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_message_sent_while_a_run_works_redirects_it() {
+async fn a_message_sent_while_a_run_works_queues_behind_it() {
     let (dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let (base, provider_task, gates, recorded) =
-        gated_provider(vec![hold("the first reply"), text("the redirected reply")]).await;
+        gated_provider(vec![hold("the first reply"), text("the queued reply")]).await;
     let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
     let first = run_of(&submit(&mut socket, chat, "first request", None).await);
     wait_for_requests(&recorded, 1).await;
     wait_status(&mut socket, first, "running").await;
 
     let second = submit(&mut socket, chat, "changed request", None).await;
-    let redirected = run_of(&second);
     assert_eq!(second["status"], "queued");
     assert_eq!(
-        second["position"], 1,
-        "the redirected run holds the first place: {second}"
+        second["position"], 2,
+        "the working run keeps the first place: {second}"
     );
     assert_eq!(
         show_run(&mut socket, first).await["status"],
-        "cancelled",
-        "the sent Message stops the run it redirects"
+        "running",
+        "the sent Message leaves the old run working"
     );
 
     gates[0].open();
-    let finished = finish(&mut socket, chat, second.clone()).await;
+    assert_eq!(wait_run(&mut socket, first).await["status"], "succeeded");
+    let finished = wait_run(&mut socket, run_of(&second)).await;
     assert_eq!(finished["status"], "succeeded", "{finished}");
-    assert_eq!(finished["text"], "the redirected reply");
     assert_eq!(
         recorded.lock().unwrap().len(),
         2,
-        "the stopped run never asked for a second reply"
+        "each run asks for its own reply"
     );
 
     socket.close(None).await.unwrap();
     running.shutdown().await;
     let events = record(dir.path()).await;
+    let replies: Vec<&str> = events_of_run(&events, EventKind::MessageAdded, run_of(&second))
+        .iter()
+        .filter(|event| matches!(event.author, Author::Bot(_)))
+        .filter_map(|event| event.data["text"].as_str())
+        .collect();
+    assert_eq!(replies, ["the queued reply"]);
     assert_eq!(
         stopped_run_finished(&events, first).as_deref(),
-        Some("cancelled")
-    );
-    assert!(
-        events_of_run(&events, EventKind::MessageAdded, first)
-            .iter()
-            .all(|event| event.data["author"]["kind"] != "bot" || event.data["run"] != json!(first)),
-        "the redirected run leaves no Bot Message"
+        Some("succeeded")
     );
     assert_eq!(
-        stopped_run_finished(&events, redirected).as_deref(),
+        stopped_run_finished(&events, run_of(&second)).as_deref(),
         Some("succeeded")
     );
     provider_task.abort();
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_message_sent_while_a_credential_request_waits_redirects_the_run() {
+async fn a_message_sent_while_a_credential_request_waits_queues_behind_it() {
     let (dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let (base, provider_task) = scripted_provider(vec![
@@ -41131,7 +41127,8 @@ async fn a_message_sent_while_a_credential_request_waits_redirects_the_run() {
                 "name": "site-api-key",
             }),
         ),
-        text("answered without the key"),
+        text("the queued run answered"),
+        text("the waiting run finished"),
     ])
     .await;
     let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
@@ -41140,11 +41137,12 @@ async fn a_message_sent_while_a_credential_request_waits_redirects_the_run() {
     let request = id_of(&pending_credential(&mut socket).await["request"]);
 
     let second = submit(&mut socket, chat, "never mind", None).await;
-    let redirected = run_of(&second);
+    let second_run = run_of(&second);
+    assert_eq!(second["position"], 1, "{second}");
     assert_eq!(
         show_run(&mut socket, first).await["status"],
-        "cancelled",
-        "a sent Message stops the run that waits"
+        "waiting",
+        "a sent Message leaves the waiting run alone"
     );
     let listed = command(
         &mut socket,
@@ -41153,36 +41151,49 @@ async fn a_message_sent_while_a_credential_request_waits_redirects_the_run() {
     )
     .await;
     assert!(
-        listed["requests"].as_array().unwrap().is_empty(),
-        "a stopped run's request no longer waits: {listed}"
+        listed["requests"].as_array().unwrap().len() == 1,
+        "the waiting run's request keeps waiting: {listed}"
     );
-    let refused = try_command(
+    // A Waiting Run holds no execution place, so the new Run can answer now.
+    assert_eq!(
+        wait_run(&mut socket, second_run).await["status"],
+        "succeeded"
+    );
+    command(
         &mut socket,
         Id::new(),
         CommandCall::VaultSubmit {
             request,
-            value: "typed-too-late".to_owned().into(),
+            value: "typed-while-waiting".to_owned().into(),
         },
     )
     .await;
-    assert!(
-        matches!(refused, Err((ErrorCode::Conflict, _))),
-        "a stopped run takes no credential answer: {refused:?}"
-    );
 
+    assert_eq!(wait_run(&mut socket, first).await["status"], "succeeded");
     let finished = finish(&mut socket, chat, second.clone()).await;
     assert_eq!(finished["status"], "succeeded", "{finished}");
-    assert_eq!(finished["text"], "answered without the key");
 
     socket.close(None).await.unwrap();
     running.shutdown().await;
     let events = record(dir.path()).await;
+    let replies: Vec<&str> = events_of_run(&events, EventKind::MessageAdded, second_run)
+        .iter()
+        .filter(|event| matches!(event.author, Author::Bot(_)))
+        .filter_map(|event| event.data["text"].as_str())
+        .collect();
+    assert_eq!(replies, ["the queued run answered"]);
+    let first_replies: Vec<&str> = events_of_run(&events, EventKind::MessageAdded, first)
+        .iter()
+        .filter(|event| matches!(event.author, Author::Bot(_)))
+        .filter_map(|event| event.data["text"].as_str())
+        .collect();
+    assert_eq!(first_replies, ["the waiting run finished"]);
     assert_eq!(
         stopped_run_finished(&events, first).as_deref(),
-        Some("cancelled")
+        Some("succeeded")
     );
     assert_eq!(
-        stopped_run_finished(&events, redirected).as_deref(),
+        stopped_run_finished(&events, second_run).as_deref(),
         Some("succeeded")
     );
     provider_task.abort();
@@ -41316,7 +41327,7 @@ async fn a_message_that_finds_a_queued_run_joins_the_queue() {
     assert_eq!(show_run(&mut socket, first_run).await["status"], "queued");
 
     // The Chat already holds a queued request, so this Message keeps the queue
-    // instead of redirecting it: its Run takes the place behind.
+    // without stopping it: its Run takes the place behind.
     let second = submit(&mut socket, chat, "second", None).await;
     let second_run = run_of(&second);
     assert_eq!(second["status"], "queued");
@@ -41487,7 +41498,7 @@ async fn a_stop_mid_action_pairs_the_action_and_the_run() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_redirect_records_one_command_for_the_stop_and_the_new_message() {
+async fn a_send_records_the_message_and_its_queue_place_without_settling_the_old_run() {
     let (dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let (base, provider_task, gates, recorded) =
@@ -41497,12 +41508,10 @@ async fn a_redirect_records_one_command_for_the_stop_and_the_new_message() {
     wait_for_requests(&recorded, 1).await;
     wait_status(&mut socket, first, "running").await;
 
-    // The redirecting Message is one command: its Message, the new RunQueued,
-    // and the stopped end of the Run it redirects all carry its id.
-    let redirect = Id::new();
+    let send = Id::new();
     let second = command(
         &mut socket,
-        redirect,
+        send,
         CommandCall::MessageSend(MessageSend {
             chat,
             text: "second".to_owned(),
@@ -41517,13 +41526,13 @@ async fn a_redirect_records_one_command_for_the_stop_and_the_new_message() {
     .await;
     let second_run = run_of(&second);
     assert_eq!(second["status"], "queued", "{second}");
-    assert_eq!(second["position"], 1, "{second}");
+    assert_eq!(second["position"], 2, "{second}");
 
     let events = live_record(&running).await;
-    let stopped = events
-        .iter()
-        .find(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(first))
-        .expect("the redirected run's ended");
+    assert!(
+        events_of_run(&events, EventKind::RunFinished, first).is_empty(),
+        "the send records no end for the old run"
+    );
     let message = events
         .iter()
         .find(|event| {
@@ -41534,31 +41543,18 @@ async fn a_redirect_records_one_command_for_the_stop_and_the_new_message() {
         .iter()
         .find(|event| event.kind == EventKind::RunQueued && event.data["run"] == json!(second_run))
         .expect("the new run's queue place");
-    for (what, event) in [
-        ("stopped end", stopped),
-        ("Message", message),
-        ("place", queued),
-    ] {
+    for (what, event) in [("Message", message), ("place", queued)] {
         assert_eq!(
             event.command,
-            Some(redirect),
-            "the {what} belongs to the redirecting command"
+            Some(send),
+            "the {what} belongs to the send command"
         );
     }
-    assert!(
-        stopped.seq < message.seq && message.seq < queued.seq,
-        "the stop is recorded before the Message and its place"
-    );
-    // The redirect writes no separate stop command: the redirected Run ends
-    // once, and the start command keeps its settled enqueue snapshot.
-    assert_eq!(
-        events_of_run(&events, EventKind::RunFinished, first).len(),
-        1
-    );
+    assert!(message.seq < queued.seq);
     let first_queued = events
         .iter()
         .find(|event| event.kind == EventKind::RunQueued && event.data["run"] == json!(first))
-        .expect("the redirected run was queued");
+        .expect("the old run was queued");
     let first_command: Id = serde_json::from_value(first_queued.data["command"].clone()).unwrap();
     let settled = running
         .test_fields()
@@ -41566,14 +41562,15 @@ async fn a_redirect_records_one_command_for_the_stop_and_the_new_message() {
         .command(first_command)
         .await
         .unwrap()
-        .expect("the redirected run's start command");
+        .expect("the old run's start command");
     assert_eq!(
         settled.result.expect("the start command settles")["targets"][0]["kind"],
         "queued"
     );
 
-    // The interrupted reply lands and is discarded; the new Run answers.
+    // The old Run finishes its own reply before the queued Run answers.
     gates[0].open();
+    assert_eq!(wait_run(&mut socket, first).await["status"], "succeeded");
     assert_eq!(
         wait_run(&mut socket, second_run).await["status"],
         "succeeded"
@@ -41586,36 +41583,33 @@ async fn a_redirect_records_one_command_for_the_stop_and_the_new_message() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_redirect_holds_the_bot_gate_until_its_transaction_commits() {
-    // Each attempt stages the same race, and any attempt that lets the Run's
-    // writer record during the redirect fails the test: one interleaving is
-    // enough to expose a released gate, while the held gate keeps every
-    // attempt deterministic.
+async fn a_send_holds_the_bot_gate_until_its_transaction_commits() {
+    // Pause a send after it takes the Bot's gate. Its queued Run must not
+    // become visible before the Message and RunQueued commit together.
     let attempts = 5;
     let (_dir, running, invite) = running().await;
     let (mut socket, token) = admin(&running, &invite).await;
     let mut script = Vec::new();
     for attempt in 0..attempts {
-        script.push(hold(&format!("the interrupted reply {attempt}")));
+        script.push(hold(&format!("the first reply {attempt}")));
         script.push(text("the next answer"));
     }
     let (base, provider_task, gates, recorded) = gated_provider(script).await;
-    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
 
     for (attempt, gate) in gates.iter().enumerate().take(attempts) {
         let first = run_of(&submit(&mut socket, chat, "first", None).await);
         wait_for_requests(&recorded, 2 * attempt + 1).await;
         wait_status(&mut socket, first, "running").await;
 
-        // Pause the redirect after it takes the Bot's gate and before its one
-        // transaction, so the Run's own writer is queued on that gate while
-        // the redirect is still building its events.
-        let (reached, release) = neha_space::test_support::commands::pause_redirect_for_test(bot);
-        let mut redirect_socket = open_socket(&running, &token).await;
-        let redirect = tokio::spawn(async move {
+        let send = Id::new();
+        let (reached, release) =
+            neha_space::test_support::commands::send_pause::pause_for_test(send);
+        let mut send_socket = open_socket(&running, &token).await;
+        let sending = tokio::spawn(async move {
             let sent = command(
-                &mut redirect_socket,
-                Id::new(),
+                &mut send_socket,
+                send,
                 CommandCall::MessageSend(MessageSend {
                     chat,
                     text: "second".to_owned(),
@@ -41628,54 +41622,42 @@ async fn a_redirect_holds_the_bot_gate_until_its_transaction_commits() {
                 }),
             )
             .await;
-            (redirect_socket, sent)
+            (send_socket, sent)
         });
         reached.notified().await;
 
-        // The held Model reply arrives; the loop's writer wakes and parks on
-        // the gate the redirect holds.
+        // The held Model reply arrives; the loop's writer parks on the send's
+        // gate until its transaction commits.
         gate.open();
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        wait_for_requests(&recorded, 2 * attempt + 1).await;
         let events = live_record(&running).await;
         assert_eq!(
             events_of_run(&events, EventKind::RunFinished, first).len(),
             0,
-            "attempt {attempt}: the redirect holds the gate before its transaction"
+            "attempt {attempt}: the send holds the gate before its transaction"
         );
 
         release.notify_one();
-        let (mut redirect_socket, second) = redirect.await.unwrap();
+        let (mut send_socket, second) = sending.await.unwrap();
         let second_run = run_of(&second);
         assert_eq!(second["status"], "queued", "attempt {attempt}: {second}");
-        assert_eq!(second["position"], 1, "attempt {attempt}: {second}");
+        assert_eq!(second["position"], 2, "attempt {attempt}: {second}");
 
-        // The transaction wins the race: one end, recorded as stopped by the
-        // redirect, with no reply or step from the writer that was waiting.
+        // The old Run keeps its work and finishes its own reply.
+        assert_eq!(wait_run(&mut socket, first).await["status"], "succeeded");
         let events = live_record(&running).await;
-        let ends = events_of_run(&events, EventKind::RunFinished, first);
         assert_eq!(
-            ends.len(),
-            1,
-            "attempt {attempt}: one end for the redirected run: {ends:?}"
+            stopped_run_finished(&events, first).as_deref(),
+            Some("succeeded")
         );
-        assert_eq!(ends[0].data["status"], "cancelled");
-        assert!(
-            events_of_run(&events, EventKind::RunReply, first).is_empty(),
-            "attempt {attempt}: the writer that waited on the gate recorded no reply"
-        );
-        assert!(
-            events_of_run(&events, EventKind::RunStep, first).is_empty(),
-            "attempt {attempt}: the writer that waited on the gate recorded no step"
-        );
-        let redirect_command = events
+        let send_command = events
             .iter()
             .find(|event| {
                 event.kind == EventKind::RunQueued && event.data["run"] == json!(second_run)
             })
             .and_then(|event| event.command)
-            .expect("the redirect command");
+            .expect("the send command");
         for (what, event) in [
-            ("stopped end", ends[0]),
             (
                 "Message",
                 events
@@ -41698,29 +41680,17 @@ async fn a_redirect_holds_the_bot_gate_until_its_transaction_commits() {
         ] {
             assert_eq!(
                 event.command,
-                Some(redirect_command),
-                "attempt {attempt}: the {what} belongs to the redirect command"
+                Some(send_command),
+                "attempt {attempt}: the {what} belongs to the send command"
             );
         }
-        assert!(
-            ends[0].seq
-                < events
-                    .iter()
-                    .find(|event| {
-                        event.kind == EventKind::MessageAdded
-                            && event.data["run"] == json!(second_run)
-                    })
-                    .expect("the new Message")
-                    .seq,
-            "attempt {attempt}: the stop is recorded before the Message"
-        );
 
-        // The start command keeps the settled enqueue snapshot; the redirect
+        // The start command keeps its settled enqueue snapshot; the send
         // does not overwrite it.
         let first_queued = events
             .iter()
             .find(|event| event.kind == EventKind::RunQueued && event.data["run"] == json!(first))
-            .expect("the redirected run was queued");
+            .expect("the old run was queued");
         let first_command: Id =
             serde_json::from_value(first_queued.data["command"].clone()).unwrap();
         let settled = running
@@ -41729,7 +41699,7 @@ async fn a_redirect_holds_the_bot_gate_until_its_transaction_commits() {
             .command(first_command)
             .await
             .unwrap()
-            .expect("the redirected run's start command");
+            .expect("the old run's start command");
         assert_eq!(
             settled.result.expect("the start command settles")["targets"][0]["kind"],
             "queued"
@@ -41740,7 +41710,7 @@ async fn a_redirect_holds_the_bot_gate_until_its_transaction_commits() {
             wait_run(&mut socket, second_run).await["status"],
             "succeeded"
         );
-        redirect_socket.close(None).await.unwrap();
+        send_socket.close(None).await.unwrap();
     }
 
     socket.close(None).await.unwrap();
