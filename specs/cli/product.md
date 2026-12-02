@@ -372,6 +372,23 @@ The step and call index follow. An answered Question also prints its answer Mess
 
 At a terminal, `neha chat send` prints a waiting Question and says that a new `neha chat send` in the same Conversation answers it. It also prints the `neha question skip` command. Without a terminal, it prints the Run and Question ids and exits while the Run waits.
 
+## Standing work
+
+[Bot](../bot/product.md#standing-work) owns what Standing Work does and who MAY manage it. The CLI lists and manages the same Standing Work as the Bot's details panel.
+
+| Command | What it does |
+| --- | --- |
+| `neha standing-work list [--bot <id>]` | Lists the Standing Work the caller can read; `--bot` narrows it to one Bot |
+| `neha standing-work show <id>` | Prints one Standing Work and its recent 20 Firings, with `started`, `skipped`, or `checked` outcomes |
+| `neha standing-work pause <id>` | Pauses one Standing Work |
+| `neha standing-work resume <id>` | Resumes one Standing Work |
+| `neha standing-work run <id>` | Records one Firing now in the source Conversation, with the request time as its original due time |
+| `neha standing-work delete <id>` | Deletes one Standing Work |
+
+`neha standing-work run` on a Watcher performs one check. No change records `checked`; a change records `started` and begins the Bot's work.
+
+Only the creator and the Bot's owner MAY pause, resume, run, or delete a Standing Work. No command creates or directly edits one; the User asks the Bot in a Chat or Group.
+
 ## Gaps
 
 - The command surface is not yet specified; it follows the topics as their product contracts settle.

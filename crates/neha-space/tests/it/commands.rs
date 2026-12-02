@@ -146,6 +146,7 @@ async fn a_recovered_write_is_checked_from_its_effect() {
         finished: false,
         status: neha::record::ActionStatus::Unknown,
         output: String::new(),
+        shell: None,
         truncated: false,
         omitted_bytes: 0,
         error: None,

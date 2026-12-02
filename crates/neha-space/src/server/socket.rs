@@ -10,7 +10,10 @@ use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use neha::error::ErrorCode;
 use neha::id::Id;
-use neha::surface::{ClientFrame, CommandCall, MAX_FRAME_BYTES, PROTOCOL_VERSION, ServerFrame};
+use neha::surface::{
+    ClientFrame, CommandCall, MAX_FRAME_BYTES, PROTOCOL_VERSION, STANDING_WORK_CAPABILITY,
+    ServerFrame,
+};
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 use tracing::Instrument as _;
@@ -214,7 +217,9 @@ async fn handle_socket(
         let _ = send_raw(
             &mut socket,
             ServerFrame::ProtocolError {
-                message: format!("this Space speaks protocol version {PROTOCOL_VERSION}"),
+                message: format!(
+                    "protocol version mismatch: client speaks {hello}, Space speaks {PROTOCOL_VERSION}"
+                ),
             },
         )
         .await;
@@ -407,6 +412,13 @@ async fn handle_socket(
                             }
                             CommandCall::PresenceReport { .. } => {
                                 Some(neha::surface::PRESENCE_CAPABILITY)
+                            }
+                            CommandCall::StandingWorkList { .. }
+                            | CommandCall::StandingWorkUpdate(_)
+                            | CommandCall::StandingWorkRemove { .. }
+                            | CommandCall::StandingWorkRun { .. }
+                            | CommandCall::StandingWorkHistory { .. } => {
+                                Some(STANDING_WORK_CAPABILITY)
                             }
                             _ => None,
                         };

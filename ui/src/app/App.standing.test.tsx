@@ -1,0 +1,506 @@
+// The Bot details panel's Standing work tab: readable schedules, direct
+// controls, recent Firings, and the live record updates that keep it current.
+
+import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { describe, expect, it, vi } from "vitest";
+import type { Chat } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
+import { space, standingFireOf, standingWorkOf } from "@/test/fakeSpace";
+import {
+  drain,
+  element,
+  maybeButton,
+  openBotPanel,
+  openBotTab,
+  openChat,
+  record,
+  rosterRow,
+  useView,
+  type View,
+} from "@/test/view";
+
+vi.mock("@/shared/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/api")>()),
+  Commands: (await import("@/test/fakeSpace")).FakeCommands,
+}));
+
+function row(view: View, work = "sw1"): HTMLElement {
+  return element(view, `[data-standing-work="${work}"]`);
+}
+
+function action(view: View, text: string, work = "sw1"): HTMLButtonElement {
+  const found = Array.from(row(view, work).querySelectorAll<HTMLButtonElement>("button")).find(
+    (button) => button.textContent?.trim() === text,
+  );
+  if (!found) throw new Error(`no ${text} action for ${work}`);
+  return found;
+}
+
+function addedData(work: ReturnType<typeof standingWorkOf>) {
+  return {
+    work: work.work,
+    bot: work.bot,
+    conversation: work.conversation,
+    creator: work.creator,
+    name: work.name,
+    trigger: work.trigger,
+    prompt: work.prompt,
+    time_zone: work.time_zone,
+  };
+}
+
+async function openStanding(view: View): Promise<void> {
+  await openBotPanel(view);
+  await openBotTab(view, "standing");
+  await waitFor(() => expect(element(view, ".standing-work")).toBeTruthy());
+  await drain();
+}
+
+describe("Standing work", () => {
+  useView();
+
+  it("shows each schedule, state, creator, and Watcher semantics", async () => {
+    space.standingWork = [
+      standingWorkOf(),
+      standingWorkOf({
+        work: "sw2",
+        name: "Weekdays",
+        paused: true,
+        trigger: {
+          kind: "schedule",
+          weekly: { weekdays: ["mon", "wed", "fri"], time: "08:30" },
+        },
+      }),
+      standingWorkOf({
+        work: "sw3",
+        name: "One-off",
+        done: true,
+        next_due: null,
+        trigger: { kind: "schedule", at: "2026-01-05T14:30:00.000Z" },
+        time_zone: "America/New_York",
+      }),
+      standingWorkOf({ work: "sw4", name: "Retrying", failures: 3 }),
+      standingWorkOf({
+        work: "sw5",
+        name: "Watcher",
+        creator: "u2",
+        trigger: { kind: "watch", command: "git status --short", every_seconds: 900 },
+      }),
+    ];
+    const view = await openChat();
+    await openStanding(view);
+
+    expect(row(view).textContent).toContain("Every day at 09:00");
+    expect(row(view).textContent).toContain("Active");
+    expect(row(view, "sw2").textContent).toContain("Every Monday, Wednesday and Friday at 08:30");
+    expect(row(view, "sw2").textContent).toContain("Paused");
+    expect(row(view, "sw3").textContent).toContain("Once at");
+    expect(row(view, "sw3").textContent).toContain("09:30");
+    expect(row(view, "sw3").textContent).toContain("Completed");
+    expect(row(view, "sw4").textContent).toContain("3 consecutive failures");
+    expect(row(view, "sw5").textContent).toContain("Every 15 minutes, watching git status --short");
+    expect(row(view, "sw5").textContent).toContain("Created by Grace");
+    expect(row(view, "sw5").textContent).toContain(
+      "Run now checks the command once. Work starts only if its output or exit code changes.",
+    );
+
+    flush(() => setLocale("zh-CN"));
+    expect(row(view).textContent).toContain("每天 09:00");
+    expect(row(view, "sw2").textContent).toContain("已暂停");
+  });
+
+  it("sends Pause, Resume, Run now, History, and confirmed Delete commands", async () => {
+    space.standingWork = [standingWorkOf()];
+    const view = await openChat();
+    await openStanding(view);
+
+    flush(() => fireEvent.click(action(view, "Pause")));
+    await waitFor(() => expect(row(view).textContent).toContain("Paused"));
+    expect(space.standingUpdates).toEqual([{ work: "sw1", paused: true }]);
+    await waitFor(() => expect(action(view, "Resume").disabled).toBe(false));
+
+    flush(() => fireEvent.click(action(view, "Resume")));
+    await waitFor(() => expect(row(view).textContent).toContain("Active"));
+    expect(space.standingUpdates[1]).toEqual({ work: "sw1", paused: false });
+    await waitFor(() => expect(action(view, "Run now").disabled).toBe(false));
+
+    flush(() => fireEvent.click(action(view, "Run now")));
+    await waitFor(() => expect(space.standingRuns).toEqual(["sw1"]));
+
+    expect(space.standingHistoryReads).toContainEqual({ work: "sw1", limit: 20 });
+    flush(() => fireEvent.click(action(view, "History")));
+    await waitFor(() => expect(element(view, "[data-standing-history='sw1']")).toBeTruthy());
+
+    flush(() => fireEvent.click(action(view, "Delete")));
+    expect(space.standingRemoves).toEqual([]);
+    expect(row(view).textContent).toContain("Delete Weekly report? This cannot be undone.");
+    flush(() => fireEvent.click(action(view, "Confirm delete")));
+    await waitFor(() => expect(space.standingRemoves).toEqual(["sw1"]));
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-standing-work='sw1']")).toBeNull(),
+    );
+  });
+
+  it("replaces only the updated row when another row changed during the write", async () => {
+    space.standingWork = [standingWorkOf(), standingWorkOf({ work: "sw2", name: "Other work" })];
+    const view = await openChat();
+    await openStanding(view);
+    const release = space.holdCommand("standing_work_update");
+    try {
+      flush(() => fireEvent.click(action(view, "Pause")));
+      await waitFor(() => expect(row(view).textContent).toContain("Paused"));
+
+      space.standingWork = [
+        standingWorkOf(),
+        standingWorkOf({ work: "sw2", name: "Changed while saving" }),
+      ];
+      record("neha.standing_work.updated", { work: "sw2", name: "Changed while saving" });
+      await waitFor(() => expect(row(view, "sw2").textContent).toContain("Changed while saving"));
+
+      release();
+      await waitFor(() => expect(space.standingUpdates).toEqual([{ work: "sw1", paused: true }]));
+      expect(view.container.querySelectorAll("[data-standing-work]")).toHaveLength(2);
+      expect(row(view, "sw2").textContent).toContain("Changed while saving");
+    } finally {
+      release();
+    }
+  });
+
+  it("lets a conversation member read history without run results", async () => {
+    space.account.role = "member";
+    space.account.is_admin = false;
+    space.users = [
+      { id: "u1", display_name: "Ada", role: "member", authenticator: false },
+      { id: "u2", display_name: "Grace", role: "owner", authenticator: false },
+      { id: "u3", display_name: "Linus", role: "member", authenticator: false },
+    ];
+    space.sharedBot.access = { kind: "named", users: ["u1"] };
+    space.extraBots = [space.sharedBot];
+    space.chats = [space.chat, { id: "h4", owner: "u1", bot: "b4" } as unknown as Chat];
+    space.standingWork = [standingWorkOf({ bot: "b4", conversation: "h4", creator: "u2" })];
+    space.standingHistory.sw1 = [
+      standingFireOf({
+        outcome: { kind: "started", run: "sr1" },
+        run_status: undefined,
+        run_error: undefined,
+      }),
+    ];
+    const view = await openChat();
+    flush(() => fireEvent.click(rosterRow(view, "Aria")));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Aria"));
+    await openStanding(view);
+
+    expect(action(view, "History").disabled).toBe(false);
+    expect(action(view, "Pause").disabled).toBe(true);
+    flush(() => fireEvent.click(action(view, "History")));
+    await waitFor(() => expect(element(view, "[data-standing-history='sw1']")).toBeTruthy());
+    const history = element(view, "[data-standing-history='sw1']");
+    expect(history.textContent).toContain("Started");
+    expect(history.textContent).not.toContain("Run succeeded");
+    expect(history.textContent).not.toContain("Run failed");
+  });
+
+  it("keeps a history read failure inside the history view", async () => {
+    space.standingWork = [standingWorkOf()];
+    space.refuse.standing_work_history = new ProtocolError("internal", "history failed");
+    const view = await openChat();
+    await openStanding(view);
+
+    await waitFor(() => expect(row(view).textContent).toContain("Recent result unavailable"));
+    expect(row(view).textContent).not.toContain("The Space cannot complete this request.");
+    expect(element(view, ".standing-work").querySelector(".banner--error")).toBeNull();
+    flush(() => fireEvent.click(action(view, "History")));
+    await waitFor(() =>
+      expect(element(view, "[data-standing-history='sw1']").textContent).toContain(
+        "The Space cannot complete this request.",
+      ),
+    );
+  });
+
+  it("renders all three outcomes, four skip reasons, and failed or cancelled runs", async () => {
+    space.standingWork = [standingWorkOf()];
+    space.standingHistory.sw1 = [
+      standingFireOf({
+        outcome: { kind: "started", run: "sr1", check: "check1" },
+        run_status: "failed",
+        run_error: "the Model was unavailable",
+      }),
+      standingFireOf({
+        scheduled_at: "2026-01-08T08:00:00.000Z",
+        outcome: { kind: "checked", run: "check2" },
+        run_status: "succeeded",
+      }),
+      standingFireOf({
+        scheduled_at: "2026-01-08T07:00:00.000Z",
+        outcome: { kind: "skipped", reason: "active" },
+        run_status: null,
+      }),
+      standingFireOf({
+        scheduled_at: "2026-01-08T06:00:00.000Z",
+        outcome: { kind: "skipped", reason: "paused" },
+        run_status: null,
+      }),
+      standingFireOf({
+        scheduled_at: "2026-01-08T05:00:00.000Z",
+        outcome: { kind: "skipped", reason: "stale" },
+        run_status: null,
+      }),
+      standingFireOf({
+        scheduled_at: "2026-01-08T04:00:00.000Z",
+        outcome: { kind: "skipped", reason: "throttled" },
+        run_status: null,
+      }),
+      standingFireOf({
+        scheduled_at: "2026-01-08T03:00:00.000Z",
+        outcome: { kind: "started", run: "sr2" },
+        run_status: "cancelled",
+        run_error: "stopped by the creator",
+      }),
+    ];
+    const view = await openChat();
+    await openStanding(view);
+    flush(() => fireEvent.click(action(view, "History")));
+    await waitFor(() => expect(element(view, "[data-standing-history='sw1']")).toBeTruthy());
+
+    const history = element(view, "[data-standing-history='sw1']");
+    expect(history.textContent).toContain("Started after the check found a change");
+    expect(history.textContent).toContain("Checked; no change");
+    expect(history.textContent).toContain("previous run is still active");
+    expect(history.textContent).toContain("Standing Work is paused");
+    expect(history.textContent).toContain("more than 24 hours ago");
+    expect(history.textContent).toContain("Space's run limit was reached");
+    expect(history.textContent).toContain("Run failed");
+    expect(history.textContent).toContain("the Model was unavailable");
+    expect(history.textContent).toContain("Run cancelled");
+    expect(history.textContent).toContain("stopped by the creator");
+    expect(history.textContent).toContain("7 shown");
+  });
+
+  it("shows the empty state in English and Chinese", async () => {
+    const view = await openChat();
+    await openStanding(view);
+    expect(element(view, ".standing-work").textContent).toContain(
+      "Generate a report every Friday afternoon",
+    );
+    expect(element(view, ".standing-work").textContent).toContain(
+      "Watch this command and tell me when it changes",
+    );
+
+    flush(() => setLocale("zh-CN"));
+    expect(element(view, "[data-bot-tab='standing']").textContent).toBe("常驻工作");
+    expect(element(view, ".standing-work").textContent).toContain("每周五下午生成报告");
+    expect(element(view, ".standing-work").textContent).toContain("盯着这条命令，变了告诉我");
+  });
+
+  it("shows the Space-wide pause notice and follows SpaceUpdated", async () => {
+    space.standingWork = [standingWorkOf()];
+    space.standingWorkPaused = true;
+    const view = await openChat();
+    await openStanding(view);
+    expect(element(view, ".standing-work").textContent).toContain(
+      "An admin has paused all Standing Work in this Space.",
+    );
+
+    space.standingWorkPaused = false;
+    record("neha.space.updated", { welcome_bot: true, standing_work_paused: false });
+    await waitFor(() =>
+      expect(element(view, ".standing-work").textContent).not.toContain(
+        "An admin has paused all Standing Work in this Space.",
+      ),
+    );
+  });
+
+  it("hides the tab and sends no Standing Work command for an older Space", async () => {
+    space.standingWorkSupported = false;
+    const view = await openChat();
+    await openBotPanel(view);
+
+    expect(view.container.querySelector("[data-bot-tab='standing']")).toBeNull();
+    expect(view.container.querySelector("#bot-tabpanel-standing")).toBeNull();
+    expect(space.asked).not.toContain("standing_work_list");
+  });
+
+  it("updates the row and next_due when a Standing Work event arrives", async () => {
+    space.standingWork = [standingWorkOf()];
+    const view = await openChat();
+    await openStanding(view);
+    expect(row(view).textContent).toContain("Jan 9");
+
+    space.standingWork = [
+      standingWorkOf({ next_due: "2026-01-10T10:00:00.000Z", name: "Daily summary" }),
+    ];
+    record("neha.standing_work.updated", { work: "sw1", name: "Daily summary" });
+    record("neha.standing_work.fired", {
+      work: "sw1",
+      scheduled_at: "2026-01-09T09:00:00.000Z",
+      outcome: { kind: "started", run: "sr2" },
+    });
+
+    await waitFor(() => expect(row(view).textContent).toContain("Daily summary"));
+    await waitFor(() => expect(row(view).textContent).toContain("Jan 10"));
+  });
+
+  it("accepts added events only for the Bot whose panel is open", async () => {
+    space.standingWork = [];
+    const view = await openChat();
+    await openStanding(view);
+
+    const mine = standingWorkOf({ work: "sw1", bot: "b1", name: "Scout's work" });
+    space.standingWork = [mine];
+    record("neha.standing_work.added", addedData(mine));
+    await waitFor(() => expect(row(view, "sw1").textContent).toContain("Scout's work"));
+
+    const other = standingWorkOf({ work: "sw2", bot: "b2", name: "Quill's work" });
+    space.standingWork = [mine, other];
+    record("neha.standing_work.added", addedData(other));
+    await drain();
+
+    expect(view.container.querySelectorAll("[data-standing-work]")).toHaveLength(1);
+    expect(view.container.querySelector("[data-standing-work='sw2']")).toBeNull();
+  });
+
+  it("refreshes an open history when its Run finishes", async () => {
+    space.standingWork = [standingWorkOf()];
+    space.standingHistory.sw1 = [
+      standingFireOf({
+        outcome: { kind: "started", run: "sr1" },
+        run_status: "running",
+      }),
+    ];
+    const view = await openChat();
+    await openStanding(view);
+    flush(() => fireEvent.click(action(view, "History")));
+    await waitFor(() =>
+      expect(element(view, "[data-standing-history='sw1']").textContent).toContain(
+        "Run in progress",
+      ),
+    );
+
+    space.standingHistory.sw1 = [
+      standingFireOf({
+        outcome: { kind: "started", run: "sr1" },
+        run_status: "succeeded",
+      }),
+    ];
+    record("neha.run.finished", { run: "sr1", status: "succeeded" });
+    await waitFor(() =>
+      expect(element(view, "[data-standing-history='sw1']").textContent).toContain("Run succeeded"),
+    );
+  });
+
+  it("keeps quiet Run events out of Chat state and unread marks", async () => {
+    const view = await openChat();
+    const quiet = {
+      chat: "h1",
+      run: "quiet1",
+      bot: "b1",
+      command: "c1",
+      message: "m1",
+      quiet: true,
+    };
+    const unchanged = () => {
+      expect(view.container.querySelector(".chat__state--working")).toBeNull();
+      expect(view.container.querySelector(".chat__state--failed")).toBeNull();
+      expect(view.container.querySelector(".bav--unread")).toBeNull();
+      expect(view.container.querySelector(".roster__state")).toBeNull();
+    };
+
+    record("neha.run.queued", quiet);
+    await drain();
+    unchanged();
+    record("neha.run.started", quiet);
+    await drain();
+    unchanged();
+    record("neha.run.finished", { run: "quiet1", status: "succeeded", quiet: true });
+    await drain();
+    unchanged();
+  });
+
+  it("reads the real RunView quiet field without following the Run", async () => {
+    space.activeRuns.h1 = "quiet-view";
+    space.statuses.h1 = "idle";
+    space.runs["quiet-view"] = { status: "running", quiet: true };
+    const view = await openChat();
+    await drain();
+
+    expect(space.runShows).toContain("quiet-view");
+    expect(view.container.querySelector(".chat__state--working")).toBeNull();
+    expect(view.container.querySelector(".roster__state")).toBeNull();
+    expect(view.container.querySelector(".bav--unread")).toBeNull();
+  });
+
+  it("still shows an Approval requested by a quiet Watcher check", async () => {
+    const view = await openChat();
+    record("neha.run.queued", {
+      chat: "h1",
+      run: "quiet-approval",
+      bot: "b1",
+      command: "c1",
+      message: "m1",
+      quiet: true,
+    });
+    record("neha.approval.requested", {
+      approval: "a1",
+      run: "quiet-approval",
+      bot: "b1",
+      chat: "h1",
+      action: "act1",
+      step: 1,
+      tool: "shell",
+      summary: "printf hi > a.txt",
+      reason: "first_use_local",
+      rule: null,
+      computer: "p1",
+      acting: "u1",
+      index: 0,
+      call: "c1",
+    });
+
+    await waitFor(() => expect(element(view, ".approval").textContent).toContain("printf hi"));
+    expect(view.container.querySelector(".chat__state--working")).toBeNull();
+  });
+
+  it("opens Edit in the Bot's Chat with a named draft and composer focus", async () => {
+    space.standingWork = [standingWorkOf()];
+    const view = await openChat();
+    await openStanding(view);
+
+    flush(() => fireEvent.click(action(view, "Edit")));
+    await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeNull());
+    await waitFor(() =>
+      expect(element<HTMLTextAreaElement>(view, ".composer__input").value).toBe(
+        "修改 Weekly report 的日程",
+      ),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(element(view, ".composer__input")));
+
+    await openStanding(view);
+    flush(() => fireEvent.click(action(view, "Edit prompt")));
+    await waitFor(() =>
+      expect(element<HTMLTextAreaElement>(view, ".composer__input").value).toBe(
+        "修改 Weekly report 的说明",
+      ),
+    );
+  });
+
+  it("rolls a refused change back and explains who may change Standing Work", async () => {
+    space.standingWork = [standingWorkOf()];
+    space.refuse.standing_work_update = new ProtocolError(
+      "forbidden",
+      "only the creator or owner may change this Standing Work",
+    );
+    const view = await openChat();
+    await openStanding(view);
+
+    flush(() => fireEvent.click(action(view, "Pause")));
+    await waitFor(() =>
+      expect(element(view, ".standing-work").textContent).toContain(
+        "Only the creator or the Bot's owner can change this Standing Work.",
+      ),
+    );
+    expect(row(view).textContent).toContain("Active");
+    expect(maybeButton(view, "Pause")).toBeTruthy();
+  });
+});

@@ -45,6 +45,7 @@ use crate::store::Store;
 pub(crate) async fn message_send(
     context: &CommandContext<'_>,
     account: &Account,
+    session: Id,
     command_id: Id,
     fingerprint: String,
     arguments: MessageSend,
@@ -282,6 +283,7 @@ pub(crate) async fn message_send(
     let mut positions = BTreeMap::new();
     let mut question_answers = Vec::new();
     let mut queue_bots = Vec::new();
+    let session_time_zone = context.presence.time_zone(account.id, session);
     for bot in &routing_bots {
         let redirect = {
             let state = context
@@ -370,6 +372,7 @@ pub(crate) async fn message_send(
                 command: command_id,
                 acting: account.id,
                 settles_command: false,
+                session_time_zone: session_time_zone.clone(),
             },
             allow_silent,
         ));
@@ -673,6 +676,7 @@ pub(crate) async fn bot_handoff_message(
                 command,
                 acting: token.acting,
                 settles_command: false,
+                session_time_zone: None,
             },
             allow_silent,
         ),

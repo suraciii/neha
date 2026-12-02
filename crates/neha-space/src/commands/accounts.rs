@@ -890,6 +890,7 @@ pub(super) async fn space_update(
     command_id: Id,
     fingerprint: String,
     welcome_bot: bool,
+    standing_work_paused: bool,
 ) -> Result<Outcome, ApiError> {
     // Role changes take this lock too, so an Admin's demotion cannot land
     // between the check and the append: the projection must accept what the
@@ -910,22 +911,29 @@ pub(super) async fn space_update(
     let draft = EventDraft::new(
         EventKind::SpaceUpdated,
         Author::User(account.id),
-        json!({"welcome_bot": welcome_bot}),
+        json!({
+            "welcome_bot": welcome_bot,
+            "standing_work_paused": standing_work_paused
+        }),
     );
-    let result = json!({"welcome_bot": welcome_bot, "user": account.id});
-    let appended = append(
-        context.store,
-        context.state,
-        command_id,
-        fingerprint,
-        vec![draft],
-        Some(result.clone()),
-        None,
-    )
-    .await?;
+    let result = json!({
+        "welcome_bot": welcome_bot,
+        "standing_work_paused": standing_work_paused,
+        "user": account.id
+    });
+    let appended = context
+        .store
+        .append(
+            crate::store::AppendRequest::new(command_id, fingerprint, vec![draft])
+                .with_result(result.clone())
+                .with_at(context.expiry.clock().now()),
+        )
+        .await
+        .map_err(super::store_error)?;
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
+    super::apply(context.state, &appended.events)?;
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -1003,7 +1011,10 @@ pub(super) async fn space_quotas_update(
 /// Reads the Space settings a client may see.
 pub(super) fn space_settings(context: &CommandContext<'_>) -> Result<Outcome, ApiError> {
     read(context.state, |state| {
-        Ok(json!({"welcome_bot": state.welcome_bot()}))
+        Ok(json!({
+            "welcome_bot": state.welcome_bot(),
+            "standing_work_paused": state.standing_work_paused
+        }))
     })
 }
 

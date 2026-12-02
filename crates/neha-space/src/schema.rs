@@ -8,7 +8,7 @@ use sqlx::{Connection, Row, SqliteConnection};
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 27;
+pub const SCHEMA_VERSION: i64 = 28;
 
 /// The statements that create the tables of schema version 1.
 ///
@@ -234,6 +234,9 @@ const VERSION_TWENTY_SIX_STATEMENTS: [&str; 1] =
 /// Version 27 carries per-User notification mutes in the record vocabulary.
 const VERSION_TWENTY_SEVEN_STATEMENTS: [&str; 0] = [];
 
+/// Version 28 carries Standing Work in the record vocabulary.
+const VERSION_TWENTY_EIGHT_STATEMENTS: [&str; 0] = [];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -269,6 +272,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_TWENTY_FIVE_STATEMENTS,
     &VERSION_TWENTY_SIX_STATEMENTS,
     &VERSION_TWENTY_SEVEN_STATEMENTS,
+    &VERSION_TWENTY_EIGHT_STATEMENTS,
 ];
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
@@ -435,6 +439,25 @@ mod tests {
                 .unwrap();
 
         found.is_some()
+    }
+
+    #[tokio::test]
+    async fn version_twenty_eight_is_an_empty_vocabulary_migration() {
+        let mut connection = connection().await;
+        migrate(&mut connection).await.unwrap();
+        sqlx::query("PRAGMA user_version = 27")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+
+        migrate(&mut connection).await.unwrap();
+
+        assert_eq!(user_version(&mut connection).await, 28);
+        let events: i64 = sqlx::query_scalar("SELECT count(*) FROM events")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(events, 0);
     }
 
     async fn connection_at_version_two() -> SqliteConnection {

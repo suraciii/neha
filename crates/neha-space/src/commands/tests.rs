@@ -2805,6 +2805,7 @@ fn a_servers_write_is_not_verified_from_the_computers_disk() {
         finished: false,
         status: neha::record::ActionStatus::Unknown,
         output: String::new(),
+        shell: None,
         truncated: false,
         omitted_bytes: 0,
         error: None,
@@ -2849,6 +2850,7 @@ fn a_replayed_step_names_the_tool_as_the_model_did() {
         finished: true,
         status: neha::record::ActionStatus::Succeeded,
         output: "found".to_owned(),
+        shell: None,
         truncated: false,
         omitted_bytes: 0,
         error: None,
@@ -2925,6 +2927,7 @@ fn a_replayed_step_replays_a_servers_plan_named_tool_as_an_action() {
         finished: true,
         status: neha::record::ActionStatus::Succeeded,
         output: "planned".to_owned(),
+        shell: None,
         truncated: false,
         omitted_bytes: 0,
         error: None,
@@ -2991,6 +2994,7 @@ fn a_completed_step_replays_the_calls_it_did_not_run() {
         finished: true,
         status: neha::record::ActionStatus::Succeeded,
         output: "a picture".to_owned(),
+        shell: None,
         truncated: false,
         omitted_bytes: 0,
         error: None,
@@ -3075,6 +3079,7 @@ fn a_replayed_step_replays_a_plan_call_from_before_the_tool_existed() {
         finished: true,
         status: neha::record::ActionStatus::Failed,
         output: String::new(),
+        shell: None,
         truncated: false,
         omitted_bytes: 0,
         error: Some("the tool \"plan\" is not offered".to_owned()),
@@ -9504,6 +9509,16 @@ fn pending(state: &State, bot: Id, chat: Id, acting: Id) -> PendingRun {
         command: Id::new(),
         settles_command: true,
         allow_silent: false,
+        origin: neha::record::RunOrigin::User,
+        standing_work: None,
+        quiet: false,
+        standing_command: None,
+        standing_interval: None,
+        standing_generation: None,
+        standing_scheduled_at: None,
+        standing_manual: false,
+        standing_instruction: None,
+        session_time_zone: None,
         cwd: None,
         access: AccessView {
             full_access: false,
@@ -14336,6 +14351,52 @@ fn an_action_result_never_keeps_a_vault_value() {
     );
 }
 
+#[test]
+fn shell_stdout_is_redacted_before_its_fingerprint_is_recorded() {
+    let secret = "sk-live-secret";
+    let raw = format!("prefix {secret} suffix");
+    let make = || neha_computer::ActionResult {
+        status: neha_computer::ActionStatus::Succeeded,
+        output: neha_computer::ToolOutput {
+            text: raw.clone(),
+            truncated: false,
+            omitted_bytes: 0,
+            shell: Some(Box::new(neha_computer::ShellOutput {
+                exit_code: Some(0),
+                stdout_sha256: "raw-digest-must-not-survive".to_owned(),
+                stdout: raw.clone(),
+                stdout_truncated: false,
+                stdout_complete: true,
+            })),
+        },
+        error: None,
+    };
+    let scrubbed = super::Scrubbed {
+        token: None,
+        values: &[secret.to_owned()],
+    };
+    let first = super::redacted_result(make(), scrubbed);
+    let second = super::redacted_result(make(), scrubbed);
+    let shell = first.output.shell.as_ref().unwrap();
+    assert!(!shell.stdout.contains(secret));
+    assert!(!first.output.text.contains(secret));
+    assert_eq!(shell.stdout, "prefix [redacted] suffix");
+    assert_eq!(
+        shell.stdout_sha256,
+        second.output.shell.as_ref().unwrap().stdout_sha256
+    );
+    assert_ne!(shell.stdout_sha256, "raw-digest-must-not-survive");
+
+    let mut incomplete = make();
+    incomplete.output.shell.as_mut().unwrap().stdout_complete = false;
+    assert!(
+        super::redacted_result(incomplete, scrubbed)
+            .output
+            .shell
+            .is_none()
+    );
+}
+
 /// Builds the redacting runtime the fixture run's actions go through.
 fn vault_runtime<'a>(
     space: &'a TestSpace,
@@ -14356,9 +14417,11 @@ fn vault_runtime<'a>(
         state: &space.state,
         events: &space.events,
         runs: &space.runs,
+        links: &space.links,
         blobs: &space.blobs,
         approvals: &space.approvals,
         expiry: space.expiry.clone(),
+        standing: &space.standing,
         bot,
         acting: owner,
         run,
@@ -14987,6 +15050,7 @@ async fn a_recovered_action_records_a_value_free_failure_when_the_vault_cannot_b
         finished: false,
         status: neha::record::ActionStatus::Unknown,
         output: String::new(),
+        shell: None,
         truncated: false,
         omitted_bytes: 0,
         error: None,
@@ -15122,6 +15186,7 @@ async fn a_recovered_read_error_never_enters_the_recorded_failure() {
         finished: false,
         status: neha::record::ActionStatus::Unknown,
         output: String::new(),
+        shell: None,
         truncated: false,
         omitted_bytes: 0,
         error: None,
@@ -15516,9 +15581,11 @@ fn vault_recorder<'a>(
         state: &space.state,
         events: &space.events,
         runs: &space.runs,
+        links: &space.links,
         blobs: &space.blobs,
         approvals: &space.approvals,
         expiry: space.expiry.clone(),
+        standing: &space.standing,
         bot,
         acting: owner,
         run,
@@ -15825,9 +15892,11 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         state: &space.state,
         events: &space.events,
         runs: &space.runs,
+        links: &space.links,
         blobs: &space.blobs,
         approvals: &space.approvals,
         expiry: space.expiry.clone(),
+        standing: &space.standing,
         bot,
         acting: owner,
         run,

@@ -487,6 +487,17 @@ async fn a_finished_run_reaches_its_subscribed_device() {
                 acting: account,
                 command: Id::new(),
                 settles_command: true,
+                origin: neha::record::RunOrigin::User,
+                standing_work: None,
+                quiet: false,
+                standing_command: None,
+                standing_interval: None,
+                standing_generation: None,
+                standing_scheduled_at: None,
+                standing_manual: false,
+                standing_instruction: None,
+                session_time_zone: None,
+                budget_deadline: None,
                 message: Id::new(),
                 seq: neha::seq::Seq::ZERO,
                 started: None,
@@ -679,6 +690,17 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
                 acting: account,
                 command: Id::new(),
                 settles_command: true,
+                origin: neha::record::RunOrigin::User,
+                standing_work: None,
+                quiet: false,
+                standing_command: None,
+                standing_interval: None,
+                standing_generation: None,
+                standing_scheduled_at: None,
+                standing_manual: false,
+                standing_instruction: None,
+                session_time_zone: None,
+                budget_deadline: None,
                 message: Id::new(),
                 seq: neha::seq::Seq::ZERO,
                 started: None,
@@ -873,6 +895,17 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
                 acting: account,
                 command: Id::new(),
                 settles_command: true,
+                origin: neha::record::RunOrigin::User,
+                standing_work: None,
+                quiet: false,
+                standing_command: None,
+                standing_interval: None,
+                standing_generation: None,
+                standing_scheduled_at: None,
+                standing_manual: false,
+                standing_instruction: None,
+                session_time_zone: None,
+                budget_deadline: None,
                 message: Id::new(),
                 seq: neha::seq::Seq::ZERO,
                 started: None,
@@ -2652,7 +2685,10 @@ async fn a_space_can_turn_off_the_first_bot() {
     let changed = command(
         &mut owner,
         Id::new(),
-        CommandCall::SpaceUpdate { welcome_bot: false },
+        CommandCall::SpaceUpdate {
+            welcome_bot: false,
+            standing_work_paused: false,
+        },
     )
     .await;
     assert_eq!(changed["welcome_bot"], false);
@@ -2693,7 +2729,10 @@ async fn a_space_can_turn_off_the_first_bot() {
     let refused = try_command(
         &mut member,
         Id::new(),
-        CommandCall::SpaceUpdate { welcome_bot: true },
+        CommandCall::SpaceUpdate {
+            welcome_bot: true,
+            standing_work_paused: false,
+        },
     )
     .await;
     assert_eq!(refused.unwrap_err().0, ErrorCode::Forbidden);
@@ -2702,7 +2741,10 @@ async fn a_space_can_turn_off_the_first_bot() {
     command(
         &mut owner,
         Id::new(),
-        CommandCall::SpaceUpdate { welcome_bot: true },
+        CommandCall::SpaceUpdate {
+            welcome_bot: true,
+            standing_work_paused: false,
+        },
     )
     .await;
     let settings = command(&mut owner, Id::new(), CommandCall::SpaceSettings).await;
@@ -2727,7 +2769,10 @@ async fn a_space_settings_update_replays_its_recorded_result() {
     let (_dir, running, invite) = running().await;
     let mut owner = admin_socket(&running, &invite).await;
     let command_id = Id::new();
-    let update = CommandCall::SpaceUpdate { welcome_bot: false };
+    let update = CommandCall::SpaceUpdate {
+        welcome_bot: false,
+        standing_work_paused: false,
+    };
 
     let first = try_command(&mut owner, command_id, update.clone())
         .await
@@ -2774,20 +2819,54 @@ async fn a_member_sees_a_space_settings_change() {
     snapshot_events(&mut owner).await;
     snapshot_events(&mut member).await;
 
-    command(
+    let (_result, mut owner_events) = command_with_events(
         &mut owner,
         Id::new(),
-        CommandCall::SpaceUpdate { welcome_bot: false },
+        CommandCall::SpaceUpdate {
+            welcome_bot: false,
+            standing_work_paused: false,
+        },
     )
     .await;
 
     // A setting is every member's, so a member who did not write it sees the
     // change and refreshes the Members list.
-    let event = wait_for_event(&mut member, |event| event.kind == EventKind::SpaceUpdated).await;
-    assert_eq!(event.data, json!({"welcome_bot": false}));
-    // The Admin whose command wrote it reads the same event.
-    let event = wait_for_event(&mut owner, |event| event.kind == EventKind::SpaceUpdated).await;
-    assert_eq!(event.data, json!({"welcome_bot": false}));
+    let member_event =
+        wait_for_event(&mut member, |event| event.kind == EventKind::SpaceUpdated).await;
+    assert_eq!(
+        member_event.data,
+        json!({"welcome_bot": false, "standing_work_paused": false})
+    );
+    // The command answer can overtake its broadcast. Use the frames captured
+    // before Confirmed first, and only then wait on the owner's socket.
+    let owner_event = match owner_events
+        .iter()
+        .find(|event| event.kind == EventKind::SpaceUpdated)
+        .cloned()
+    {
+        Some(event) => event,
+        None => wait_for_event(&mut owner, |event| event.kind == EventKind::SpaceUpdated).await,
+    };
+    assert_eq!(
+        owner_event.data,
+        json!({"welcome_bot": false, "standing_work_paused": false})
+    );
+    assert_eq!(owner_event.seq, member_event.seq);
+    if !owner_events
+        .iter()
+        .any(|event| event.seq == owner_event.seq)
+    {
+        owner_events.push(owner_event.clone());
+    }
+    owner_events.extend(live_events(&mut owner).await);
+    assert_eq!(
+        owner_events
+            .iter()
+            .filter(|event| event.kind == EventKind::SpaceUpdated && event.seq == owner_event.seq)
+            .count(),
+        1,
+        "the command publishes its SpaceUpdated exactly once"
+    );
 
     member.close(None).await.unwrap();
     owner.close(None).await.unwrap();
@@ -3415,10 +3494,17 @@ async fn the_socket_rejects_a_bad_greeting() {
         ))
         .await
         .unwrap();
-    assert!(matches!(
-        next_frame(&mut outdated).await,
-        ServerFrame::ProtocolError { .. }
-    ));
+    let error = next_frame(&mut outdated).await;
+    match error {
+        ServerFrame::ProtocolError { message } => {
+            assert!(
+                message.contains(&(PROTOCOL_VERSION + 1).to_string()),
+                "{message}"
+            );
+            assert!(message.contains(&PROTOCOL_VERSION.to_string()), "{message}");
+        }
+        other => panic!("unexpected protocol response: {other:?}"),
+    }
     running.shutdown().await;
 }
 
@@ -14038,6 +14124,34 @@ async fn reply_action(socket: &mut Socket, id: u64, status: ActionStatus, text: 
         .unwrap();
 }
 
+async fn reply_shell_action(socket: &mut Socket, id: u64, exit_code: i32, stdout: &str) {
+    let frame = DeviceFrame::Result {
+        id,
+        status: if exit_code == 0 {
+            ActionStatus::Succeeded
+        } else {
+            ActionStatus::Failed
+        },
+        output: ToolOutput {
+            text: format!("exit code: {exit_code}\nstdout:\n{stdout}\n"),
+            truncated: false,
+            omitted_bytes: 0,
+            shell: Some(Box::new(neha_computer::ShellOutput {
+                exit_code: Some(exit_code),
+                stdout_sha256: String::new(),
+                stdout: stdout.to_owned(),
+                stdout_truncated: false,
+                stdout_complete: true,
+            })),
+        },
+        picture: None,
+    };
+    socket
+        .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
+        .await
+        .unwrap();
+}
+
 /// Waits until a channel closes; returns whether it did.
 async fn closed(socket: &mut Socket) -> bool {
     matches!(
@@ -19235,6 +19349,7 @@ async fn a_start_without_a_configuration_directory_has_nothing_to_overlap() {
 // ---- Approvals and lasting rules (PR7) ----
 
 mod question_expiry;
+mod standing_work;
 
 /// A Bot on a paired local Computer whose daemon is connected.
 struct LocalBot {
@@ -20688,6 +20803,7 @@ async fn a_restored_run_without_a_directory_marker_keeps_its_directory_read_only
             confirmations: Vec::new(),
             continuation: None,
             vault_writes: Vec::new(),
+            at: None,
         })
         .await
         .unwrap();
@@ -20702,6 +20818,7 @@ async fn a_restored_run_without_a_directory_marker_keeps_its_directory_read_only
             confirmations: Vec::new(),
             continuation: None,
             vault_writes: Vec::new(),
+            at: None,
         })
         .await
         .unwrap();
@@ -22012,7 +22129,7 @@ async fn a_bot_asks_for_a_credential_and_the_run_resumes_with_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_secret_reaches_a_shell_and_is_scrubbed_from_its_result() {
     let (_dir, running, invite) = running().await;
-    let mut local = local_bot(
+    let (mut local, recorded) = local_bot_recording(
         &running,
         &invite,
         vec![
@@ -22091,7 +22208,7 @@ async fn a_secret_reaches_a_shell_and_is_scrubbed_from_its_result() {
          short={short} short_standard={short_standard}",
         encoded[0], encoded[1], encoded[2], encoded[3], encoded[4]
     );
-    reply_action(&mut local.device, id, ActionStatus::Succeeded, &output).await;
+    reply_shell_action(&mut local.device, id, 0, &output).await;
 
     // The refused call that follows never reaches the Computer.
     let finished = wait_run(&mut local.socket, run).await;
@@ -22129,6 +22246,17 @@ async fn a_secret_reaches_a_shell_and_is_scrubbed_from_its_result() {
     assert!(
         recorded_output.contains(&short_standard),
         "a short value's encoded form is left alone: {recorded_output}"
+    );
+    let shell_stdout = action_finished[0].data["shell"]["stdout"]
+        .as_str()
+        .expect("the structured shell stdout");
+    assert!(shell_stdout.contains("[redacted]"), "{shell_stdout}");
+    assert!(!shell_stdout.contains(long), "{shell_stdout}");
+    assert!(!shell_stdout.contains(short), "{shell_stdout}");
+    assert_eq!(
+        action_finished[0].data["shell"]["stdout_sha256"],
+        json!(neha_space::blobs::digest(shell_stdout.as_bytes())),
+        "the fingerprint covers the redacted stdout"
     );
     assert_eq!(
         finished["actions"][0]["output"], recorded_output,
@@ -22178,6 +22306,8 @@ async fn a_secret_reaches_a_shell_and_is_scrubbed_from_its_result() {
         .map(|event| serde_json::to_value(event).unwrap())
         .collect();
     assert_no_plaintext("the record", long, &event_values);
+    assert_no_plaintext("the Model requests", long, &recorded.lock().unwrap());
+    assert_no_plaintext("the Model requests", short, &recorded.lock().unwrap());
 
     local.device.close(None).await.unwrap();
     local.provider_task.abort();

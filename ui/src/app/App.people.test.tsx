@@ -61,6 +61,14 @@ function firstBot(view: View): HTMLInputElement {
   return input;
 }
 
+function standingWorkPaused(view: View): HTMLInputElement {
+  const input = view.container.querySelector<HTMLInputElement>(
+    'input[name="standing_work_paused"]',
+  );
+  if (!input) throw new Error("no Standing Work pause checkbox in the view");
+  return input;
+}
+
 // The button the test names inside one row.
 function rowButton(row: HTMLElement, text: string): HTMLButtonElement {
   const found = Array.from(row.querySelectorAll<HTMLButtonElement>("button")).find(
@@ -105,10 +113,25 @@ describe("Settings Members and Invitations", () => {
     await waitFor(() =>
       expect(space.frames).toContainEqual({
         name: "space_update",
-        args: { welcome_bot: false },
+        args: { welcome_bot: false, standing_work_paused: false },
       }),
     );
     await waitFor(() => expect(firstBot(view).checked).toBe(false));
+  });
+
+  it("pauses all Standing Work for an Admin without changing First Bot", async () => {
+    const view = await openSettings("Members");
+    expect(standingWorkPaused(view).checked).toBe(false);
+
+    fireEvent.click(standingWorkPaused(view));
+    await waitFor(() =>
+      expect(space.frames).toContainEqual({
+        name: "space_update",
+        args: { welcome_bot: true, standing_work_paused: true },
+      }),
+    );
+    await waitFor(() => expect(standingWorkPaused(view).checked).toBe(true));
+    expect(firstBot(view).checked).toBe(true);
   });
 
   it("reads the First Bot setting again when another Admin changes it", async () => {
@@ -417,6 +440,7 @@ describe("Settings Members and Invitations", () => {
     // A Member reads the setting but is offered no control for it.
     expect(space.asked).toContain("space_settings");
     expect(view.container.querySelector('input[name="welcome_bot"]')).toBeNull();
+    expect(view.container.querySelector('input[name="standing_work_paused"]')).toBeNull();
     expect(space.asked).not.toContain("invitation_list");
     expect(space.asked).not.toContain("invitation_create");
   });

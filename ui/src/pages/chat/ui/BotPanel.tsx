@@ -18,6 +18,7 @@ import type {
   Rule,
   RunActivity,
   Skill,
+  StandingWorkView,
   ThinkingLevel,
   User,
 } from "@/shared/api";
@@ -27,17 +28,20 @@ import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import { computerKind, computerSharing } from "../model/computer";
 import { createNotificationMuteToggle } from "../model/notifications";
+import type { StandingWorkState } from "../model/standing";
 import BotLibrary from "./BotLibrary";
 import BotModelPicker from "./BotModelPicker";
+import BotStandingWork from "./BotStandingWork";
 import DeleteBotDialog from "./DeleteBotDialog";
 import PageViewer from "./PageViewer";
 
-// The five sections of the Bot's details, in the order the tabs show them.
+// The sections of the Bot's details, in the order the tabs show them.
 // Activity says what it is doing, Computer where it works and what it may do
 // there, Info who and what it is, and Rules & memory the rules and memory it
 // holds. Library is what the Bot made: its Pages and the Files it delivered.
-const TABS = ["activity", "computer", "info", "rules", "library"] as const;
-type Tab = (typeof TABS)[number];
+// Standing work is the schedules and Watchers the current protocol adds.
+const BASE_TABS = ["activity", "computer", "info", "rules", "library"] as const;
+type Tab = (typeof BASE_TABS)[number] | "standing";
 
 // How much thought a Model can give, cheapest first.
 const LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "max"];
@@ -242,6 +246,14 @@ interface BotPanelProps {
   }) => void | Promise<void>;
   onRuleRemove: (rule: string) => void | Promise<void>;
   onMemoryRemove: (memory: string) => void | Promise<void>;
+  // The Standing work tab reads and changes the record through the runtime.
+  standing: StandingWorkState;
+  onStandingLoad: () => void;
+  onStandingHistory: (work: string) => void;
+  onStandingPause: (work: string, paused: boolean) => void;
+  onStandingRun: (work: string) => void;
+  onStandingRemove: (work: string) => void;
+  onStandingEdit: (work: StandingWorkView, field: "schedule" | "prompt") => void;
   // The signed-in User's per-Bot notification mute, shared with every entry.
   notificationBusy: (scope: NotificationScope) => boolean;
   notificationMuted: (scope: NotificationScope) => boolean;
@@ -249,6 +261,7 @@ interface BotPanelProps {
 }
 
 export default function BotPanel(props: BotPanelProps) {
+  const tabs = () => (props.standing.supported ? [...BASE_TABS, "standing" as const] : BASE_TABS);
   // The panel opens on what the Space says about this Bot. Reading it untracked
   // marks it a one-time snapshot: the effect below is what follows the Bot.
   const [draft, setDraft] = createSignal(untrack(() => draftOf(props.bot)));
@@ -279,6 +292,7 @@ export default function BotPanel(props: BotPanelProps) {
     setDraft(draftOf(props.bot));
     setTab("activity");
     setOpenPage(null);
+    if (!props.standing.supported) setTab("activity");
   });
 
   // The panel takes focus when it opens, so a keyboard reader lands in the
@@ -646,12 +660,13 @@ export default function BotPanel(props: BotPanelProps) {
   // arrows move along the tabs, and Home and End go to either end.
   function onTabKey(event: KeyboardEvent, at: number) {
     let next: number | null = null;
-    if (event.key === "ArrowRight") next = (at + 1) % TABS.length;
-    else if (event.key === "ArrowLeft") next = (at + TABS.length - 1) % TABS.length;
+    const available = tabs();
+    if (event.key === "ArrowRight") next = (at + 1) % available.length;
+    else if (event.key === "ArrowLeft") next = (at + available.length - 1) % available.length;
     else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = TABS.length - 1;
+    else if (event.key === "End") next = available.length - 1;
     if (next === null) return;
-    const chosen = TABS[next];
+    const chosen = available[next];
     if (chosen === undefined) return;
     event.preventDefault();
     setTab(chosen);
@@ -741,7 +756,7 @@ export default function BotPanel(props: BotPanelProps) {
           <>
             <div class="bot-panel__tabs-wrap">
               <div class="bot-panel__tabs" role="tablist" aria-label={t("bot.tabs")}>
-                <For each={TABS}>
+                <For each={tabs()}>
                   {(name, index) => (
                     <button
                       class={`bot-panel__tab${tab() === name ? " is-active" : ""}`}
@@ -1601,6 +1616,31 @@ export default function BotPanel(props: BotPanelProps) {
                   />
                 </Show>
               </div>
+
+              <Show when={props.standing.supported}>
+                <div
+                  class="bot-tabpanel"
+                  role="tabpanel"
+                  id="bot-tabpanel-standing"
+                  aria-labelledby="bot-tab-standing"
+                  hidden={tab() !== "standing"}
+                >
+                  <Show when={tab() === "standing"}>
+                    <BotStandingWork
+                      bot={bot()}
+                      account={props.account}
+                      users={props.users}
+                      standing={props.standing}
+                      onLoad={props.onStandingLoad}
+                      onHistory={props.onStandingHistory}
+                      onPause={props.onStandingPause}
+                      onRun={props.onStandingRun}
+                      onRemove={props.onStandingRemove}
+                      onEdit={props.onStandingEdit}
+                    />
+                  </Show>
+                </div>
+              </Show>
             </div>
           </>
         )}

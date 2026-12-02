@@ -263,6 +263,11 @@ pub fn startup_failure(error: &neha_space::ServerError) -> (&'static str, &'stat
             "expiry",
             "expired requests cannot be recorded".to_owned(),
         ),
+        ServerError::Standing(_) => (
+            "store",
+            "standing_work",
+            "Standing Work cannot be scanned".to_owned(),
+        ),
         ServerError::Identity(_) => (
             "identity",
             "identity",

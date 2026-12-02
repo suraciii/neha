@@ -94,6 +94,18 @@ pub const LEFT_MOUSE_UP: &str = "left_mouse_up";
 pub const REQUEST_TAKEOVER: &str = "request_takeover";
 /// The tool that asks the acting User a Question.
 pub const ASK_USER: &str = "ask_user";
+/// Creates Standing Work for the acting User.
+pub const STANDING_WORK_CREATE: &str = "standing_work_create";
+/// Lists Standing Work for this Bot.
+pub const STANDING_WORK_LIST: &str = "standing_work_list";
+/// Changes Standing Work.
+pub const STANDING_WORK_UPDATE: &str = "standing_work_update";
+/// Pauses Standing Work.
+pub const STANDING_WORK_PAUSE: &str = "standing_work_pause";
+/// Removes Standing Work.
+pub const STANDING_WORK_REMOVE: &str = "standing_work_remove";
+/// Runs Standing Work once now.
+pub const STANDING_WORK_RUN: &str = "standing_work_run";
 
 /// The screen tools, in the order they are offered.
 pub const SCREEN_NAMES: [&str; 14] = [
@@ -119,7 +131,7 @@ pub const SCREEN_NAMES: [&str; 14] = [
 /// The screen tools are built in and the loop parses them, but they are
 /// offered only to a run that may work a screen; [`specs`] names the tools
 /// every Bot has.
-pub const NAMES: [&str; 28] = [
+pub const NAMES: [&str; 34] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -134,6 +146,12 @@ pub const NAMES: [&str; 28] = [
     REQUEST_CREDENTIAL,
     LIST_VAULT,
     FORGET_CREDENTIAL,
+    STANDING_WORK_CREATE,
+    STANDING_WORK_LIST,
+    STANDING_WORK_UPDATE,
+    STANDING_WORK_PAUSE,
+    STANDING_WORK_REMOVE,
+    STANDING_WORK_RUN,
     SCREENSHOT,
     LEFT_CLICK,
     DOUBLE_CLICK,
@@ -155,6 +173,16 @@ pub const MEMORY_NAMES: [&str; 3] = [REMEMBER, FORGET, LIST_MEMORIES];
 
 /// The Vault tools, which the Space answers from its Vault.
 pub const VAULT_NAMES: [&str; 3] = [REQUEST_CREDENTIAL, LIST_VAULT, FORGET_CREDENTIAL];
+
+/// The Standing Work tools, which the Space answers from its record.
+pub const STANDING_WORK_NAMES: [&str; 6] = [
+    STANDING_WORK_CREATE,
+    STANDING_WORK_LIST,
+    STANDING_WORK_UPDATE,
+    STANDING_WORK_PAUSE,
+    STANDING_WORK_REMOVE,
+    STANDING_WORK_RUN,
+];
 
 /// Returns whether a tool name is one the loop declares itself.
 ///
@@ -197,6 +225,12 @@ pub fn is_question(name: &str) -> bool {
     name == ASK_USER
 }
 
+/// Returns whether a tool operates on Standing Work.
+#[must_use]
+pub fn is_standing_work(name: &str) -> bool {
+    STANDING_WORK_NAMES.contains(&name)
+}
+
 /// Returns whether a tool is a Computer tool, which a lasting rule can name.
 #[must_use]
 pub fn is_computer(name: &str) -> bool {
@@ -212,7 +246,7 @@ pub fn is_screen(name: &str) -> bool {
 /// Returns the tools every Bot has.
 #[must_use]
 pub fn specs() -> Vec<ToolSpec> {
-    vec![
+    let mut tools = vec![
         ToolSpec {
             name: SHELL.to_owned(),
             description: "Run a POSIX shell command in the Bot's Computer workspace. \
@@ -493,6 +527,99 @@ pub fn specs() -> Vec<ToolSpec> {
                 "required": ["name"],
                 "additionalProperties": false
             }),
+        },
+    ];
+    tools.extend(standing_work_specs());
+    tools
+}
+
+/// Returns the Standing Work tool schemas.
+fn standing_work_specs() -> Vec<ToolSpec> {
+    let work =
+        json!({"type": "string", "format": "uuid", "description": "The Standing Work identifier."});
+    vec![
+        ToolSpec {
+            name: STANDING_WORK_CREATE.to_owned(),
+            description: "Create Standing Work for the acting User in this Conversation. Translate natural-language timing into the structured `when` trigger. The result includes the next due time."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "minLength": 1, "maxLength": 80},
+                    "prompt": {"type": "string", "minLength": 1, "maxLength": 16384},
+                    "when": {
+                        "description": "A structured schedule or Watcher trigger.",
+                        "oneOf": [
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "kind": {"const": "schedule"},
+                                    "at": {"type": "string", "format": "date-time"},
+                                    "every_seconds": {"type": "integer", "minimum": 300},
+                                    "daily": {"type": "object", "properties": {"time": {"type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"}}, "required": ["time"], "additionalProperties": false},
+                                    "weekly": {"type": "object", "properties": {"weekdays": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}}, "time": {"type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"}}, "required": ["weekdays", "time"], "additionalProperties": false},
+                                    "monthly": {"type": "object", "properties": {"day": {"type": "integer", "minimum": 1, "maximum": 31}, "time": {"type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"}}, "required": ["day", "time"], "additionalProperties": false}
+                                },
+                                "required": ["kind"],
+                                "additionalProperties": false
+                            },
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "kind": {"const": "watch"},
+                                    "command": {"type": "string", "minLength": 1, "maxLength": 16384},
+                                    "every_seconds": {"type": "integer", "minimum": 300, "description": "Defaults to 900 seconds."}
+                                },
+                                "required": ["kind", "command"],
+                                "additionalProperties": false
+                            }
+                        ]
+                    }
+                },
+                "required": ["name", "when", "prompt"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: STANDING_WORK_LIST.to_owned(),
+            description: "List the Standing Work you may manage for this Bot, with each item's next due time."
+                .to_owned(),
+            parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        },
+        ToolSpec {
+            name: STANDING_WORK_UPDATE.to_owned(),
+            description: "Change a Standing Work's name, trigger, prompt, or paused state. Only its creator or the Bot owner may."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "work": work,
+                    "name": {"type": "string", "minLength": 1, "maxLength": 80},
+                    "trigger": {"type": "object", "description": "A new structured schedule or Watcher trigger."},
+                    "prompt": {"type": "string", "minLength": 1, "maxLength": 16384},
+                    "paused": {"type": "boolean"}
+                },
+                "required": ["work"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: STANDING_WORK_PAUSE.to_owned(),
+            description: "Pause Standing Work without removing it. Only its creator or the Bot owner may."
+                .to_owned(),
+            parameters: json!({"type": "object", "properties": {"work": work}, "required": ["work"], "additionalProperties": false}),
+        },
+        ToolSpec {
+            name: STANDING_WORK_REMOVE.to_owned(),
+            description: "Remove Standing Work. Only its creator or the Bot owner may."
+                .to_owned(),
+            parameters: json!({"type": "object", "properties": {"work": work}, "required": ["work"], "additionalProperties": false}),
+        },
+        ToolSpec {
+            name: STANDING_WORK_RUN.to_owned(),
+            description: "Run Standing Work once now under its usual no-overlap and rate limits. A Watcher still checks first and only works when its output changes."
+                .to_owned(),
+            parameters: json!({"type": "object", "properties": {"work": work}, "required": ["work"], "additionalProperties": false}),
         },
     ]
 }
@@ -846,6 +973,41 @@ pub enum SpaceCall {
         /// The arguments the server receives.
         arguments: serde_json::Value,
     },
+    /// Operates on Standing Work in the record.
+    StandingWork(StandingWorkCall),
+}
+
+/// What one Standing Work tool call asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StandingWorkCall {
+    /// Creates Standing Work for the acting User.
+    Create {
+        /// Its short display name.
+        name: String,
+        /// The structured schedule or Watcher.
+        when: neha::record::StandingTrigger,
+        /// The instruction a normal run receives.
+        prompt: String,
+    },
+    /// Lists the Standing Work this caller may manage.
+    List,
+    /// Changes a Standing Work.
+    Update(neha::record::StandingWorkUpdate),
+    /// Pauses a Standing Work.
+    Pause {
+        /// The Standing Work.
+        work: Id,
+    },
+    /// Removes a Standing Work.
+    Remove {
+        /// The Standing Work.
+        work: Id,
+    },
+    /// Runs one occurrence now.
+    Run {
+        /// The Standing Work.
+        work: Id,
+    },
 }
 
 /// Parses the arguments of a `skill` call.
@@ -870,6 +1032,22 @@ struct ScriptArguments {
 #[serde(deny_unknown_fields)]
 struct TakeoverArguments {
     reason: String,
+}
+
+/// Parses the arguments of a `standing_work_create` call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StandingWorkCreateArguments {
+    name: String,
+    when: neha::record::StandingTrigger,
+    prompt: String,
+}
+
+/// Parses the arguments of a Standing Work call that names one item.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StandingWorkArguments {
+    work: Id,
 }
 
 /// Parses the arguments of an `ask_user` call.
@@ -939,6 +1117,45 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
             };
             input.validate().map_err(|error| error.to_string())?;
             Ok(Call::Question(input))
+        }
+        STANDING_WORK_CREATE => {
+            let arguments: StandingWorkCreateArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            Ok(Call::Space(SpaceCall::StandingWork(
+                StandingWorkCall::Create {
+                    name: arguments.name,
+                    when: arguments.when,
+                    prompt: arguments.prompt,
+                },
+            )))
+        }
+        STANDING_WORK_LIST => {
+            serde_json::from_str::<EmptyArguments>(arguments).map_err(|error| error.to_string())?;
+            Ok(Call::Space(SpaceCall::StandingWork(StandingWorkCall::List)))
+        }
+        STANDING_WORK_UPDATE => {
+            let arguments = serde_json::from_str::<neha::record::StandingWorkUpdate>(arguments)
+                .map_err(|error| error.to_string())?;
+            arguments.validate().map_err(|error| error.to_string())?;
+            Ok(Call::Space(SpaceCall::StandingWork(
+                StandingWorkCall::Update(arguments),
+            )))
+        }
+        STANDING_WORK_PAUSE | STANDING_WORK_REMOVE | STANDING_WORK_RUN => {
+            let arguments: StandingWorkArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            let call = match name {
+                STANDING_WORK_PAUSE => StandingWorkCall::Pause {
+                    work: arguments.work,
+                },
+                STANDING_WORK_REMOVE => StandingWorkCall::Remove {
+                    work: arguments.work,
+                },
+                _ => StandingWorkCall::Run {
+                    work: arguments.work,
+                },
+            };
+            Ok(Call::Space(SpaceCall::StandingWork(call)))
         }
         _ if name.starts_with("mcp__") => {
             let arguments: serde_json::Value =
@@ -1382,8 +1599,8 @@ mod tests {
         MAX_PLAN_ENTRIES, MAX_WAIT_MS, MemoryCall, NAMES, PlanCall, PlanEntry, PlanState,
         REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, SCREEN_NAMES, SKILL, SpaceCall,
         TYPE, VAULT_NAMES, VaultCall, action, is_builtin, is_computer, is_memory, is_plan,
-        is_question, is_screen, is_takeover, is_vault, list_output, parse, plan_output,
-        request_output, screen_specs, specs, takeover_spec, vault,
+        is_question, is_screen, is_standing_work, is_takeover, is_vault, list_output, parse,
+        plan_output, request_output, screen_specs, specs, takeover_spec, vault,
     };
 
     #[test]
@@ -1412,6 +1629,7 @@ mod tests {
                 is_plan(name),
                 is_vault(name),
                 is_question(name),
+                is_standing_work(name),
                 matches!(name, SKILL | RUN_SKILL_SCRIPT),
             ];
             assert_eq!(
@@ -1533,7 +1751,7 @@ mod tests {
 
     #[test]
     fn every_tool_has_a_strict_schema() {
-        assert_eq!(specs().len(), 14);
+        assert_eq!(specs().len(), 20);
         assert_eq!(screen_specs().len(), 14);
         for spec in specs().iter().chain(screen_specs().iter()) {
             assert_eq!(

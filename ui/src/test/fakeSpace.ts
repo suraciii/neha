@@ -48,6 +48,9 @@ import type {
   SearchResults,
   Session,
   Skill,
+  StandingWorkFireView,
+  StandingWorkUpdate,
+  StandingWorkView,
   SubscriptionHandlers,
   ThinkingLevel,
   User,
@@ -753,6 +756,41 @@ export function fileOf(overrides: Partial<FileSummary> = {}): FileSummary {
   };
 }
 
+// One Standing Work as the Bot details tab reads it. Tests change only the
+// fields their case is about; the rest stay fixed and deterministic.
+export function standingWorkOf(overrides: Partial<StandingWorkView> = {}): StandingWorkView {
+  return {
+    work: "sw1",
+    bot: "b1",
+    conversation: "h1",
+    creator: "u1",
+    name: "Weekly report",
+    trigger: { kind: "schedule", daily: { time: "09:00" } },
+    prompt: "Write the weekly report.",
+    time_zone: "UTC",
+    paused: false,
+    done: false,
+    next_due: "2026-01-09T09:00:00.000Z",
+    failures: 0,
+    seq: "1",
+    ...overrides,
+  };
+}
+
+// One Firing in a Standing Work's recent history.
+export function standingFireOf(
+  overrides: Partial<StandingWorkFireView> = {},
+): StandingWorkFireView {
+  return {
+    scheduled_at: "2026-01-08T09:00:00.000Z",
+    fired_at: "2026-01-08T09:00:01.000Z",
+    outcome: { kind: "started", run: "sr1" },
+    run_status: "succeeded",
+    run_error: null,
+    ...overrides,
+  };
+}
+
 // A copy of one Page, so a caller cannot change the fake Space's own state
 // through the answer it renders.
 function copyPage(view: PageView): PageView {
@@ -969,6 +1007,7 @@ export const space = {
     string,
     {
       status: RunView["status"];
+      quiet?: boolean;
       position?: number;
       approval?: string;
       steps?: { index: number; tool_calls: number }[];
@@ -1024,6 +1063,21 @@ export const space = {
   computers: computers,
   // The rules each Bot holds, like rule_list answers.
   rules: [] as Rule[],
+  // Whether this fake Space speaks the Standing Work protocol. A test clears
+  // it to model an older Space whose panel must hide the tab.
+  standingWorkSupported: true,
+  standingWork: [] as StandingWorkView[],
+  standingHistory: {} as Record<string, StandingWorkFireView[]>,
+  standingUpdates: [] as StandingWorkUpdate[],
+  standingRemoves: [] as string[],
+  standingRuns: [] as string[],
+  standingHistoryReads: [] as { work: string; limit?: number | null }[],
+  standingRunResult: null as null | {
+    work: string;
+    outcome?: StandingWorkFireView["outcome"];
+    run?: string;
+    status?: string;
+  },
   // The memory each Bot holds, by Bot, like memory_list answers. The command's
   // rows name no Bot, so the fake keeps the entries under the Bot they belong
   // to. A test sets them directly; a removal takes one away.
@@ -1042,6 +1096,8 @@ export const space = {
   invitationSeq: 0,
   // Whether a joining User receives My Bot, like `space_settings` answers.
   welcomeBot: true,
+  // Whether an Admin paused all Standing Work, like `space_settings` answers.
+  standingWorkPaused: false,
   // Whether this Space runs managed Desktops. The fake starts without them so
   // the many Settings tests keep their Computers section.
   computersCapability: {
@@ -1272,6 +1328,14 @@ export const space = {
       },
     ];
     space.rules = [];
+    space.standingWorkSupported = true;
+    space.standingWork = [];
+    space.standingHistory = {};
+    space.standingUpdates = [];
+    space.standingRemoves = [];
+    space.standingRuns = [];
+    space.standingHistoryReads = [];
+    space.standingRunResult = null;
     space.memories = {};
     space.memoryLimits = { ...MEMORY_LIMITS };
     space.vendors = [];
@@ -1308,6 +1372,7 @@ export const space = {
     space.invitations = [];
     space.invitationSeq = 0;
     space.welcomeBot = true;
+    space.standingWorkPaused = false;
     space.computersCapability = {
       desktops: false,
       limit: 3,
@@ -1687,6 +1752,10 @@ function checkCommandShape(name: string, args: unknown): void | Promise<void> {
 export class FakeCommands {
   onConnectionChange: ((connected: boolean) => void) | null = null;
 
+  supportsStandingWork(): boolean {
+    return space.standingWorkSupported;
+  }
+
   async subscribe(handlers: SubscriptionHandlers): Promise<void> {
     space.handlers = handlers;
     this.onConnectionChange?.(true);
@@ -1763,6 +1832,65 @@ export class FakeCommands {
         const asked = args as { active: boolean; conversation: string | null };
         space.presenceReports.push(asked);
         return {} as T;
+      }
+      case "standing_work_list": {
+        const asked = args as { bot: string };
+        return JSON.parse(
+          JSON.stringify(space.standingWork.filter((work) => work.bot === asked.bot)),
+        ) as T;
+      }
+      case "standing_work_history": {
+        const asked = args as { work: string; limit?: number | null };
+        space.standingHistoryReads.push(asked);
+        return JSON.parse(
+          JSON.stringify((space.standingHistory[asked.work] ?? []).slice(0, asked.limit ?? 20)),
+        ) as T;
+      }
+      case "standing_work_update": {
+        const asked = args as StandingWorkUpdate;
+        space.standingUpdates.push(asked);
+        const current = space.standingWork.find((work) => work.work === asked.work);
+        if (!current) throw refuseCommand("not_found", "no such Standing Work");
+        const next: StandingWorkView = {
+          ...current,
+          ...(asked.name !== undefined && asked.name !== null ? { name: asked.name } : {}),
+          ...(asked.trigger !== undefined && asked.trigger !== null
+            ? { trigger: asked.trigger }
+            : {}),
+          ...(asked.prompt !== undefined && asked.prompt !== null ? { prompt: asked.prompt } : {}),
+          ...(asked.paused !== undefined && asked.paused !== null
+            ? { paused: asked.paused, next_due: asked.paused ? null : current.next_due }
+            : {}),
+        };
+        space.standingWork = space.standingWork.map((work) =>
+          work.work === asked.work ? next : work,
+        );
+        emit("neha.standing_work.updated", { ...asked });
+        return { user: account.id, work: next } as T;
+      }
+      case "standing_work_remove": {
+        const asked = args as { work: string };
+        space.standingRemoves.push(asked.work);
+        space.standingWork = space.standingWork.filter((work) => work.work !== asked.work);
+        emit("neha.standing_work.removed", { work: asked.work });
+        return { user: account.id, work: asked.work, removed: true } as T;
+      }
+      case "standing_work_run": {
+        const asked = args as { work: string };
+        space.standingRuns.push(asked.work);
+        const result = space.standingRunResult ?? {
+          work: asked.work,
+          outcome: { kind: "started", run: "sr1" } as StandingWorkFireView["outcome"],
+        };
+        if (result.outcome) {
+          emit("neha.standing_work.fired", {
+            work: asked.work,
+            scheduled_at: "2026-01-08T09:00:00.000Z",
+            manual: true,
+            outcome: result.outcome,
+          });
+        }
+        return result as T;
       }
       case "group_show": {
         const asked = args as { group: string };
@@ -2959,6 +3087,7 @@ export class FakeCommands {
           command: "c1",
           message: "m1",
           status: known.status,
+          quiet: known.quiet ?? false,
           seq: "4",
           position: known.position,
           approval: known.status === "waiting" ? (known.approval ?? null) : null,
@@ -3336,7 +3465,10 @@ export class FakeCommands {
         // Like the Space's answer, each row is its own copy, in join order.
         return space.users.map((known) => ({ ...known })) as T;
       case "space_settings":
-        return { welcome_bot: space.welcomeBot } as T;
+        return {
+          welcome_bot: space.welcomeBot,
+          standing_work_paused: space.standingWorkPaused,
+        } as T;
       case "space_update": {
         if (!space.account.is_admin) {
           throw refuseCommand(
@@ -3344,9 +3476,17 @@ export class FakeCommands {
             "only the Space Owner or an Admin changes the Space's settings",
           );
         }
-        const asked = args as { welcome_bot: boolean };
+        const asked = args as { welcome_bot: boolean; standing_work_paused?: boolean };
         space.welcomeBot = asked.welcome_bot;
-        return { welcome_bot: space.welcomeBot } as T;
+        space.standingWorkPaused = asked.standing_work_paused ?? false;
+        emit("neha.space.updated", {
+          welcome_bot: space.welcomeBot,
+          standing_work_paused: space.standingWorkPaused,
+        });
+        return {
+          welcome_bot: space.welcomeBot,
+          standing_work_paused: space.standingWorkPaused,
+        } as T;
       }
       case "space_quotas_update": {
         if (!space.account.is_admin) {

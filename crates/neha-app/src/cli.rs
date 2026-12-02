@@ -26,6 +26,7 @@ mod providers;
 mod search;
 mod skill;
 mod space;
+mod standing_work;
 
 // Command modules keep using the CLI module's existing `super::` imports.
 pub(in crate::cli) use output::{
@@ -170,6 +171,11 @@ enum Top {
     Question {
         #[command(subcommand)]
         command: approvals::QuestionCommand,
+    },
+    /// List and manage Standing Work.
+    StandingWork {
+        #[command(subcommand)]
+        command: standing_work::StandingWorkCommand,
     },
     /// Manage approval rules.
     Rule {
@@ -375,6 +381,7 @@ pub async fn run() -> Result<()> {
         Top::Run { command } => run_command(command).await,
         Top::Approval { command } => approvals::approval(command).await,
         Top::Question { command } => approvals::question(command).await,
+        Top::StandingWork { command } => standing_work::standing_work(command).await,
         Top::Rule { command } => approvals::rule(command).await,
         Top::Skill { command } => skill::run(command).await,
         Top::Mcp { command } => mcp::run(command).await,
@@ -1796,6 +1803,9 @@ mod tests {
         rule_add_report, rule_rows, validate_rule_arguments, write_approval_details,
     };
 
+    use super::standing_work::{
+        StandingWorkCommand, standing_local_time, standing_skip_reason_text, standing_when_to_run,
+    };
     use super::{CleanupStyle, bot::BotMcpCommand, bot::BotSkillCommand, cleanup_notice};
 
     use super::bot::{BotCommand, confirm_bot_delete, confirm_full_access};
@@ -2495,6 +2505,101 @@ mod tests {
                 command: QuestionCommand::Skip { question: shown }
             } if shown == question
         ));
+    }
+
+    #[test]
+    fn the_standing_work_commands_parse() {
+        let work = Id::new();
+        let bot = Id::new();
+        let work_text = work.to_string();
+        let bot_text = bot.to_string();
+        assert!(matches!(
+            parse(&["standing-work", "list"]),
+            Top::StandingWork {
+                command: StandingWorkCommand::List { bot: None }
+            }
+        ));
+        assert!(matches!(
+            parse(&["standing-work", "list", "--bot", &bot_text]),
+            Top::StandingWork {
+                command: StandingWorkCommand::List { bot: Some(shown) }
+            } if shown == bot
+        ));
+        assert!(matches!(
+            parse(&["standing-work", "show", &work_text]),
+            Top::StandingWork {
+                command: StandingWorkCommand::Show { work: shown }
+            } if shown == work
+        ));
+        for arguments in [
+            vec!["standing-work", "pause", &work_text],
+            vec!["standing-work", "resume", &work_text],
+            vec!["standing-work", "run", &work_text],
+            vec!["standing-work", "delete", &work_text],
+        ] {
+            assert!(Cli::try_parse_from(["neha"].into_iter().chain(arguments)).is_ok());
+        }
+        for command in ["show", "pause", "resume", "run", "delete"] {
+            assert!(Cli::try_parse_from(["neha", "standing-work", command]).is_err());
+        }
+    }
+
+    #[test]
+    fn standing_work_triggers_read_as_human_sentences() {
+        for (trigger, expected) in [
+            (
+                json!({"kind": "schedule", "daily": {"time": "09:00"}}),
+                "Every day at 09:00",
+            ),
+            (
+                json!({"kind": "schedule", "weekly": {
+                    "weekdays": ["mon", "fri"], "time": "08:30"
+                }}),
+                "Every Monday and Friday at 08:30",
+            ),
+            (
+                json!({"kind": "watch", "command": "systemctl status api", "every_seconds": 900}),
+                "Every 15 minutes, watching systemctl status api",
+            ),
+            (
+                json!({"kind": "schedule", "every_seconds": 300}),
+                "Every 5 minutes",
+            ),
+            (
+                json!({"kind": "schedule", "monthly": {"day": 31, "time": "17:45"}}),
+                "Every month on day 31 at 17:45",
+            ),
+        ] {
+            let view = json!({"trigger": trigger, "time_zone": "UTC"});
+            assert_eq!(standing_when_to_run(&view).unwrap(), expected);
+        }
+        let once = json!({
+            "trigger": {"kind": "schedule", "at": "2026-01-02T01:00:00Z"},
+            "time_zone": "Asia/Taipei",
+        });
+        assert_eq!(
+            standing_when_to_run(&once).unwrap(),
+            "Once at 2026-01-02 09:00:00 +08:00 (Asia/Taipei)"
+        );
+        assert_eq!(
+            standing_local_time("2026-01-02T01:00:00Z", "Asia/Taipei").unwrap(),
+            "2026-01-02 09:00:00 +08:00 (Asia/Taipei)"
+        );
+    }
+
+    #[test]
+    fn standing_work_skip_reasons_are_human_readable() {
+        for (reason, expected) in [
+            ("active", "the previous run is still active"),
+            ("paused", "the Standing Work is paused"),
+            ("stale", "the missed Firing is more than 24 hours old"),
+            (
+                "throttled",
+                "the Space's concurrency or hourly limit is reached",
+            ),
+        ] {
+            assert_eq!(standing_skip_reason_text(reason).unwrap(), expected);
+        }
     }
 
     #[test]

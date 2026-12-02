@@ -700,12 +700,18 @@ async fn catch_up(server: &Arc<SpaceServer>, cursor: &mut Seq) {
 fn finished(event: &Event, state: &State) -> Option<Notice> {
     let data: RunFinished = serde_json::from_value(event.data.clone()).ok()?;
     let run = state.runs.get(&data.run)?;
+    if run.quiet {
+        return None;
+    }
     let kind = match data.status {
         RunStatus::Succeeded => "finished",
         RunStatus::Failed => "failed",
         _ => return None,
     };
-    let account = if let Some(chat) = state.chats.get(&run.chat) {
+    let account = if run.origin == neha::record::RunOrigin::StandingWork {
+        let work = state.standing_work_for_run(run.id)?;
+        work.creator
+    } else if let Some(chat) = state.chats.get(&run.chat) {
         if chat.owner != run.acting || event.acting != Some(run.acting) {
             return None;
         }
@@ -1122,6 +1128,17 @@ mod tests {
                 acting: user,
                 command: Id::new(),
                 settles_command: true,
+                origin: neha::record::RunOrigin::User,
+                standing_work: None,
+                quiet: false,
+                standing_command: None,
+                standing_interval: None,
+                standing_generation: None,
+                standing_scheduled_at: None,
+                standing_manual: false,
+                standing_instruction: None,
+                session_time_zone: None,
+                budget_deadline: None,
                 message: Id::new(),
                 seq: Seq::ZERO,
                 started: None,
@@ -1428,6 +1445,74 @@ mod tests {
                 .subscriptions
                 .iter()
                 .any(|row| { row.account == other_account && row.session == Some(other_session) })
+        );
+    }
+
+    #[test]
+    fn a_standing_work_result_is_addressed_only_to_its_creator() {
+        let (mut state, user, bot, chat, run) = state();
+        let work = Id::new();
+        state.runs.get_mut(&run).unwrap().origin = neha::record::RunOrigin::StandingWork;
+        state.runs.get_mut(&run).unwrap().standing_work = Some(work);
+        state.standing_work.insert(
+            work,
+            crate::state::StandingWorkView {
+                work,
+                bot,
+                conversation: chat,
+                creator: user,
+                name: "daily".to_owned(),
+                trigger: neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+                    every_seconds: Some(300),
+                    ..Default::default()
+                }),
+                prompt: "do it".to_owned(),
+                time_zone: "UTC".to_owned(),
+                paused: false,
+                done: false,
+                next_due: None,
+                failures: 0,
+                seq: Seq::ZERO,
+                fingerprint: None,
+                trigger_generation: 0,
+                last_failed_run: None,
+            },
+        );
+        let (_directory, push) = push();
+        push.subscribe(
+            user,
+            Id::new(),
+            "https://push.example.com/a".to_owned(),
+            P256DH.to_owned(),
+            AUTH.to_owned(),
+            None,
+        )
+        .unwrap();
+        let notice = push
+            .notices(
+                &event(
+                    EventKind::RunFinished,
+                    user,
+                    serde_json::json!({"run": run, "status": "succeeded"}),
+                ),
+                &state,
+            )
+            .into_iter()
+            .next()
+            .unwrap();
+        assert_eq!(notice.account, user);
+        assert_eq!(notice.kind, "finished");
+        state.runs.get_mut(&run).unwrap().quiet = true;
+        assert!(
+            push.notices(
+                &event(
+                    EventKind::RunFinished,
+                    user,
+                    serde_json::json!({"run": run, "status": "succeeded"}),
+                ),
+                &state,
+            )
+            .is_empty()
         );
     }
 

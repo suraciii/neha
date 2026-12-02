@@ -116,9 +116,11 @@ describe("record subscription", () => {
     const handlers: SubscriptionHandlers = { onSnapshot: vi.fn() };
     const commands = new Commands();
 
+    expect(commands.supportsStandingWork()).toBe(false);
     await commands.subscribe(handlers);
     const socket = FakeSocket.instances[0]!;
-    expect(PROTOCOL_VERSION).toBe(10);
+    expect(PROTOCOL_VERSION).toBe(SERVER_PROTOCOL_VERSION);
+    expect(commands.supportsStandingWork()).toBe(true);
     expect(socket.sent.find((frame) => frame.type === "hello")).toEqual({
       type: "hello",
       version: SERVER_PROTOCOL_VERSION,
@@ -137,6 +139,7 @@ describe("record subscription", () => {
         "expiry",
         "notification_mute",
         "presence",
+        "standing_work",
       ],
     });
     await commands.close();
@@ -227,6 +230,7 @@ describe("record subscription", () => {
         "expiry",
         "notification_mute",
         "presence",
+        "standing_work",
       ],
     });
     expect(socket.sent.find((frame) => frame.type === "subscribe")).toMatchObject({

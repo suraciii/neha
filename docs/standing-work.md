@@ -1,0 +1,113 @@
+# Standing Work
+
+Standing Work is work you give a Bot once, to run later or repeat. Create it by telling the Bot what you want in a Chat or Group; there is no manual form.
+
+## Choose a trigger
+
+| Trigger | Use it for | What you tell the Bot |
+| --- | --- | --- |
+| Schedule | One time or a repeating time | "Generate the report every Friday at 15:00." |
+| Watcher | A command whose output or exit code matters | "Watch `git status --porcelain` every 15 minutes and tell me when it changes." |
+
+A Schedule can run once, daily, weekly, monthly, or at a custom interval. It keeps the time zone from when you created it, so a repeating local time stays local. Every repeating interval, including a Schedule's custom interval, is at least 5 minutes; a shorter interval is refused and tells you the minimum.
+
+A Watcher runs one command on the Bot's Computer. Its first check saves a baseline. Later checks compare standard output and the exit code with that baseline.
+
+An unchanged Watcher check starts no Bot work, writes no Message, changes no Working or unread state, sends no Notification, uses no Model, and counts as no failure. When the output or exit code changes, the Bot starts one normal Run and receives the values from before and after the change.
+
+### Choose a Watcher command
+
+Use a command whose result is stable when nothing important changed. Keep it quick and read-only, and avoid output that changes on every run, such as a timestamp.
+
+The command runs on the Bot's Computer, so it can reach what that Computer can reach. Do not put a secret in the command or print one in its output.
+
+The default Watcher interval is 15 minutes.
+
+## Manage Standing Work
+
+Open the Bot's details panel and choose **Standing work**. Each row shows:
+
+- the Standing Work's name;
+- **When to run**, written in words;
+- the next run time;
+- its state;
+- its recent 20 Firings.
+
+The creator and the Bot's owner can pause or resume it, run it now, or delete it. **Edit** opens your Chat with the Bot; ask for the change there. The panel has no create or edit form.
+
+**Run now** performs one Firing immediately. A Schedule starts its work; a Watcher runs one check and starts work only if its fingerprint changes. The Firing uses the request time and follows the same limits.
+
+A Firing is one due occurrence. Its history shows what happened:
+
+| Outcome | What it means |
+| --- | --- |
+| `started` | The Firing started an Unattended Run; the row names that Run, says when a Watcher check found the change, and shows the Run's later result, including `failed` |
+| `skipped` | No Run started; the row gives the reason |
+| `checked` | A Watcher saved its baseline or found no change; no Bot work, Message, Working or unread state, Notification, Model use, or failure followed |
+
+A Firing is `skipped` for one of four reasons: an earlier Run is still active, the Standing Work is paused, the miss is older than 24 hours, or the Space's concurrency or hourly Firing limit is reached.
+
+## Where results go
+
+Every started Firing runs as the User who created the Standing Work. Its result returns to the Chat or Group where you created it, and its Notification goes to you.
+
+These Runs are Unattended Runs. An Approval, Question, or Credential request expires after 30 minutes by default; the Space's Operator can change that period. See [Approvals](approvals.md#if-nobody-answers).
+
+## Missed times and failures
+
+If the Space was off or the Bot's Computer was offline, each Standing Work runs only its latest missed Firing. The Bot receives the original due time and the current time.
+
+The default catch-up window is 24 hours. An older miss does not run and does not count as a failure; it stays in the Firing history as `skipped`.
+
+After five consecutive failed Runs, the Standing Work pauses itself. The source Chat or Group tells you why, and the row shows the paused state.
+
+A one-time Standing Work becomes `done` after its Run ends. It stays in the list until you delete it.
+
+## Limits
+
+The default values can be changed by the Space's configuration. The repeating-interval minimum stays at 5 minutes.
+
+| Control | Default |
+| --- | --- |
+| Repeating interval minimum | 5 minutes |
+| Watcher default interval | 15 minutes |
+| Active Standing Work per Bot | 50 |
+| Concurrent Standing Work Runs per Space | 3 |
+| Firings per Space per hour | 60 |
+| Time per Standing Work Run | 1 hour |
+| Actions per Standing Work Run | 200 |
+
+A Standing Work never starts a second Run while its earlier Run is active. The later Firing is `skipped` and stays in history.
+
+At the Space's concurrency or hourly limit, the Firing is `skipped` with the reason and starts no Run. Its next run time does not change.
+
+An Admin can pause all Standing Work in the Space. Due Firings are `skipped` while that pause applies.
+
+## Use the CLI
+
+List Standing Work, optionally narrowed to one Bot:
+
+```bash
+target/debug/neha standing-work list
+target/debug/neha standing-work list --bot "$BOT_ID"
+```
+
+Show one Standing Work and its recent Firings, then manage it by id:
+
+```bash
+STANDING_WORK_ID="<the Standing Work's id>"
+target/debug/neha standing-work show "$STANDING_WORK_ID"
+target/debug/neha standing-work pause "$STANDING_WORK_ID"
+target/debug/neha standing-work resume "$STANDING_WORK_ID"
+target/debug/neha standing-work run "$STANDING_WORK_ID"
+target/debug/neha standing-work delete "$STANDING_WORK_ID"
+```
+
+The CLI has no create or direct edit command. Ask the Bot in a Chat or Group.
+
+## Not included
+
+- Cron and RRULE expressions.
+- Event triggers from webhooks, email, or Slack.
+- A Watcher that asks the Model to judge command output.
+- A visual workflow editor.

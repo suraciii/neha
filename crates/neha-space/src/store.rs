@@ -48,6 +48,8 @@ pub struct AppendRequest {
     pub continuation: Option<ContinuationWrite>,
     /// Vault values to write with the events that name them.
     pub vault_writes: Vec<VaultValueWrite>,
+    /// An injected event time for schedulers; absent uses the wall clock.
+    pub at: Option<neha::time::Timestamp>,
 }
 
 /// One Vault value change that commits with a command's events.
@@ -114,7 +116,15 @@ impl AppendRequest {
             confirmations: Vec::new(),
             continuation: None,
             vault_writes: Vec::new(),
+            at: None,
         }
+    }
+
+    /// Uses an injected timestamp for every event in this append.
+    #[must_use]
+    pub fn with_at(mut self, at: neha::time::Timestamp) -> Self {
+        self.at = Some(at);
+        self
     }
 
     /// Attaches the command's result.
@@ -179,7 +189,7 @@ pub struct EventPage {
 
 enum WriteRequest {
     Append {
-        request: AppendRequest,
+        request: Box<AppendRequest>,
         reply: oneshot::Sender<Result<AppendResult, StoreError>>,
     },
     RecordCommand {
@@ -279,7 +289,10 @@ impl Store {
         let (reply, answer) = oneshot::channel();
 
         self.writer
-            .send(WriteRequest::Append { request, reply })
+            .send(WriteRequest::Append {
+                request: Box::new(request),
+                reply,
+            })
             .await
             .map_err(|_| StoreError::WriterGone)?;
 
@@ -533,7 +546,7 @@ fn spawn_writer(
         while let Some(message) = messages.recv().await {
             match message {
                 WriteRequest::Append { request, reply } => {
-                    let _ = reply.send(append(&mut connection, request).await);
+                    let _ = reply.send(append(&mut connection, *request).await);
                 }
                 WriteRequest::RecordCommand {
                     command,
@@ -771,7 +784,7 @@ async fn append(
     for draft in request.events {
         last += 1;
         let seq = Seq::from_i64(last).ok_or_else(|| corrupt("sequence exhausted"))?;
-        let at = Timestamp::now();
+        let at = request.at.unwrap_or_else(Timestamp::now);
         insert_event(&mut transaction, seq, &draft, at, request.command).await?;
         events.push(Event {
             seq,
@@ -1263,6 +1276,58 @@ mod tests {
                 Author::User(user),
                 serde_json::json!({"group": Id::new()}),
             ),
+            EventKind::StandingWorkAdded => {
+                let bot = Id::new();
+                EventDraft::new(
+                    kind,
+                    Author::Bot(bot),
+                    serde_json::json!({
+                        "work": Id::new(),
+                        "bot": bot,
+                        "conversation": Id::new(),
+                        "creator": user,
+                        "name": "daily",
+                        "trigger": {"kind": "schedule", "every_seconds": 300},
+                        "prompt": "do it",
+                        "time_zone": "UTC"
+                    }),
+                )
+                .acting(user)
+            }
+            EventKind::StandingWorkUpdated => EventDraft::new(
+                kind,
+                Author::Bot(Id::new()),
+                serde_json::json!({"work": Id::new(), "paused": true}),
+            )
+            .acting(user),
+            EventKind::StandingWorkRemoved => EventDraft::new(
+                kind,
+                Author::Bot(Id::new()),
+                serde_json::json!({"work": Id::new()}),
+            )
+            .acting(user),
+            EventKind::StandingWorkFired => EventDraft::new(
+                kind,
+                Author::Bot(Id::new()),
+                serde_json::json!({
+                    "work": Id::new(),
+                    "scheduled_at": "2025-01-01T00:00:00Z",
+                    "outcome": {"kind": "skipped", "reason": "paused"}
+                }),
+            )
+            .acting(user),
+            EventKind::StandingWorkFingerprint => EventDraft::new(
+                kind,
+                Author::Bot(Id::new()),
+                serde_json::json!({"work": Id::new(), "fingerprint": "0".repeat(64)}),
+            )
+            .acting(user),
+            EventKind::StandingWorkAutoPaused => EventDraft::new(
+                kind,
+                Author::Bot(Id::new()),
+                serde_json::json!({"work": Id::new(), "failures": 5}),
+            )
+            .acting(user),
             EventKind::NotificationMuted => EventDraft::new(
                 kind,
                 Author::User(user),

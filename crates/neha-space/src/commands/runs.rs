@@ -395,16 +395,13 @@ pub enum Finished {
     Cancelled,
 }
 
-/// Runs the Bot loop and records the reply or the failure.
+/// Runs one quiet Watcher check without calling the Model.
 ///
-/// Steps, replies, and actions are recorded as they happen; the final Message,
-/// the finished run, and the starting command's result are written in one
-/// transaction, so a retry never sees a finished run without a result. A run
-/// whose Computer action waits for an approval returns [`Finished::Waiting`];
-/// the approval request is already recorded and the run finishes after the
-/// acting User answers.
+/// It still uses the ordinary Action approval gate and runtime redaction. The
+/// only record effects are one Action (plus its possible Approval) and the run's
+/// terminal event: no Message, Conversation activity, or push.
 #[allow(clippy::too_many_arguments)]
-pub async fn finish_run(
+pub(crate) async fn finish_quiet_run(
     store: &Store,
     state: &Mutex<State>,
     home: &Home,
@@ -420,6 +417,390 @@ pub async fn finish_run(
     pending: PendingRun,
     runs: &RunQueue,
     expiry: &Expiry,
+    standing: &crate::standing::StandingControl,
+) -> Result<Finished, ApiError> {
+    if !pending.quiet {
+        return Err(ApiError::internal("a quiet finish needs a quiet run"));
+    }
+    let deadline = state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .runs
+        .get(&pending.run)
+        .and_then(|run| run.budget_deadline);
+    if deadline.is_some_and(|deadline| expiry.clock().now() >= deadline) {
+        return finish_quiet_terminal(
+            store,
+            state,
+            &pending,
+            runs,
+            false,
+            "Standing Work reached its wall-clock limit",
+        )
+        .await;
+    }
+    let command = pending
+        .standing_command
+        .clone()
+        .ok_or_else(|| ApiError::internal("the quiet check has no recorded command"))?;
+    let system_env = bot_environment(state, &pending, links.hosted_workers(), links)?;
+    let kind = state.lock().ok().and_then(|state| {
+        state
+            .computers
+            .get(&pending.computer)
+            .map(|view| view.kind.clone())
+    });
+    let inner = match (kind.as_deref(), links.hosted_workers()) {
+        (Some("local"), _) | (Some("hosted"), true) => {
+            let Some(link) = links.link(pending.computer) else {
+                return finish_quiet_terminal(
+                    store,
+                    state,
+                    &pending,
+                    runs,
+                    false,
+                    "the Computer is offline",
+                )
+                .await;
+            };
+            RunRuntime::Remote(
+                RemoteRuntime::new(
+                    link,
+                    pending.bot.id,
+                    links.ids(),
+                    tool_timeout.saturating_add(TIMEOUT_GRACE),
+                )
+                .with_access(run_access(&pending.access, pending.cwd.as_deref()))
+                .with_env(system_env.clone()),
+            )
+        }
+        _ => {
+            let workspace = home.workspace_dir(pending.computer);
+            let bot_dir = home.bot_workspace_dir(pending.computer, pending.bot.id);
+            std::fs::create_dir_all(&bot_dir)
+                .map_err(|error| ApiError::internal(error.to_string()))?;
+            let runtime =
+                LocalRuntime::hosted_with_hidden(&workspace, vec![home.root().to_path_buf()])
+                    .and_then(|runtime| runtime.with_working_dir(&bot_dir.to_string_lossy()))
+                    .map_err(|error| ApiError::internal(error.to_string()))?;
+            RunRuntime::Managed(
+                runtime
+                    .with_timeout(tool_timeout)
+                    .with_env(system_env.clone()),
+            )
+        }
+    };
+    let log = RunLog {
+        store,
+        state,
+        events,
+        runs,
+        links,
+        blobs,
+        approvals,
+        expiry: expiry.clone(),
+        standing,
+        bot: pending.bot.id,
+        acting: pending.acting,
+        run: pending.run,
+        chat: pending.chat.id(),
+        cwd: pending.cwd.clone(),
+        access: pending.access.clone(),
+        cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+        attempted: std::sync::Arc::new(AtomicBool::new(false)),
+        parts: PromptParts {
+            bot_name: pending.bot.name.clone(),
+            bot: pending.bot.id,
+            chat: pending.chat.id(),
+            run: pending.run,
+            acting: pending.acting,
+            skills: String::new(),
+        },
+    };
+    let runtime = RedactingRuntime {
+        inner,
+        secret: system_env
+            .iter()
+            .find(|(key, _)| key == "NEHA_BOT_TOKEN")
+            .map(|(_, value)| value.clone()),
+        system_env,
+        computer: pending.computer,
+        state,
+        store,
+        home,
+        blobs,
+        bot: pending.bot.id,
+        run: pending.run,
+        instructions_only,
+        acting: pending.acting,
+        secrets: Some(secrets),
+        log: Some(log.clone()),
+        mcp: McpCatalog::default(),
+        screens,
+        standing_aside: Mutex::new(None),
+    };
+    let mut recorder = RunRecorder {
+        log: log.clone(),
+        calls: HashMap::new(),
+        mcp: McpCatalog::default(),
+        identities: HashMap::new(),
+        pending_takeover: None,
+        recorded_takeover_wait: false,
+        compactor: Compactor::new(model, &pending)?,
+    };
+    let arguments = json!({"command": command});
+    let parsed = neha_loop::tools::action(neha_loop::tools::SHELL, &arguments.to_string())
+        .map_err(ApiError::internal)?;
+    let call = LoopCall {
+        call: "standing-check".to_owned(),
+        tool: neha_loop::tools::SHELL.to_owned(),
+        server: None,
+        tool_name: None,
+        arguments,
+        refused: None,
+    };
+    // A quiet check has no Model reply, but the ordinary approval gate still
+    // needs the call's position in its step.
+    recorder.calls.insert(1, vec![call.clone()]);
+    let (approval, existing_action) = {
+        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        (
+            state.latest_approval(pending.run).cloned(),
+            state
+                .runs
+                .get(&pending.run)
+                .and_then(|run| run.actions.first().cloned()),
+        )
+    };
+    if let Some(action) = existing_action {
+        if !action.finished {
+            return finish_quiet_cancelled(
+                store,
+                state,
+                &pending,
+                runs,
+                "the Watcher action was interrupted, so it was not run again",
+            )
+            .await;
+        }
+        return finish_quiet_terminal(
+            store,
+            state,
+            &pending,
+            runs,
+            action.shell.is_some(),
+            action
+                .error
+                .as_deref()
+                .unwrap_or("the Watcher command failed"),
+        )
+        .await;
+    }
+    let action = approval
+        .as_ref()
+        .map(|approval| approval.action)
+        .unwrap_or_else(|| quiet_action_id(pending.run));
+    let authorization = if let Some(approval) = approval {
+        if approval.expired {
+            return finish_quiet_cancelled(
+                store,
+                state,
+                &pending,
+                runs,
+                "the Watcher approval expired",
+            )
+            .await;
+        }
+        if approval.decided != Some(true)
+            || approval.tool != neha_loop::tools::SHELL
+            || approval.arguments != call.arguments
+        {
+            return finish_quiet_cancelled(
+                store,
+                state,
+                &pending,
+                runs,
+                "the recorded Watcher approval does not authorize this command",
+            )
+            .await;
+        }
+        recorder
+            .authorized_action(action, &call)
+            .await
+            .map_err(quiet_error)?
+    } else {
+        recorder
+            .approve(1, &call, action, &[], false)
+            .await
+            .map_err(quiet_error)?
+    };
+    let mut refused = None;
+    match authorization {
+        neha_loop::Authorization::Wait(_) => return Ok(Finished::Waiting),
+        neha_loop::Authorization::Refuse(reason) => refused = Some(reason),
+        neha_loop::Authorization::Allow(_) => {}
+    }
+    recorder
+        .action_started(
+            1,
+            action,
+            call.tool.clone(),
+            call.arguments.clone(),
+            &neha_loop::Dispatched::default(),
+            &[],
+        )
+        .await
+        .map_err(quiet_error)?;
+    let result = match refused {
+        Some(reason) => neha_computer::ActionResult::failed(reason),
+        None => match parsed {
+            neha_computer::Action::Shell { command } => {
+                runtime
+                    .execute(neha_computer::Action::Shell { command })
+                    .await
+            }
+            _ => neha_computer::ActionResult::failed(
+                "the Watcher did not name a shell command".to_owned(),
+            ),
+        },
+    };
+    let succeeded = result.output.shell.is_some();
+    let error = result.error.clone();
+    recorder
+        .action_finished(
+            1,
+            action,
+            call.tool,
+            result.status,
+            result.output,
+            result.error,
+            None,
+            &[],
+        )
+        .await
+        .map_err(quiet_error)?;
+    recorder
+        .step(1, neha::usage::Usage::default(), 1, Vec::new())
+        .await
+        .map_err(quiet_error)?;
+    finish_quiet_terminal(
+        store,
+        state,
+        &pending,
+        runs,
+        succeeded,
+        error.as_deref().unwrap_or("the Watcher command failed"),
+    )
+    .await
+}
+
+fn quiet_action_id(run: Id) -> Id {
+    Id::from_deterministic(0, &[b"standing-check-action", run.as_uuid().as_bytes()])
+}
+
+fn quiet_error(error: LoopError) -> ApiError {
+    ApiError::internal(error.to_string())
+}
+
+async fn finish_quiet_terminal(
+    store: &Store,
+    state: &Mutex<State>,
+    pending: &PendingRun,
+    runs: &RunQueue,
+    succeeded: bool,
+    error: &str,
+) -> Result<Finished, ApiError> {
+    let _gate = runs.gate(pending.bot.id).await;
+    if !run_is_active(state, pending.run)? {
+        return Ok(Finished::Cancelled);
+    }
+    let draft = EventDraft::new(
+        EventKind::RunFinished,
+        Author::Bot(pending.bot.id),
+        json!({
+            "run": pending.run,
+            "status": if succeeded { RunStatus::Succeeded } else { RunStatus::Failed },
+            "reply": null,
+            "usage": neha::usage::Usage::default(),
+            "error": if succeeded { None } else { Some(error) },
+        }),
+    )
+    .acting(pending.acting);
+    let appended = append(
+        store,
+        state,
+        Id::new(),
+        format!("quiet.finish:{}", pending.run),
+        vec![draft],
+        None,
+        None,
+    )
+    .await?;
+    Ok(Finished::Completed(appended.events))
+}
+
+async fn finish_quiet_cancelled(
+    store: &Store,
+    state: &Mutex<State>,
+    pending: &PendingRun,
+    runs: &RunQueue,
+    error: &str,
+) -> Result<Finished, ApiError> {
+    let _gate = runs.gate(pending.bot.id).await;
+    if !run_is_active(state, pending.run)? {
+        return Ok(Finished::Cancelled);
+    }
+    let draft = EventDraft::new(
+        EventKind::RunFinished,
+        Author::Bot(pending.bot.id),
+        json!({
+            "run": pending.run,
+            "status": RunStatus::Cancelled,
+            "reply": null,
+            "usage": neha::usage::Usage::default(),
+            "error": error,
+        }),
+    )
+    .acting(pending.acting);
+    let appended = append(
+        store,
+        state,
+        Id::new(),
+        format!("quiet.cancel:{}", pending.run),
+        vec![draft],
+        None,
+        None,
+    )
+    .await?;
+    Ok(Finished::Completed(appended.events))
+}
+
+/// Runs the Bot loop and records the reply or the failure.
+///
+/// Steps, replies, and actions are recorded as they happen; the final Message,
+/// the finished run, and the starting command's result are written in one
+/// transaction, so a retry never sees a finished run without a result. A run
+/// whose Computer action waits for an approval returns [`Finished::Waiting`];
+/// the approval request is already recorded and the run finishes after the
+/// acting User answers.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn finish_run(
+    store: &Store,
+    state: &Mutex<State>,
+    home: &Home,
+    blobs: &Blobs,
+    instructions_only: bool,
+    secrets: &Secrets,
+    model: &ModelClient,
+    events: &tokio::sync::broadcast::Sender<Event>,
+    tool_timeout: Duration,
+    links: &ComputerLinks,
+    screens: &crate::screens::Screens,
+    approvals: &tokio::sync::Mutex<()>,
+    pending: PendingRun,
+    runs: &RunQueue,
+    expiry: &Expiry,
+    standing: &crate::standing::StandingControl,
 ) -> Result<Finished, ApiError> {
     let history = build_history(state, &pending)?;
     let compactor = Compactor::new(model, &pending)?;
@@ -441,9 +822,11 @@ pub async fn finish_run(
         state,
         events,
         runs,
+        links,
         blobs,
         approvals,
         expiry: expiry.clone(),
+        standing,
         bot: pending.bot.id,
         acting: pending.acting,
         run: pending.run,
@@ -485,6 +868,7 @@ pub async fn finish_run(
         offered,
         runs,
         expiry,
+        standing,
     )
     .await
 }
@@ -671,7 +1055,7 @@ async fn finish_recovered_final(
 /// again. A structure the record cannot resume fails the run instead of
 /// guessing: only the action the User allowed has no result yet.
 #[allow(clippy::too_many_arguments)]
-pub async fn resume_run(
+pub(crate) async fn resume_run(
     store: &Store,
     state: &Mutex<State>,
     home: &Home,
@@ -688,7 +1072,30 @@ pub async fn resume_run(
     run: &crate::state::RunView,
     runs: &RunQueue,
     expiry: &Expiry,
+    standing: &crate::standing::StandingControl,
 ) -> Result<Finished, ApiError> {
+    if run.quiet {
+        let pending = resume_pending(state, secrets, run).await?;
+        return finish_quiet_run(
+            store,
+            state,
+            home,
+            blobs,
+            instructions_only,
+            secrets,
+            model,
+            events,
+            tool_timeout,
+            links,
+            screens,
+            approvals,
+            pending,
+            runs,
+            expiry,
+            standing,
+        )
+        .await;
+    }
     let (resumable, recovering) = {
         let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
         (state.is_resumable(run), state.is_recovering(run))
@@ -768,6 +1175,7 @@ pub async fn resume_run(
             offered,
             runs,
             expiry,
+            standing,
         )
         .await;
     }
@@ -916,6 +1324,7 @@ pub async fn resume_run(
                 recovered_offered,
                 runs,
                 expiry,
+                standing,
             )
             .await
         }
@@ -1099,7 +1508,11 @@ fn final_message_draft(
     let message = Id::new();
     let mentions = {
         let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-        if state.groups.contains_key(&chat) {
+        let standing = state
+            .runs
+            .get(&run)
+            .is_some_and(|run| run.origin == neha::record::RunOrigin::StandingWork);
+        if state.groups.contains_key(&chat) && !standing {
             resolve_message_mentions(&state, chat, text)?
         } else {
             Vec::new()
@@ -1708,6 +2121,14 @@ pub(super) fn prompt_for(
         prompt.push_str("\n\n");
         prompt.push_str(&plan);
     }
+    if let Some(instruction) = state
+        .lock()
+        .ok()
+        .and_then(|state| state.standing_instruction(run).map(str::to_owned))
+    {
+        prompt.push_str("\n\n");
+        prompt.push_str(&instruction);
+    }
 
     prompt
 }
@@ -2199,6 +2620,23 @@ pub(super) fn redacted_result(
     result.output.text = scrubbed.text(&result.output.text);
     if let Some(error) = &mut result.error {
         *error = scrubbed.text(error);
+    }
+    let complete_shell = result
+        .output
+        .shell
+        .as_ref()
+        .is_some_and(|shell| shell.stdout_complete);
+    if !complete_shell {
+        result.output.shell = None;
+    } else if let Some(shell) = result.output.shell.as_mut() {
+        // Fingerprint the redacted stdout, never the secret-bearing bytes
+        // or their digest. Redaction is deterministic, so unchanged output
+        // keeps a stable fingerprint without recording a secret hash.
+        let redacted = scrubbed.text(&shell.stdout);
+        shell.stdout_sha256 = crate::blobs::digest(redacted.as_bytes());
+        let display = neha_computer::output::truncate(redacted);
+        shell.stdout_truncated = display.truncated;
+        shell.stdout = display.text;
     }
 
     result
@@ -2864,6 +3302,8 @@ pub(super) struct RunLog<'a> {
     /// The queue whose per-Bot gate serializes this run's appends with a stop,
     /// a start, and the run's own end.
     pub(super) runs: &'a RunQueue,
+    /// The live Computer channels used by Standing Work admission.
+    pub(super) links: &'a ComputerLinks,
     /// Where a picture an action made is stored for the record to name.
     pub(super) blobs: &'a Blobs,
     /// Serializes a memory write's plan with its append: two calls that plan
@@ -2872,6 +3312,8 @@ pub(super) struct RunLog<'a> {
     pub(super) approvals: &'a tokio::sync::Mutex<()>,
     /// The clock and limit used when this run asks an unattended request.
     pub(super) expiry: Expiry,
+    /// Standing Work limits and serialized firing decisions.
+    pub(super) standing: &'a crate::standing::StandingControl,
     pub(super) bot: Id,
     pub(super) acting: Id,
     pub(super) run: Id,
@@ -4364,6 +4806,19 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                 SpaceCall::Mcp { name, arguments } => {
                     Ok(self.mcp_call(action, &name, &arguments).await)
                 }
+                SpaceCall::StandingWork(call) => {
+                    let Some(log) = self.log.as_ref() else {
+                        return Ok(ActionResult::failed(
+                            "the Standing Work run is gone".to_owned(),
+                        ));
+                    };
+                    match super::standing::tool(log, action, call).await {
+                        Ok(value) => Ok(ActionResult::succeeded(ToolOutput::full(
+                            serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned()),
+                        ))),
+                        Err(error) => Ok(ActionResult::failed(error.to_string())),
+                    }
+                }
                 // Asking the User to take control records nothing here: the
                 // run ends standing aside and the wait is recorded once, with
                 // the step's other results, by the loop's end.
@@ -4785,6 +5240,22 @@ impl Recorder for RunRecorder<'_> {
         })
     }
 
+    async fn budget_exceeded(&mut self) -> bool {
+        let Ok(state) = self.log.state.lock() else {
+            return false;
+        };
+        let Some(run) = state.runs.get(&self.log.run) else {
+            return false;
+        };
+        if run.origin != neha::record::RunOrigin::StandingWork {
+            return false;
+        }
+        run.actions.len() >= self.log.standing.limits.standing_work_max_actions as usize
+            || run
+                .budget_deadline
+                .is_some_and(|deadline| self.log.expiry.clock().now() >= deadline)
+    }
+
     async fn instruction(&mut self) -> Result<Option<String>, LoopError> {
         // The prompt is rebuilt from the record for every request, so a plan
         // or memory write between two steps changes what the next one reads.
@@ -4871,6 +5342,12 @@ impl Recorder for RunRecorder<'_> {
         // Loading a skill reads what the Space holds; it touches no Computer
         // and asks nobody.
         if call.tool == neha_loop::tools::SKILL {
+            return Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            ));
+        }
+        // Standing Work is a record operation authorized at its entry point.
+        if neha_loop::tools::is_standing_work(&call.tool) {
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),
             ));
@@ -5300,6 +5777,7 @@ impl Recorder for RunRecorder<'_> {
                 "output": output.text,
                 "truncated": output.truncated,
                 "omitted_bytes": output.omitted_bytes,
+                "shell": output.shell,
                 "error": error,
                 "image": image,
                 "observation_required": self.log.observation_required(),
@@ -6124,6 +6602,7 @@ async fn finish_run_with(
     offered: OfferedTools,
     runs: &RunQueue,
     expiry: &Expiry,
+    standing: &crate::standing::StandingControl,
 ) -> Result<Finished, ApiError> {
     let mut history = history;
     let mut resume = resume;
@@ -6227,9 +6706,11 @@ async fn finish_run_with(
         state,
         events,
         runs,
+        links,
         blobs,
         approvals,
         expiry: expiry.clone(),
+        standing,
         bot: pending.bot.id,
         acting: pending.acting,
         run: pending.run,

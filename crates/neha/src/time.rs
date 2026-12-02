@@ -42,6 +42,47 @@ impl Timestamp {
     }
 }
 
+/// Returns the next local wall-clock occurrence strictly after `after`.
+///
+/// `weekday` uses Monday = 1 through Sunday = 7. `month_day` clamps to the
+/// month's last day, so the 31st fires on the 30th or 28th/29th when needed.
+/// Nonexistent DST wall times are skipped rather than moved to another instant.
+#[must_use]
+pub fn next_local_time(
+    after: Timestamp,
+    zone: jiff::tz::TimeZone,
+    weekday: Option<u8>,
+    month_day: Option<u8>,
+    hour: u8,
+    minute: u8,
+) -> Option<Timestamp> {
+    let first = after.0.to_zoned_datetime(zone.clone()).date();
+    for offset in 0..200_000_i32 {
+        let date = first.checked_add(jiff::Span::new().days(offset)).ok()?;
+        if weekday.is_some_and(|wanted| wanted != date.weekday() as u8) {
+            continue;
+        }
+        if let Some(day) = month_day {
+            let last = (1..=31)
+                .rev()
+                .find(|candidate| {
+                    jiff::civil::Date::new(date.year(), date.month(), *candidate).is_ok()
+                })
+                .unwrap_or(28);
+            if i16::from(day).min(i16::from(last)) != i16::from(date.day()) {
+                continue;
+            }
+        }
+        let datetime = date.at(i8::try_from(hour).ok()?, i8::try_from(minute).ok()?, 0, 0);
+        if let Ok(zoned) = zone.to_ambiguous_zoned_datetime(datetime).unambiguous()
+            && zoned.timestamp() > after.0
+        {
+            return Some(Timestamp(zoned.timestamp()));
+        }
+    }
+    None
+}
+
 /// Parses an IANA time zone name at the client boundary.
 #[must_use]
 pub fn time_zone(name: &str) -> Option<jiff::tz::TimeZone> {

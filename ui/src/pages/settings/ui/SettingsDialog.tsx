@@ -110,6 +110,9 @@ interface SettingsDialogProps {
   // Whether a User who joins receives My Bot. Every User reads it; only the
   // Space Owner and the Admins change it.
   welcomeBot: boolean;
+  // Whether an Admin paused all Standing Work. Every User reads it; only the
+  // Space Owner and the Admins change it.
+  standingWorkPaused?: boolean;
   // Whether this Space runs managed Desktops and how many the caller may hold.
   computersCapability: DesktopCapability;
   // Every Hosted Computer, for the Space Owner or an Admin.
@@ -193,6 +196,8 @@ interface SettingsDialogProps {
   onTransfer: (user: string) => Promise<boolean>;
   // Turns the First Bot setting on or off; only the Space Owner or an Admin may.
   onWelcomeBot: (value: boolean) => Promise<boolean>;
+  // Pauses or resumes all Standing Work; only the Space Owner or an Admin may.
+  onStandingWorkPaused?: (value: boolean) => Promise<boolean>;
   onAuthenticatorStart: () => Promise<AuthenticatorStart | null>;
   onAuthenticatorConfirm: (code: string) => Promise<boolean>;
   onAuthenticatorRemove: (code: string) => Promise<boolean>;
@@ -229,6 +234,17 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // and revoke invitations, and only the Space Owner changes a role or
   // transfers the Space.
   const administers = () => props.account.is_admin;
+  // The switch shows the value the Admin just chose while the write is on its
+  // way: a switch that snapped back would say the press did nothing. When the
+  // answer lands, the Space's value is the one it shows again.
+  const [standingPauseWanted, setStandingPauseWanted] = createSignal<boolean | null>(null);
+  const standingPaused = () => standingPauseWanted() ?? props.standingWorkPaused ?? false;
+  async function chooseStandingWorkPaused(value: boolean) {
+    setStandingPauseWanted(value);
+    const changed = await props.onStandingWorkPaused?.(value);
+    setStandingPauseWanted(null);
+    return changed ?? false;
+  }
 
   // What one section is called, in the User's words.
   function titleOf(section: SettingsSection): string {
@@ -456,10 +472,13 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 account={props.account}
                 users={props.users}
                 welcomeBot={props.welcomeBot}
+                standingWorkPaused={standingPaused()}
+                canManage={administers()}
                 busy={props.busy}
                 onSetRole={props.onSetRole}
                 onTransfer={props.onTransfer}
                 onWelcomeBot={props.onWelcomeBot}
+                onToggleStandingWorkPaused={chooseStandingWorkPaused}
                 onAuthenticatorReset={props.onAuthenticatorReset}
                 onNote={showNote}
               />

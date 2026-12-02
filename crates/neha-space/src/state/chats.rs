@@ -399,6 +399,11 @@ impl State {
         let Some(view) = self.runs.get(&run) else {
             return;
         };
+        // A quiet Watcher check is a run for execution and recovery, but it is
+        // not Conversation activity: it never enters Working, unread, or roster.
+        if view.quiet {
+            return;
+        }
         let (chat, seq, status) = (view.chat, view.seq, view.status);
         let runs = self.chat_runs.entry(chat).or_default();
         if clears_failure {

@@ -1,0 +1,299 @@
+//! Standing Work command and Bot-tool entry points.
+
+use neha::id::Id;
+use neha::record::StandingWorkUpdate;
+use serde_json::{Value, json};
+
+use crate::identity::Account;
+use crate::server::ApiError;
+use crate::standing::StandingOps;
+use crate::state::State;
+
+use super::runs::RunLog;
+use super::{CommandContext, Outcome, json_error, read, replay_owned};
+
+fn ops<'a>(context: &'a CommandContext<'a>) -> StandingOps<'a> {
+    StandingOps {
+        store: context.store,
+        state: context.state,
+        events: context.events,
+        runs: context.runs,
+        links: context.links,
+        expiry: &context.expiry,
+        control: context.standing,
+    }
+}
+
+/// Lists the caller's manageable Standing Work for one Bot.
+pub(super) fn list(
+    context: &CommandContext<'_>,
+    account: Id,
+    bot: Id,
+) -> Result<Outcome, ApiError> {
+    read(context.state, |state| {
+        if state.can_use_bot(bot, account).is_none() {
+            return Err(ApiError::not_found("no such Bot"));
+        }
+        let mut work: Vec<_> = state
+            .standing_work
+            .values()
+            .filter(|work| work.bot == bot)
+            .filter(|work| {
+                work.creator == account
+                    || state
+                        .bots
+                        .get(&work.bot)
+                        .is_some_and(|bot| bot.owner == account)
+                    || state.reads_conversation(work.conversation, account)
+            })
+            .cloned()
+            .collect();
+        work.sort_by_key(|work| work.seq);
+        serde_json::to_value(work).map_err(json_error)
+    })
+}
+
+/// Updates Standing Work for its creator or the Bot owner.
+pub(super) async fn update(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command: Id,
+    fingerprint: String,
+    arguments: StandingWorkUpdate,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    ops(context)
+        .update(account.id, command, fingerprint, arguments)
+        .await?;
+    let result = context
+        .store
+        .command(command)
+        .await
+        .map_err(super::store_error)?
+        .and_then(|record| record.result)
+        .ok_or_else(|| ApiError::internal("the Standing Work update has no recorded result"))?;
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Removes Standing Work for its creator or the Bot owner.
+pub(super) async fn remove(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command: Id,
+    fingerprint: String,
+    work: Id,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    ops(context)
+        .remove(account.id, command, fingerprint, work)
+        .await?;
+    Ok(Outcome {
+        committed: None,
+        result: json!({"user": account.id, "work": work, "removed": true}),
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Runs one occurrence now.
+pub(super) async fn run_now(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command: Id,
+    fingerprint: String,
+    work: Id,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let mut result = ops(context)
+        .run_now(account.id, command, fingerprint, work)
+        .await?;
+    result["user"] = json!(account.id);
+    let bot = context
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .standing_work
+        .get(&work)
+        .map(|work| work.bot);
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: bot.into_iter().collect(),
+        events: Vec::new(),
+    })
+}
+
+/// Returns recent firings. Source Conversation readers see names, timing, and
+/// outcomes; Run status, errors, and outputs remain creator/Bot-owner only.
+pub(super) fn history(
+    context: &CommandContext<'_>,
+    account: Id,
+    work: Id,
+    limit: Option<usize>,
+) -> Result<Outcome, ApiError> {
+    read(context.state, |state| {
+        readable(state, account, work)?;
+        let mut history = state.standing_history(work, limit.unwrap_or(20).clamp(1, 20));
+        let view = state.standing_work.get(&work).expect("readable above");
+        if account != view.creator
+            && state
+                .bots
+                .get(&view.bot)
+                .is_none_or(|bot| bot.owner != account)
+        {
+            for firing in &mut history {
+                firing.run_status = None;
+                firing.run_error = None;
+            }
+        }
+        serde_json::to_value(history).map_err(json_error)
+    })
+}
+
+/// The creator, Bot owner, or a reader of the source Conversation may read it.
+pub(crate) fn readable(state: &State, account: Id, work: Id) -> Result<(), ApiError> {
+    let view = state
+        .standing_work
+        .get(&work)
+        .ok_or_else(|| ApiError::not_found("no such Standing Work"))?;
+    if view.creator == account
+        || state
+            .bots
+            .get(&view.bot)
+            .is_some_and(|bot| bot.owner == account)
+        || state.reads_conversation(view.conversation, account)
+    {
+        Ok(())
+    } else {
+        Err(ApiError::not_found("no such Standing Work"))
+    }
+}
+
+/// Serves one Standing Work Bot tool from the run that called it.
+pub(crate) async fn tool(
+    log: &RunLog<'_>,
+    action: Id,
+    call: neha_loop::tools::StandingWorkCall,
+) -> Result<Value, ApiError> {
+    let operations = StandingOps {
+        store: log.store,
+        state: log.state,
+        events: log.events,
+        runs: log.runs,
+        links: log.links,
+        expiry: &log.expiry,
+        control: log.standing,
+    };
+    let command = Id::from_deterministic(0, &[b"standing-tool", action.as_uuid().as_bytes()]);
+    let fingerprint = format!("standing-tool:{command}");
+    if let Some(record) = log
+        .store
+        .command(command)
+        .await
+        .map_err(super::store_error)?
+    {
+        return record
+            .result
+            .ok_or_else(|| ApiError::internal("the Standing Work command has no recorded result"));
+    }
+    let (bot, conversation, time_zone) = {
+        let state = log
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let run = state
+            .runs
+            .get(&log.run)
+            .ok_or_else(|| ApiError::internal("the run is gone"))?;
+        (
+            run.bot,
+            run.chat,
+            run.session_time_zone
+                .clone()
+                .unwrap_or_else(|| "UTC".to_owned()),
+        )
+    };
+    match call {
+        neha_loop::tools::StandingWorkCall::Create { name, when, prompt } => {
+            operations
+                .create(
+                    command,
+                    fingerprint,
+                    bot,
+                    conversation,
+                    log.acting,
+                    name,
+                    when,
+                    prompt,
+                    time_zone,
+                )
+                .await?;
+        }
+        neha_loop::tools::StandingWorkCall::List => {
+            let state = log
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            let mut work: Vec<_> = state
+                .standing_work
+                .values()
+                .filter(|work| work.bot == bot)
+                .filter(|work| {
+                    work.creator == log.acting
+                        || state
+                            .bots
+                            .get(&work.bot)
+                            .is_some_and(|bot| bot.owner == log.acting)
+                        || state.reads_conversation(work.conversation, log.acting)
+                })
+                .cloned()
+                .collect();
+            work.sort_by_key(|work| work.seq);
+            return Ok(json!({"work": work}));
+        }
+        neha_loop::tools::StandingWorkCall::Update(arguments) => {
+            operations
+                .update(log.acting, command, fingerprint, arguments)
+                .await?;
+        }
+        neha_loop::tools::StandingWorkCall::Pause { work } => {
+            let arguments = StandingWorkUpdate {
+                work,
+                name: None,
+                trigger: None,
+                prompt: None,
+                paused: Some(true),
+            };
+            operations
+                .update(log.acting, command, fingerprint, arguments)
+                .await?;
+        }
+        neha_loop::tools::StandingWorkCall::Remove { work } => {
+            operations
+                .remove(log.acting, command, fingerprint, work)
+                .await?;
+        }
+        neha_loop::tools::StandingWorkCall::Run { work } => {
+            operations
+                .run_now(log.acting, command, fingerprint, work)
+                .await?;
+        }
+    }
+    log.store
+        .command(command)
+        .await
+        .map_err(super::store_error)?
+        .and_then(|record| record.result)
+        .ok_or_else(|| ApiError::internal("the Standing Work command has no recorded result"))
+}

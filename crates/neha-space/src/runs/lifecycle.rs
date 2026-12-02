@@ -15,9 +15,11 @@ use serde_json::json;
 
 use crate::commit::append;
 use crate::conversation::drafts::MessageDraft;
+use crate::expiry::Expiry;
 use crate::runs::RunQueue;
 use crate::secrets::Secrets;
 use crate::server::ApiError;
+use crate::standing::StandingControl;
 use crate::state::{BotView, ModelView, ProviderView, RunStatus, RunView, State};
 use crate::store::Store;
 
@@ -42,6 +44,26 @@ pub struct PendingRun {
     pub settles_command: bool,
     /// Whether an empty final reply is a silent success.
     pub allow_silent: bool,
+    /// The run's source.
+    pub origin: neha::record::RunOrigin,
+    /// The Standing Work that owns this run.
+    pub standing_work: Option<Id>,
+    /// Whether this is a quiet Watcher check.
+    pub quiet: bool,
+    /// The exact Watcher command captured when this quiet check was queued.
+    pub standing_command: Option<String>,
+    /// The Watcher interval captured with that command.
+    pub standing_interval: Option<u64>,
+    /// The configuration generation that dispatched this check.
+    pub standing_generation: Option<u64>,
+    /// The original Standing Work occurrence.
+    pub standing_scheduled_at: Option<neha::time::Timestamp>,
+    /// Whether Run now requested this run.
+    pub standing_manual: bool,
+    /// The persisted Standing Work instruction.
+    pub standing_instruction: Option<String>,
+    /// The creating session's IANA time zone.
+    pub session_time_zone: Option<String>,
     /// The directory this run works in, when it named one.
     pub cwd: Option<String>,
     /// The access the run's actions carry, fixed when it starts.
@@ -96,13 +118,30 @@ pub struct ContinuePlan {
     pub unknown: Option<crate::state::ActionView>,
 }
 
+/// Returns the injected-clock deadline recorded when a Standing Work run starts.
+fn standing_deadline(
+    pending: &PendingRun,
+    expiry: &Expiry,
+    standing: &StandingControl,
+) -> Option<neha::time::Timestamp> {
+    if pending.origin != neha::record::RunOrigin::StandingWork {
+        return None;
+    }
+    let micros = i64::try_from(standing.limits.standing_work_wall_clock.as_micros()).ok()?;
+    neha::time::Timestamp::from_microseconds(
+        expiry.clock().now().as_microseconds().checked_add(micros)?,
+    )
+}
+
 /// Records that the Bot starts a queued run and streams the event.
-pub async fn start_run(
+pub(crate) async fn start_run(
     store: &Store,
     state: &Mutex<State>,
     events: &tokio::sync::broadcast::Sender<Event>,
     pending: &PendingRun,
     runs: &RunQueue,
+    expiry: &Expiry,
+    standing: &StandingControl,
 ) -> Result<bool, ApiError> {
     // The start is recorded under the Bot's gate, so it cannot land after the
     // stop that ended the run it selected.
@@ -127,6 +166,7 @@ pub async fn start_run(
                 "bot": pending.bot.id,
                 "message": pending.message,
                 "command": pending.command,
+                "budget_deadline": standing_deadline(pending, expiry, standing),
             }),
         )
         .acting(pending.acting),
@@ -228,6 +268,16 @@ pub async fn resume_pending(
         command: run.command,
         settles_command: run.settles_command,
         allow_silent: run.allow_silent,
+        origin: run.origin,
+        standing_work: run.standing_work,
+        quiet: run.quiet,
+        standing_command: run.standing_command.clone(),
+        standing_interval: run.standing_interval,
+        standing_generation: run.standing_generation,
+        standing_scheduled_at: run.standing_scheduled_at,
+        standing_manual: run.standing_manual,
+        standing_instruction: run.standing_instruction.clone(),
+        session_time_zone: run.session_time_zone.clone(),
         cwd: run.cwd.clone(),
         access,
         once_grant: run.once_grant.clone(),
@@ -308,6 +358,35 @@ pub async fn fail_denied_run(
     run: &RunView,
     runs: &RunQueue,
 ) -> Result<Vec<Event>, ApiError> {
+    if run.quiet {
+        let _gate = runs.gate(run.bot).await;
+        if !run_is_active(state, run.id)? {
+            return Ok(Vec::new());
+        }
+        let draft = EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(run.bot),
+            json!({
+                "run": run.id,
+                "status": RunStatus::Failed,
+                "reply": null,
+                "usage": neha::usage::Usage::default(),
+                "error": "You denied the Watcher action, so the check stopped.",
+            }),
+        )
+        .acting(run.acting);
+        let appended = append(
+            store,
+            state,
+            Id::new(),
+            format!("quiet.denied:{}", run.id),
+            vec![draft],
+            None,
+            None,
+        )
+        .await?;
+        return Ok(appended.events);
+    }
     fail_run(
         store,
         state,

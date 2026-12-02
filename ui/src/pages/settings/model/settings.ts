@@ -43,12 +43,18 @@ export type SettingsSection =
   | "account"
   | "appearance";
 
+interface SpaceSettings {
+  welcome_bot: boolean;
+  standing_work_paused: boolean;
+}
+
 // What the shell hands the page: its transport, the settings store it shares
 // with the shell's Bot panel, the account and the shell lists the handlers
 // update, the reads the chat page shares (Vault, Computers), the record-event
 // counters, and the dialog's route.
 export interface SettingsDeps {
   commands: Commands;
+  state: SettingsState;
   setState: StoreSetter<SettingsState>;
   account: Accessor<Account | null>;
   setAccount: (account: Account) => void;
@@ -67,6 +73,7 @@ export interface SettingsDeps {
 export function createSettings(deps: SettingsDeps) {
   const {
     commands,
+    state,
     setState,
     account,
     setAccount,
@@ -89,7 +96,7 @@ export function createSettings(deps: SettingsDeps) {
         commands.command<CatalogStatus>("catalog_status"),
         commands.command<Computer[]>("computer_list"),
         commands.command<User[]>("user_list"),
-        commands.command<{ welcome_bot: boolean }>("space_settings"),
+        commands.command<SpaceSettings>("space_settings"),
         commands.command<DesktopCapability>("computer_capabilities"),
       ]);
       // The directory decides whether this account still administers the
@@ -99,6 +106,7 @@ export function createSettings(deps: SettingsDeps) {
         vendors,
         catalog,
         welcomeBot: space.welcome_bot,
+        standingWorkPaused: space.standing_work_paused,
         computersCapability: capabilities,
         managing: false,
       });
@@ -139,11 +147,15 @@ export function createSettings(deps: SettingsDeps) {
     try {
       const [users, space, capabilities] = await Promise.all([
         commands.command<User[]>("user_list"),
-        commands.command<{ welcome_bot: boolean }>("space_settings"),
+        commands.command<SpaceSettings>("space_settings"),
         commands.command<DesktopCapability>("computer_capabilities"),
       ]);
       adoptUsers(users);
-      patch({ welcomeBot: space.welcome_bot, computersCapability: capabilities });
+      patch({
+        welcomeBot: space.welcome_bot,
+        standingWorkPaused: space.standing_work_paused,
+        computersCapability: capabilities,
+      });
       // The account's own role may have just changed, so the invitation read
       // follows the role the Users list gave.
       if (account()?.is_admin) {
@@ -372,10 +384,34 @@ export function createSettings(deps: SettingsDeps) {
   async function setWelcomeBot(value: boolean): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      const answer = await commands.command<{ welcome_bot: boolean }>("space_update", {
+      const answer = await commands.command<SpaceSettings>("space_update", {
         welcome_bot: value,
+        standing_work_paused: state.standingWorkPaused,
       });
-      patch({ welcomeBot: answer.welcome_bot, managing: false });
+      patch({
+        welcomeBot: answer.welcome_bot,
+        standingWorkPaused: answer.standing_work_paused,
+        managing: false,
+      });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function setStandingWorkPaused(value: boolean): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      const answer = await commands.command<SpaceSettings>("space_update", {
+        welcome_bot: state.welcomeBot,
+        standing_work_paused: value,
+      });
+      patch({
+        welcomeBot: answer.welcome_bot,
+        standingWorkPaused: answer.standing_work_paused,
+        managing: false,
+      });
       return true;
     } catch (reason) {
       patch({ manageError: reason, managing: false });
@@ -821,6 +857,7 @@ export function createSettings(deps: SettingsDeps) {
     setUserRole,
     transferSpace,
     setWelcomeBot,
+    setStandingWorkPaused,
     startAuthenticator,
     confirmAuthenticator,
     removeAuthenticator,

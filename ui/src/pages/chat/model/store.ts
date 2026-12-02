@@ -28,6 +28,7 @@ import { byApproval } from "./approvals";
 import { byRequest, isRequestAnswered, mergeCredentials } from "./credentials";
 import { emptyMemories } from "./panels";
 import type { ChatRuns, RunStep } from "./runs";
+import { emptyStandingWork, type StandingWorkState } from "./standing";
 
 // The chat slice's store setter, so the helpers below write the page's own state
 // without reaching into the shell.
@@ -107,6 +108,8 @@ export interface ChatState {
   pageUsers: User[];
   pageSkills: Skill[];
   pageMcps: McpServer[];
+  // The Standing work tab's rows and the recent Firings it has read.
+  standing: StandingWorkState;
 }
 
 export function emptyChatState(): ChatState {
@@ -148,6 +151,7 @@ export function emptyChatState(): ChatState {
     pageUsers: [],
     pageSkills: [],
     pageMcps: [],
+    standing: emptyStandingWork(),
   };
 }
 

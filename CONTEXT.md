@@ -8,7 +8,7 @@ A subdomain is one class of problem: the same actor wanting the same outcome, fa
 
 | Subdomain | Kind | Problem | Context and what it owns |
 | --- | --- | --- | --- |
-| Bot | Core | Handing work to a teammate that remembers how you work and keeps working while you are away | Bot: Bot (Rule, Memory entry, the Bot's own Skills, Schedule, Watcher), Run (Step, Plan, Action), Approval |
+| Bot | Core | Handing work to a teammate that remembers how you work and keeps working while you are away | Bot: Bot (Rule, Memory entry, the Bot's own Skills, Standing Work), Run (Step, Plan, Action), Approval |
 | Computer | Core | Letting a Bot act on a machine its owner controls, under the owner's permission | Computer: Computer (Workspace, credential, folder grants), Screen |
 | Messaging | Core | Getting words, Files, and Cards to the other side, and seeing what happened while away | Messaging: Chat, Group, Message (File, Card), Notification |
 | Board | Core | Several Bots taking work in parallel, claiming it, and handing it off in the open | Board: Task (state, claim and its lease, dependencies), Handoff; Board is the view with its scope and filters |
@@ -357,13 +357,25 @@ _Avoid_: pass, relay, delegation (as the term)
 A named view over selected Chats and Groups, with optional filters and the claimants, the Bots that can claim its Tasks. A Board holds no Task of its own.
 _Avoid_: kanban, project, workspace (as a board)
 
+**Standing Work**:
+Work a User gives a Bot once, to run when a Schedule comes due or a Watcher's command output or exit code changes. Each started Firing is the creator's Unattended Run in the source Conversation.
+_Avoid_: scheduled job, automation, routine, background task
+
 **Schedule**:
-A standing instruction that tells a Bot to start work at a time, once or repeatedly.
-_Avoid_: routine, trigger, automation, cron, job
+A Standing Work trigger for one time or a repeating time, evaluated in the time zone saved when the Standing Work was created.
+_Avoid_: cron, routine, trigger, job
 
 **Watcher**:
-A standing instruction that tells a Bot to start work when a condition is met; a Schedule names a time instead. It is not the Watch of a Screen.
-_Avoid_: routine, trigger, automation, job
+A Standing Work trigger that checks one command on the Bot's Computer at an interval and starts work when its output or exit code changes. It is not the Watch of a Screen.
+_Avoid_: monitor, event trigger, routine, job
+
+**Firing**:
+One due occurrence of a Standing Work, identified by the Standing Work and its original due time. It is recorded as `started`, `skipped`, or `checked`.
+_Avoid_: run, execution, tick
+
+**Watcher fingerprint**:
+The standard output and exit code of a Watcher's command at one check, compared with the previous check.
+_Avoid_: output hash, checksum
 
 **Skill**:
 A reusable set of instructions for how to do something. A Skill tells a Bot how and adds no authority. A Skill is an instruction kept in the Record, among a Space's Skills or a Bot's own; a Plugin distributes it.

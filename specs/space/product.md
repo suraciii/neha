@@ -91,6 +91,17 @@ Neha does not meter or bill Model usage. The Operator configures spending and ra
 
 Neha bounds unattended work by limiting concurrent Standing Work runs, their frequency, and each Run's wall-clock time and Action count. An Admin can pause all Standing Work, and a bounded Run stops at its next safe point.
 
+The defaults below apply unless the Space's configuration changes them.
+
+| Standing Work control | Default | Behavior at the limit |
+| --- | --- | --- |
+| Concurrent Standing Work Runs per Space | 3 | The Firing is `skipped` with the reason, starts no Run, and leaves the next run time unchanged |
+| Firings per Space per hour | 60 | The Firing is `skipped` with the reason, starts no Run, and leaves the next run time unchanged |
+| Wall-clock time per Standing Work Run | 1 hour | The Run stops at its next safe point |
+| Actions per Standing Work Run | 200 | The Run stops at its next safe point |
+
+While an Admin's all-Standing-Work pause applies, due Firings are `skipped`. [Bot](../bot/product.md#standing-work) owns the Firing outcomes and the per-Standing-Work protections.
+
 The Space shows each Run's and Bot's token usage. It does not turn that usage into a second budget or cost ledger.
 
 ## Notifications
