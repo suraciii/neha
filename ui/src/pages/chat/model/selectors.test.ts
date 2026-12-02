@@ -1,0 +1,411 @@
+import { createMemo, createRoot, createSignal, createStore, flush } from "solid-js";
+import { describe, expect, it } from "vitest";
+import type {
+  Account,
+  Approval,
+  AttentionEntry,
+  Author,
+  Bot,
+  Chat,
+  Group,
+  Message,
+  PlanEntry,
+  QuestionView,
+  RunActivity,
+  VaultRequest,
+} from "@/shared/api";
+import {
+  createChatSelectors,
+  type FollowedRun,
+  historyRun,
+  isUnfinished,
+  newestRequestRun,
+  ownGroupRun,
+} from "./selectors";
+import { type ChatState, emptyChatState } from "./store";
+
+const at = "2026-01-01T00:00:00.000Z";
+
+function chat(id: string, overrides: Partial<Chat> = {}): Chat {
+  return {
+    id,
+    owner: "u1",
+    bot: `b-${id}`,
+    status: "idle",
+    active_run: null,
+    plan: null,
+    ...overrides,
+  };
+}
+
+function group(id: string, overrides: Partial<Group> = {}): Group {
+  return {
+    id,
+    owner: "u1",
+    name: id,
+    created: at,
+    members: [],
+    status: "idle",
+    active_runs: [],
+    ...overrides,
+  };
+}
+
+function bot(id: string, name: string): Bot {
+  return {
+    id,
+    owner: "u1",
+    access: { kind: "owner_only" },
+    name,
+    computer: "c1",
+    chat: "h1",
+    created: at,
+    full_access: false,
+    grants: [],
+    thinking: null,
+    model: null,
+    skills: [],
+    mcps: [],
+    response_mode: "mentions",
+  };
+}
+
+function activity(run: string): RunActivity {
+  return { run, step: 1, actions: [], plan: [], files: [], error: null };
+}
+
+function message(id: string, author: Author, run: string | null, runs: string[] = []): Message {
+  return {
+    id,
+    chat: "h1",
+    author,
+    acting: null,
+    text: id,
+    file: null,
+    at,
+    seq: id,
+    run,
+    runs,
+    mentions: [],
+    all_bots: false,
+  };
+}
+
+function approval(id: string, overrides: Partial<Approval> = {}): Approval {
+  return {
+    approval: id,
+    run: `r-${id}`,
+    bot: "b1",
+    chat: "h1",
+    action: `act-${id}`,
+    step: 1,
+    tool: "shell",
+    summary: id,
+    reason: "rule",
+    rule: null,
+    ...overrides,
+  };
+}
+
+function question(id: string, overrides: Partial<QuestionView> = {}): QuestionView {
+  return {
+    question: id,
+    message: `m-${id}`,
+    run: `r-${id}`,
+    chat: "h1",
+    bot: "b1",
+    acting: "u1",
+    step: 1,
+    index: 0,
+    call: "",
+    input: { text: id },
+    decision: null,
+    answer: null,
+    expired: false,
+    closed: false,
+    expires_at: null,
+    seq: id,
+    ...overrides,
+  };
+}
+
+function request(id: string, overrides: Partial<VaultRequest> = {}): VaultRequest {
+  return {
+    request: id,
+    run: `r-${id}`,
+    chat: "h1",
+    bot: "b1",
+    kind: "secret",
+    name: id,
+    label: id,
+    purpose: id,
+    saved: false,
+    declined: false,
+    ...overrides,
+  };
+}
+
+function inRoot<T>(create: () => T, run: (value: T) => void) {
+  let dispose = () => {};
+  const value = createRoot((end) => {
+    dispose = end;
+    return create();
+  });
+  try {
+    run(value);
+  } finally {
+    dispose();
+  }
+}
+
+function setup(overrides: Partial<ChatState> = {}, runsByChat: Record<string, string> = {}) {
+  const [chatState, setChatState] = createStore<ChatState>({ ...emptyChatState(), ...overrides });
+  const [account] = createSignal<Account | null>({
+    id: "u1",
+    display_name: "User",
+    is_admin: false,
+    role: "member",
+  });
+  let followed: FollowedRun | null = null;
+  const setFollowed = (next: FollowedRun | null) => {
+    followed = next;
+  };
+  const [plans, setPlans] = createSignal<Record<string, PlanEntry[]>>({});
+  const [liveActivity, setActivity] = createSignal<RunActivity | null>(null);
+  const [groupActivities, setGroupActivities] = createSignal<Record<string, RunActivity>>({});
+  const runChats = new Map<string, string>();
+  for (const [run, chat] of Object.entries(runsByChat)) runChats.set(run, chat);
+  const activeConversation = () => chatState.activeGroup ?? chatState.activeChat;
+  const selectors = createChatSelectors({
+    account,
+    activeConversation,
+    activeId: () => activeConversation()?.id ?? null,
+    activity: liveActivity,
+    chatState,
+    followed: () => followed,
+    groupActivities,
+    plans,
+    runChatOf: (run) => runChats.get(run),
+  });
+  return {
+    selectors,
+    setActivity,
+    setChatState,
+    setFollowed,
+    setGroupActivities,
+    setPlans,
+    runChats,
+  };
+}
+
+function attentionId(entry: AttentionEntry): string {
+  if (entry.kind === "approval") return entry.approval.approval;
+  if (entry.kind === "question") return entry.question.question;
+  if (entry.kind === "credential") return entry.request.request;
+  return entry.wait.request ?? entry.run;
+}
+
+describe("chat selectors", () => {
+  it("projects live Run state before snapshots and keeps plan counts in step", () => {
+    inRoot(
+      () => {
+        const listed = chat("h1", {
+          status: "failed",
+          active_run: "r2",
+          plan: { done: 1, total: 3 },
+        });
+        const listedGroup = group("g1", {
+          status: "waiting",
+          active_runs: [{ run: "gr1", bot: "bg1", status: "running", plan: { done: 2, total: 5 } }],
+        });
+        return setup({
+          chats: [listed, chat("h2", { status: "failed" })],
+          activeChat: { ...listed, status: "idle" },
+          groups: [listedGroup],
+          activeGroup: { ...listedGroup, status: "working" },
+          runs: {
+            h1: { active: { r1: "waiting", r2: "running" }, last: "failed" },
+            h2: { active: {}, last: "stopped" },
+          },
+        });
+      },
+      ({ selectors, setChatState, setPlans }) => {
+        expect(selectors.chatStates()).toEqual({ h1: "waiting", h2: "idle" });
+        expect(selectors.groupStates()).toEqual({ g1: "working" });
+        expect(selectors.groupProgress()).toEqual({ g1: { done: 2, total: 5 } });
+        expect(selectors.chatProgress()).toEqual({ h1: { done: 1, total: 3 } });
+
+        setPlans({
+          r2: [
+            { title: "one", state: "done" },
+            { title: "two", state: "pending" },
+          ],
+        });
+        flush();
+        expect(selectors.chatProgress()).toEqual({ h1: { done: 1, total: 2 } });
+
+        // A recorded empty plan clears the cold answer's count.
+        setPlans({ r2: [] });
+        flush();
+        expect(selectors.chatProgress()).toEqual({});
+
+        setChatState((draft) => {
+          draft.runs.h1 = { active: { r1: "running" }, last: "failed" };
+        });
+        flush();
+        expect(selectors.chatProgress()).toEqual({});
+      },
+    );
+  });
+
+  it("tracks the followed Run's activity and the controls it enables", () => {
+    inRoot(
+      () => {
+        const current = chat("h1", { status: "working", active_run: "r1" });
+        const context = setup({
+          activeChat: current,
+          runs: { h1: { active: { r1: "queued" }, last: null } },
+        });
+        const shown = createMemo(() => ({
+          activity: context.selectors.shownActivity()?.run ?? null,
+          canStop: context.selectors.canStop(),
+          step: context.selectors.followedStep(),
+        }));
+        return { ...context, shown };
+      },
+      ({ selectors, shown, setActivity, setChatState, setFollowed, setGroupActivities }) => {
+        setFollowed({ run: "r1", step: "queued" });
+        setActivity(activity("r1"));
+        flush();
+
+        expect(shown()).toEqual({ activity: null, canStop: false, step: "queued" });
+        expect(selectors.shownActivities()).toEqual([]);
+
+        setChatState((draft) => {
+          draft.runs.h1 = { active: { r1: "running" }, last: "failed" };
+        });
+        flush();
+        expect(shown()).toEqual({ activity: "r1", canStop: true, step: "running" });
+        expect(selectors.shownActivities().map((entry) => entry.run)).toEqual(["r1"]);
+        expect(selectors.busyChat()).toBe(true);
+
+        const wait = { reason: "takeover", text: "Please look", request: "takeover-1" } as const;
+        setChatState((draft) => {
+          draft.runs.h1 = { active: { r1: "waiting" }, last: "failed" };
+          draft.waits.r1 = wait;
+        });
+        setFollowed({ run: "r1", step: "waiting" });
+        flush();
+        expect(shown()).toEqual({ activity: null, canStop: true, step: "waiting" });
+        expect(selectors.chatStatus()).toBe("waiting");
+        expect(selectors.waitingRunOf()).toBe("r1");
+        expect(selectors.waitingOf()).toEqual(wait);
+
+        setChatState((draft) => {
+          draft.activeChat = null;
+        });
+        setFollowed(null);
+        setActivity(null);
+        flush();
+        expect(selectors.chatStatus()).toBe("idle");
+        expect(selectors.busyChat()).toBe(false);
+        expect(selectors.canStop()).toBe(false);
+
+        setChatState((draft) => {
+          draft.activeGroup = group("g1");
+        });
+        setGroupActivities({ r1: activity("r1"), r2: activity("r2") });
+        flush();
+        expect(selectors.shownActivities().map((entry) => entry.run)).toEqual(["r1", "r2"]);
+      },
+    );
+  });
+
+  it("lists each waiting request once and counts waiting Bots once", () => {
+    inRoot(
+      () =>
+        setup(
+          {
+            chats: [chat("h1", { bot: "b1" }), chat("h2", { bot: "b2" })],
+            bots: [bot("b1", "One"), bot("b2", "Two")],
+            questions: {
+              q1: question("q1"),
+              q2: question("q2", { acting: "u2" }),
+              q3: question("q3", { closed: true }),
+            },
+            pending: {
+              a1: approval("a1"),
+              a2: approval("a2", { chat: "h2", bot: "b2" }),
+              a3: approval("a3", { chat: "missing", bot: "b3" }),
+            },
+            requests: {
+              v1: request("v1"),
+              v2: request("v2", { chat: "h2", bot: "b2", saved: true }),
+            },
+            waits: {
+              "r-takeover": { reason: "takeover", text: "Look", request: "t1", answer: null },
+              "r-control": { reason: "control" },
+              "r-declined": { reason: "takeover", request: "t2", answer: "not_now" },
+            },
+          },
+          { "r-takeover": "h1" },
+        ),
+      ({ selectors }) => {
+        const entries = selectors.attentionEntries();
+        expect(entries.map(attentionId)).toEqual(["a1", "a2", "q1", "t1", "v1"]);
+        expect(entries.map((entry) => entry.kind)).toEqual([
+          "approval",
+          "approval",
+          "question",
+          "takeover",
+          "credential",
+        ]);
+        expect(entries.map((entry) => entry.botName)).toEqual(["One", "Two", "One", "One", "One"]);
+        // The unplaceable approval has no row, but its Bot still waits.
+        expect(selectors.waitingBots()).toBe(3);
+      },
+    );
+  });
+
+  it("selects only the viewer's Run from Chat history and Group activity", () => {
+    const messages = [
+      message("m1", { kind: "user", id: "u1" }, "r1"),
+      message("m2", { kind: "bot", id: "b1" }, "r1"),
+      message("m3", { kind: "user", id: "u2" }, "r2"),
+      message("m4", { kind: "user", id: "u1" }, "r3"),
+      message("m5", { kind: "user", id: "u2" }, "r4"),
+    ];
+    const accountId = () => "u1";
+    const ungrouped = () => false;
+    const grouped = () => true;
+
+    expect(newestRequestRun(messages, accountId, ungrouped)).toBe("r4");
+    expect(historyRun(messages, false, accountId, ungrouped)).toBe("r4");
+    expect(historyRun(messages, true, accountId, ungrouped)).toBe("r1");
+    expect(newestRequestRun(messages, accountId, grouped)).toBe("r3");
+    expect(historyRun(messages, false, accountId, grouped)).toBe("r3");
+    expect(
+      newestRequestRun(
+        [message("m6", { kind: "user", id: "u1" }, null, ["r5"])],
+        accountId,
+        grouped,
+      ),
+    ).toBe("r5");
+
+    const current = group("g1", {
+      status: "waiting",
+      active_runs: [
+        { run: "r1", bot: "b1", status: "waiting" },
+        { run: "r3", bot: "b1", status: "running" },
+        { run: "r4", bot: "b2", status: "running" },
+      ],
+    });
+    const state: Pick<ChatState, "groupApprovals"> = { groupApprovals: {} };
+    expect(ownGroupRun(state, current, messages, accountId)).toBe("r3");
+    state.groupApprovals.g1 = [approval("a1", { run: "r1", acting: "u1" })];
+    expect(ownGroupRun(state, current, messages, accountId)).toBe("r1");
+
+    expect(isUnfinished("waiting")).toBe(true);
+    expect(isUnfinished("succeeded")).toBe(false);
+  });
+});
