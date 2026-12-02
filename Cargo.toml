@@ -53,8 +53,7 @@ lto = "thin"
 codegen-units = 1
 opt-level = 3
 
-# Test codegen. Unoptimized test code makes numerical and rendering suites
-# several times slower. opt-level 2 inherits `dev`, so debug assertions and
-# overflow checks stay enabled and only code generation differs.
+# Local workspace test runs showed opt-level 0 reduced build-plus-test time,
+# even though tests ran more slowly. Debug assertions and overflow checks stay on.
 [profile.test]
-opt-level = 2
+opt-level = 0
