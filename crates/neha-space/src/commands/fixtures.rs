@@ -614,6 +614,7 @@ pub(super) fn bot_view() -> BotView {
         mcps: Vec::new(),
         picture: None,
         response_mode: neha::surface::BotResponseMode::Mentions,
+        usage: Default::default(),
     }
 }
 
@@ -639,9 +640,11 @@ pub(super) fn run_view(access: Option<AccessView>) -> crate::state::RunView {
         message: Id::new(),
         seq: Seq::from_i64(1).unwrap(),
         started: Some(Seq::from_i64(2).unwrap()),
+        started_at: Some(neha::time::Timestamp::UNIX_EPOCH),
         status: crate::state::RunStatus::Running,
         reply: None,
         usage: None,
+        usage_seq: Seq::ZERO,
         error: None,
         approval: None,
         vault_request: None,

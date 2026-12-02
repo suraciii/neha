@@ -1655,6 +1655,7 @@ describe("App management", () => {
     await waitFor(() =>
       expect(anyPanelText(view, "Computers")).toContain("1 per User · 2 per Space"),
     );
+    expect(anyPanelText(view, "Computers")).toContain("0 of 1 Desktop used");
   });
 
   it("lists every managed Computer for an Admin", async () => {

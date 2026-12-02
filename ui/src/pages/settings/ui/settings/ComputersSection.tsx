@@ -102,7 +102,12 @@ export default function ComputersSection(
       ? t("settings.computers.access.full")
       : bot.grants.length === 0
         ? t("settings.computers.access.none")
-        : t("settings.computers.access.folders", { count: bot.grants.length });
+        : t(
+            bot.grants.length === 1
+              ? "settings.computers.access.folders.one"
+              : "settings.computers.access.folders",
+            { count: bot.grants.length },
+          );
   };
 
   async function createComputer() {
@@ -540,10 +545,15 @@ export default function ComputersSection(
               </button>
             </div>
             <span class="field__hint">
-              {t("settings.computers.desktop.quota", {
-                used: props.computersCapability.used,
-                limit: props.computersCapability.limit,
-              })}
+              {t(
+                props.computersCapability.limit === 1
+                  ? "settings.computers.desktop.quota.one"
+                  : "settings.computers.desktop.quota",
+                {
+                  used: props.computersCapability.used,
+                  limit: props.computersCapability.limit,
+                },
+              )}
             </span>
             <Show when={props.computersCapability.used >= props.computersCapability.limit}>
               <span class="field__hint">{t("settings.computers.desktop.full")}</span>

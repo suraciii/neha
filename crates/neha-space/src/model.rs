@@ -289,7 +289,10 @@ impl ModelClient {
             otel.kind = "client",
         );
         let started = std::time::Instant::now();
-        let result = self.chat_inner(&request).instrument(span.clone()).await;
+        let result = self
+            .chat_inner(&request, None)
+            .instrument(span.clone())
+            .await;
         let elapsed = started.elapsed();
         let duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
         let protocol = protocol_label(request.protocol);
@@ -340,10 +343,98 @@ impl ModelClient {
         result
     }
 
-    async fn chat_inner(&self, request: &ChatRequest<'_>) -> Result<ChatReply, ModelError> {
+    /// Sends a request while checking a Run budget before every Provider attempt.
+    pub async fn chat_with_guard(
+        &self,
+        request: ChatRequest<'_>,
+        guard: &(dyn Fn() -> Result<(), String> + Send + Sync),
+    ) -> Result<ChatReply, ModelError> {
+        use tracing::Instrument as _;
+
+        let span = tracing::info_span!(
+            target: "neha::model",
+            "model.call",
+            "gen_ai.operation.name" = "chat",
+            "gen_ai.provider.name" = %request.provider,
+            "gen_ai.request.model" = %request.model,
+            otel.kind = "client",
+        );
+        let started = std::time::Instant::now();
+        let result = self
+            .chat_inner(&request, Some(guard))
+            .instrument(span.clone())
+            .await;
+        let elapsed = started.elapsed();
+        let duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+        let protocol = protocol_label(request.protocol);
+        let metrics = crate::metrics::install();
+        match &result {
+            Ok(reply) => {
+                metrics.model_call(protocol, "ok", elapsed.as_secs_f64());
+                metrics.tokens("uncached_input", reply.usage.uncached_input);
+                metrics.tokens("cache_read", reply.usage.cache_read);
+                metrics.tokens("cache_write", reply.usage.cache_write);
+                metrics.tokens("output", reply.usage.output);
+                metrics.tokens("reasoning", reply.usage.reasoning);
+            }
+            Err(error) => {
+                let kind = model_error_kind(error);
+                metrics.model_call(protocol, "failed", elapsed.as_secs_f64());
+                metrics.model_failure(kind);
+                if let Some(usage) = error.usage() {
+                    metrics.tokens("uncached_input", usage.uncached_input);
+                    metrics.tokens("cache_read", usage.cache_read);
+                    metrics.tokens("cache_write", usage.cache_write);
+                    metrics.tokens("output", usage.output);
+                    metrics.tokens("reasoning", usage.reasoning);
+                }
+            }
+        }
+        span.in_scope(|| match &result {
+            Ok(reply) => tracing::info!(
+                target: "neha::model",
+                event = "model.call",
+                outcome = "ok",
+                duration_ms,
+                input_tokens = reply.usage.uncached_input,
+                cache_read_tokens = reply.usage.cache_read,
+                cache_write_tokens = reply.usage.cache_write,
+                output_tokens = reply.usage.output,
+                reasoning_tokens = reply.usage.reasoning,
+                "the Model answered"
+            ),
+            Err(error) => tracing::warn!(
+                target: "neha::model",
+                event = "model.call",
+                outcome = "failed",
+                error_kind = model_error_kind(error),
+                "the Model call failed"
+            ),
+        });
+        result
+    }
+
+    async fn chat_inner(
+        &self,
+        request: &ChatRequest<'_>,
+        guard: Option<&(dyn Fn() -> Result<(), String> + Send + Sync)>,
+    ) -> Result<ChatReply, ModelError> {
         let mut attempt = 0_u32;
         let mut reported = Usage::default();
         loop {
+            if let Some(guard) = guard
+                && let Err(message) = guard()
+            {
+                let error = ModelError::BudgetExceeded(message);
+                return Err(if reported == Usage::default() {
+                    error
+                } else {
+                    ModelError::Retried {
+                        usage: reported,
+                        source: Box::new(error),
+                    }
+                });
+            }
             match self.attempt(request).await {
                 Ok(mut reply) => {
                     reply.usage += reported;
@@ -613,6 +704,7 @@ fn model_error_kind(error: &ModelError) -> &'static str {
         ModelError::Provider(_) => "provider",
         ModelError::Request(_) => "request",
         ModelError::Thinking(_) => "thinking",
+        ModelError::BudgetExceeded(_) => "budget_exceeded",
     }
 }
 
@@ -690,6 +782,9 @@ pub enum ModelError {
     /// The Model's thinking mapping cannot serve the step, so nothing is sent.
     #[error("the Model cannot serve this thinking level: {0}")]
     Thinking(String),
+    /// The Run budget ended before this Provider attempt.
+    #[error("{0}")]
+    BudgetExceeded(String),
 }
 
 impl ModelError {
@@ -744,6 +839,16 @@ impl ModelError {
         }
     }
 
+    /// Returns whether a Run budget stopped this call or one of its retries.
+    #[must_use]
+    pub fn is_budget_exceeded(&self) -> bool {
+        match self {
+            Self::BudgetExceeded(_) => true,
+            Self::Retried { source, .. } => source.is_budget_exceeded(),
+            _ => false,
+        }
+    }
+
     /// Returns the command-surface code for this failure.
     #[must_use]
     pub fn code(&self) -> ErrorCode {
@@ -762,7 +867,8 @@ impl ModelError {
             | Self::Filtered { .. }
             | Self::Provider(_)
             | Self::Request(_)
-            | Self::Thinking(_) => ErrorCode::InvalidArgument,
+            | Self::Thinking(_)
+            | Self::BudgetExceeded(_) => ErrorCode::InvalidArgument,
         }
     }
 }

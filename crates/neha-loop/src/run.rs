@@ -15,6 +15,7 @@
 
 use std::collections::HashSet;
 use std::future::Future;
+use std::time::Duration;
 
 use neha::id::Id;
 use neha::usage::Usage;
@@ -236,6 +237,52 @@ pub enum Decision {
     Allow,
     /// The action waits for the User; the run ends with [`RunOutcome::Waiting`].
     Wait,
+}
+
+/// The Run budget that stopped a run at its next safe point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BudgetExceeded {
+    /// The run recorded as many Actions as its limit allows.
+    Actions {
+        /// The number of Actions already recorded.
+        used: usize,
+        /// The configured Action limit.
+        limit: u32,
+    },
+    /// The run reached its wall-clock deadline.
+    WallClock {
+        /// How long the run had been running at the check.
+        elapsed: Duration,
+        /// The configured wall-clock limit.
+        limit: Duration,
+    },
+}
+
+impl BudgetExceeded {
+    /// Returns the sentence the Bot tells the User when this budget stops it.
+    #[must_use]
+    pub fn message(self) -> String {
+        match self {
+            Self::Actions { used, limit } => format!(
+                "I stopped this run at its next safe point because it reached its Action limit: actions used: {used} (limit: {limit})."
+            ),
+            Self::WallClock { elapsed, limit } => format!(
+                "I stopped this run at its next safe point because it reached its wall-clock limit: {} elapsed (limit: {}).",
+                duration_text(elapsed),
+                duration_text(limit)
+            ),
+        }
+    }
+}
+
+fn duration_text(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    let millis = duration.subsec_millis();
+    if millis == 0 {
+        format!("{seconds}s")
+    } else {
+        format!("{seconds}.{millis:03}s")
+    }
 }
 
 /// How a run ended.
@@ -536,11 +583,11 @@ pub trait Recorder {
         std::future::ready(false)
     }
 
-    /// Returns whether a Standing Work run reached its wall-clock or Action
-    /// budget. The loop asks at each safe step boundary and stops with an
-    /// explanation rather than starting another Model request or Action.
-    fn budget_exceeded(&mut self) -> impl Future<Output = bool> + Send {
-        std::future::ready(false)
+    /// Returns the Run budget reached at this safe step boundary, if any.
+    /// The loop asks before each Model request and stops with an explanation
+    /// rather than starting another request or Action.
+    fn budget_exceeded(&mut self) -> impl Future<Output = Option<BudgetExceeded>> + Send {
+        std::future::ready(None)
     }
 }
 
@@ -730,12 +777,8 @@ where
         if recorder.cancelled().await {
             return Ok(RunOutcome::Cancelled);
         }
-        if recorder.budget_exceeded().await {
-            return Ok(RunOutcome::Reply {
-                text: "I stopped this Standing Work at its next safe point because it reached its wall-clock or Action limit.".to_owned(),
-                usage,
-                succeeded: false,
-            });
+        if let Some(outcome) = budget_outcome(recorder, usage).await {
+            return Ok(outcome);
         }
         let (
             calls,
@@ -835,6 +878,12 @@ where
                 // the run holds now, before any of its actions runs.
                 runtime.begin_decision();
                 let reply = loop {
+                    // Compaction and a context-too-large retry can both wait
+                    // on the record. Recheck immediately before every request,
+                    // including the retried one, rather than only at step top.
+                    if let Some(outcome) = budget_outcome(recorder, usage).await {
+                        return Ok(outcome);
+                    }
                     match model
                         .complete(ModelRequest {
                             messages: projection.messages.clone(),
@@ -848,6 +897,13 @@ where
                     {
                         Ok(reply) => break reply,
                         Err(failure) => {
+                            if failure.budget_exceeded {
+                                return Ok(RunOutcome::Reply {
+                                    text: failure.detail,
+                                    usage: usage + failure.usage,
+                                    succeeded: false,
+                                });
+                            }
                             // A Provider that reports the input as too long
                             // gets one compaction and one retry, and only a
                             // projection strictly shorter than the refused one
@@ -1055,6 +1111,14 @@ where
                     ));
                     continue;
                 }
+                // A reply may ask for more Actions than the Run has left, or
+                // the wall-clock deadline may pass while the Model or an
+                // earlier Action is in flight. Check again at every dispatch:
+                // the step-top check alone would let the rest of this reply
+                // run past the budget.
+                if let Some(outcome) = budget_outcome(recorder, usage).await {
+                    return Ok(outcome);
+                }
                 // A run stands aside before its next Computer action: the
                 // action runs nothing and is recorded neither as started nor
                 // as finished, so the resumed run meets it as new work. The
@@ -1134,6 +1198,11 @@ where
                         Authorization::Refuse(reason) => refused = Some(reason),
                         Authorization::Allow(identity) => dispatched = identity,
                     }
+                }
+                // Approval and screen-yield checks can wait. Recheck the
+                // deadline after authorization and before the Action starts.
+                if let Some(outcome) = budget_outcome(recorder, usage).await {
+                    return Ok(outcome);
                 }
                 recorder
                     .action_started(
@@ -1254,6 +1323,19 @@ where
             .checked_add(1)
             .expect("a run cannot take u32::MAX steps");
     }
+}
+
+/// Returns the terminal outcome for an exhausted Run budget, if one is reached.
+async fn budget_outcome<Rec>(recorder: &mut Rec, usage: Usage) -> Option<RunOutcome>
+where
+    Rec: Recorder + Send,
+{
+    let budget = recorder.budget_exceeded().await?;
+    Some(RunOutcome::Reply {
+        text: budget.message(),
+        usage,
+        succeeded: false,
+    })
 }
 
 /// Runs one memory call and returns what the Model reads.
@@ -1524,6 +1606,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::future::Future;
     use std::sync::Mutex;
+    use std::time::Duration;
 
     use neha::id::Id;
     use neha::usage::Usage;
@@ -1533,9 +1616,9 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        Authorization, Compaction, Dispatched, LoopError, QuestionAnswer, RecordedCall, Recorder,
-        Resume, RunOutcome, RunRequest, Runtime, VaultAnswer, Waiting, WaitingApproval,
-        WaitingCredential, Yield, call_id, run,
+        Authorization, BudgetExceeded, Compaction, Dispatched, LoopError, QuestionAnswer,
+        RecordedCall, Recorder, Resume, RunOutcome, RunRequest, Runtime, VaultAnswer, Waiting,
+        WaitingApproval, WaitingCredential, Yield, call_id, run,
     };
     use crate::model::{
         Continuation, Message, Model, ModelFailure, ModelReply, ModelRequest, Role, ToolCall,
@@ -1545,7 +1628,7 @@ mod tests {
     use neha::memory::{MemoryKind, MemoryScope};
 
     #[tokio::test]
-    async fn an_exhausted_standing_work_budget_stops_before_the_model() {
+    async fn an_exhausted_run_budget_stops_before_the_model() {
         let model = FakeModel::with(Vec::new());
         let mut recorder = TestRecorder {
             over_budget: true,
@@ -1569,6 +1652,184 @@ mod tests {
             other => panic!("unexpected outcome: {other:?}"),
         }
         assert!(model.requests.lock().unwrap().is_empty());
+    }
+
+    fn shell_calls(count: usize) -> Vec<ToolCall> {
+        (0..count)
+            .map(|index| {
+                call(
+                    &format!("call-{index}"),
+                    "shell",
+                    json!({"command": "true"}),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_single_reply_cannot_exceed_the_action_budget() {
+        let model = FakeModel::with(vec![calls_reply(shell_calls(5))]);
+        let runtime = FakeRuntime::default();
+        let mut recorder = TestRecorder {
+            action_limit: Some(2),
+            ..TestRecorder::default()
+        };
+        let outcome = run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await
+        .unwrap();
+
+        match outcome {
+            RunOutcome::Reply {
+                text, succeeded, ..
+            } => {
+                assert!(!succeeded);
+                assert!(text.contains("Action limit"), "{text}");
+                assert!(text.contains("actions used: 2"), "{text}");
+                assert!(text.contains("limit: 2"), "{text}");
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+        assert_eq!(recorder.started.len(), 2);
+        assert_eq!(runtime.actions.lock().unwrap().len(), 2);
+        assert_eq!(model.requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_deadline_that_passes_during_the_model_request_stops_the_first_action() {
+        let model = FakeModel::with(vec![calls_reply(shell_calls(3))]);
+        let runtime = FakeRuntime::default();
+        let mut recorder = TestRecorder {
+            wall_clock_after_reply: true,
+            ..TestRecorder::default()
+        };
+        let outcome = run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await
+        .unwrap();
+
+        match outcome {
+            RunOutcome::Reply {
+                text, succeeded, ..
+            } => {
+                assert!(!succeeded);
+                assert!(text.contains("wall-clock limit"), "{text}");
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+        assert!(recorder.started.is_empty());
+        assert!(runtime.actions.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_deadline_that_passes_mid_step_stops_the_remaining_actions() {
+        let model = FakeModel::with(vec![calls_reply(shell_calls(3))]);
+        let runtime = FakeRuntime::default();
+        let mut recorder = TestRecorder {
+            wall_clock_after_actions: Some(1),
+            ..TestRecorder::default()
+        };
+        let outcome = run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await
+        .unwrap();
+
+        match outcome {
+            RunOutcome::Reply {
+                text, succeeded, ..
+            } => {
+                assert!(!succeeded);
+                assert!(text.contains("wall-clock limit"), "{text}");
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+        assert_eq!(recorder.started.len(), 1);
+        assert_eq!(runtime.actions.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_deadline_that_passes_during_approval_stops_before_action_started() {
+        let model = FakeModel::with(vec![call_reply("shell", json!({"command": "true"}))]);
+        let runtime = FakeRuntime::default();
+        let mut recorder = TestRecorder {
+            wall_clock_after_approval: true,
+            ..TestRecorder::default()
+        };
+        let outcome = run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await
+        .unwrap();
+
+        match outcome {
+            RunOutcome::Reply {
+                text, succeeded, ..
+            } => {
+                assert!(!succeeded);
+                assert!(text.contains("wall-clock limit"), "{text}");
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+        assert_eq!(recorder.approvals.len(), 1);
+        assert!(recorder.started.is_empty());
+        assert!(runtime.actions.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_deadline_that_passes_during_compaction_stops_before_the_request() {
+        let model = FakeModel::with(vec![reply("unused")]);
+        let runtime = FakeRuntime::default();
+        let mut recorder = TestRecorder {
+            compactions: VecDeque::from([Some(compaction(vec![Message::user("summary")]))]),
+            wall_clock_after_compact: true,
+            ..TestRecorder::default()
+        };
+        let request =
+            RunRequest::new("system", vec![Message::user("go")], 10).with_context_window(100);
+
+        let (text, _, succeeded) =
+            reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+        assert!(!succeeded);
+        assert!(text.contains("wall-clock limit"), "{text}");
+        assert_eq!(recorder.compacted.len(), 1);
+        assert!(model.requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_deadline_that_passes_during_retry_compaction_stops_the_retry() {
+        let model = FakeModel::with(vec![too_large(), reply("unused")]);
+        let runtime = FakeRuntime::default();
+        let mut recorder = TestRecorder {
+            compactions: VecDeque::from([Some(compaction(vec![Message::user("s")]))]),
+            wall_clock_after_compact: true,
+            ..TestRecorder::default()
+        };
+        let request = RunRequest::new("system", vec![Message::user("x".repeat(400))], 100)
+            .with_context_window(1_000_000);
+
+        let (text, _, succeeded) =
+            reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+        assert!(!succeeded);
+        assert!(text.contains("wall-clock limit"), "{text}");
+        assert_eq!(recorder.compacted.len(), 1);
+        assert_eq!(model.requests.lock().unwrap().len(), 1);
     }
 
     #[derive(Default)]
@@ -1767,8 +2028,18 @@ mod tests {
         instructions: VecDeque<Option<String>>,
         /// The answers `cancelled` returns, in order; `false` once it runs out.
         stops: VecDeque<bool>,
-        /// Whether the Standing Work budget is already exhausted.
+        /// Whether the Run budget is already exhausted.
         over_budget: bool,
+        /// The Action limit the fake recorder enforces after each dispatch.
+        action_limit: Option<u32>,
+        /// Whether the wall-clock budget passes as soon as a reply is recorded.
+        wall_clock_after_reply: bool,
+        /// How many Actions must start before the wall-clock budget passes.
+        wall_clock_after_actions: Option<usize>,
+        /// Whether the wall-clock budget passes while compaction waits.
+        wall_clock_after_compact: bool,
+        /// Whether the wall-clock budget passes while approval waits.
+        wall_clock_after_approval: bool,
         /// The method that fails, named by its entry in `order`.
         fail_at: Option<&'static str>,
         order: Vec<&'static str>,
@@ -1797,8 +2068,31 @@ mod tests {
             self.stops.pop_front().unwrap_or(false)
         }
 
-        async fn budget_exceeded(&mut self) -> bool {
-            self.over_budget
+        async fn budget_exceeded(&mut self) -> Option<BudgetExceeded> {
+            if self.over_budget {
+                return Some(BudgetExceeded::Actions { used: 1, limit: 1 });
+            }
+            if let Some(limit) = self.action_limit
+                && self.started.len() >= limit as usize
+            {
+                return Some(BudgetExceeded::Actions {
+                    used: self.started.len(),
+                    limit,
+                });
+            }
+            if self.wall_clock_after_reply && !self.replies.is_empty()
+                || self
+                    .wall_clock_after_actions
+                    .is_some_and(|after| self.started.len() >= after)
+                || self.wall_clock_after_compact && !self.compacted.is_empty()
+                || self.wall_clock_after_approval && !self.approvals.is_empty()
+            {
+                return Some(BudgetExceeded::WallClock {
+                    elapsed: Duration::from_secs(61),
+                    limit: Duration::from_secs(60),
+                });
+            }
+            None
         }
 
         async fn instruction(&mut self) -> Result<Option<String>, LoopError> {
@@ -3242,6 +3536,7 @@ mod tests {
                 ..Usage::default()
             },
             context_too_large: false,
+            budget_exceeded: false,
         })]);
         let runtime = FakeRuntime::default();
         let mut recorder = TestRecorder::default();
@@ -3831,6 +4126,7 @@ mod tests {
             detail: "the request is larger than the Model's context".to_owned(),
             usage: Usage::default(),
             context_too_large: true,
+            budget_exceeded: false,
         })
     }
 
@@ -3928,6 +4224,7 @@ mod tests {
             detail: "unused".to_owned(),
             usage: Usage::default(),
             context_too_large: false,
+            budget_exceeded: false,
         })]);
         let runtime = FakeRuntime::default();
         let mut recorder = TestRecorder::default();
@@ -4168,6 +4465,7 @@ mod tests {
             detail: "the Provider rejected the request: unsupported context parameter".to_owned(),
             usage: Usage::default(),
             context_too_large: false,
+            budget_exceeded: false,
         })]);
         let runtime = FakeRuntime::default();
         let mut recorder = TestRecorder::default();

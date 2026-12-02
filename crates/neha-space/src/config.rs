@@ -56,20 +56,26 @@ pub struct SkillsConfig {
     pub instructions_only: bool,
 }
 
-/// Limits for unattended work.
+/// Limits for unattended work and for each Run.
 #[derive(Clone, Copy, Debug)]
 pub struct LimitsConfig {
     /// How long an unattended Approval, credential request, or Question waits.
     pub unattended_expiry: Duration,
+    /// The global wall-clock budget of one Run; Standing Work uses the stricter
+    /// of this and its own limit.
+    pub run_wall_clock: Duration,
+    /// The global Action budget of one Run; Standing Work uses the stricter of
+    /// this and its own limit.
+    pub run_max_actions: u32,
     /// How many Standing Work items one Bot may hold.
     pub standing_work_per_bot: u32,
     /// How many Standing Work runs one Space may run at once.
     pub standing_work_concurrent: u32,
     /// How many Standing Work firings one Space may record per hour.
     pub standing_work_per_hour: u32,
-    /// The wall-clock budget of one Standing Work run.
+    /// The Standing Work wall-clock budget, capped by the global Run budget.
     pub standing_work_wall_clock: Duration,
-    /// The Action budget of one Standing Work run.
+    /// The Standing Work Action budget, capped by the global Run budget.
     pub standing_work_max_actions: u32,
     /// How many consecutive failed normal runs pause Standing Work.
     pub standing_work_auto_pause_failures: u32,
@@ -79,6 +85,8 @@ impl Default for LimitsConfig {
     fn default() -> Self {
         Self {
             unattended_expiry: Duration::from_secs(30 * 60),
+            run_wall_clock: Duration::from_secs(24 * 60 * 60),
+            run_max_actions: 2_000,
             standing_work_per_bot: 50,
             standing_work_concurrent: 3,
             standing_work_per_hour: 60,
@@ -268,6 +276,8 @@ struct SkillsSettings {
 #[serde(deny_unknown_fields)]
 struct LimitsSettings {
     unattended_expiry: Option<String>,
+    run_wall_clock: Option<String>,
+    run_max_actions: Option<u32>,
     standing_work_per_bot: Option<u32>,
     standing_work_concurrent: Option<u32>,
     standing_work_per_hour: Option<u32>,
@@ -288,6 +298,15 @@ impl LimitsSettings {
             None => LimitsConfig::default().unattended_expiry,
         };
         let default = LimitsConfig::default();
+        let run_wall_clock = match self.run_wall_clock {
+            Some(text) => parse_unattended_expiry(&text).ok_or_else(|| {
+                ConfigError::Invalid(
+                    "limits.run_wall_clock must be a duration from 1 minute to 30 days".to_owned(),
+                )
+            })?,
+            None => default.run_wall_clock,
+        };
+        let run_max_actions = self.run_max_actions.unwrap_or(default.run_max_actions);
         let standing_work_wall_clock = match self.standing_work_wall_clock {
             Some(text) => parse_unattended_expiry(&text).ok_or_else(|| {
                 ConfigError::Invalid(
@@ -313,6 +332,7 @@ impl LimitsSettings {
             .standing_work_auto_pause_failures
             .unwrap_or(default.standing_work_auto_pause_failures);
         for (key, value, max) in [
+            ("run_max_actions", run_max_actions, 100_000),
             ("standing_work_per_bot", standing_work_per_bot, 1_000),
             ("standing_work_concurrent", standing_work_concurrent, 100),
             ("standing_work_per_hour", standing_work_per_hour, 100_000),
@@ -336,6 +356,8 @@ impl LimitsSettings {
 
         Ok(LimitsConfig {
             unattended_expiry,
+            run_wall_clock,
+            run_max_actions,
             standing_work_per_bot,
             standing_work_concurrent,
             standing_work_per_hour,
@@ -835,6 +857,72 @@ mod tests {
             Config::load(&home),
             Err(ConfigError::Parse { .. })
         ));
+    }
+
+    #[test]
+    fn run_wall_clock_defaults_to_one_day_and_accepts_its_bounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        assert_eq!(
+            Config::load(&home).unwrap().limits.run_wall_clock,
+            Duration::from_secs(24 * 60 * 60)
+        );
+        for (text, seconds) in [
+            ("1m", 60),
+            ("2 days", 2 * 24 * 60 * 60),
+            ("30d", 30 * 24 * 60 * 60),
+        ] {
+            let (_dir, home) = home_with(&format!("[limits]\nrun_wall_clock = \"{text}\"\n"));
+            assert_eq!(
+                Config::load(&home).unwrap().limits.run_wall_clock,
+                Duration::from_secs(seconds),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn run_wall_clock_rejects_out_of_range_values_and_names_the_key() {
+        for text in ["59s", "31d", "0m", "daily", "1.5h", "-1m", "1w"] {
+            let (_dir, home) = home_with(&format!("[limits]\nrun_wall_clock = \"{text}\"\n"));
+            let error = Config::load(&home).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("limits.run_wall_clock must be a duration from 1 minute to 30 days"),
+                "{text:?}: {error}"
+            );
+        }
+        let (_dir, home) = home_with("[limits]\nrun_wall_seconds = 60\n");
+        assert!(matches!(
+            Config::load(&home),
+            Err(ConfigError::Parse { .. })
+        ));
+    }
+
+    #[test]
+    fn run_max_actions_defaults_to_two_thousand_and_accepts_its_bounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        assert_eq!(Config::load(&home).unwrap().limits.run_max_actions, 2_000);
+        for value in [1, 100_000] {
+            let (_dir, home) = home_with(&format!("[limits]\nrun_max_actions = {value}\n"));
+            assert_eq!(Config::load(&home).unwrap().limits.run_max_actions, value);
+        }
+    }
+
+    #[test]
+    fn run_max_actions_rejects_out_of_range_values_and_names_the_key() {
+        for value in [0_u32, 100_001] {
+            let (_dir, home) = home_with(&format!("[limits]\nrun_max_actions = {value}\n"));
+            let error = Config::load(&home).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("limits.run_max_actions is from 1 through 100000"),
+                "{value}: {error}"
+            );
+        }
     }
 
     #[test]

@@ -48,7 +48,9 @@ pub(crate) use prompt::{build_history, history_messages_for_run};
 pub(crate) use recorder::ExposedMcpTool;
 #[cfg(feature = "test-support")]
 pub(crate) use recorder::memory_pause;
-pub(crate) use recorder::{Compactor, McpCatalog, PromptParts, RunLog, RunRecorder};
+pub(crate) use recorder::{
+    Compactor, McpCatalog, PromptParts, RunLog, RunRecorder, exceeded_budget,
+};
 #[cfg(test)]
 pub(crate) use recorder::{
     MAX_TOOL_NAME_BYTES, mcp_call_identity_matches, plan_credential_request,

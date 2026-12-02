@@ -1,7 +1,14 @@
 // The chat page's projection of a Chat's Runs, read from the record's
 // events: how far each Run has come, how it ended, and what it did.
 
-import type { PlanEntry, PlanProgress, RunActivity, RunView, ToolAction } from "@/shared/api";
+import type {
+  PlanEntry,
+  PlanProgress,
+  RunActivity,
+  RunView,
+  ToolAction,
+  Usage,
+} from "@/shared/api";
 
 // Where the followed Run is: in the queue, working, or waiting for an approval.
 export type RunStep = "queued" | "running" | "waiting";
@@ -97,6 +104,7 @@ export function failActivity(
   run: string,
   error: string | null,
   plan: PlanEntry[] = [],
+  usage: Usage | null = null,
 ): RunActivity {
   const mine = current && current.run === run ? current : null;
   return {
@@ -106,6 +114,7 @@ export function failActivity(
     plan: (mine ? mine.plan : plan).map((entry) => ({ ...entry })),
     files: mine ? [...mine.files] : [],
     error,
+    usage: usage ?? mine?.usage ?? null,
   };
 }
 
@@ -115,6 +124,7 @@ export function stopActivity(
   current: RunActivity | null,
   run: string,
   plan: PlanEntry[] = [],
+  usage: Usage | null = null,
 ): RunActivity {
   const mine = current && current.run === run ? current : null;
   return {
@@ -125,6 +135,7 @@ export function stopActivity(
     files: mine ? [...mine.files] : [],
     error: null,
     stopped: true,
+    usage: usage ?? mine?.usage ?? null,
   };
 }
 

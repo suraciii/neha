@@ -4,6 +4,7 @@
 //! creation, move, settings, name, and sharing changes are projected here;
 //! live channel state and the Run's current work stay in their own owners.
 
+use neha::id::Id;
 use neha::record::{
     Author, BotAccess, BotAccessChanged, BotCreated, BotDeleted, BotMoved, BotRenamed, BotUpdated,
     ComputerSharing, Event, FULL_ACCESS_CONSENT_VERSION, RunStatus,
@@ -49,6 +50,7 @@ pub(super) fn apply_created(
             mcps: Vec::new(),
             picture: data.picture,
             response_mode: data.response_mode,
+            usage: Default::default(),
         },
     );
     state.screen_moved_from.remove(&data.bot);
@@ -207,9 +209,18 @@ pub(super) fn apply_deleted(
         .retain(|message| !chats.contains(&message.chat));
     state.files.retain(|file| !chats.contains(&file.chat));
     state.pages.retain(|_, page| page.view.bot != data.bot);
+    let removed_runs: Vec<Id> = state
+        .runs
+        .values()
+        .filter(|run| run.bot == data.bot || chats.contains(&run.chat))
+        .map(|run| run.id)
+        .collect();
     state
         .runs
         .retain(|_, run| run.bot != data.bot && !chats.contains(&run.chat));
+    for run in removed_runs {
+        state.run_usage.remove(&run);
+    }
     state.approvals.retain(|approval| approval.bot != data.bot);
     state
         .vault_requests

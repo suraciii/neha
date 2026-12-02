@@ -81,10 +81,12 @@ pub(super) fn apply_queued(
             message: data.message,
             seq: event.seq,
             started: None,
+            started_at: None,
             status: RunStatus::Queued,
             budget_deadline: None,
             reply: None,
-            usage: None,
+            usage: Some(Usage::default()),
+            usage_seq: Seq::ZERO,
             error: None,
             approval: None,
             vault_request: None,
@@ -116,6 +118,7 @@ pub(super) fn apply_started(
         Entry::Occupied(mut run) => {
             run.get_mut().status = RunStatus::Running;
             run.get_mut().started = Some(event.seq);
+            run.get_mut().started_at = Some(event.at);
             run.get_mut().computer = computer;
             run.get_mut().budget_deadline = data.budget_deadline;
         }
@@ -143,10 +146,12 @@ pub(super) fn apply_started(
                 message: data.message,
                 seq: event.seq,
                 started: Some(event.seq),
+                started_at: Some(event.at),
                 status: RunStatus::Running,
                 budget_deadline: data.budget_deadline,
                 reply: None,
-                usage: None,
+                usage: Some(Usage::default()),
+                usage_seq: Seq::ZERO,
                 error: None,
                 approval: None,
                 vault_request: None,
@@ -212,7 +217,7 @@ pub(super) fn apply_access(
 /// Projects one `RunFinished` event into its Run and Conversation state.
 pub(super) fn apply_finished(
     state: &mut State,
-    _event: &Event,
+    event: &Event,
     data: RunFinished,
 ) -> Result<(), String> {
     state.recovered_runs.remove(&data.run);
@@ -223,13 +228,16 @@ pub(super) fn apply_finished(
     // replay would read are dead weight: the run keeps the newest
     // list for `run_show`.
     state.plan_writes.retain(|(run, _, _), _| *run != data.run);
+    state.record_run_finished_usage(data.run, data.usage);
+    let projected_usage = Some(state.run_usage(data.run));
     let run = state
         .runs
         .get_mut(&data.run)
         .ok_or("a finished run must have started")?;
     run.status = data.status;
     run.reply = data.reply;
-    run.usage = data.usage;
+    run.usage = projected_usage;
+    run.usage_seq = event.seq;
     let error = data.error.clone();
     run.error = data.error;
     run.approval = None;
@@ -265,7 +273,7 @@ pub(super) fn apply_finished(
 }
 
 /// Projects one `RunStep` event into its Run and Conversation state.
-pub(super) fn apply_step(state: &mut State, _event: &Event, data: RunStep) -> Result<(), String> {
+pub(super) fn apply_step(state: &mut State, event: &Event, data: RunStep) -> Result<(), String> {
     let run = state
         .runs
         .get_mut(&data.run)
@@ -276,6 +284,9 @@ pub(super) fn apply_step(state: &mut State, _event: &Event, data: RunStep) -> Re
         tool_calls: data.tool_calls,
         skipped: data.skipped,
     });
+    if state.record_run_step_usage(data.run, data.step, data.usage) {
+        state.refresh_run_usage(data.run, event.seq);
+    }
     // The step's own record now holds every skipped call, so the
     // interim list a wait recorded is no longer needed.
     state.wait_skips.remove(&data.run);
@@ -443,6 +454,9 @@ pub(super) fn apply_reply(state: &mut State, event: &Event, data: RunReply) -> R
         state.observation_required.remove(&data.run);
     }
     state.reply_seqs.insert((data.run, data.step), event.seq);
+    if state.record_run_reply_usage(data.run, data.step, data.usage) {
+        state.refresh_run_usage(data.run, event.seq);
+    }
     state.replies.entry(data.run).or_default().push(data);
     Ok(())
 }

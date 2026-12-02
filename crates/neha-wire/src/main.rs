@@ -203,6 +203,7 @@ fn main() {
         neha_space::state::ApprovalAudienceView,
         neha_space::state::ApprovalView,
         neha_space::state::BotView,
+        neha_space::state::BotUsage,
         neha_space::state::BotTombstone,
         neha_space::state::ChatStatus,
         neha_space::state::ChatView,

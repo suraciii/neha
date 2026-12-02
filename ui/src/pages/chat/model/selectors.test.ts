@@ -14,6 +14,7 @@ import type {
   RunActivity,
   VaultRequest,
 } from "@/shared/api";
+import { botUsageOf } from "@/test/fakeSpace";
 import {
   createChatSelectors,
   type FollowedRun,
@@ -67,11 +68,12 @@ function bot(id: string, name: string): Bot {
     skills: [],
     mcps: [],
     response_mode: "mentions",
+    usage: botUsageOf(),
   };
 }
 
 function activity(run: string): RunActivity {
-  return { run, step: 1, actions: [], plan: [], files: [], error: null };
+  return { run, step: 1, actions: [], plan: [], files: [], error: null, usage: null };
 }
 
 function message(id: string, author: Author, run: string | null, runs: string[] = []): Message {

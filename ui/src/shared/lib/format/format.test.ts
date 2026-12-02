@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { dayLabel, firstName, timeOfDay } from "./format";
+import { dateTimeLabel, dayLabel, firstName, timeOfDay, tokenCount } from "./format";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -45,5 +45,32 @@ describe("dayLabel", () => {
 describe("timeOfDay", () => {
   it("uses a 24-hour clock", () => {
     expect(timeOfDay(new Date(2026, 10, 26, 9, 44).toISOString())).toBe("09:44");
+  });
+});
+
+describe("tokenCount", () => {
+  it("groups thousands and uses the English singular and plural", () => {
+    expect(tokenCount(1, "en-US")).toBe("1 token");
+    expect(tokenCount(0, "en-US")).toBe("0 tokens");
+    expect(tokenCount(1_234_567, "en-US")).toBe("1,234,567 tokens");
+  });
+
+  it("keeps token as the unit in Chinese", () => {
+    expect(tokenCount(1, "zh-CN")).toBe("1 token");
+    expect(tokenCount(12_345, "zh-CN")).toBe("12,345 token");
+  });
+});
+
+describe("dateTimeLabel", () => {
+  it("uses the reader's date and a 24-hour time", () => {
+    const at = new Date(2026, 0, 1, 9, 30).toISOString();
+    expect(dateTimeLabel(at, "en-US")).toBe("Jan 1, 2026, 09:30");
+    expect(dateTimeLabel(at, "zh-CN")).toBe("2026年1月1日 09:30");
+    const midnight = new Date(2026, 0, 1, 0, 0).toISOString();
+    expect(dateTimeLabel(midnight, "en-US")).toBe("Jan 1, 2026, 00:00");
+  });
+
+  it("does not invent a time for an invalid value", () => {
+    expect(dateTimeLabel("not a date", "en-US")).toBe("");
   });
 });

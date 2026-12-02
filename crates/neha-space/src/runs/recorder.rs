@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope};
@@ -25,7 +26,9 @@ use neha_computer::{ActionStatus, Picture, ToolOutput};
 use neha_loop::Recorder;
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
 use neha_loop::tools::{MemoryCall, PlanCall};
-use neha_loop::{Decision, LoopError, QuestionAnswer, RecordedCall as LoopCall, VaultAnswer};
+use neha_loop::{
+    BudgetExceeded, Decision, LoopError, QuestionAnswer, RecordedCall as LoopCall, VaultAnswer,
+};
 use serde_json::{Value, json};
 
 use crate::approvals::{
@@ -34,6 +37,7 @@ use crate::approvals::{
     sanitize_text, script_call, script_fields,
 };
 use crate::blobs::Blobs;
+use crate::config::LimitsConfig;
 use crate::conversation::drafts::MessageDraft;
 use crate::diagnostics::scrub_error;
 use crate::expiry::Expiry;
@@ -103,6 +107,21 @@ pub(crate) struct RunLog<'a> {
 }
 
 impl RunLog<'_> {
+    /// Returns the budget that stops this Run before its next Provider attempt
+    /// or Action dispatch.
+    pub(crate) fn budget_exceeded(&self) -> Option<BudgetExceeded> {
+        let state = self.state.lock().ok()?;
+        let run = state.runs.get(&self.run)?;
+        exceeded_budget(
+            run.origin,
+            run.actions.len(),
+            run.budget_deadline,
+            run.started_at,
+            self.standing.limits,
+            self.expiry.clock().now(),
+        )
+    }
+
     /// Whether the run still holds its Bot: `false` once its end is recorded.
     fn is_active(&self) -> Result<bool, LoopError> {
         let state = self
@@ -355,6 +374,8 @@ pub(crate) struct Compactor<'a> {
     /// The largest reply the Model's Provider declared: a private request may
     /// not ask for more than the Model can give.
     pub(crate) model_max_output: u32,
+    /// The Run budget checked before every private Provider attempt.
+    pub(crate) budget: Option<&'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a)>,
 }
 
 impl<'a> Compactor<'a> {
@@ -372,11 +393,22 @@ impl<'a> Compactor<'a> {
             protocol,
             thinking: pending.model.thinking.clone(),
             model_max_output: pending.model.max_output,
+            budget: None,
         }
     }
 
+    /// Checks the Run budget before every private Provider attempt.
+    #[must_use]
+    pub(crate) fn with_budget_guard(
+        mut self,
+        guard: &'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a),
+    ) -> Self {
+        self.budget = Some(guard);
+        self
+    }
+
     fn space_model(&self) -> SpaceModel<'_> {
-        SpaceModel::new(
+        let model = SpaceModel::new(
             self.client,
             &self.base_url,
             &self.api_key,
@@ -384,7 +416,12 @@ impl<'a> Compactor<'a> {
             &self.provider,
             self.protocol,
             self.thinking.clone(),
-        )
+        );
+        if let Some(guard) = self.budget {
+            model.with_budget_guard(guard)
+        } else {
+            model
+        }
     }
 
     async fn complete(
@@ -945,6 +982,63 @@ async fn approve_mcp(
     }))
 }
 
+/// Returns the budget that stops this Run at its next safe step boundary.
+pub(crate) fn exceeded_budget(
+    origin: neha::record::RunOrigin,
+    actions: usize,
+    deadline: Option<neha::time::Timestamp>,
+    started_at: Option<neha::time::Timestamp>,
+    limits: LimitsConfig,
+    now: neha::time::Timestamp,
+) -> Option<BudgetExceeded> {
+    let (action_limit, wall_clock) = match origin {
+        neha::record::RunOrigin::StandingWork => (
+            limits.run_max_actions.min(limits.standing_work_max_actions),
+            limits.run_wall_clock.min(limits.standing_work_wall_clock),
+        ),
+        neha::record::RunOrigin::User => (limits.run_max_actions, limits.run_wall_clock),
+    };
+    if actions >= action_limit as usize {
+        return Some(BudgetExceeded::Actions {
+            used: actions,
+            limit: action_limit,
+        });
+    }
+    let limit_micros = i64::try_from(wall_clock.as_micros()).ok()?;
+    // Records written before ordinary Runs carried a deadline still have the
+    // RunStarted event time. Derive the same deadline at the check so restored
+    // old Runs cannot skip the wall-clock budget.
+    let deadline = deadline.or_else(|| {
+        let started = started_at?;
+        neha::time::Timestamp::from_microseconds(
+            started.as_microseconds().checked_add(limit_micros)?,
+        )
+    })?;
+    if now < deadline {
+        return None;
+    }
+    let started = started_at.map_or_else(
+        || deadline.as_microseconds().saturating_sub(limit_micros),
+        neha::time::Timestamp::as_microseconds,
+    );
+    let elapsed = now.as_microseconds().saturating_sub(started);
+    let elapsed = u64::try_from(elapsed).map_or(Duration::MAX, Duration::from_micros);
+
+    let effective_limit = started_at
+        .and_then(|started| {
+            deadline
+                .as_microseconds()
+                .checked_sub(started.as_microseconds())
+        })
+        .and_then(|micros| u64::try_from(micros).ok())
+        .map_or(wall_clock, Duration::from_micros);
+
+    Some(BudgetExceeded::WallClock {
+        elapsed,
+        limit: effective_limit,
+    })
+}
+
 impl Recorder for RunRecorder<'_> {
     async fn cancelled(&mut self) -> bool {
         self.log.state.lock().is_ok_and(|state| {
@@ -957,20 +1051,8 @@ impl Recorder for RunRecorder<'_> {
         })
     }
 
-    async fn budget_exceeded(&mut self) -> bool {
-        let Ok(state) = self.log.state.lock() else {
-            return false;
-        };
-        let Some(run) = state.runs.get(&self.log.run) else {
-            return false;
-        };
-        if run.origin != neha::record::RunOrigin::StandingWork {
-            return false;
-        }
-        run.actions.len() >= self.log.standing.limits.standing_work_max_actions as usize
-            || run
-                .budget_deadline
-                .is_some_and(|deadline| self.log.expiry.clock().now() >= deadline)
+    async fn budget_exceeded(&mut self) -> Option<BudgetExceeded> {
+        self.log.budget_exceeded()
     }
 
     async fn instruction(&mut self) -> Result<Option<String>, LoopError> {
@@ -2293,4 +2375,184 @@ pub(super) fn clip_summary(text: &str) -> String {
         &text[..head_end],
         &text[tail_start..]
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use neha::record::RunOrigin;
+    use neha::time::Timestamp;
+
+    use super::{BudgetExceeded, exceeded_budget};
+    use crate::config::LimitsConfig;
+
+    #[test]
+    fn an_ordinary_run_stops_at_its_action_limit_not_one_action_earlier() {
+        let limits = LimitsConfig::default();
+        assert!(
+            exceeded_budget(
+                RunOrigin::User,
+                1_999,
+                None,
+                None,
+                limits,
+                Timestamp::UNIX_EPOCH
+            )
+            .is_none()
+        );
+        assert_eq!(
+            exceeded_budget(
+                RunOrigin::User,
+                2_000,
+                None,
+                None,
+                limits,
+                Timestamp::UNIX_EPOCH
+            ),
+            Some(BudgetExceeded::Actions {
+                used: 2_000,
+                limit: 2_000,
+            })
+        );
+        assert_eq!(
+            exceeded_budget(
+                RunOrigin::User,
+                2_001,
+                None,
+                None,
+                limits,
+                Timestamp::UNIX_EPOCH
+            ),
+            Some(BudgetExceeded::Actions {
+                used: 2_001,
+                limit: 2_000,
+            })
+        );
+    }
+
+    #[test]
+    fn standing_work_uses_the_stricter_action_limit() {
+        for (run_limit, standing_limit) in [(2, 3), (3, 2)] {
+            let limits = LimitsConfig {
+                run_max_actions: run_limit,
+                standing_work_max_actions: standing_limit,
+                ..LimitsConfig::default()
+            };
+            assert!(
+                exceeded_budget(
+                    RunOrigin::StandingWork,
+                    1,
+                    None,
+                    None,
+                    limits,
+                    Timestamp::UNIX_EPOCH
+                )
+                .is_none()
+            );
+            assert_eq!(
+                exceeded_budget(
+                    RunOrigin::StandingWork,
+                    2,
+                    None,
+                    None,
+                    limits,
+                    Timestamp::UNIX_EPOCH
+                ),
+                Some(BudgetExceeded::Actions { used: 2, limit: 2 })
+            );
+        }
+    }
+
+    #[test]
+    fn a_run_stops_at_the_exact_wall_clock_deadline() {
+        let started = Timestamp::from_microseconds(1_764_112_704_123_456).unwrap();
+        let limit = Duration::from_secs(60);
+        let deadline = Timestamp::from_microseconds(
+            started.as_microseconds() + i64::try_from(limit.as_micros()).unwrap(),
+        )
+        .unwrap();
+        let before = Timestamp::from_microseconds(deadline.as_microseconds() - 1).unwrap();
+        let limits = LimitsConfig {
+            run_wall_clock: limit,
+            ..LimitsConfig::default()
+        };
+        assert!(
+            exceeded_budget(
+                RunOrigin::User,
+                0,
+                Some(deadline),
+                Some(started),
+                limits,
+                before
+            )
+            .is_none()
+        );
+        let exceeded = exceeded_budget(
+            RunOrigin::User,
+            0,
+            Some(deadline),
+            Some(started),
+            limits,
+            deadline,
+        )
+        .expect("the exact deadline is exhausted");
+        assert_eq!(
+            exceeded,
+            BudgetExceeded::WallClock {
+                elapsed: limit,
+                limit,
+            }
+        );
+        let message = exceeded.message();
+        assert!(message.contains("60s elapsed"), "{message}");
+        assert!(message.contains("limit: 60s"), "{message}");
+    }
+
+    #[test]
+    fn an_old_run_without_a_deadline_uses_its_recorded_start_time() {
+        let started = Timestamp::from_microseconds(1_764_112_704_123_456).unwrap();
+        let limits = LimitsConfig::default();
+        let deadline =
+            Timestamp::from_microseconds(started.as_microseconds() + 24 * 60 * 60 * 1_000_000)
+                .unwrap();
+        let before = Timestamp::from_microseconds(deadline.as_microseconds() - 1).unwrap();
+        assert!(exceeded_budget(RunOrigin::User, 0, None, Some(started), limits, before).is_none());
+        let exceeded =
+            exceeded_budget(RunOrigin::User, 0, None, Some(started), limits, deadline).unwrap();
+        assert_eq!(
+            exceeded,
+            BudgetExceeded::WallClock {
+                elapsed: Duration::from_secs(24 * 60 * 60),
+                limit: Duration::from_secs(24 * 60 * 60),
+            }
+        );
+    }
+
+    #[test]
+    fn an_existing_deadline_reports_the_limit_it_was_started_with() {
+        let started = Timestamp::from_microseconds(1_764_112_704_123_456).unwrap();
+        let deadline =
+            Timestamp::from_microseconds(started.as_microseconds() + 60 * 60 * 1_000_000).unwrap();
+        let limits = LimitsConfig {
+            run_wall_clock: Duration::from_secs(24 * 60 * 60),
+            ..LimitsConfig::default()
+        };
+        let exceeded = exceeded_budget(
+            RunOrigin::User,
+            0,
+            Some(deadline),
+            Some(started),
+            limits,
+            deadline,
+        )
+        .unwrap();
+        assert_eq!(
+            exceeded,
+            BudgetExceeded::WallClock {
+                elapsed: Duration::from_secs(60 * 60),
+                limit: Duration::from_secs(60 * 60),
+            }
+        );
+    }
 }

@@ -190,6 +190,8 @@ pub struct ModelFailure {
     pub usage: Usage,
     /// Whether the Provider said the request was larger than its context.
     pub context_too_large: bool,
+    /// Whether the Run budget stopped the call before a Provider attempt.
+    pub budget_exceeded: bool,
 }
 
 /// The Model seam the loop calls.

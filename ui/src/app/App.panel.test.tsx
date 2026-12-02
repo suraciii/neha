@@ -4,7 +4,7 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { MemoryEntry, PlanEntry, Rule } from "@/shared/api";
-import { space } from "@/test/fakeSpace";
+import { botUsageOf, space, usageOf } from "@/test/fakeSpace";
 import {
   drain,
   element,
@@ -68,6 +68,17 @@ function memoryOf(text: string): MemoryEntry {
 // What one tab shows, read by the heading of its section.
 function tabText(view: View, heading: string): string {
   return panelText(view, heading);
+}
+
+function usageGroups(view: View) {
+  return Array.from(view.container.querySelectorAll<HTMLElement>(".bot-usage__group")).map(
+    (group) => ({
+      title: group.querySelector("h3")?.textContent ?? "",
+      values: Array.from(group.querySelectorAll(".usage-counts dd")).map(
+        (value) => value.textContent ?? "",
+      ),
+    }),
+  );
 }
 
 describe("the Bot details panel", () => {
@@ -202,6 +213,61 @@ describe("the Bot details panel", () => {
     });
     record("neha.run.finished", { chat: "h1", run: "r2", status: "failed", error: "it broke" });
     await drain();
+  });
+
+  it("shows all retained, seven-day, and thirty-day Usage with its coverage", async () => {
+    space.bot.usage = botUsageOf({
+      total: usageOf({ uncached_input: 12_345, cache_read: 2_000, output: 400 }),
+      last_7_days: usageOf(),
+      last_30_days: usageOf({ cache_write: 300_000, reasoning: 1 }),
+      since: new Date(2026, 0, 1, 9, 30).toISOString(),
+    });
+    const view = await openChat();
+    await openBotPanel(view);
+
+    expect(panelText(view, "Usage")).toContain("Coverage since Jan 1, 2026, 09:30");
+    expect(usageGroups(view)).toEqual([
+      {
+        title: "All retained Runs",
+        values: ["12,345 tokens", "2,000 tokens", "0 tokens", "400 tokens", "0 tokens"],
+      },
+      {
+        title: "Last 7 days",
+        values: ["0 tokens", "0 tokens", "0 tokens", "0 tokens", "0 tokens"],
+      },
+      {
+        title: "Last 30 days",
+        values: ["0 tokens", "0 tokens", "300,000 tokens", "0 tokens", "1 token"],
+      },
+    ]);
+
+    flush(() => fireEvent.click(element(view, ".locale-switch--foot")));
+    expect(element(view, ".bot-usage h2").textContent).toBe("用量");
+    expect(element(view, ".bot-usage").textContent).toContain("覆盖范围自 2026年1月1日 09:30");
+    expect(usageGroups(view).map((group) => group.title)).toEqual([
+      "所有保留的 Run",
+      "近 7 天",
+      "近 30 天",
+    ]);
+  });
+
+  it("shows an empty Usage state when the Bot has no retained Run", async () => {
+    const view = await openChat();
+    await openBotPanel(view);
+
+    expect(panelText(view, "Usage")).toContain("No usage has been recorded yet.");
+    expect(view.container.querySelector(".bot-usage__groups")).toBeNull();
+    expect(view.container.querySelector(".bot-usage .usage-counts")).toBeNull();
+  });
+
+  it("shows an empty Usage state when retained Runs reported no tokens", async () => {
+    space.bot.usage = botUsageOf({ since: new Date(2026, 0, 1, 9, 30).toISOString() });
+    const view = await openChat();
+    await openBotPanel(view);
+
+    expect(panelText(view, "Usage")).toContain("Coverage since Jan 1, 2026, 09:30");
+    expect(panelText(view, "Usage")).toContain("No usage has been recorded yet.");
+    expect(view.container.querySelector(".bot-usage__groups")).toBeNull();
   });
 
   it("names the owner, the Model, and what the Bot may use", async () => {

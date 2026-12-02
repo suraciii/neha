@@ -410,6 +410,7 @@ mod search_tests {
             mcps: Vec::new(),
             picture: None,
             response_mode: neha::surface::BotResponseMode::Mentions,
+            usage: Default::default(),
         }
     }
 

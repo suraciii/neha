@@ -15939,6 +15939,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
             protocol: neha::surface::ProviderProtocol::ChatCompletions,
             thinking: None,
             model_max_output: 100,
+            budget: None,
         },
     };
     let action = Id::new();

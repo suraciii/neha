@@ -1778,7 +1778,7 @@ command: string,
  */
 message: string, 
 /**
- * The Standing Work wall-clock deadline, when this run has one.
+ * The wall-clock deadline chosen for this run's origin.
  */
 budget_deadline?: string | null, };
 

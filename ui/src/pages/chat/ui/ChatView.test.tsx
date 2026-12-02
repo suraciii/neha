@@ -13,6 +13,7 @@ import type {
   MessageRoute,
 } from "@/shared/api";
 import { timeOfDay } from "@/shared/lib/format";
+import { botUsageOf } from "@/test/fakeSpace";
 import ChatView from "./ChatView";
 
 const account: Account = {
@@ -34,6 +35,8 @@ const bot: Bot = {
   grants: [],
   thinking: null,
   model: null,
+  response_mode: "mentions",
+  usage: botUsageOf(),
   skills: [],
   mcps: [],
 };
@@ -744,6 +747,7 @@ describe("ChatView", () => {
         plan: [],
         files: [],
         error: null,
+        usage: null,
       },
     });
 

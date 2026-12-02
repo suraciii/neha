@@ -14,6 +14,7 @@ import {
   type VaultEntry,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { botUsageOf } from "@/test/fakeSpace";
 import type { SettingsSection } from "../model/settings";
 import SettingsDialog from "./SettingsDialog";
 
@@ -36,6 +37,8 @@ const bot: Bot = {
   grants: [],
   thinking: null,
   model: null,
+  response_mode: "mentions",
+  usage: botUsageOf(),
   skills: [],
   mcps: [],
 };
@@ -207,6 +210,27 @@ afterEach(() => {
 });
 
 describe("SettingsDialog section boundaries", () => {
+  it("explains Provider costs and limits beside the Model settings", () => {
+    const view = renderDialog("models");
+    const note = view.container.querySelector(".settings-models__usage");
+    expect(note?.textContent).toContain(
+      "Model spending and rate limits are configured with the Provider.",
+    );
+    expect(note?.textContent).toContain("Neha stores no prices and estimates no amount.");
+    const link = note?.querySelector("a");
+    expect(link?.textContent).toBe("Provider costs and limits");
+    expect(link?.getAttribute("href")).toBe(
+      "https://github.com/suraciii/neha/blob/main/docs/usage.md#provider-costs-and-limits",
+    );
+    expect(link?.getAttribute("target")).toBe("_blank");
+    expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
+
+    flush(() => setLocale("zh-CN"));
+    expect(note?.textContent).toContain("Model 的花费与限流在 Provider 侧配置");
+    expect(note?.textContent).toContain("Space 不保存价格，也不估算金额");
+    expect(link?.textContent).toBe("Provider 花费与限流");
+  });
+
   it("keeps section state across navigation but remounts rows as before", () => {
     const view = renderDialog("account");
     type(field(view.container, "current_password"), "draft");

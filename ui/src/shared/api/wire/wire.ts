@@ -688,6 +688,9 @@ export interface RunActivity {
   files: string[];
   // Why the Run failed, when it did.
   error: string | null;
+  // The Space's whole-Run token total. The client only displays this value;
+  // step and reply counters never contribute to it in the browser.
+  usage: Usage | null;
   // Whether the acting User stopped the Run. A stopped Run keeps one quiet row
   // where its work showed, so the end is visible and never a silent reset.
   stopped?: boolean;
@@ -742,6 +745,8 @@ export interface RunView {
   reply: string | null;
   error: string | null;
   usage: Usage | null;
+  // The last record event that changed this Run's authoritative Usage total.
+  usage_seq: string;
   // The steps the run recorded, in order, so a reopened Chat shows what the
   // run already did.
   steps?: StepView[];

@@ -243,6 +243,10 @@ pub(crate) async fn finish_recovered_final(
         )
         .await?;
     }
+    let usage = state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .finished_usage(run.id, Some(usage));
     let silent = succeeded && {
         let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
         text.trim().is_empty() && allows_silent(&state, run)
@@ -415,6 +419,10 @@ fn completion_drafts(
     succeeded: bool,
     silent: bool,
 ) -> Result<(Vec<EventDraft>, Value), ApiError> {
+    let usage = state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .finished_usage(pending.run, Some(usage));
     let status = if succeeded {
         RunStatus::Succeeded
     } else {
@@ -1343,6 +1351,10 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
     }
     let protocol = provider_protocol(&pending.provider)?;
     let provider_id = pending.provider.id.to_string();
+    let budget = || match log.budget_exceeded() {
+        Some(budget) => Err(budget.message()),
+        None => Ok(()),
+    };
     let space_model = SpaceModel::new(
         model,
         &pending.provider.base_url,
@@ -1351,7 +1363,8 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         &provider_id,
         protocol,
         pending.model.thinking.clone(),
-    );
+    )
+    .with_budget_guard(&budget);
     let mut recorder = RunRecorder {
         log: log.clone(),
         calls: HashMap::new(),
@@ -1359,7 +1372,8 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         identities: HashMap::new(),
         pending_takeover: None,
         recorded_takeover_wait: false,
-        compactor: Compactor::new(model, &pending, provider_protocol(&pending.provider)?),
+        compactor: Compactor::new(model, &pending, provider_protocol(&pending.provider)?)
+            .with_budget_guard(&budget),
     };
     let (tools, skills) = (offered.tools, offered.skills);
     // A run that resumes after a User held its screen observes the screen

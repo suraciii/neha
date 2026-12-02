@@ -129,6 +129,41 @@ Notifications are available in an installed browser client on the public HTTPS o
 - **Notifications.** The Space reaches each browser's push service directly over outbound HTTPS; it does not use HTTP proxy environment variables. A phone must install the browser client from the public origin; on iOS and iPadOS, Web Push works only from the Home Screen. See [Notifications](notifications.md).
 - **Logs.** The Space writes JSON diagnostics to stderr; read them from the service manager, for example `journalctl -u neha -o cat | jq .`. [Diagnostics](diagnostics.md) covers `NEHA_LOG`, the fields, and the report a failed start leaves.
 
+## Work limits
+
+`$NEHA_HOME/config.toml` configures work limits in its `[limits]` section. All keys are optional, and an absent file or section uses the defaults.
+
+```toml
+[limits]
+run_wall_clock = "24h"
+run_max_actions = 2000
+standing_work_per_bot = 50
+standing_work_concurrent = 3
+standing_work_per_hour = 60
+standing_work_wall_clock = "1h"
+standing_work_max_actions = 200
+standing_work_auto_pause_failures = 5
+unattended_expiry = "30m"
+```
+
+| Key | Default | Allowed value | What it controls |
+| --- | --- | --- | --- |
+| `run_wall_clock` | `"24h"` | Duration from 1 minute through 30 days | Wall-clock limit for every Run |
+| `run_max_actions` | `2000` | Integer from 1 through 100,000 | Action limit for every Run |
+| `standing_work_per_bot` | `50` | Integer from 1 through 1,000 | Active Standing Work per Bot |
+| `standing_work_concurrent` | `3` | Integer from 1 through 100 | Concurrent Standing Work Runs per Space |
+| `standing_work_per_hour` | `60` | Integer from 1 through 100,000 | Standing Work Firings per Space per hour |
+| `standing_work_wall_clock` | `"1h"` | Duration from 1 minute through 30 days | Wall-clock limit for a Standing Work Run |
+| `standing_work_max_actions` | `200` | Integer from 1 through 100,000 | Action limit for a Standing Work Run |
+| `standing_work_auto_pause_failures` | `5` | Integer from 1 through 1,000 | Consecutive failed Standing Work Runs that pause it |
+| `unattended_expiry` | `"30m"` | Duration from 1 minute through 30 days | Approval, Question, and Credential request expiry in an Unattended Run |
+
+Durations are strings such as `90m`, `1h30m`, or `2 days`. Each duration must total from 1 minute through 30 days.
+
+An unknown key or invalid value refuses startup. The error names the key and, when the key is known, the allowed value or range. Restart the Space after changing the file.
+
+This file is an Operator control, not a product Settings surface. The Admin-wide Standing Work pause is in Settings.
+
 ## Limits
 
 - The listener stays on loopback. Do not expose port 7337.

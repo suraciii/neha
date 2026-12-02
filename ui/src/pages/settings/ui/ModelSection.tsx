@@ -10,6 +10,9 @@ import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Icon from "@/shared/ui/Icon";
 import ProviderConnectForm from "@/shared/ui/ProviderConnectForm";
 
+const USAGE_GUIDE =
+  "https://github.com/suraciii/neha/blob/main/docs/usage.md#provider-costs-and-limits";
+
 // How much thought a Model can give, cheapest first.
 const LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "max"];
 
@@ -197,6 +200,13 @@ export default function ModelSection(props: ModelSectionProps) {
       <Show when={!defaultModel() && props.models.length > 0}>
         <p class="field__hint field__hint--warn">{t("settings.models.default.hint")}</p>
       </Show>
+
+      <p class="panel__note settings-models__usage">
+        {t("settings.models.usage.note")}{" "}
+        <a href={USAGE_GUIDE} target="_blank" rel="noopener noreferrer">
+          {t("settings.models.usage.link")}
+        </a>
+      </p>
 
       <Show when={note()}>
         <p class="dialog__note" role="status">

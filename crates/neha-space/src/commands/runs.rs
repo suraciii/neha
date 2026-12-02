@@ -50,9 +50,9 @@ use crate::runs::{
     ActionScrubber, Compactor, ContinuePlan, Finished, McpCatalog, OfferedTools, PendingRun,
     PromptParts, RecordedToolNames, RecoveryInput, RecoveryPlan, RunActionRuntime, RunExecution,
     RunMcpCapabilities, RunQueue, RunRecorder, RunRecoveryPlanner, bot_environment, build_history,
-    compact_history, discover_tools, execute_run, fail_resume, fail_run, finish_recovered_final,
-    known_usage, plan_recovery, plan_resume, replay_pictures, resume_pending, run_is_active,
-    screens_offered,
+    compact_history, discover_tools, exceeded_budget, execute_run, fail_resume, fail_run,
+    finish_recovered_final, known_usage, plan_recovery, plan_resume, replay_pictures,
+    resume_pending, run_is_active, screens_offered,
 };
 #[cfg(test)]
 pub(super) use crate::runs::{
@@ -334,25 +334,19 @@ fn bounded_run(run: &crate::state::RunView) -> Result<Value, ApiError> {
         return Ok(value);
     }
 
-    let steps = value["steps"].clone();
-    Ok(json!({
-        "id": run.id,
-        "chat": run.chat,
-        "bot": run.bot,
-        "acting": run.acting,
-        "command": run.command,
-        "message": run.message,
-        "seq": run.seq,
-        "status": run.status,
-        "reply": run.reply,
-        "usage": run.usage,
-        "error": run.error,
-        "approval": run.approval,
-        "steps": steps,
-        "actions": [],
-        "plan": run.plan,
-        "truncated": true,
-    }))
+    // Keep the serialized projection as the authority for the field set. Only
+    // oversized arrays are removed; scalar fields such as `usage_seq`, `quiet`,
+    // and `origin` cannot disappear from this fallback.
+    value["actions"] = json!([]);
+    if serde_json::to_vec(&value).map_err(json_error)?.len() <= RUN_SHOW_BYTES {
+        return Ok(value);
+    }
+    value["steps"] = json!([]);
+    if serde_json::to_vec(&value).map_err(json_error)?.len() <= RUN_SHOW_BYTES {
+        return Ok(value);
+    }
+    value["plan"] = json!([]);
+    Ok(value)
 }
 
 /// Reads one Run the account acts for, with its queue position when queued.
@@ -406,23 +400,6 @@ pub(crate) async fn finish_quiet_run(
 ) -> Result<Finished, ApiError> {
     if !pending.quiet {
         return Err(ApiError::internal("a quiet finish needs a quiet run"));
-    }
-    let deadline = state
-        .lock()
-        .map_err(|_| ApiError::internal("state lock"))?
-        .runs
-        .get(&pending.run)
-        .and_then(|run| run.budget_deadline);
-    if deadline.is_some_and(|deadline| expiry.clock().now() >= deadline) {
-        return finish_quiet_terminal(
-            store,
-            state,
-            &pending,
-            runs,
-            false,
-            "Standing Work reached its wall-clock limit",
-        )
-        .await;
     }
     let command = pending
         .standing_command
@@ -581,6 +558,25 @@ pub(crate) async fn finish_quiet_run(
         )
         .await;
     }
+    // A finished Action is already billed and recorded. Recovery settles that
+    // work before considering whether another Action may start.
+    let exceeded = {
+        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        state.runs.get(&pending.run).and_then(|run| {
+            exceeded_budget(
+                run.origin,
+                run.actions.len(),
+                run.budget_deadline,
+                run.started_at,
+                standing.limits,
+                expiry.clock().now(),
+            )
+        })
+    };
+    if let Some(exceeded) = exceeded {
+        return finish_quiet_terminal(store, state, &pending, runs, false, &exceeded.message())
+            .await;
+    }
     let action = approval
         .as_ref()
         .map(|approval| approval.action)
@@ -624,6 +620,9 @@ pub(crate) async fn finish_quiet_run(
         neha_loop::Authorization::Wait(_) => return Ok(Finished::Waiting),
         neha_loop::Authorization::Refuse(reason) => refused = Some(reason),
         neha_loop::Authorization::Allow(_) => {}
+    }
+    if let Some(budget) = log.budget_exceeded() {
+        return finish_quiet_terminal(store, state, &pending, runs, false, &budget.message()).await;
     }
     recorder
         .action_started(
@@ -788,7 +787,6 @@ pub(crate) async fn finish_run(
     standing: &crate::standing::StandingControl,
 ) -> Result<Finished, ApiError> {
     let history = build_history(state, &pending)?;
-    let compactor = Compactor::new(model, &pending, provider_protocol(&pending.provider)?);
     // The tools and skills one run offers are read once: the estimate reads
     // the prompt they shape, and the run itself uses the same offer.
     let offered = offered_tools(
@@ -829,6 +827,12 @@ pub(crate) async fn finish_run(
             skills: offered.skills.clone(),
         },
     };
+    let budget = || match log.budget_exceeded() {
+        Some(budget) => Err(budget.message()),
+        None => Ok(()),
+    };
+    let compactor = Compactor::new(model, &pending, provider_protocol(&pending.provider)?)
+        .with_budget_guard(&budget);
     let history = compact_history(state, &log, &compactor, &pending, &offered, history).await;
     finish_run_with(
         store,
@@ -3141,5 +3145,87 @@ impl ActionScrubber for CommandScrubbed<'_> {
 impl ActionScrubber for Scrubbed<'_> {
     fn text(&self, text: &str) -> String {
         Scrubbed::text(self, text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use neha::record::RunOrigin;
+    use neha::seq::Seq;
+    use serde_json::json;
+
+    use super::*;
+    use crate::state::{ActionView, RunView, StepView};
+
+    #[test]
+    fn a_truncated_run_keeps_the_projection_fields_and_usage_seq() {
+        let mut run = super::super::fixtures::run_view(None);
+        run.origin = RunOrigin::StandingWork;
+        run.quiet = true;
+        run.usage = Some(neha::usage::Usage {
+            uncached_input: 30,
+            cache_read: 4,
+            cache_write: 5,
+            output: 6,
+            reasoning: 7,
+        });
+        run.usage_seq = Seq::from_i64(42).unwrap();
+        run.actions.push(ActionView {
+            id: Id::new(),
+            step: 1,
+            tool: "shell".to_owned(),
+            arguments: json!({"command": "true"}),
+            server: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            finished: true,
+            status: neha::record::ActionStatus::Succeeded,
+            output: "x".repeat(RUN_SHOW_BYTES + 1),
+            shell: None,
+            truncated: false,
+            omitted_bytes: 0,
+            error: None,
+            image: None,
+        });
+        run.steps = (0..20_000)
+            .map(|index| StepView {
+                index: u32::try_from(index).unwrap(),
+                usage: Some(neha::usage::Usage {
+                    uncached_input: 1,
+                    ..neha::usage::Usage::default()
+                }),
+                tool_calls: 0,
+                skipped: Vec::new(),
+            })
+            .collect();
+
+        let projected = serde_json::to_value(&run).unwrap();
+        let value = bounded_run(&run).unwrap();
+        assert_eq!(value["truncated"], true);
+        assert_eq!(value["actions"], json!([]));
+        assert_eq!(value["steps"], json!([]));
+        assert_eq!(value["usage_seq"], json!(run.usage_seq));
+        assert_eq!(value["usage"], json!(run.usage));
+        assert_eq!(value["quiet"], true);
+        assert_eq!(value["origin"], "standing_work");
+        assert!(
+            serde_json::to_vec(&value).unwrap().len() <= RUN_SHOW_BYTES,
+            "the fallback stays inside the command-frame budget"
+        );
+
+        let projected_keys: BTreeSet<_> = projected.as_object().unwrap().keys().collect();
+        let value_keys: BTreeSet<_> = value.as_object().unwrap().keys().collect();
+        assert!(
+            projected_keys.is_subset(&value_keys),
+            "the fallback must keep every projected wire field"
+        );
+        let decoded: RunView = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded.usage_seq, run.usage_seq);
+        assert_eq!(decoded.usage, run.usage);
+        assert_eq!(decoded.quiet, run.quiet);
+        assert_eq!(decoded.origin, run.origin);
     }
 }

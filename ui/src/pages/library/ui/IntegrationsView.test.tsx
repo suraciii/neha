@@ -3,7 +3,7 @@ import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Bot, InstalledPackage, McpServer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { FakeCommands, stdioServer } from "@/test/fakeSpace";
+import { botUsageOf, FakeCommands, stdioServer } from "@/test/fakeSpace";
 import { element } from "@/test/view";
 import IntegrationsView, { type IntegrationsViewProps } from "./IntegrationsView";
 
@@ -23,6 +23,8 @@ const bots: Bot[] = [
     grants: [],
     thinking: null,
     model: null,
+    response_mode: "mentions",
+    usage: botUsageOf(),
     skills: [],
     mcps: ["s1"],
   },
@@ -38,6 +40,8 @@ const bots: Bot[] = [
     grants: [],
     thinking: null,
     model: null,
+    response_mode: "mentions",
+    usage: botUsageOf(),
     skills: [],
     mcps: [],
   },
