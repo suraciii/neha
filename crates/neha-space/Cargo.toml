@@ -86,7 +86,7 @@ test = false
 # The workspace forbids unsafe code; this crate narrows that to the Win32 Job
 # Object calls the Windows stdio launcher needs (creates a job that kills its
 # processes when its handle closes, and assigns the child to it). Every unsafe
-# block in the crate is in the one `#[cfg(windows)]` module in `stdio.rs`; no
+# block in the crate is in the one `#[cfg(windows)]` module in `mcp/stdio.rs`; no
 # code path on Linux, macOS, or any other platform uses unsafe.
 [lints.rust]
 unsafe_code = "allow"
