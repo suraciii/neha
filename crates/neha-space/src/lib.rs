@@ -7,6 +7,7 @@
 pub mod authenticator;
 pub mod blobs;
 pub mod commands;
+mod commit;
 pub mod computer_link;
 pub mod config;
 mod conversation;

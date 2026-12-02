@@ -1,0 +1,109 @@
+//! Command commits.
+//!
+//! One append records a command's events, result, confirmations, and Vault
+//! value changes in the Store's transaction. After a new append succeeds, the
+//! same events update the in-process projection; a replay leaves that projection
+//! untouched.
+
+use std::sync::Mutex;
+
+use neha::id::Id;
+use neha::record::{Event, EventDraft};
+use serde_json::Value;
+
+use crate::server::ApiError;
+use crate::state::State;
+use crate::store::{AppendRequest, AppendResult, Projection, Store, VaultValueWrite};
+
+pub(crate) async fn append(
+    store: &Store,
+    state: &Mutex<State>,
+    command: Id,
+    fingerprint: String,
+    drafts: Vec<EventDraft>,
+    result: Option<Value>,
+    confirmation: Option<(Id, Value)>,
+) -> Result<AppendResult, ApiError> {
+    append_confirming(
+        store,
+        state,
+        command,
+        fingerprint,
+        drafts,
+        result,
+        confirmation.into_iter().collect(),
+    )
+    .await
+}
+
+/// Appends one command's events with Vault value changes in the same transaction.
+pub(crate) async fn append_with_vault(
+    store: &Store,
+    state: &Mutex<State>,
+    command: Id,
+    fingerprint: String,
+    drafts: Vec<EventDraft>,
+    result: Option<Value>,
+    vault_writes: Vec<VaultValueWrite>,
+) -> Result<AppendResult, ApiError> {
+    let mut request =
+        AppendRequest::new(command, fingerprint, drafts).with_vault_writes(vault_writes);
+    if let Some(result) = result {
+        request = request.with_result(result);
+    }
+    append_request(store, state, request).await
+}
+
+/// Appends a command's events and settles other commands' results with them.
+pub(crate) async fn append_confirming(
+    store: &Store,
+    state: &Mutex<State>,
+    command: Id,
+    fingerprint: String,
+    drafts: Vec<EventDraft>,
+    result: Option<Value>,
+    confirmations: Vec<(Id, Value)>,
+) -> Result<AppendResult, ApiError> {
+    let mut request = AppendRequest::new(command, fingerprint, drafts);
+    if let Some(result) = result {
+        request = request.with_result(result);
+    }
+    for (confirmed, result) in confirmations {
+        request = request.with_confirmation(confirmed, result);
+    }
+    append_request(store, state, request).await
+}
+
+pub(crate) async fn append_request(
+    store: &Store,
+    state: &Mutex<State>,
+    request: AppendRequest,
+) -> Result<AppendResult, ApiError> {
+    let appended = store.append(request).await.map_err(store_error)?;
+    if !appended.existing {
+        apply(state, &appended.events)?;
+    }
+
+    Ok(appended)
+}
+
+pub(crate) fn apply(state: &Mutex<State>, events: &[Event]) -> Result<(), ApiError> {
+    let mut state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+    for event in events {
+        state.apply(event).map_err(ApiError::internal)?;
+    }
+
+    Ok(())
+}
+
+pub(crate) fn store_error(error: crate::store::StoreError) -> ApiError {
+    match error {
+        crate::store::StoreError::IdempotencyConflict(id) => ApiError::idempotency_conflict(
+            format!("command {id} was reused with different parameters"),
+        ),
+        crate::store::StoreError::UpgradeRequired { kind } => {
+            ApiError::unsupported_version(format!("this Space must be upgraded to read {kind}"))
+        }
+        other => ApiError::internal(other.to_string()),
+    }
+}
