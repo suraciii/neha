@@ -566,18 +566,21 @@ struct CachedIndex {
     document: IndexDocument,
 }
 
-/// The indexes this Space has read, by base URL.
+/// The package indexes this Space has read, by base URL.
 ///
 /// The map holds one fresh answer per base for [`INDEX_CACHE_TTL`]; a refresh
 /// asks again and replaces it. A failed fetch never replaces a fresh answer, so
 /// one unreachable moment does not blind a page that could still show the last
 /// index.
 #[derive(Default)]
-pub struct PluginIndexCache {
+pub struct PackageIndexCache {
     inner: Mutex<HashMap<String, CachedIndex>>,
 }
 
-impl PluginIndexCache {
+/// Compatibility alias for [`PackageIndexCache`].
+pub type PluginIndexCache = PackageIndexCache;
+
+impl PackageIndexCache {
     /// Returns one index, from the cache when it is fresh.
     ///
     /// `refresh` asks the index again even when the cache is fresh; the answer
@@ -681,7 +684,7 @@ pub struct PackageBrowseView {
 /// name.
 pub async fn browse(
     indexes: &[String],
-    cache: &PluginIndexCache,
+    cache: &PackageIndexCache,
     installed_names: &[String],
     refresh: bool,
 ) -> PackageBrowseView {
@@ -759,12 +762,24 @@ mod tests {
 
     use super::{
         CachedIndex, INDEX_CACHE_TTL, IndexDocument, MAX_BROWSE_PACKAGES, MAX_INDEX_PACKAGES,
-        PluginIndexCache, base_key, base_parts, browse, parse_base, parse_document,
+        PackageIndexCache, base_key, base_parts, browse, parse_base, parse_document,
         resolve_archive,
     };
 
     /// A digest an index may name.
     const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn the_legacy_module_path_keeps_the_package_index_api() {
+        let cache: crate::plugin_index::PluginIndexCache =
+            crate::package_index::PackageIndexCache::default();
+        let _: crate::plugin_index::PackageIndexCache = cache;
+        let _: crate::plugin_index::PackageBrowseView = crate::package_index::PackageBrowseView {
+            indexes: Vec::new(),
+            packages: Vec::new(),
+            truncated: false,
+        };
+    }
 
     /// The validated form of one valid package entry.
     fn valid_package(name: &str) -> IndexDocument {
@@ -1057,8 +1072,8 @@ mod tests {
     }
 
     /// A cache with the given entries already read at `fetched_at`.
-    fn cache_with(entries: &[(&str, IndexDocument, Instant)]) -> PluginIndexCache {
-        let cache = PluginIndexCache::default();
+    fn cache_with(entries: &[(&str, IndexDocument, Instant)]) -> PackageIndexCache {
+        let cache = PackageIndexCache::default();
         let mut inner = cache.inner.lock().unwrap();
         for (base, document, fetched_at) in entries {
             inner.insert(

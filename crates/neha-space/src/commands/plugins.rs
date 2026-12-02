@@ -322,7 +322,7 @@ pub(super) async fn read_index_package(
             "the index is not one an Admin allows",
         ));
     }
-    if !crate::plugin_index::valid_package_name(name) {
+    if !crate::package_index::valid_package_name(name) {
         return Err(ApiError::invalid_argument(
             "a package name is 1 to 64 printable bytes",
         ));
@@ -341,7 +341,7 @@ pub(super) async fn read_index_package(
     else {
         return Err(ApiError::not_found("the index offers no such package"));
     };
-    let archive = crate::plugin_index::resolve_archive(index, &entry.archive)
+    let archive = crate::package_index::resolve_archive(index, &entry.archive)
         .map_err(ApiError::invalid_argument)?;
     // The page the Admin confirmed named the source the bytes came from. A
     // refreshed index that moved the same content to another address is refused
@@ -353,7 +353,7 @@ pub(super) async fn read_index_package(
             "the package's source changed since it was previewed; review it again before installing",
         ));
     }
-    let bytes = crate::plugin_index::fetch_index_archive(&archive, &entry.sha256)
+    let bytes = crate::package_index::fetch_index_archive(&archive, &entry.sha256)
         .await
         .map_err(ApiError::invalid_argument)?;
     let mut skipped = Vec::new();
@@ -1302,7 +1302,7 @@ pub(super) async fn plugin_browse(
             .map_err(|_| ApiError::internal("state lock"))?;
         state.plugins.iter().map(|view| view.name.clone()).collect()
     };
-    let mut view = crate::plugin_index::browse(
+    let mut view = crate::package_index::browse(
         &context.plugins.indexes,
         context.plugin_indexes,
         &installed_names,
