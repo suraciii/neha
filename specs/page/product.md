@@ -135,8 +135,8 @@ A Library is not a folder tree, a Workspace, or a knowledge base. A Bot's Librar
 
 ## Gaps
 
-Groups do not share Pages. Public links, old-version browsing, Page search, and pinned Pages are not in this release.
+Groups do not share Pages yet. Public links, old-version browsing, Page search, pin synchronization, sort controls, pagination, and File previews are not planned for the current product line.
 
-Pins are per viewer and do not follow the caller to another browser profile. Search, sort controls, pagination, File previews, and a Page version browser are not in this release. A caller can open a Page from the Library only when the caller can use the Bot.
+Pins are per viewer and do not follow the caller to another browser profile. A caller can open a Page from the Library only when the caller can use the Bot.
 
-A User cannot author a Page. Deleting a Bot and removing a member are not implemented yet; the lifecycle above states the rule those features MUST follow.
+A User cannot author a Page. Deleting a Bot follows the lifecycle above; removing a member is not implemented yet.

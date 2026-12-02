@@ -83,17 +83,13 @@ An Admin connects the Space's model providers. [Model](../model/product.md) cove
 
 The Space's Operator chooses where it keeps the bytes of its Files, through the Space's configuration.
 
-## Usage budget
+## Runaway controls
 
-An Admin sets a usage budget for the Space or for one Bot, over a day, a month, or no period. Setting a budget is not yet available; the Space counts each run's usage.
+Neha does not meter or bill Model usage. The Operator configures spending and rate limits with each Provider.
 
-A budget counts normalized tokens: uncached input, cache reads, cache writes, and output. [Model](../model/design.md) covers the one normalized form of usage.
+Neha bounds unattended work by limiting concurrent Standing Work runs, their frequency, and each Run's wall-clock time and Action count. An Admin can pause all Standing Work, and a bounded Run stops at its next safe point.
 
-A Space budget and a Bot budget both apply, and the stricter one stops work.
-
-When the budget is reached, no new run starts, and a run in progress stops between two actions. The Bot says so as a Message.
-
-A Space with no budget set places no limit.
+The Space shows each Run's and Bot's token usage. It does not turn that usage into a second budget or cost ledger.
 
 ## Notifications
 
@@ -102,5 +98,3 @@ A Space delivers Notifications to a User's clients. [Notification](../messaging/
 ## Gaps
 
 - Removing a User from a Space, leaving one, and deleting a Space are not yet specified.
-- Exporting the Space's record, for backup, is not yet specified.
-- Reaching Neha from outside its apps, by sharing into it from any app or calling it with a global shortcut, is not yet specified and comes after the CLI.
