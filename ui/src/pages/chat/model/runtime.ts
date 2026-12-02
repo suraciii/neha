@@ -3516,7 +3516,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (gen !== pageGen) return;
       const { models, ...botPage } = page;
       updateChat(botPage);
-      updateShell({ models });
+      // A Bot another User owns hides its Space's Models from this reader. The
+      // catalog the roster and Settings read is the Space's own answer, so a
+      // shared Bot's empty list does not replace it.
+      if (page.pageBot.owner === account()?.id) updateShell({ models });
       updateSettings({ managing: false });
       showMemories(memoryRead, memories);
       // A memory change that landed while this read was on its way is newer

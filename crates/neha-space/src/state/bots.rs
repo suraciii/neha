@@ -26,6 +26,10 @@ pub(super) fn apply_created(
     {
         return Err("an exclusive Computer cannot hold more than one Bot".to_owned());
     }
+    let model_name = data
+        .model
+        .and_then(|model| state.models.get(&model))
+        .map(|model| model.name.clone());
     state.bots.insert(
         data.bot,
         BotView {
@@ -40,6 +44,7 @@ pub(super) fn apply_created(
             grants: Vec::new(),
             thinking: data.thinking,
             model: data.model,
+            model_name,
             skills: Vec::new(),
             mcps: Vec::new(),
             picture: data.picture,
@@ -82,6 +87,10 @@ pub(super) fn apply_moved(state: &mut State, data: BotMoved) -> Result<(), Strin
 
 /// Applies a Bot's access, grants, Model, and thinking settings.
 pub(super) fn apply_updated(state: &mut State, data: BotUpdated) -> Result<(), String> {
+    let model_name = data
+        .model
+        .and_then(|model| state.models.get(&model))
+        .map(|model| model.name.clone());
     let bot = state
         .bots
         .get_mut(&data.bot)
@@ -100,9 +109,11 @@ pub(super) fn apply_updated(state: &mut State, data: BotUpdated) -> Result<(), S
     }
     if data.reset_model {
         bot.model = None;
+        bot.model_name = None;
     }
     if let Some(model) = data.model {
         bot.model = Some(model);
+        bot.model_name = model_name;
     }
     if data.reset_thinking {
         bot.thinking = None;

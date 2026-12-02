@@ -171,6 +171,9 @@ pub struct SpaceServer {
     /// Serializes Provider writes, so a refresh and a default change cannot
     /// each build their Model list from a read the other replaced.
     pub(crate) provider_writes: tokio::sync::Mutex<()>,
+    /// Serializes a Provider commit with a queued Run's snapshot and recorded
+    /// start. A Provider write holds it only for its append, not its HTTP read.
+    pub(crate) provider_commit: tokio::sync::Mutex<()>,
     /// Serializes changes to the skills of both libraries.
     pub(crate) library: tokio::sync::Mutex<()>,
     /// Serializes role changes and the transfer (see the command context).
@@ -502,6 +505,7 @@ impl SpaceServer {
             groups: crate::commands::GroupLocks::default(),
             computer_assignments: tokio::sync::Mutex::new(()),
             provider_writes: tokio::sync::Mutex::new(()),
+            provider_commit: tokio::sync::Mutex::new(()),
             library: tokio::sync::Mutex::new(()),
             roles: tokio::sync::Mutex::new(()),
             instructions_only,
@@ -1507,6 +1511,7 @@ impl SpaceServer {
             groups: &self.groups,
             computer_assignments: &self.computer_assignments,
             provider_writes: &self.provider_writes,
+            provider_commit: &self.provider_commit,
             workers: self.worker_runtime.is_some(),
             worker: self.worker_runtime.as_deref(),
             library: &self.library,
@@ -2418,6 +2423,8 @@ pub mod test_support {
         pub computer_assignments: &'a tokio::sync::Mutex<()>,
         /// Serializes Provider writes.
         pub provider_writes: &'a tokio::sync::Mutex<()>,
+        /// Serializes a Provider commit with a queued Run's start.
+        pub provider_commit: &'a tokio::sync::Mutex<()>,
         /// Whether Hosted Computers run in worker containers.
         pub workers: bool,
         /// The run queue.
@@ -2456,6 +2463,7 @@ pub mod test_support {
                 approvals: &server.approvals,
                 computer_assignments: &server.computer_assignments,
                 provider_writes: &server.provider_writes,
+                provider_commit: &server.provider_commit,
                 workers: server.worker_runtime.is_some(),
                 runs: &server.runs,
                 events: &server.events,

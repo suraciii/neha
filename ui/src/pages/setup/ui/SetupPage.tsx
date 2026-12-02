@@ -51,7 +51,9 @@ export default function SetupPage(props: SetupPageProps) {
   const [roll, setRoll] = createSignal(rollD20());
   const [showAdvanced, setShowAdvanced] = createSignal(false);
 
-  const providerReady = () => props.providers.length > 0;
+  // A default Model is what a Bot needs; a Provider add is what brings one, so
+  // the setup keeps asking for a Provider until the Space holds a default.
+  const modelReady = () => props.models.some((model) => model.is_default);
   const connectable = () => props.vendors.filter((vendor) => vendor.selectable);
   const mode = () => chosenMode() ?? (connectable().length > 0 ? "catalog" : "custom");
 
@@ -108,24 +110,22 @@ export default function SetupPage(props: SetupPageProps) {
         <div class="setup__top">
           <LocaleSwitch class="setup__locale" />
         </div>
-        <h1>{providerReady() ? t("setup.bot.title") : t("setup.provider.title")}</h1>
-        <p class="setup__lede">
-          {providerReady() ? t("setup.bot.lede") : t("setup.provider.lede")}
-        </p>
+        <h1>{modelReady() ? t("setup.bot.title") : t("setup.provider.title")}</h1>
+        <p class="setup__lede">{modelReady() ? t("setup.bot.lede") : t("setup.provider.lede")}</p>
         <div class="setup__progress-row">
           <div
             class="setup__progress"
             role="progressbar"
             aria-valuemin={1}
             aria-valuemax={2}
-            aria-valuenow={providerReady() ? 2 : 1}
-            aria-valuetext={providerReady() ? t("setup.step.two") : t("setup.step.one")}
+            aria-valuenow={modelReady() ? 2 : 1}
+            aria-valuetext={modelReady() ? t("setup.step.two") : t("setup.step.one")}
           >
             <span class="setup__progress-seg is-on" />
-            <span class={`setup__progress-seg ${providerReady() ? "is-on" : ""}`} />
+            <span class={`setup__progress-seg ${modelReady() ? "is-on" : ""}`} />
           </div>
           <span class="setup__progress-text">
-            {providerReady() ? t("setup.step.two") : t("setup.step.one")}
+            {modelReady() ? t("setup.step.two") : t("setup.step.one")}
           </span>
         </div>
       </header>
@@ -138,7 +138,7 @@ export default function SetupPage(props: SetupPageProps) {
       </Show>
 
       <Show
-        when={!providerReady()}
+        when={!modelReady()}
         fallback={
           <>
             <section class="panel">

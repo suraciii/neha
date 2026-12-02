@@ -103,7 +103,6 @@ export default function App() {
   const libraryView = () => view() === "integrations" || view() === "skills";
   const { needsSetup, showChat, showManage, chatSurface, shellClass } = createChatShell({
     chat: chatState,
-    shell: shellState,
     view,
     libraryView,
   });
@@ -350,9 +349,10 @@ export default function App() {
   // What a failed management command says, in the User's words.
   const manageErrorText = () =>
     settingsState.manageError ? messageFor(settingsState.manageError) : null;
-  // A Space with no Provider has no Model to work with, and the client creates
-  // no Bot before one exists.
-  const canCreateBot = () => shellState.providers.length > 0;
+  // A Space with no Provider or no default Model has nothing a new Bot can run
+  // with, and the client creates no Bot before one exists.
+  const canCreateBot = () =>
+    shellState.providers.length > 0 && shellState.models.some((model) => model.is_default);
   // The shell's route carries the library section the page renders.
   const librarySection = (): "integrations" | "skills" | null =>
     view() === "integrations" ? "integrations" : view() === "skills" ? "skills" : null;

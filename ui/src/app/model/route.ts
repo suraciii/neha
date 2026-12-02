@@ -57,6 +57,7 @@ export interface RouteDeps {
   shell: {
     account: { is_admin: boolean } | null;
     providers: unknown[];
+    models: { is_default: boolean }[];
   };
   updateChat: (patch: Partial<ChatState>) => void;
   updateSettings: (patch: { manageError?: unknown }) => void;
@@ -65,8 +66,10 @@ export interface RouteDeps {
 
 export function createRoute(deps: RouteDeps) {
   const { chat, chatState, shell: shellState, updateChat, updateSettings, ready } = deps;
-  // A Space with no Provider creates no Bot, so it offers no such action.
-  const canCreateBot = () => shellState.providers.length > 0;
+  // A Space with no Provider or no default Model creates no Bot, so it offers
+  // no such action.
+  const canCreateBot = () =>
+    shellState.providers.length > 0 && shellState.models.some((model) => model.is_default);
   const openId = () => chatState.activeGroup?.id ?? chatState.activeChat?.id ?? null;
 
   const [isMobile, setIsMobile] = createSignal(false);

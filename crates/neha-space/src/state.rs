@@ -250,6 +250,9 @@ pub struct BotView {
     /// Its Model; absent uses the Space's default.
     #[serde(default)]
     pub model: Option<Id>,
+    /// The name of the Model it chose, kept when that Model goes away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_name: Option<String>,
     /// The skills its owner enabled for it.
     #[serde(default)]
     pub skills: Vec<Id>,

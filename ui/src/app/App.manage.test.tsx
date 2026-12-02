@@ -1160,14 +1160,22 @@ describe("App management", () => {
     );
   });
 
-  it("keeps the Provider that holds the Space's default", async () => {
+  it("removes the Provider that holds the Space's default", async () => {
     space.models = [thinker];
     const view = await openSettings();
     const remove = button(view, "Remove");
-    expect(remove.disabled).toBe(true);
-    expect(remove.getAttribute("title")).toBe(
-      "The Space's default Model is this Provider's; choose another default first.",
+    expect(remove.disabled).toBe(false);
+    press(view, "Remove");
+    await waitFor(() => expect(button(view, "Remove Provider")).toBeTruthy());
+    expect(element(view, ".provider-line__state").textContent).toBe(
+      "This removes its Models and saved API key. Bots using it fail on their next request.",
     );
+    press(view, "Remove Provider");
+    await waitFor(() => expect(space.removals).toEqual(["v1"]));
+    await waitFor(() =>
+      expect(element(view, ".side-empty__title").textContent).toBe("No Provider yet"),
+    );
+    expect(element(view, ".model-default").textContent).toContain("No default Model");
   });
 
   it("keeps the last good catalog when the Space has none of its own", async () => {
@@ -1212,6 +1220,30 @@ describe("App management", () => {
       ),
     );
     expect(button(view, "Add Provider")).toBeTruthy();
+  });
+
+  it("keeps the Chat when the Space has no Provider left", async () => {
+    // Deleting the last Provider leaves the Space without a default Model, but
+    // it does not erase the Chats that already hold work and answers.
+    space.providers = [];
+    space.models = [];
+    const view = await openChat();
+
+    expect(view.container.querySelector(".setup")).toBeNull();
+    expect(element(view, ".chat__name-text").textContent).toBe(space.bot.name);
+  });
+
+  it("asks for a Provider before a Bot when the Space has no default Model", async () => {
+    // A Bot made on the setup page would follow the default; with no default,
+    // the page keeps asking for the Provider that brings one.
+    space.models = [];
+    space.chats = [];
+    const view = renderApp();
+
+    await waitFor(() =>
+      expect(view.container.querySelector(".setup h1")?.textContent).toBe("Connect a Provider"),
+    );
+    expect(view.container.textContent).not.toContain("Create your first Bot");
   });
 
   it("shows a rename another client made", async () => {
@@ -2234,6 +2266,21 @@ describe("App management", () => {
     expect(radios[0]?.checked).toBe(true);
   });
 
+  it("names a Model the Space no longer offers and marks it unavailable", async () => {
+    space.models = [];
+    space.bot.model = "m-gone";
+    space.bot.model_name = "Atlas";
+    const view = await openChat();
+    await openBotPanel(view);
+    await openBotTab(view, "info");
+    await waitFor(() =>
+      expect(element(view, ".bot-model__trigger").textContent).toBe("Atlas · No longer available"),
+    );
+    expect(view.container.textContent).toContain(
+      "This Model is no longer available. Choose another one.",
+    );
+  });
+
   it("edits a manual Model's thinking values and the Bot page accepts the level", async () => {
     space.providers = [
       { id: "v1", protocol: "chat_completions", base_url: "http://manual", vendor: null },
@@ -2408,6 +2455,7 @@ describe("App management", () => {
   it("onboards a manual Provider and sets its thinking values in the browser", async () => {
     space.providers = [];
     space.models = [];
+    space.chats = [];
     space.vendors = [openaiVendor];
     const view = renderApp();
 
@@ -2471,6 +2519,7 @@ describe("App management", () => {
   it("keeps the form the Admin is typing into when the catalog answers late", async () => {
     space.providers = [];
     space.models = [];
+    space.chats = [];
     space.vendors = [openaiVendor];
     // The catalog read is in flight while the Admin already types the manual
     // Provider: its answer must not replace the form or drop the key.

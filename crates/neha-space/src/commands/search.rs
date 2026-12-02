@@ -405,6 +405,7 @@ mod search_tests {
             grants: Vec::new(),
             thinking: None,
             model: None,
+            model_name: None,
             skills: Vec::new(),
             mcps: Vec::new(),
             picture: None,

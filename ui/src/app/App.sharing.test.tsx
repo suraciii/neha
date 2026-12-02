@@ -216,6 +216,23 @@ describe("who may use a Bot", () => {
     expect(space.asked).not.toContain("mcp_list");
     expect(space.asked).not.toContain("computer_list");
   });
+
+  it("names a shared Bot's Model without calling it unavailable", async () => {
+    memberSpace();
+    // The reader may not list the Space's Models. The name the Bot carries is
+    // all the panel can say; it must not turn that into "No longer available".
+    space.sharedBot.model = "m-gone";
+    space.sharedBot.model_name = "Atlas";
+    space.chats = [space.chat, sharedChat()];
+    const view = await openChat();
+
+    flush(() => fireEvent.click(rosterRow(view, "Aria")));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Aria"));
+    await openBotPanel(view);
+    await openBotTab(view, "info");
+    expect(panelText(view, "Model")).toContain("Atlas");
+    expect(panelText(view, "Model")).not.toContain("No longer available");
+  });
 });
 
 describe("the Settings split", () => {

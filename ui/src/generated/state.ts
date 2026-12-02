@@ -287,6 +287,10 @@ thinking: ThinkingLevel | null,
  */
 model: string | null, 
 /**
+ * The name of the Model it chose, kept when that Model goes away.
+ */
+model_name?: string | null, 
+/**
  * The skills its owner enabled for it.
  */
 skills: Array<string>, 
