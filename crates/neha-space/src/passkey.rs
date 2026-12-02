@@ -77,11 +77,12 @@ pub fn ceremony_origin(origin: &Url) -> bool {
 }
 
 /// What one pending ceremony will do when it is answered.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Purpose {
     /// Add a credential to the signed-in account.
-    Register(Id),
+    Register,
     /// Sign the account in.
-    SignIn(Id),
+    SignIn,
 }
 
 /// The state one ceremony answers with.
@@ -92,6 +93,7 @@ enum Step {
 
 struct Ceremony {
     purpose: Purpose,
+    account: Account,
     client: SessionClient,
     step: Step,
     expires: Instant,
@@ -158,7 +160,8 @@ impl Passkeys {
             )
             .map_err(|error| PasskeyError::Record(error.to_string()))?;
         let challenge = self.hold(
-            Purpose::Register(account.id),
+            Purpose::Register,
+            account,
             client,
             Step::Register(Box::new(state)),
         )?;
@@ -174,7 +177,7 @@ impl Passkeys {
         client: &SessionClient,
         credential: &RegisterPublicKeyCredential,
     ) -> Result<Passkey, PasskeyError> {
-        let Some(Step::Register(state)) = self.take(challenge, Purpose::Register(account), client)
+        let Some(Step::Register(state)) = self.take(challenge, Purpose::Register, account, client)
         else {
             return Err(PasskeyError::Mismatch);
         };
@@ -189,7 +192,7 @@ impl Passkeys {
     /// Starts signing an account in with one of its credentials.
     pub fn start_authentication(
         &self,
-        account: Id,
+        account: &Account,
         passkeys: &[Passkey],
         client: &SessionClient,
     ) -> Result<(String, RequestChallengeResponse), PasskeyError> {
@@ -201,7 +204,8 @@ impl Passkeys {
             .start_passkey_authentication(passkeys)
             .map_err(|error| PasskeyError::Record(error.to_string()))?;
         let challenge = self.hold(
-            Purpose::SignIn(account),
+            Purpose::SignIn,
+            account,
             client,
             Step::SignIn(Box::new(state)),
         )?;
@@ -220,7 +224,7 @@ impl Passkeys {
         client: &SessionClient,
         credential: &PublicKeyCredential,
     ) -> Result<webauthn_rs::prelude::AuthenticationResult, PasskeyError> {
-        let Some(Step::SignIn(state)) = self.take(challenge, Purpose::SignIn(account), client)
+        let Some(Step::SignIn(state)) = self.take(challenge, Purpose::SignIn, account, client)
         else {
             return Err(PasskeyError::Mismatch);
         };
@@ -232,10 +236,26 @@ impl Passkeys {
         Ok(result)
     }
 
+    /// Returns the account one live ceremony belongs to, without spending
+    /// it: the finishing step charges its budget before it verifies.
+    pub fn peek(&self, challenge: &str) -> Option<Account> {
+        let ceremonies = self
+            .ceremonies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let held = ceremonies.get(challenge)?;
+        if held.expires <= Instant::now() {
+            return None;
+        }
+
+        Some(held.account.clone())
+    }
+
     /// Holds one ceremony and returns what the browser names it by.
     fn hold(
         &self,
         purpose: Purpose,
+        account: &Account,
         client: &SessionClient,
         step: Step,
     ) -> Result<String, PasskeyError> {
@@ -244,6 +264,7 @@ impl Passkeys {
         let id = URL_SAFE_NO_PAD.encode(bytes);
         let ceremony = Ceremony {
             purpose,
+            account: account.clone(),
             client: client.clone(),
             step,
             expires: Instant::now() + CEREMONY_TTL,
@@ -271,7 +292,13 @@ impl Passkeys {
 
     /// Settles one ceremony, once: the state leaves the table as it is read,
     /// so a second answer finds nothing.
-    fn take(&self, challenge: &str, purpose: Purpose, client: &SessionClient) -> Option<Step> {
+    fn take(
+        &self,
+        challenge: &str,
+        purpose: Purpose,
+        account: Id,
+        client: &SessionClient,
+    ) -> Option<Step> {
         let mut ceremonies = self
             .ceremonies
             .lock()
@@ -280,12 +307,11 @@ impl Passkeys {
         if held.expires <= Instant::now() {
             return None;
         }
-        let matches = match (&held.purpose, &purpose) {
-            (Purpose::Register(held), Purpose::Register(wanted)) => held == wanted,
-            (Purpose::SignIn(held), Purpose::SignIn(wanted)) => held == wanted,
-            _ => false,
-        };
-        if !matches || held.client.kind != client.kind || held.client.name != client.name {
+        if held.purpose != purpose
+            || held.account.id != account
+            || held.client.kind != client.kind
+            || held.client.name != client.name
+        {
             return None;
         }
 

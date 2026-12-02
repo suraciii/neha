@@ -67,9 +67,14 @@ export function decodeOptions<T>(options: unknown, parent?: string): T {
   return decoded as T;
 }
 
-/** Reports whether this browser can perform a ceremony at all. */
+/** Reports whether this page can perform a ceremony: the browser has the
+ * WebAuthn API, and the Space's origin is one a ceremony may run on. */
 export function passkeySupported(): boolean {
-  return typeof window !== "undefined" && typeof window.PublicKeyCredential !== "undefined";
+  return (
+    typeof window !== "undefined" &&
+    window.isSecureContext === true &&
+    typeof window.PublicKeyCredential !== "undefined"
+  );
 }
 
 /** The `publicKey` member the Space's answer wraps its options in. */

@@ -80,7 +80,7 @@ use crate::state::State as SpaceState;
 use crate::store::{AppendRequest, Projection, Store, StoreError, StoreReader};
 use crate::ticket::{self, PairLimiter, TicketError};
 
-const LOGIN_ATTEMPTS: usize = 5;
+pub const LOGIN_ATTEMPTS: usize = 5;
 const SOURCE_ATTEMPTS: usize = 20;
 const LOGIN_WINDOW: Duration = Duration::from_secs(15 * 60);
 const LOGIN_NAMES: usize = 1024;
@@ -2921,7 +2921,8 @@ struct PasskeyLoginStart {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PasskeyLoginFinish {
-    display_name: String,
+    // The challenge names the account, so the body carries none: a sign-in
+    // costs the same whichever name a client claims.
     challenge: String,
     credential: webauthn_rs::prelude::PublicKeyCredential,
 }
@@ -3002,18 +3003,14 @@ async fn passkey_login_start(
         .expect("login lock")
         .allows(&request.display_name, source)
     {
-        return Err(ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            ErrorCode::RateLimited,
-            "too many sign-in attempts",
-        ));
+        return Err(too_many_attempts());
     }
     let client = session_client(browser_request(&server, &headers), &headers, None, None);
     let Some((account, passkeys)) = account_passkeys(&server, &request.display_name).await? else {
         return Err(sign_in_failed(&server, &request.display_name, source));
     };
     let (challenge, options) = ceremonies
-        .start_authentication(account.id, &passkeys, &client)
+        .start_authentication(&account, &passkeys, &client)
         .map_err(|_| sign_in_failed(&server, &request.display_name, source))?;
 
     Ok(Json(PasskeyOptions { challenge, options }))
@@ -3028,44 +3025,50 @@ async fn passkey_login_finish(
 ) -> Result<Response, ApiError> {
     let ceremonies = passkeys(&server)?;
     let source = proxy::client_ip(source.ip(), &headers, server.trusted_proxies.as_ref());
-    let Some((account, stored)) = account_passkeys(&server, &request.display_name).await? else {
-        return Err(sign_in_failed(&server, &request.display_name, source));
+    // The ceremony names the account, so the budget is charged to that
+    // account whichever name the request carries. A challenge nobody issued
+    // is refused without charging anything: there is no account to charge.
+    let Some(account) = ceremonies.peek(&request.challenge) else {
+        return Err(challenge_not_usable());
     };
+    // An assertion started before the budget ran out is still refused here:
+    // the finishing step spends the same budget the starting step checked.
+    if !server
+        .login
+        .lock()
+        .expect("login lock")
+        .allows(&account.display_name, source)
+    {
+        return Err(too_many_attempts());
+    }
     let client = session_client(browser_request(&server, &headers), &headers, None, None);
     let result = ceremonies
         .finish_authentication(&request.challenge, account.id, &client, &request.credential)
-        .map_err(|_| sign_in_failed(&server, &request.display_name, source))?;
-
-    // The counter a signature reports moves the stored credential, so a later
-    // sign-in compares against the newest state the authenticator gave.
-    match stored
-        .iter()
-        .position(|passkey| passkey.cred_id() == result.cred_id())
-    {
-        Some(index) => {
-            let mut updated = stored[index].clone();
-            if updated
-                .update_credential(&result)
-                .is_some_and(|changed| changed)
-                && let Ok(state) = serde_json::to_string(&updated)
-            {
-                let credential_id = updated.cred_id().to_vec();
-                server
-                    .identity
-                    .update_passkey(account.id, &credential_id, &state)
-                    .await
-                    .map_err(identity_error)?;
-            }
-        }
-        None => return Err(sign_in_failed(&server, &request.display_name, source)),
-    }
-    // The passkey proved the account, and user verification was required, so
-    // the session starts as the password path's does.
-    let (token, _session) = server
+        .map_err(|_| sign_in_failed(&server, &account.display_name, source))?;
+    // The record the assertion moved is read, moved, and joined by a session
+    // in one transaction: a credential removed while the ceremony ran admits
+    // nothing, and a counter never goes backwards.
+    let credential_id = result.cred_id().to_vec();
+    let token = server
         .identity
-        .issue_session(account.id, client)
+        .finish_passkey_sign_in(account.id, &credential_id, client, move |stored| {
+            let mut passkey: webauthn_rs::prelude::Passkey =
+                serde_json::from_str(stored).map_err(|_| IdentityError::Corrupt)?;
+            match passkey.update_credential(&result) {
+                Some(false) => Ok(None),
+                Some(true) => serde_json::to_string(&passkey)
+                    .map(Some)
+                    .map_err(|_| IdentityError::Corrupt),
+                None => Err(IdentityError::PasskeyMissing),
+            }
+        })
         .await
-        .map_err(identity_error)?;
+        .map_err(|error| match error {
+            // The credential left after the ceremony verified: the same
+            // refusal a failed assertion earns, recorded against the attempt.
+            IdentityError::PasskeyMissing => sign_in_failed(&server, &account.display_name, source),
+            error => identity_error(error),
+        })?;
     tracing::info!(
         target: "neha::security",
         event = "security.passkey.signed_in",
@@ -3112,6 +3115,15 @@ async fn account_passkeys(
     }
 
     Ok(Some((account, passkeys)))
+}
+
+/// The refusal a sign-in that spent its budget earns.
+fn too_many_attempts() -> ApiError {
+    ApiError::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        ErrorCode::RateLimited,
+        "too many sign-in attempts",
+    )
 }
 
 /// Answers the refusal a passkey ceremony earns.

@@ -2537,21 +2537,56 @@ impl Identity {
         }
     }
 
-    /// Replaces one stored credential, as a signature's counter moves it.
-    pub async fn update_passkey(
+    /// Signs the account in for a passed assertion, keeping the credential
+    /// the assertion moved in the same transaction.
+    ///
+    /// The record is read inside the transaction, so a credential removed
+    /// while the ceremony ran admits nothing, and `update` sees the state the
+    /// other sign-ins left, so a counter never goes backwards. `update`
+    /// answers the state to store, or `None` when the credential did not
+    /// move.
+    pub async fn finish_passkey_sign_in(
         &self,
         account: Id,
         credential_id: &[u8],
-        passkey: &str,
-    ) -> Result<(), IdentityError> {
-        sqlx::query("UPDATE passkeys SET passkey = ? WHERE credential_id = ? AND account_id = ?")
-            .bind(passkey)
+        client: SessionClient,
+        update: impl FnOnce(&str) -> Result<Option<String>, IdentityError> + Send,
+    ) -> Result<String, IdentityError> {
+        let mut connection = self.pool.acquire().await?;
+        begin_immediate(&mut connection).await?;
+        let result = async {
+            let stored: Option<String> = sqlx::query_scalar(
+                "SELECT passkey FROM passkeys WHERE credential_id = ? AND account_id = ?",
+            )
             .bind(credential_id)
             .bind(account.to_string())
-            .execute(&self.pool)
+            .fetch_optional(&mut *connection)
             .await?;
+            let Some(stored) = stored else {
+                return Err(IdentityError::PasskeyMissing);
+            };
+            if let Some(state) = update(&stored)? {
+                let moved = sqlx::query(
+                    "UPDATE passkeys SET passkey = ? \
+                     WHERE credential_id = ? AND account_id = ?",
+                )
+                .bind(state)
+                .bind(credential_id)
+                .bind(account.to_string())
+                .execute(&mut *connection)
+                .await?
+                .rows_affected();
+                if moved != 1 {
+                    return Err(IdentityError::PasskeyMissing);
+                }
+            }
+            let (token, _session) = issue_session_in(&mut connection, account, client).await?;
 
-        Ok(())
+            Ok(token)
+        }
+        .await;
+
+        finish_immediate(&mut connection, result).await
     }
 
     /// Returns the account's passkeys, newest first.
@@ -3032,6 +3067,9 @@ pub enum IdentityError {
     /// The credential is already registered.
     #[error("that passkey is already registered")]
     PasskeyTaken,
+    /// The credential a ceremony verified is no longer on the account.
+    #[error("that passkey is no longer on the account")]
+    PasskeyMissing,
     /// The caller may not make this change.
     #[error("not allowed")]
     Forbidden,

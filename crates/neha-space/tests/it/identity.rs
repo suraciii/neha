@@ -15,7 +15,7 @@ use neha_space::identity::{
     Account, DeviceLoginStart, DeviceLoginState, INVITATION_TTL_SECS, Identity, IdentityError,
     MAX_CODE_TRIES, MAX_LOCAL_TICKETS_PER_OWNER, MAX_PENDING_PAIRINGS, MAX_PENDING_PER_SOURCE,
     PAIRING_TTL_SECS, PairingClaim, PairingRequest, PairingState, SESSION_AGE_TTL_SECS,
-    SESSION_IDLE_TTL_SECS,
+    SESSION_IDLE_TTL_SECS, SessionClient,
 };
 use neha_space::test_support::identity::{
     CODE_ALPHABET, VERSION_ONE_STATEMENTS, VERSION_TWO_STATEMENTS, digest, pool,
@@ -2299,4 +2299,53 @@ async fn a_password_change_wins_against_a_sign_in_it_races() {
 
 fn now_microseconds() -> i64 {
     neha::time::Timestamp::now().as_microseconds()
+}
+
+#[tokio::test]
+async fn a_passkey_sign_in_keeps_the_credential_it_saw() {
+    let (_dir, _home, identity) = identity().await;
+    let (account, _token) = identity
+        .create_owner("Ada", "correct horse battery")
+        .await
+        .unwrap();
+    identity
+        .add_passkey(account.id, b"credential", "{\"state\":\"first\"}")
+        .await
+        .unwrap();
+
+    // The record is read inside the transaction, so the update sees the state
+    // another sign-in left rather than the one the ceremony started with.
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let watched = seen.clone();
+    identity
+        .finish_passkey_sign_in(
+            account.id,
+            b"credential",
+            SessionClient::new("browser", "Chrome"),
+            move |stored| {
+                *watched.lock().unwrap() = stored.to_owned();
+                Ok(Some("{\"state\":\"second\"}".to_owned()))
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(*seen.lock().unwrap(), "{\"state\":\"first\"}");
+    let stored = identity.passkeys(account.id).await.unwrap();
+    assert_eq!(stored[0].1, "{\"state\":\"second\"}");
+
+    // A credential the account no longer holds admits nothing, even though
+    // the ceremony verified it.
+    identity
+        .remove_passkey(account.id, b"credential")
+        .await
+        .unwrap();
+    let refused = identity
+        .finish_passkey_sign_in(
+            account.id,
+            b"credential",
+            SessionClient::new("browser", "Chrome"),
+            |_| Ok(None),
+        )
+        .await;
+    assert!(matches!(refused, Err(IdentityError::PasskeyMissing)));
 }

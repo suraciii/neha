@@ -107,6 +107,10 @@ export default function AuthView(props: AuthViewProps) {
         setStepNote(t("auth.passkey.unavailable"));
         return;
       }
+      if (reason instanceof DOMException && reason.name === "NotAllowedError") {
+        setStepNote(t("auth.passkey.cancelled"));
+        return;
+      }
       setError(reason);
     } finally {
       setPending(false);

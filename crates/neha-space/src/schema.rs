@@ -381,7 +381,7 @@ mod tests {
     use sqlx::sqlite::SqliteConnectOptions;
     use sqlx::{Connection, SqliteConnection};
 
-    const TABLES: [&str; 14] = [
+    const TABLES: [&str; 15] = [
         "meta",
         "events",
         "commands",
@@ -396,6 +396,7 @@ mod tests {
         "device_logins",
         "authenticators",
         "vault_values",
+        "passkeys",
     ];
 
     async fn connection() -> SqliteConnection {

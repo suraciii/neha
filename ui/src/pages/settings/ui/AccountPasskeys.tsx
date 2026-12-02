@@ -1,6 +1,6 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
 import type { ApiError } from "@/shared/api";
-import { api } from "@/shared/api";
+import { ApiError as ApiFailure, api } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { createPasskey, passkeySupported } from "@/shared/lib/webauthn";
 
@@ -11,6 +11,9 @@ export default function AccountPasskeys() {
   const [keys, setKeys] = createSignal<Awaited<ReturnType<typeof api.passkeys>> | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  // A list that could not be read is a note beside the empty list, not an
+  // alert: nothing the User did failed.
+  const [loadFailed, setLoadFailed] = createSignal(false);
   const [status, setStatus] = createSignal<string | null>(null);
 
   const supported = () => passkeySupported();
@@ -18,10 +21,12 @@ export default function AccountPasskeys() {
   async function load() {
     try {
       setKeys(await api.passkeys());
-    } catch {
-      // A Space that answers on no public HTTPS origin offers no passkey, and
-      // that is not an error the User can act on: the list reads empty.
+    } catch (reason) {
+      // A Space that offers no passkey answers not_found, and the list is
+      // simply empty; a list that cannot be read says so.
+      const missing = reason instanceof ApiFailure && reason.code === "not_found";
       setKeys([]);
+      setLoadFailed(!missing);
     }
   }
 
@@ -77,6 +82,9 @@ export default function AccountPasskeys() {
         <p class="panel__note">{t("settings.account.passkeys.unsupported")}</p>
       </Show>
       <Show when={status()}>{(text) => <p class="field__hint">{text()}</p>}</Show>
+      <Show when={loadFailed()}>
+        <p class="panel__note">{t("settings.account.passkeys.unreadable")}</p>
+      </Show>
       <Show when={error()}>
         {(text) => (
           <p class="form__error" role="alert">
