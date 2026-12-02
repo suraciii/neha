@@ -5,13 +5,12 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use argon2::password_hash::rand_core::OsRng;
-use argon2::password_hash::rand_core::RngCore as _;
 use axum::extract::{ConnectInfo, Json, Path as PathParams, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use rand::{TryRng as _, rngs::SysRng};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -895,7 +894,9 @@ pub(super) struct Invite {
 impl Invite {
     pub(super) fn generate() -> Self {
         let mut bytes = [0_u8; 32];
-        OsRng.fill_bytes(&mut bytes);
+        SysRng
+            .try_fill_bytes(&mut bytes)
+            .expect("the operating system could not generate an invitation secret");
         let secret = URL_SAFE_NO_PAD.encode(bytes);
         let digest = digest(&secret);
 

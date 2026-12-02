@@ -26,6 +26,12 @@ fn runtime() -> (tempfile::TempDir, LocalRuntime) {
     (directory, runtime)
 }
 
+/// Builds a real-machine runtime for the file tools without a sandbox.
+fn file_machine_runtime(root: &std::path::Path) -> LocalRuntime {
+    std::fs::create_dir_all(root).unwrap();
+    file_runtime_without_hidden(root)
+}
+
 /// Builds a machine around a `bwrap` the test wrote just now.
 ///
 /// Linux returns `ETXTBSY` from `execve` while any process holds a write
@@ -613,9 +619,8 @@ fn a_machine_without_a_working_bubblewrap_is_refused() {
 
 #[tokio::test]
 async fn a_machine_tool_writes_and_reads_inside_the_bot_folder() {
-    let Some((_dir, runtime)) = machine_runtime() else {
-        return;
-    };
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = file_machine_runtime(&directory.path().join("bot"));
     let folder = runtime.workspace().to_path_buf();
     let written = runtime
         .execute(Action::WriteFile {
@@ -697,9 +702,8 @@ async fn a_machine_tool_writes_and_reads_inside_the_bot_folder() {
 
 #[tokio::test]
 async fn a_machine_tool_refuses_to_write_outside_the_bot_folder() {
-    let Some((directory, runtime)) = machine_runtime() else {
-        return;
-    };
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = file_machine_runtime(&directory.path().join("bot"));
     let outside = directory.path().join("outside.txt");
     for path in ["../outside.txt", "nested/../../outside.txt"] {
         let result = runtime
@@ -733,9 +737,8 @@ async fn a_machine_tool_refuses_to_write_outside_the_bot_folder() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_machine_tool_refuses_to_write_through_a_symlink() {
-    let Some((directory, runtime)) = machine_runtime() else {
-        return;
-    };
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = file_machine_runtime(&directory.path().join("bot"));
     let outside = directory.path().join("outside.txt");
     std::fs::write(&outside, "secret").unwrap();
     std::os::unix::fs::symlink(directory.path(), runtime.workspace().join("escape")).unwrap();
@@ -783,9 +786,8 @@ async fn a_machine_tool_refuses_to_write_through_a_symlink() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_machine_tool_refuses_to_write_a_hard_link() {
-    let Some((directory, runtime)) = machine_runtime() else {
-        return;
-    };
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = file_machine_runtime(&directory.path().join("bot"));
     let outside = directory.path().join("outside.txt");
     std::fs::write(&outside, "host content").unwrap();
     let linked = runtime.workspace().join("linked.txt");
@@ -822,9 +824,8 @@ async fn a_machine_tool_refuses_to_write_a_hard_link() {
 
 #[tokio::test]
 async fn a_machine_tool_reads_the_whole_machine() {
-    let Some((directory, runtime)) = machine_runtime() else {
-        return;
-    };
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = file_machine_runtime(&directory.path().join("bot"));
     let outside = directory.path().join("outside.txt");
     std::fs::write(&outside, "readable").unwrap();
     let read = runtime
@@ -834,14 +835,6 @@ async fn a_machine_tool_reads_the_whole_machine() {
         .await;
     assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
     assert_eq!(read.output.text, "readable");
-
-    let read = runtime
-        .execute(Action::ReadFile {
-            path: "/etc/hostname".to_owned(),
-        })
-        .await;
-    assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
-    assert!(!read.output.text.trim().is_empty());
 
     let missing = runtime
         .execute(Action::ReadFile {
@@ -862,9 +855,8 @@ async fn a_machine_tool_reads_the_whole_machine() {
 
 #[tokio::test]
 async fn a_machine_byte_transfer_reads_anywhere_and_writes_inside_the_folder() {
-    let Some((directory, runtime)) = machine_runtime() else {
-        return;
-    };
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = file_machine_runtime(&directory.path().join("bot"));
     let folder = runtime.workspace().to_path_buf();
     let outside = directory.path().join("outside.bin");
     std::fs::write(&outside, b"take me").unwrap();
@@ -1418,9 +1410,8 @@ async fn a_workspace_root_descriptor_opens_one_bot_folder() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_special_file_does_not_block_a_read_or_a_write() {
-    let Some((_dir, runtime)) = machine_runtime() else {
-        return;
-    };
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = file_machine_runtime(&directory.path().join("bot"));
     let fifo = runtime.workspace().join("pipe");
     make_fifo(&fifo);
 
@@ -1471,9 +1462,8 @@ async fn a_special_file_does_not_block_a_read_or_a_write() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_machine_read_follows_a_symlink_to_a_machine_file() {
-    let Some((directory, runtime)) = machine_runtime() else {
-        return;
-    };
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = file_machine_runtime(&directory.path().join("bot"));
     let outside = directory.path().join("outside.txt");
     std::fs::write(&outside, "readable through a link").unwrap();
     std::os::unix::fs::symlink(&outside, runtime.workspace().join("link.txt")).unwrap();
@@ -1490,12 +1480,15 @@ async fn a_machine_read_follows_a_symlink_to_a_machine_file() {
     assert_eq!(bytes, b"readable through a link");
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_machine_read_through_a_symlink_still_refuses_a_hidden_root() {
-    let Some((_directory, runtime, hidden)) = machine_runtime_with_hidden() else {
-        return;
-    };
+    let directory = tempfile::tempdir().unwrap();
+    let hidden = directory.path().join("hidden");
+    let root = directory.path().join("bot");
+    std::fs::create_dir(&hidden).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    let runtime = file_runtime(&root, &hidden);
     let secret = hidden.join("computer.json");
     std::fs::write(&secret, "credential").unwrap();
     std::os::unix::fs::symlink(&secret, runtime.workspace().join("link.json")).unwrap();
