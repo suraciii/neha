@@ -13,7 +13,7 @@ A subdomain is one class of problem: the same actor wanting the same outcome, fa
 | Messaging | Core | Getting words, Files, and Cards to the other side, and seeing what happened while away | Messaging: Chat, Group, Message (File, Card), Notification |
 | Board | Core | Several Bots taking work in parallel, claiming it, and handing it off in the open | Board: Task (state, claim and its lease, dependencies), Handoff; Board is the view with its scope and filters |
 | Space | Supporting | The product is the User's, runs where they choose, and keeps its Record | Space / Record: Space, Record (Event), File bytes; a Projection is a read model |
-| Identity | Supporting | Who belongs to a Space, and which role they hold | Identity: Account (Authenticator), Invitation, Session, Pairing ticket |
+| Identity | Supporting | Who belongs to a Space, and which role they hold | Identity: Account (Authenticator), Invitation, Session, Local ticket, Pairing code |
 | Library | Supporting | Reading again what a Bot made | Library: Page (versions); the Library view lists Pages and delivered Files |
 | Vault | Supporting | Letting a Bot use a credential without seeing it | Vault: Vault entry; MCP server credentials are held the same way |
 | Plugin | Supporting | Extending or replacing a part of Neha, and distributing what builders make | Plugin: Plugin (the Space's Skills), MCP server, Package index |
@@ -64,6 +64,10 @@ _Avoid_: person, principal
 **Account**:
 A User's identity on a Space: a display name, a picture, and one or more ways to sign in.
 _Avoid_: login, profile, credential
+
+**Session**:
+A signed-in client's hold on a Space: one per sign-in, named by the client, ended by sign-out, by the User removing it from the session list, by removing the passkey it signed in with, by a password change made from another Session, or when its lifetime runs out. Every client and the CLI acts through one; a Bot's shell holds a Run token instead.
+_Avoid_: login (as the term), connection (as the term)
 
 **Space**:
 What Users belong to and what holds what they share there: the Record, the Users, the Bots, and their memory. A Space runs as a Local Space or a Hosted Space.
@@ -120,6 +124,14 @@ _Avoid_: access (as the term), share (as the term)
 **Invitation**:
 A link that admits exactly one new User to a Space. The Space prints the first one at start while it has no User, and the User who completes sign-up with it becomes Space Owner; the Space Owner or an Admin makes the rest for Members. The Space shows an Invitation an Admin made once and stores only a hash of its secret.
 _Avoid_: invite, invite link, referral
+
+**Local ticket**:
+The short-lived, one-use ticket that binds one User, one Space, and one Space start, so a Local Computer on the Space's own machine pairs without a code. The Space offers it only on that machine, to a signed-in User's direct loopback request or as a file for the Space Owner, keeps only its digest, and the Computer belongs to the User the ticket names.
+_Avoid_: pairing ticket (as the term)
+
+**Pairing code**:
+The code a Local Computer on another machine prints to join one Space: eight letters, entered by a signed-in User in an app or a browser, who approves the machine and owns the Computer it becomes. It admits that one machine once, with a limited number of tries, and expires after fifteen minutes.
+_Avoid_: device code (as the term)
 
 **Authenticator**:
 An app a User carries that shows a one-time code from a seed the Space gave the User's Account. A User who adds one enters the code after the password, and the Space Owner or an Admin can remove it for a User who lost the app.
@@ -266,7 +278,7 @@ A source of Models a Space connects to: a known vendor reached with an API key, 
 _Avoid_: vendor, backend, adapter, service
 
 **Model**:
-What a Bot thinks with, offered by a Provider. A Model states whether it reads images, its thinking levels and the value each sends, and its context limit.
+What a Bot thinks with, offered by a Provider. A Model states whether it reads images, its thinking levels with the value, if any, its Provider receives for each one, and its context limit.
 _Avoid_: LLM, engine, model name
 
 **MCP server**:
@@ -349,6 +361,10 @@ _Avoid_: routine, trigger, automation, job
 A reusable set of instructions for how to do something. A Skill tells a Bot how and adds no authority. A Skill is an instruction kept in the Record, among a Space's Skills or a Bot's own; a Plugin distributes it.
 _Avoid_: recipe, playbook, macro, workflow
 
+**Package**:
+What an installed Plugin comes as: the MCP servers, Skills, and Cards it brings. An Admin installs it from a source an Admin allows, and installing runs no code. Removing it removes the MCP servers and Skills it brought and leaves the Record as it was.
+_Avoid_: bundle (as the term), extension (as the term)
+
 **Package index**:
 A directory served over HTTPS that lists the packages a Space may browse. An Operator names the indexes a Space reads.
 _Avoid_: catalog, registry, store, marketplace
@@ -358,5 +374,5 @@ The fixed part of Neha that Plugins attach to: Accounts and authority, the Recor
 _Avoid_: core, platform, foundation, system
 
 **Plugin**:
-The unit by which a part of Neha is extended or replaced, and by which builders distribute what they make. Every part of Neha outside the Kernel — Model, tools, Bot loop, Group — is a Plugin, and a Plugin adds to it or replaces any of them without touching the Kernel. A Plugin a User installs is a package of tools, Skills, and Cards.
+The unit by which a part of Neha is extended or replaced, and by which builders distribute what they make. Every part of Neha outside the Kernel — Model, tools, Bot loop, Group — is a Plugin, and a Plugin adds to it or replaces any of them without touching the Kernel. An Admin installs a Plugin as a Package that brings MCP servers, Skills, and Cards.
 _Avoid_: extension, addon, integration, connector
