@@ -51,10 +51,8 @@ import type {
   SubscriptionHandlers,
   ThinkingLevel,
   User,
-  VaultEntry,
-  VaultRequest,
-  VaultUpdate,
 } from "@/shared/api";
+import { createVaultDomain, emptyVaultState, resetVault } from "./fakeSpace/vault";
 
 type DesktopCapability = {
   desktops: boolean;
@@ -637,14 +635,6 @@ let createGate: Promise<void> | null = null;
 let openCreate: (() => void) | null = null;
 let decideGate: Promise<void> | null = null;
 let openDecide: (() => void) | null = null;
-// A Vault answer can be held open, so a test can act while the Space has not
-// answered the submit yet.
-let vaultGate: Promise<void> | null = null;
-let openVault: (() => void) | null = null;
-// The Vault read that names a Chat can be held open, so a test can see the Chat
-// before its Cards answer.
-let vaultListGate: Promise<void> | null = null;
-let openVaultList: (() => void) | null = null;
 let approvalGate: Promise<void> | null = null;
 let openApproval: (() => void) | null = null;
 let questionGate: Promise<void> | null = null;
@@ -1013,25 +1003,9 @@ export const space = {
   sends: 0,
   // The approvals the Space lists for the Chat: the ones still waiting.
   approvals: [] as Approval[],
-  // The Vault entries the caller holds, like vault_list answers, and the
-  // credential requests that still wait for them.
-  vaultEntries: [] as VaultEntry[],
-  vaultRequests: [] as VaultRequest[],
-  // The identifiers the fake Space gives the entries it saves.
-  vaultSeq: 0,
-  // The answers the client sent, in order. The value is here because the test
-  // reads the boundary: a real Space keeps it sealed and records none of it.
-  vaultSubmits: [] as { request: string; value: string }[],
-  vaultDeclines: [] as string[],
-  vaultRemoves: [] as string[],
-  // The metadata changes the client sent, in order.
-  vaultUpdates: [] as VaultUpdate[],
-  // The value replacements the client sent, in order. The value is here because
-  // the test reads the boundary: a real Space seals it and records none of it.
-  vaultReplacements: [] as { entry: string; value: string }[],
-  // The values the fake holds for its entries, so a test can read what a real
-  // Space keeps sealed.
-  vaultValues: {} as Record<string, string>,
+  // The Vault's mutable state stays on the shared Space so tests can set and
+  // read it directly; its domain behavior lives in ./fakeSpace/vault.
+  ...emptyVaultState(),
   // The decisions the client sent, in order.
   decisions: [] as { approval: string; allow: boolean; lasting: boolean }[],
   questions: [] as QuestionView[],
@@ -1149,8 +1123,7 @@ export const space = {
     space.releaseSends();
     space.releaseCreates();
     space.releaseDecide();
-    space.releaseVault();
-    space.releaseVaultList();
+    vault.reset();
     space.releaseApprovals();
     space.releaseQuestions();
     space.releaseLists();
@@ -1273,15 +1246,7 @@ export const space = {
     space.sendsDone = 0;
     space.sends = 0;
     space.approvals = [];
-    space.vaultEntries = [];
-    space.vaultRequests = [];
-    space.vaultSeq = 0;
-    space.vaultSubmits = [];
-    space.vaultDeclines = [];
-    space.vaultRemoves = [];
-    space.vaultUpdates = [];
-    space.vaultReplacements = [];
-    space.vaultValues = {};
+    resetVault(space);
     space.decisions = [];
     space.questions = [];
     space.questionDecisions = [];
@@ -1478,35 +1443,20 @@ export const space = {
     openDecide = null;
     decideGate = null;
   },
-  // Holds one Chat's Vault read open, so a test can see the Chat before its
-  // Cards answer.
   holdVaultList() {
-    vaultListGate = new Promise<void>((resolve) => {
-      openVaultList = resolve;
-    });
+    vault.holdVaultList();
   },
   releaseVaultList() {
-    openVaultList?.();
-    openVaultList = null;
-    vaultListGate = null;
+    vault.releaseVaultList();
   },
-  // A Bot's action delivered one Vault entry: the record says so, and the
-  // listing's last use moves to this delivery.
   useVault(entry: string, bot: string, at = "2026-01-01T00:00:00.000Z") {
-    const known = space.vaultEntries.find((candidate) => candidate.entry === entry);
-    if (known) known.last_used = { at, bot, bot_name: botFor(bot).name };
-    emit("neha.vault.used", { entry, bot, computer: space.computer.id }, at);
+    vault.useVault(entry, bot, at);
   },
-  // Holds a Vault answer open, so a test can see the card wait for the Space.
   holdVault() {
-    vaultGate = new Promise<void>((resolve) => {
-      openVault = resolve;
-    });
+    vault.holdVault();
   },
   releaseVault() {
-    openVault?.();
-    openVault = null;
-    vaultGate = null;
+    vault.releaseVault();
   },
   // A library read can be held open, so a test can see the view while its
   // first list is still in flight.
@@ -1671,6 +1621,13 @@ export const space = {
     });
   },
 };
+
+const vault = createVaultDomain({
+  space,
+  botName: (id) => botFor(id).name,
+  emit,
+  refuseCommand,
+});
 
 // One event the Space writes to the record, delivered live to the page that
 // follows it. The commands that change the record write their event, so a page
@@ -2569,139 +2526,13 @@ export class FakeCommands {
         emit("neha.memory.removed", { memory: asked.memory });
         return { memory: asked.memory, user: "u1" } as T;
       }
-      case "vault_list": {
-        const asked = args as { chat?: string };
-        // A Chat's Cards can be held open, so a test can see the Chat before
-        // its Cards answer.
-        if (asked.chat !== undefined && vaultListGate) await vaultListGate;
-        // A read that names a Chat answers with that Chat's requests, answered
-        // ones included; one that names none answers with what still waits. No
-        // answer carries a value.
-        const requests =
-          asked.chat === undefined
-            ? space.vaultRequests.filter((request) => !request.saved && !request.declined)
-            : space.vaultRequests.filter((request) => request.chat === asked.chat);
-        return {
-          entries: space.vaultEntries.map((entry) => ({ ...entry })),
-          requests: requests.map((request) => ({ ...request })),
-        } as T;
-      }
-      case "vault_remove": {
-        const asked = args as { entry: string };
-        space.vaultRemoves.push(asked.entry);
-        space.vaultEntries = space.vaultEntries.filter((entry) => entry.entry !== asked.entry);
-        // The Space writes the removal to the record, so the page hears about
-        // its own answer the way it hears about another client's.
-        emit("neha.vault.removed", { entry: asked.entry });
-        return { entry: asked.entry } as T;
-      }
-      case "vault_update": {
-        const asked = args as VaultUpdate;
-        space.vaultUpdates.push(asked);
-        // A change that names no field would change nothing, so the Space
-        // refuses it rather than writing an event about nothing.
-        if (asked.label == null && asked.hint == null && asked.bots == null) {
-          throw refuseCommand("invalid_argument", "no field to change");
-        }
-        const entry = space.vaultEntries.find((known) => known.entry === asked.entry);
-        if (!entry) throw refuseCommand("not_found", "no such Vault entry");
-        // Only the named fields change; an absent one keeps the recorded value.
-        if (asked.label !== undefined && asked.label !== null) entry.label = asked.label;
-        if (asked.hint !== undefined && asked.hint !== null) entry.hint = asked.hint;
-        if (asked.bots !== undefined && asked.bots !== null) entry.bots = asked.bots;
-        // The Space writes the change to the record, so the page hears about its
-        // own answer the way it hears about another client's.
-        emit("neha.vault.updated", {
-          entry: entry.entry,
-          owner: entry.owner,
-          label: entry.label,
-          hint: entry.hint,
-          bots: entry.bots,
-          value_replaced: false,
-        });
-        return { entry: entry.entry, user: account.id } as T;
-      }
-      case "vault_replace": {
-        const asked = args as { entry: string; value: string };
-        space.vaultReplacements.push({ entry: asked.entry, value: asked.value });
-        const entry = space.vaultEntries.find((known) => known.entry === asked.entry);
-        if (!entry) throw refuseCommand("not_found", "no such Vault entry");
-        space.vaultValues[asked.entry] = asked.value;
-        // Replacing the value is the repair a needs-attention entry asked for:
-        // the sealed value now opens.
-        entry.readable = true;
-        // The record states that the value changed, never the value.
-        emit("neha.vault.updated", {
-          entry: entry.entry,
-          owner: entry.owner,
-          label: entry.label,
-          hint: entry.hint,
-          bots: entry.bots,
-          value_replaced: true,
-        });
-        return { entry: entry.entry, user: account.id } as T;
-      }
-      case "vault_submit": {
-        const asked = args as { request: string; value: string };
-        space.vaultSubmits.push(asked);
-        if (vaultGate) await vaultGate;
-        const waiting = space.vaultRequests.find((request) => request.request === asked.request);
-        if (!waiting) throw refuseCommand("not_found", "no such credential request");
-        if (space.expiredCommands.includes("vault_submit"))
-          return { request: waiting.request, run: waiting.run, status: "expired" } as T;
-        // The request stays in the Chat's record with its answer, so opening the
-        // Chat again still shows the saved Card.
-        waiting.saved = true;
-        // A save under a taken name replaces the entry the request names.
-        if (waiting.replace) {
-          space.vaultEntries = space.vaultEntries.filter(
-            (entry) => entry.entry !== waiting.replace,
-          );
-        }
-        space.vaultSeq += 1;
-        const saved: VaultEntry = {
-          entry: `e${space.vaultSeq}`,
-          kind: waiting.kind,
-          name: waiting.name,
-          label: waiting.label,
-          hint: waiting.purpose,
-          bots: { chosen: [waiting.bot] },
-          readable: true,
-          last_used: null,
-          owner: account.id,
-        };
-        space.vaultEntries = [...space.vaultEntries, saved];
-        // The Space writes the save to the record; the value travels nowhere it
-        // records.
-        emit("neha.vault.saved", {
-          entry: saved.entry,
-          owner: saved.owner,
-          kind: saved.kind,
-          name: saved.name,
-          label: saved.label,
-          hint: saved.hint,
-          bots: saved.bots,
-          request: waiting.request,
-          replaced: waiting.replace ?? null,
-        });
-        return { request: waiting.request, entry: saved.entry, run: waiting.run } as T;
-      }
-      case "vault_decline": {
-        const asked = args as { request: string };
-        space.vaultDeclines.push(asked.request);
-        if (vaultGate) await vaultGate;
-        const waiting = space.vaultRequests.find((request) => request.request === asked.request);
-        if (!waiting) throw refuseCommand("not_found", "no such credential request");
-        if (space.expiredCommands.includes("vault_decline"))
-          return { request: waiting.request, run: waiting.run, status: "expired" } as T;
-        waiting.declined = true;
-        emit("neha.vault.declined", {
-          request: waiting.request,
-          run: waiting.run,
-          user: account.id,
-        });
-        return { request: waiting.request, run: waiting.run } as T;
-      }
+      case "vault_list":
+      case "vault_remove":
+      case "vault_update":
+      case "vault_replace":
+      case "vault_submit":
+      case "vault_decline":
+        return vault.command<T>(name, args);
       case "catalog_list":
         return space.vendors.map((known) => ({ ...known })) as T;
       case "catalog_status":
