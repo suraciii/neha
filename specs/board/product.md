@@ -65,9 +65,9 @@ The owner of a Task can reopen a completed Task by moving it to ready. A cancele
 
 ## Claims
 
-A claim is a lease with an epoch and a token. Only the newest claim can change a Task's state.
+A claim is a lease with an epoch and a claim token. Only the newest claim can change a Task's state.
 
-A claim ends when the work ends, when the Task becomes blocked or canceled, or when its lease expires. A lease expires by the clock alone, and a stale token changes nothing.
+A claim ends when the work ends, when the Task becomes blocked or canceled, or when its lease expires. A lease expires by the clock alone, and a stale claim token changes nothing.
 
 A Bot claims a Task only when it can write in the Task's conversation. Writing a Message is not claiming.
 
