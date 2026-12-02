@@ -2,291 +2,32 @@
 //! listings both read.
 //!
 //! A Vault value never enters the record: the handlers seal it beside the
-//! record and write an event that names only the sealed generation. The
-//! listing reads the projection under the state lock, then probes SQLite
-//! after releasing it.
-
-use std::collections::HashMap;
-use std::sync::Mutex;
+//! record and write an event that names only the sealed generation. Shared
+//! availability, listing, and delivery rules live in [`crate::vault`].
 
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use neha::surface::{VaultSet, VaultUpdate};
 use neha::vault::{
-    MAX_ENTRIES as MAX_VAULT_ENTRIES, VaultBots, VaultKind, check_bots, check_hint,
-    check_kind_usable, check_label, check_name, check_value, secret_variable,
+    MAX_ENTRIES as MAX_VAULT_ENTRIES, VaultBots, check_bots, check_hint, check_kind_usable,
+    check_label, check_name, check_value, secret_variable,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::conversation::drafts::MessageDraft;
 use crate::identity::Account;
-use crate::secrets::{Secrets, SecretsError};
 use crate::server::ApiError;
-use crate::state::{RunStatus, State};
-use crate::store::{Store, StoreError, StoredVaultValue, VaultValueWrite};
+use crate::state::RunStatus;
+use crate::store::VaultValueWrite;
+
+#[cfg(test)]
+pub(super) use crate::vault::vault_entry_readable;
+pub(super) use crate::vault::{vault_list_json, vault_listing};
 
 use super::{
-    CommandContext, Outcome, VAULT_DELIVERY_ATTEMPTS, append, append_with_vault,
-    can_use_bot_or_not_found, known_usage, recorded_outcome, replay_owned,
+    CommandContext, Outcome, append, append_with_vault, can_use_bot_or_not_found, known_usage,
+    recorded_outcome, replay_owned,
 };
-
-/// The last recorded use of one Vault entry, as a listing shows it.
-///
-/// It is the `neha.vault.used` event's timestamp and Bot, plus the Bot's name
-/// from the projection. No Computer, value, or generation is part of it.
-struct ListedVaultUse {
-    at: neha::time::Timestamp,
-    bot: Id,
-    bot_name: Option<String>,
-}
-
-/// One Vault entry as a listing shows it.
-///
-/// A value is never part of this, and neither is its sealed generation: the
-/// listing reads the value only to say whether the entry is readable, after the
-/// state lock is released.
-pub(super) struct VaultListEntry {
-    pub(super) entry: Id,
-    kind: VaultKind,
-    name: String,
-    label: String,
-    hint: String,
-    bots: VaultBots,
-    pub(super) owner: Id,
-    pub(super) sealed: Option<Id>,
-    last_used: Option<ListedVaultUse>,
-}
-
-/// One credential request as a listing shows it.
-struct VaultListRequest {
-    request: Id,
-    run: Id,
-    chat: Id,
-    bot: Id,
-    kind: VaultKind,
-    name: String,
-    label: String,
-    purpose: String,
-    replace: Option<Id>,
-    saved: bool,
-    declined: bool,
-    expired: bool,
-    expires_at: Option<neha::time::Timestamp>,
-}
-
-/// The record-backed part of one Vault listing.
-///
-/// It is read while the state lock is held and then returned by value, so the
-/// per-entry readable probes happen without holding the state lock while they
-/// read stored values.
-pub(super) struct VaultListing {
-    pub(super) entries: Vec<VaultListEntry>,
-    requests: Vec<VaultListRequest>,
-}
-
-/// Reads the entries and requests a listing shows from the projection.
-///
-/// The caller holds the state lock; the readable flags are filled in later by
-/// [`vault_list_json`], outside it.
-pub(super) fn vault_listing(state: &State, viewer: Id, chat: Option<Id>) -> VaultListing {
-    let entries = state
-        .vault_entries_of(viewer)
-        .into_iter()
-        .map(|entry| {
-            // The Bot's name comes from the same projection snapshot as the
-            // use: a Bot the record no longer holds leaves the name null.
-            let last_used = state
-                .vault_last_use(entry.entry)
-                .map(|(at, bot)| ListedVaultUse {
-                    at,
-                    bot,
-                    bot_name: state.bots.get(&bot).map(|bot| bot.name.clone()),
-                });
-            VaultListEntry {
-                entry: entry.entry,
-                kind: entry.kind,
-                name: entry.name.clone(),
-                label: entry.label.clone(),
-                hint: entry.hint.clone(),
-                bots: entry.bots.clone(),
-                owner: entry.owner,
-                sealed: entry.sealed,
-                last_used,
-            }
-        })
-        .collect();
-    let requests = match chat {
-        Some(chat) => state.vault_requests_in(viewer, chat),
-        None => state.vault_requests_for(viewer),
-    };
-    let requests = requests
-        .into_iter()
-        .map(|request| VaultListRequest {
-            request: request.request,
-            run: request.run,
-            chat: request.chat,
-            bot: request.bot,
-            kind: request.kind,
-            name: request.name.clone(),
-            label: request.label.clone(),
-            purpose: request.purpose.clone(),
-            replace: request.replace,
-            saved: request.saved,
-            declined: request.declined,
-            expired: request.expired,
-            expires_at: request.expires_at,
-        })
-        .collect();
-
-    VaultListing { entries, requests }
-}
-
-/// Answers one Vault listing, probing each entry's value.
-///
-/// The listed entry ids are queried in one batch. There is no value and no
-/// reason in the answer: the flag is the whole signal. A healthy replacement
-/// that lands during the probe re-reads only the changed row.
-pub(super) async fn vault_list_json(
-    listing: VaultListing,
-    store: &Store,
-    secrets: &Secrets,
-    state: &Mutex<State>,
-) -> Value {
-    let ids: Vec<Id> = listing.entries.iter().map(|entry| entry.entry).collect();
-    let mut values = store.vault_values_for(&ids).await.unwrap_or_else(|error| {
-        tracing::warn!(
-            target: "neha::vault",
-            event = "vault.listing.unreadable",
-            error = %error,
-            "cannot read stored Vault values; the listing marks the entries unreadable"
-        );
-        HashMap::new()
-    });
-    let mut entries = Vec::with_capacity(listing.entries.len());
-    for entry in listing.entries {
-        let readable = vault_entry_readable(
-            store,
-            secrets,
-            state,
-            entry.entry,
-            entry.owner,
-            entry.sealed,
-            &mut values,
-        )
-        .await;
-        let last_used = match entry.last_used {
-            Some(last_used) => json!({
-                "at": last_used.at,
-                "bot": last_used.bot,
-                "bot_name": last_used.bot_name,
-            }),
-            None => Value::Null,
-        };
-        entries.push(json!({
-            "entry": entry.entry,
-            "kind": entry.kind,
-            "name": entry.name,
-            "label": entry.label,
-            "hint": entry.hint,
-            "bots": entry.bots,
-            "owner": entry.owner,
-            "readable": readable,
-            "last_used": last_used,
-        }));
-    }
-    let requests: Vec<Value> = listing
-        .requests
-        .into_iter()
-        .map(|request| {
-            json!({
-                "request": request.request,
-                "run": request.run,
-                "chat": request.chat,
-                "bot": request.bot,
-                "kind": request.kind,
-                "name": request.name,
-                "label": request.label,
-                "purpose": request.purpose,
-                "replace": request.replace,
-                "saved": request.saved,
-                "declined": request.declined,
-                "expired": request.expired,
-                "expires_at": request.expires_at,
-            })
-        })
-        .collect();
-
-    json!({"entries": entries, "requests": requests})
-}
-
-/// Whether one listed entry's current value opens.
-///
-/// The initial rows come from the listing's batch query. Only an entry whose
-/// projection changed while it was probed is queried again.
-pub(super) async fn vault_entry_readable(
-    store: &Store,
-    secrets: &Secrets,
-    state: &Mutex<State>,
-    entry: Id,
-    mut owner: Id,
-    mut sealed: Option<Id>,
-    values: &mut HashMap<Id, StoredVaultValue>,
-) -> bool {
-    for _ in 0..VAULT_DELIVERY_ATTEMPTS {
-        let readable = open_stored_vault_value(secrets, entry, owner, sealed, values).is_ok();
-        let current = state.lock().ok().and_then(|state| {
-            state
-                .vault_entry(entry)
-                .map(|view| (view.owner, view.sealed))
-        });
-        match current {
-            None => return false,
-            Some((current_owner, current_sealed))
-                if current_owner != owner || current_sealed != sealed =>
-            {
-                owner = current_owner;
-                sealed = current_sealed;
-                if refresh_vault_value(store, entry, values).await.is_err() {
-                    return false;
-                }
-            }
-            Some(_) => return readable,
-        }
-    }
-
-    false
-}
-
-/// Opens a row only when it belongs to the projected owner and generation.
-pub(super) fn open_stored_vault_value(
-    secrets: &Secrets,
-    entry: Id,
-    owner: Id,
-    sealed: Option<Id>,
-    values: &HashMap<Id, StoredVaultValue>,
-) -> Result<String, SecretsError> {
-    let sealed = sealed.ok_or(SecretsError::Corrupt)?;
-    let row = values.get(&entry).ok_or(SecretsError::Corrupt)?;
-    if row.owner != owner || row.sealed != sealed {
-        return Err(SecretsError::Corrupt);
-    }
-    secrets.open_vault_value(entry, owner, sealed, &row.ciphertext)
-}
-
-/// Re-reads one changed entry without turning a query failure into a missing row.
-pub(super) async fn refresh_vault_value(
-    store: &Store,
-    entry: Id,
-    values: &mut HashMap<Id, StoredVaultValue>,
-) -> Result<(), StoreError> {
-    let rows = store.vault_values_for(&[entry]).await?;
-    if let Some(row) = rows.get(&entry) {
-        values.insert(entry, row.clone());
-    } else {
-        values.remove(&entry);
-    }
-    Ok(())
-}
 
 /// Returns the refusal a Vault rule gives, in words a caller reads.
 ///

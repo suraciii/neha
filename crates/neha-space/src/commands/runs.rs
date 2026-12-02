@@ -60,7 +60,14 @@ use crate::state::{
     BotView, ComputerView, MemoryView, ModelView, ProviderView, RuleView, RunStatus, State,
     VaultRequestView,
 };
-use crate::store::{AppendRequest, ContinuationWrite, Store, StoredVaultValue, VaultValueWrite};
+use crate::store::{AppendRequest, ContinuationWrite, Store, VaultValueWrite};
+use crate::vault::open_stored_vault_value;
+
+#[cfg(test)]
+pub(super) use crate::vault::{
+    UnreadableSecret, VaultRead, read_selected_vault_value, read_selected_vault_value_bounded,
+};
+pub(super) use crate::vault::{VaultSelection, VaultValueRef, secret_environment};
 
 use super::mcp::{STDIO_CALL_TIMEOUT, StdioDeadline, selected_mcp_credential, stdio_spec};
 #[cfg(any(test, feature = "test-support"))]
@@ -73,9 +80,9 @@ use super::{
     CommandContext, MCP_CREDENTIAL_REFUSAL, MCP_VAULT_REFUSAL, Outcome, VAULT_WITHHELD_FAILURE,
     VAULT_WITHHELD_SUCCESS, append, apply, existing, existing_outcome, is_memory_call,
     is_plan_call, is_question_call, is_vault_call, json_error, memory_entry_json,
-    memory_limits_json, memory_used_json, open_stored_vault_value, preflight_bot,
-    provider_protocol, read, refresh_vault_value, replayed_memory_answer, replayed_plan_answer,
-    replayed_question_answer, replayed_vault_answer, store_error,
+    memory_limits_json, memory_used_json, preflight_bot, provider_protocol, read,
+    replayed_memory_answer, replayed_plan_answer, replayed_question_answer, replayed_vault_answer,
+    store_error,
 };
 
 /// Whether the account may stop the Run.
@@ -1718,196 +1725,6 @@ fn final_message_draft(
     Ok((message, draft))
 }
 
-/// The current value projection for an entry this delivery may use.
-///
-/// `None` means the entry is gone or this Bot may no longer use it.
-fn current_vault_value(
-    state: &Mutex<State>,
-    owner: Id,
-    bot: Id,
-    entry: Id,
-) -> Result<Option<VaultValueRef>, ()> {
-    let state = state.lock().map_err(|_| ())?;
-    Ok(state
-        .usable_vault_entries(owner, bot)
-        .into_iter()
-        .find(|view| view.entry == entry)
-        .map(|view| VaultValueRef {
-            entry: view.entry,
-            owner: view.owner,
-            sealed: view.sealed,
-            strict: None,
-        }))
-}
-
-/// Opens the value the record names for one entry, retrying a changed projection.
-///
-/// The initial rows come from the selection's batch query. Every open result is
-/// classified against a projection read after it: a removed entry or revoked Bot
-/// is unavailable, a stable missing or corrupt row is unreadable, and a healthy
-/// replacement re-reads only this entry before the bounded retry expires.
-pub(super) async fn read_selected_vault_value(
-    store: &Store,
-    state: &Mutex<State>,
-    secrets: &Secrets,
-    owner: Id,
-    bot: Id,
-    selected: VaultValueRef,
-    values: &mut HashMap<Id, StoredVaultValue>,
-) -> Result<VaultRead, String> {
-    read_selected_vault_value_bounded(
-        store,
-        state,
-        secrets,
-        owner,
-        bot,
-        selected,
-        values,
-        VAULT_DELIVERY_ATTEMPTS,
-    )
-    .await
-}
-
-/// The bounded form of [`read_selected_vault_value`], with the retry count the
-/// caller allows. Tests use one attempt to pin what a final replacement leaves
-/// behind.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn read_selected_vault_value_bounded(
-    store: &Store,
-    state: &Mutex<State>,
-    secrets: &Secrets,
-    owner: Id,
-    bot: Id,
-    mut selected: VaultValueRef,
-    values: &mut HashMap<Id, StoredVaultValue>,
-    attempts: usize,
-) -> Result<VaultRead, String> {
-    // The last generation an attempt actually tried, not the one the
-    // projection names after a final replacement: the old value is what the
-    // Computer may already hold, and the caller must be able to keep failing
-    // closed on it.
-    let mut attempted = selected.sealed;
-    for _ in 0..attempts {
-        attempted = selected.sealed;
-        let opened = open_stored_vault_value(
-            secrets,
-            selected.entry,
-            selected.owner,
-            selected.sealed,
-            values,
-        );
-        let Some(current) = current_vault_value(state, owner, bot, selected.entry)
-            .map_err(|_| "the Space state is locked".to_owned())?
-        else {
-            return Ok(VaultRead::Unavailable);
-        };
-        if current.owner != selected.owner || current.sealed != selected.sealed {
-            selected = current;
-            refresh_vault_value(store, selected.entry, values)
-                .await
-                .map_err(|error| format!("cannot read the Vault entry: {error}"))?;
-            continue;
-        }
-
-        return Ok(match opened {
-            Ok(value) => VaultRead::Value(value),
-            Err(_) => VaultRead::Unreadable(attempted),
-        });
-    }
-
-    Ok(VaultRead::Unreadable(attempted))
-}
-
-/// Reads the Vault entries one Bot may use for one User into its actions' env.
-///
-/// Only entries of kind `secret` have an exit in this build: each arrives under
-/// the variable its name derives. The selected rows are queried in one batch.
-/// A value the Space cannot read is left out of this delivery: the other entries
-/// still arrive, and the action runs. The unreadable entries are named so a
-/// strict caller can refuse value-free; no value or failure text is returned. An
-/// entry the User removed or a Bot may no longer use is unavailable, not
-/// unreadable.
-pub(super) async fn secret_environment(
-    store: &Store,
-    state: &Mutex<State>,
-    secrets: &Secrets,
-    owner: Id,
-    bot: Id,
-) -> Result<(Vec<SecretEnv>, Vec<UnreadableSecret>), String> {
-    let entries = vault_secret_entries(state, owner, bot)?;
-    let ids: Vec<Id> = entries.iter().map(|(selected, _)| selected.entry).collect();
-    let mut values = store
-        .vault_values_for(&ids)
-        .await
-        .map_err(|error| format!("cannot read the Vault entries: {error}"))?;
-    let mut environment = Vec::with_capacity(entries.len());
-    let mut unreadable = Vec::new();
-    for (selected, name) in entries {
-        // A name the Vault accepted derives a variable: the name's alphabet
-        // and the reserved-name rule were checked before the entry was saved.
-        let variable = secret_variable(&name)
-            .map_err(|error| format!("the Vault entry \"{name}\" cannot be delivered: {error}"))?;
-        match read_selected_vault_value(store, state, secrets, owner, bot, selected, &mut values)
-            .await?
-        {
-            VaultRead::Value(value) => environment.push(SecretEnv {
-                entry: selected.entry,
-                variable,
-                value,
-            }),
-            VaultRead::Unreadable(sealed) => {
-                tracing::warn!(
-                    target: "neha::vault",
-                    event = "vault.fail",
-                    entry = %selected.entry,
-                    name = %name,
-                    "cannot read a Vault entry; leaving it out of the delivery"
-                );
-                unreadable.push(UnreadableSecret {
-                    entry: selected.entry,
-                    name,
-                    sealed,
-                });
-            }
-            VaultRead::Unavailable => {}
-        }
-    }
-
-    Ok((environment, unreadable))
-}
-
-/// The Vault entries one Bot may use for one User, with their current projection.
-///
-/// Only entries of kind `secret` have an exit in this build. The list is read
-/// from the record now, so an entry the User removed while the run works is
-/// already gone.
-fn vault_secret_entries(
-    state: &Mutex<State>,
-    owner: Id,
-    bot: Id,
-) -> Result<Vec<(VaultValueRef, String)>, String> {
-    let state = state
-        .lock()
-        .map_err(|_| "the Space state is locked".to_owned())?;
-
-    Ok(state
-        .usable_vault_entries(owner, bot)
-        .into_iter()
-        .filter(|entry| entry.kind == VaultKind::Secret)
-        .map(|entry| {
-            (
-                VaultValueRef {
-                    entry: entry.entry,
-                    owner: entry.owner,
-                    sealed: entry.sealed,
-                    strict: None,
-                },
-                entry.name.clone(),
-            )
-        })
-        .collect())
-}
-
 /// Returns the environment a run's shell uses to reach its Space.
 ///
 /// The token is issued per run and lives only in this process; the environment
@@ -2924,70 +2741,6 @@ pub(crate) fn prepare_recovery(
         base_usage,
         unknown: None,
     })))
-}
-
-/// One Vault entry a run's actions receive through their environment.
-///
-/// The value is unsealed only here: it enters the action's env and is scrubbed
-/// from everything the run records. It never enters the record itself.
-pub(super) struct SecretEnv {
-    /// The entry's identifier, for the audit.
-    pub(super) entry: Id,
-    /// The variable the value arrives under.
-    pub(super) variable: String,
-    /// The unsealed value.
-    pub(super) value: String,
-}
-
-/// One Vault entry a delivery could not read.
-///
-/// It names the entry, never its bytes and never the failure text: a strict
-/// caller fails value-free, and a degraded caller leaves the entry out.
-pub(super) struct UnreadableSecret {
-    /// The entry's identifier.
-    pub(super) entry: Id,
-    /// The entry's name, for a value-free refusal.
-    pub(super) name: String,
-    /// The generation the action's selection named for the entry.
-    pub(super) sealed: Option<Id>,
-}
-
-/// What one delivery found for one Vault entry.
-///
-/// The class is decided from one post-open snapshot: after every open attempt
-/// the projection is read once more, so a replacement that commits between the
-/// selection and the open can never make an entry come out neither as a value
-/// nor as unreadable.
-pub(super) enum VaultRead {
-    /// The value the record names.
-    Value(String),
-    /// The entry is gone, or this Bot may no longer use it: there is nothing to
-    /// deliver and nothing the Space could not read.
-    Unavailable,
-    /// The record names the entry, but its value cannot be read. Ordinary
-    /// delivery leaves it out; a strict caller refuses value-free. It carries
-    /// the generation the post-open snapshot named, so a later replacement
-    /// cannot hide which value was unreadable.
-    Unreadable(Option<Id>),
-}
-
-/// How many times a Vault read re-selects an entry while a replacement rotates it.
-///
-/// Delivery and the listing both read a generation outside the state lock and
-/// check it again after; the bound keeps a stream of replacements from spinning
-/// a read, and a healthy rotation needs one retry.
-pub(crate) const VAULT_DELIVERY_ATTEMPTS: usize = 3;
-
-/// The projected identity and generation of one Vault value.
-#[derive(Clone, Copy)]
-pub(super) struct VaultValueRef {
-    pub(super) entry: Id,
-    pub(super) owner: Id,
-    pub(super) sealed: Option<Id>,
-    /// When set, the generation the record must still name: a historical value
-    /// that was unreadable in this action's selection may not be replaced by a
-    /// different value and then scrubbed as if it were the old one.
-    pub(super) strict: Option<Option<Id>>,
 }
 
 /// The bytes each kind of one Bot's memory has left after one write leaves
@@ -5097,25 +4850,6 @@ pub(super) struct RedactingRuntime<'a> {
     pub(super) screens: &'a crate::screens::Screens,
     /// Why a served call wants the run to wait, once.
     pub(super) standing_aside: Mutex<Option<Yield>>,
-}
-
-/// The Vault entries one run's action receives, resolved when it runs.
-///
-/// A run's Vault can change while it works: the User may remove an entry, or
-/// answer another request. Every action resolves its own entries, and the
-/// environment, the `neha.vault.used` audit, and the result scrubber all read
-/// this one selection. An unreadable entry is left out of all three; a strict
-/// caller refuses it before it acts.
-#[derive(Default)]
-pub(super) struct VaultSelection {
-    /// The variables the action's env adds, after the Space's own.
-    pub(super) environment: Vec<(String, String)>,
-    /// The entries the audit names.
-    pub(super) entries: Vec<Id>,
-    /// The values the recorded result must not carry.
-    pub(super) values: Vec<String>,
-    /// The entries this selection could not read.
-    pub(super) unreadable: Vec<UnreadableSecret>,
 }
 
 /// The client one accepted MCP answer's app is read from.
