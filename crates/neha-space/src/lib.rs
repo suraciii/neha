@@ -38,6 +38,7 @@ pub mod state;
 pub mod stdio;
 pub mod store;
 pub mod ticket;
+mod vault;
 pub mod workers;
 
 pub use blobs::{Blobs, BlobsError};
