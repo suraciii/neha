@@ -1,0 +1,278 @@
+import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { describe, expect, it, vi } from "vitest";
+import type { Group, Message, QuestionView } from "@/shared/api";
+import { space } from "@/test/fakeSpace";
+import { drain, element, openChat, record, renderApp, rosterRow, useView } from "@/test/view";
+
+vi.mock("@/shared/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/api")>()),
+  Commands: (await import("@/test/fakeSpace")).FakeCommands,
+}));
+
+const question: QuestionView = {
+  question: "q1",
+  answer: null,
+  message: "mq",
+  run: "rq",
+  chat: "h1",
+  bot: "b1",
+  acting: "u1",
+  step: 1,
+  index: 0,
+  call: "cq",
+  input: { text: "Which environment?", options: ["Staging", "Production"] },
+  decision: null,
+  expired: false,
+  expires_at: null,
+  closed: false,
+  seq: "1",
+};
+
+function ask() {
+  space.questions.push({ ...question });
+  space.messages.push({
+    id: "mq",
+    chat: "h1",
+    author: { kind: "bot", id: "b1" },
+    acting: "u1",
+    text: "Which environment?",
+    at: "2026-01-01T00:00:00.000Z",
+    seq: "sm",
+    run: "rq",
+    file: null,
+    card: { kind: "question", input: question.input, question: question.question },
+  } as Message);
+  space.runs.rq = { status: "waiting" };
+  space.statuses.h1 = "waiting";
+  space.activeRuns.h1 = "rq";
+}
+
+useView();
+
+describe("App with Questions", () => {
+  it("restores a historical Question's expiry when the Chat first opens", async () => {
+    ask();
+    space.questions = space.questions.map((known) => ({ ...known, expired: true }));
+    const view = await openChat();
+    await waitFor(() =>
+      expect(element(view, ".question").textContent).toContain("Question expired"),
+    );
+    expect(view.container.querySelector(".question form")).toBeNull();
+    expect(space.asked).toContain("question_list");
+  });
+
+  it("uses the Space's closed state for a Question whose Run already stopped", async () => {
+    ask();
+    space.questions = space.questions.map((known) => ({ ...known, closed: true }));
+    space.runs.rq = { status: "cancelled" };
+    space.statuses.h1 = "idle";
+    space.activeRuns.h1 = null;
+    const view = await openChat();
+    await waitFor(() =>
+      expect(element(view, ".question").textContent).toContain("Question closed"),
+    );
+    expect(view.container.querySelector(".question form")).toBeNull();
+  });
+
+  it("keeps a decision that arrives before a delayed pending Question list", async () => {
+    ask();
+    space.holdQuestions();
+    const view = renderApp();
+    await waitFor(() => expect(space.handlers).not.toBeNull());
+    await waitFor(() => expect(space.asked).toContain("question_list"));
+    record("neha.question.decided", {
+      question: "q1",
+      run: "rq",
+      user: "u1",
+      decision: { kind: "skipped" },
+    });
+    space.releaseQuestions();
+    await waitFor(() => expect(element(view, ".question").textContent).toContain("Skipped"));
+    expect(view.container.querySelector(".question form")).toBeNull();
+  });
+
+  it("does not leak one Conversation's Question into another Conversation's wait", async () => {
+    ask();
+    space.chats = [space.chat, space.otherChat];
+    space.statuses.h2 = "waiting";
+    space.activeRuns.h2 = "r2";
+    space.runs.r2 = { status: "waiting", approval: "a2" };
+    space.approvals.push({
+      approval: "a2",
+      run: "r2",
+      bot: "b2",
+      chat: "h2",
+      action: "act2",
+      step: 1,
+      tool: "shell",
+      summary: "printf hi",
+      reason: "first_use_local",
+      rule: null,
+    });
+    const view = await openChat();
+    expect(element(view, ".composer__redirect").textContent).toContain("answers");
+    const rows = view.container.querySelectorAll<HTMLButtonElement>(".roster__row");
+    const second = rows[1];
+    if (!second) throw new Error("no second Chat");
+    fireEvent.click(second);
+    await waitFor(() => expect(element(view, '[data-approval="a2"]')).toBeTruthy());
+    expect(element(view, ".chat__head").textContent).not.toContain("Bot has a question");
+    expect(element(view, ".composer__redirect").textContent).not.toContain("answers");
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      value: vi.fn(),
+    });
+    try {
+      fireEvent.click(element<HTMLButtonElement>(view, ".chat__attention"));
+      await waitFor(() => expect(document.activeElement?.getAttribute("data-approval")).toBe("a2"));
+    } finally {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
+  });
+
+  it("focuses the Question Card named by a notification link", async () => {
+    ask();
+    history.replaceState(null, "", "/?chat=h1&question=q1");
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      value: vi.fn(),
+    });
+    const view = renderApp();
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-question")).toBe("q1"));
+    expect(view.container.querySelector(".question form")).not.toBeNull();
+    delete (Element.prototype as Partial<Element>).scrollIntoView;
+  });
+
+  it("refreshes Group Question outcomes when the Group state changes", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Launch",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [
+        { member: { kind: "user", id: "u1" } },
+        { member: { kind: "bot", id: "b1" }, added_by: "u1" },
+      ],
+      status: "idle",
+      active_runs: [],
+    };
+    space.groups = [group];
+    space.extraBots = [space.otherBot];
+    space.questions = [{ ...question, chat: "g1", seq: "1" }];
+    space.groupMessages = [
+      {
+        id: "mq",
+        chat: "g1",
+        author: { kind: "bot", id: "b1" },
+        acting: "u1",
+        text: "Which environment?",
+        at: "2026-01-01T00:00:00.000Z",
+        seq: "1",
+        run: "rq",
+        file: null,
+        card: { kind: "question", input: question.input, question: "q1" },
+      } as Message,
+    ];
+    const view = await openChat();
+    fireEvent.click(rosterRow(view, "Launch"));
+    await waitFor(() => expect(element(view, ".question form")).not.toBeNull());
+    space.questions = space.questions.map((known) => ({
+      ...known,
+      decision: { kind: "skipped" },
+    }));
+    record("neha.group.state_changed", { group: "g1", status: "working" });
+    await waitFor(() => expect(element(view, ".question").textContent).toContain("Skipped"));
+  });
+
+  it("projects requested and decided events into the Message's Card", async () => {
+    ask();
+    const view = await openChat();
+    record("neha.message.added", {
+      message: "mq",
+      chat: "h1",
+      text: "Which environment?",
+      run: "rq",
+      card: { kind: "question", input: question.input, question: "q1" },
+    });
+    record("neha.question.requested", { ...question });
+    await waitFor(() =>
+      expect(element(view, ".question h3").textContent).toBe("Which environment?"),
+    );
+    expect(element(view, ".question h3").textContent).toBe("Which environment?");
+    expect(element(view, ".chat__head").textContent).toContain("Bot has a question");
+
+    record("neha.question.decided", {
+      question: "q1",
+      run: "rq",
+      user: "u1",
+      decision: { kind: "answered", text: "Production", option: 1 },
+    });
+    await waitFor(() => expect(element(view, ".question").textContent).toContain("Production"));
+    expect(view.container.querySelector(".question form")).toBeNull();
+  });
+
+  it("projects a Question's expiry event without an earlier decision", async () => {
+    ask();
+    const view = await openChat();
+    record("neha.question.expired", { question: "q1", run: "rq" });
+    await waitFor(() =>
+      expect(element(view, ".question").textContent).toContain("Question expired"),
+    );
+    expect(view.container.querySelector(".question form")).toBeNull();
+  });
+
+  it("sends a Question decision through the command channel", async () => {
+    ask();
+    const view = await openChat();
+    record("neha.message.added", {
+      message: "mq",
+      chat: "h1",
+      text: "Which environment?",
+      run: "rq",
+      card: { kind: "question", input: question.input, question: "q1" },
+    });
+    record("neha.question.requested", { ...question });
+    await waitFor(() => expect(view.container.querySelector(".question form")).not.toBeNull());
+    fireEvent.click(view.getByRole("button", { name: "Skip" }));
+    await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
+    expect(space.questionDecisions[0]).toEqual({ question: "q1", decision: { kind: "skipped" } });
+    await waitFor(() => expect(element(view, ".question").textContent).toContain("Skipped"));
+  });
+
+  it("waits for the expired event when a Question response races expiry", async () => {
+    ask();
+    space.expiredCommands.push("question_decide");
+    const view = await openChat();
+    fireEvent.click(view.getByRole("button", { name: "Skip" }));
+    await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
+    await drain();
+    expect(element(view, ".question").textContent).not.toContain("Skipped");
+    expect(view.container.querySelector(".chat__stop")).not.toBeNull();
+    record("neha.question.expired", { question: "q1", run: "rq" });
+    await waitFor(() =>
+      expect(element(view, ".question").textContent).toContain("Question expired"),
+    );
+  });
+
+  it("takes the Approval's expiry from the record event", async () => {
+    space.approvals.push({
+      approval: "a1",
+      run: "r1",
+      bot: "b1",
+      chat: "h1",
+      action: "act1",
+      step: 1,
+      tool: "shell",
+      summary: "printf hi",
+      reason: "first_use_local",
+      rule: null,
+    });
+    const view = await openChat();
+    expect(view.container.querySelectorAll(".approval__actions button")).toHaveLength(2);
+    record("neha.approval.expired", { approval: "a1", run: "r1" });
+    await waitFor(() =>
+      expect(element(view, ".approval__outcome").textContent).toContain("Approval expired"),
+    );
+    expect(view.container.querySelector(".approval__actions")).toBeNull();
+  });
+});

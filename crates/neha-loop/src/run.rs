@@ -273,6 +273,8 @@ pub enum Waiting {
     Approval(WaitingApproval),
     /// A credential request waits for the User to save or decline it.
     Credential(WaitingCredential),
+    /// A Question waits for the User to answer or skip it.
+    Question(WaitingQuestion),
 }
 
 /// Why a Bot stands aside from its work.
@@ -319,12 +321,36 @@ pub struct WaitingCredential {
     pub arguments: Value,
 }
 
+/// The Question call a run waits on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WaitingQuestion {
+    /// The step that holds the request.
+    pub step: u32,
+    /// The call's position among the step's calls, from zero.
+    pub index: u32,
+    /// The call's identifier, which its tool result answers under.
+    pub call: String,
+    /// The tool the Model called.
+    pub tool: String,
+    /// The call's arguments as the record keeps them.
+    pub arguments: Value,
+}
+
 /// What one Vault tool call returned.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VaultAnswer {
     /// The Space answered the call; the text is what the Model reads.
     Answered(String),
     /// The User must answer a credential request first.
+    Wait,
+}
+
+/// What one Question tool call returned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QuestionAnswer {
+    /// The Space answered the call; the text is what the Model reads.
+    Answered(String),
+    /// The User must answer the Question first.
     Wait,
 }
 
@@ -461,6 +487,18 @@ pub trait Recorder {
         step: u32,
         call: &RecordedCall,
     ) -> impl Future<Output = Result<VaultAnswer, LoopError>> + Send;
+
+    /// Runs one Question call and returns what the Model reads.
+    ///
+    /// A Question is a record operation by the Space: it starts no action and
+    /// asks no approval. A Question the User must answer ends the run with
+    /// [`RunOutcome::Waiting`]; an answer, skip, or expiry is recorded so a
+    /// replay returns the same text.
+    fn question(
+        &mut self,
+        step: u32,
+        call: &RecordedCall,
+    ) -> impl Future<Output = Result<QuestionAnswer, LoopError>> + Send;
 
     /// Returns the instruction the next ordinary request reads, rebuilt from
     /// the record, or `None` when the request keeps the one it carries.
@@ -931,6 +969,30 @@ where
                         }
                     }
                 }
+                // A Question is a Space record operation like a Vault call:
+                // it starts no Computer action and asks no approval. The Bot
+                // Message and Card commit with the request, and the run waits
+                // until the acting User answers, skips, or it expires.
+                if call.recorded.server.is_none() && tools::is_question(&call.recorded.tool) {
+                    match recorder.question(step, &call.recorded).await? {
+                        QuestionAnswer::Answered(text) => {
+                            messages.push(Message::tool_result(call.recorded.call, text));
+                            continue;
+                        }
+                        QuestionAnswer::Wait => {
+                            let recorded = call.recorded;
+                            return Ok(RunOutcome::Waiting {
+                                waiting: Waiting::Question(WaitingQuestion {
+                                    step,
+                                    index: index as u32,
+                                    call: recorded.call,
+                                    tool: recorded.tool,
+                                    arguments: recorded.arguments,
+                                }),
+                            });
+                        }
+                    }
+                }
                 // The action the User approved runs under its recorded identifier
                 // and is not asked for again, even when a tool it needed is no
                 // longer offered: the card, the action's start, and its result
@@ -1109,6 +1171,9 @@ where
                     }
                     (None, false, Ok(tools::Call::Vault(_))) => {
                         ActionResult::failed("a Vault tool is not a Computer action")
+                    }
+                    (None, false, Ok(tools::Call::Question(_))) => {
+                        ActionResult::failed("a Question is not a Computer action")
                     }
                     (None, false, Err(error)) => ActionResult::failed(error),
                 };
@@ -1479,6 +1544,9 @@ where
         Ok(tools::Call::Vault(_)) => Err(LoopError::Resume(
             "a Vault call was given to the memory recorder".to_owned(),
         )),
+        Ok(tools::Call::Question(_)) => Err(LoopError::Resume(
+            "a Question was given to the memory recorder".to_owned(),
+        )),
         // A refusal is a memory tool result: the record keeps it, and a replay
         // returns it instead of refusing again.
         Err(refusal) => {
@@ -1727,10 +1795,10 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        Anchor, Authorization, Compaction, Dispatched, LoopError, RecordedCall, Recorder, Resume,
-        RunOutcome, RunRequest, Runtime, VaultAnswer, Waiting, WaitingApproval, WaitingCredential,
-        Yield, call_id, chars_of, context_threshold, estimate_tokens, fingerprinted, message_chars,
-        project, run,
+        Anchor, Authorization, Compaction, Dispatched, LoopError, QuestionAnswer, RecordedCall,
+        Recorder, Resume, RunOutcome, RunRequest, Runtime, VaultAnswer, Waiting, WaitingApproval,
+        WaitingCredential, Yield, call_id, chars_of, context_threshold, estimate_tokens,
+        fingerprinted, message_chars, project, run,
     };
     use crate::model::{
         Continuation, Message, Model, ModelFailure, ModelReply, ModelRequest, Role, ToolCall,
@@ -2102,6 +2170,14 @@ mod tests {
                 .unwrap_or_else(|| VaultAnswer::Answered("the Vault answered".to_owned())))
         }
 
+        async fn question(
+            &mut self,
+            _step: u32,
+            _call: &RecordedCall,
+        ) -> Result<QuestionAnswer, LoopError> {
+            Ok(QuestionAnswer::Answered("the Question answered".to_owned()))
+        }
+
         async fn compact(
             &mut self,
             step: u32,
@@ -2147,6 +2223,9 @@ mod tests {
             RunOutcome::Waiting {
                 waiting: Waiting::Credential(credential),
             } => panic!("the run waited for a credential: {credential:?}"),
+            RunOutcome::Waiting {
+                waiting: Waiting::Question(question),
+            } => panic!("the run waited for a Question: {question:?}"),
             RunOutcome::Reply { text, .. } => panic!("the run replied {text:?}"),
             RunOutcome::Cancelled => panic!("the run was stopped"),
             RunOutcome::StandingAside { reason, .. } => {
@@ -2164,6 +2243,9 @@ mod tests {
             RunOutcome::Waiting {
                 waiting: Waiting::Approval(approval),
             } => panic!("the run waited for an approval: {approval:?}"),
+            RunOutcome::Waiting {
+                waiting: Waiting::Question(question),
+            } => panic!("the run waited for a Question: {question:?}"),
             RunOutcome::Reply { text, .. } => panic!("the run replied {text:?}"),
             RunOutcome::Cancelled => panic!("the run was stopped"),
             RunOutcome::StandingAside { reason, .. } => {

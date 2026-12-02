@@ -152,7 +152,9 @@ A Bot can also write files, read them back, and run shell commands in its own di
 
 ## A Bot does one thing at a time
 
-A Bot works on one request at a time. A Message that arrives while the Bot works, or while it waits for your approval or answer, redirects the work: the request in progress stops and the new Message becomes the Bot's work. The earlier request ends stopped, not failed.
+A Bot works on one request at a time. A Message that arrives while the Bot works, or while it waits for your approval or credential answer, redirects the work: the request in progress stops and the new Message becomes the Bot's work. The earlier request ends stopped, not failed.
+
+A Message that answers an open Question settles it instead, and the same run continues.
 
 Send a request that keeps the Bot busy, such as a shell command that waits:
 
@@ -174,7 +176,9 @@ A script that already knows a run's id can stop it from the CLI while it works o
 target/debug/neha run stop "$RUN_ID"
 ```
 
-The command prints `Stopped run <id> (cancelled).` It refuses a run that already ended. Without a terminal, `chat send` prints the run's id while the run waits for an approval or credential answer, and in its last line when the run finishes; while the run only works, another client shows the id. The browser's Stop control needs no id.
+The command prints `Stopped run <id> (cancelled).` It refuses a run that already ended. Without a terminal, `chat send` prints the run's id while the run waits for an approval or credential answer. It does the same for a Question.
+
+The id also appears in the last line when the run finishes; while the run only works, another client shows the id. The browser's Stop control needs no id.
 
 A Run can keep a plan of the work the Bot means to do for the request. Print it with:
 
@@ -399,10 +403,9 @@ The terminal's session lasts until it signs out; closing the terminal does not e
 - The Hosted Computer runs in a `bubblewrap` sandbox on the Space's machine. The sandbox mounts the machine's system directories read-only and the Computer's Workspace root as the only place where files persist; the run starts in the Bot's own directory inside it, and Bots on the same Computer can reach each other's directories. It has its own `/tmp` and process list, and it shares the machine's network. It cannot see the Space's record, its secrets, its File store, or another Computer's Workspace.
 - Hosted Computers run only in the Space process in this milestone. Starting, stopping, or deleting one on demand, and worker containers or a Supervisor, are not available.
 - A Hosted Computer has no Vault credential yet; in this milestone it runs in the Space process and has no screen, while a worker-backed Hosted Computer, which this milestone does not run, has a screen its User can watch and take control of and asks before only its first use. [Approvals](approvals.md) covers the gate.
-- An unattended run's approval does not expire yet.
 - Boards arrive in later milestones. Groups support shared history, member management, mentions, replies, parallel Bots, and Approvals; [Chat in a Group](groups.md) covers their limits.
 - Removing a User or leaving a Space, resetting a forgotten password, and managing devices and sessions come later.
-- The browser client covers joining, first-run setup, one-to-one and Group Chat with its live state, tool activity, and the Approvals that wait, plus search, the Bot details panel, the Settings dialog, and the Computers section. It does not show Tasks. Notifications are available in an installed browser client on a public HTTPS origin; see [Notifications](notifications.md).
+- The browser client covers joining, first-run setup, one-to-one and Group Chat with its live state, tool activity, and the Approvals and Questions that wait, plus search, the Bot details panel, the Settings dialog, and the Computers section. It does not show Tasks. Notifications are available in an installed browser client on a public HTTPS origin; see [Notifications](notifications.md).
 - The browser client downloads a File and opens no preview of it. Choosing a file card downloads the File.
 - The Bot's details panel shows a Bot's picture and who can use it. The picture is chosen at creation, or drawn from the name; a User cannot replace it in this version.
 - A Bot on a worker-backed Hosted Computer asks before only the first use of its screen, and that answer writes the screen rules; its details panel adds no rule for those. It still lists and removes its rules for a skill's script or an MCP server's tool, which ask on either Computer.

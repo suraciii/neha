@@ -1433,6 +1433,29 @@ fn waiting_run(sent: &str) -> (String, String) {
     (run_id, approval)
 }
 
+/// Returns the run and Question ids a non-TTY `chat send` left waiting.
+fn waiting_question(sent: &str) -> (String, String) {
+    let advice = sent
+        .lines()
+        .find(|line| line.starts_with("run ") && line.contains("is waiting for question"))
+        .unwrap_or_else(|| panic!("`chat send` must report the waiting Question:\n{sent}"));
+    let run_id = advice
+        .split_whitespace()
+        .nth(1)
+        .expect("the waiting line names the run")
+        .to_owned();
+    let question = advice
+        .split_once("is waiting for question ")
+        .expect("the waiting line names the Question")
+        .1
+        .split(|character: char| character == ';' || character.is_whitespace())
+        .next()
+        .expect("the waiting line names the Question")
+        .to_owned();
+
+    (run_id, question)
+}
+
 /// Returns the run and credential request ids a non-TTY `chat send` left
 /// waiting.
 fn waiting_credential(sent: &str) -> (String, String) {
@@ -5717,6 +5740,272 @@ fn a_local_pairing_uses_the_space_ticket() {
     );
 
     drop(server);
+}
+
+/// A Space and Hosted Bot whose scripted Provider can ask a Question.
+struct QuestionBot {
+    /// The Space; dropping it stops the Bot's runs.
+    _server: SpaceProcess,
+    /// The Space home the CLI commands use.
+    home: PathBuf,
+    /// The signed-in User's saved credential.
+    credential: PathBuf,
+    /// The User's Chat with the Bot.
+    chat: String,
+    /// The fake Provider; aborted before the Space stops.
+    provider_task: tokio::task::JoinHandle<()>,
+    /// Holds the fixture's scratch directory until its processes are gone.
+    _directory: tempfile::TempDir,
+}
+
+impl Drop for QuestionBot {
+    fn drop(&mut self) {
+        self.provider_task.abort();
+    }
+}
+
+async fn question_bot() -> (QuestionBot, Script) {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let (base, script, provider_task) = scripted_provider().await;
+    let (server, _url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            &base,
+            "--model",
+            "test-model",
+        ],
+    );
+    let created = run(&home, &credential, &["bot", "create", "Scout"]);
+    let chat = field(&created, "Chat:");
+
+    (
+        QuestionBot {
+            _server: server,
+            home,
+            credential,
+            chat,
+            provider_task,
+            _directory: directory,
+        },
+        script,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn question_list_show_and_option_answer_follow_the_waiting_run() {
+    let (bot, script) = question_bot().await;
+    let input = serde_json::json!({
+        "text": "Which environment should I change?",
+        "options": ["Staging", "Production"],
+        "detail": "Choose carefully.",
+    });
+    script.call("ask_user", input);
+    script.say("I will change Staging.");
+
+    let sent = run(
+        &bot.home,
+        &bot.credential,
+        &[
+            "chat",
+            "send",
+            "--chat",
+            &bot.chat,
+            "change the environment",
+        ],
+    );
+    let (run_id, question) = waiting_question(&sent);
+    assert!(
+        sent.contains(&format!(
+            "answer with `neha chat send --chat {} <text>`",
+            bot.chat
+        )),
+        "{sent}"
+    );
+    assert!(
+        sent.contains(&format!("neha question skip {question}")),
+        "{sent}"
+    );
+    let shown = run(&bot.home, &bot.credential, &["run", "show", &run_id]);
+    assert!(shown.contains(&format!("  question {question}")), "{shown}");
+
+    let listed = run(&bot.home, &bot.credential, &["question", "list"]);
+    assert!(
+        listed.contains(&format!("{question}  {run_id}  Scout (")),
+        "{listed}"
+    );
+    assert!(
+        listed.contains("Which environment should I change?"),
+        "{listed}"
+    );
+    assert!(listed.contains("1. Staging  2. Production"), "{listed}");
+    assert_eq!(
+        run(
+            &bot.home,
+            &bot.credential,
+            &["question", "list", "--chat", &bot.chat],
+        ),
+        listed
+    );
+    let shown = run(&bot.home, &bot.credential, &["question", "show", &question]);
+    assert!(
+        shown.starts_with(&format!("Question {question}: waiting")),
+        "{shown}"
+    );
+    assert!(shown.contains(&format!("  run {run_id}")), "{shown}");
+    assert!(shown.contains(&format!("  chat {}", bot.chat)), "{shown}");
+    assert!(shown.contains("  detail Choose carefully."), "{shown}");
+    assert!(shown.contains("  option 1 Staging"), "{shown}");
+    assert!(shown.contains("  option 2 Production"), "{shown}");
+
+    let answered = run(
+        &bot.home,
+        &bot.credential,
+        &[
+            "question",
+            "answer",
+            &question,
+            "--option",
+            "1",
+            "Only this account",
+        ],
+    );
+    assert_eq!(
+        answered.trim(),
+        format!("Answered {question} for run {run_id}.")
+    );
+    let shown = run(&bot.home, &bot.credential, &["run", "show", &run_id]);
+    assert!(
+        !shown.starts_with(&format!("Run {run_id}: waiting")),
+        "the answer resumes the run:\n{shown}"
+    );
+    let shown = run(&bot.home, &bot.credential, &["question", "show", &question]);
+    assert!(
+        shown.starts_with(&format!("Question {question}: answered")),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("  answer text Staging\\nOnly this account"),
+        "{shown}"
+    );
+    assert!(
+        run(&bot.home, &bot.credential, &["question", "list"])
+            .trim()
+            .is_empty()
+    );
+    let read = run(&bot.home, &bot.credential, &["chat", "read", &bot.chat]);
+    assert!(read.contains("User: Staging"), "{read}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_text_answer_resumes_the_run() {
+    let (bot, script) = question_bot().await;
+    script.call(
+        "ask_user",
+        serde_json::json!({"text": "Which environment?"}),
+    );
+    script.say("I will use Staging.");
+    let sent = run(
+        &bot.home,
+        &bot.credential,
+        &["chat", "send", "--chat", &bot.chat, "choose an environment"],
+    );
+    let (answered_run, answered_question) = waiting_question(&sent);
+    run(
+        &bot.home,
+        &bot.credential,
+        &["question", "answer", &answered_question, "Use Staging"],
+    );
+    let shown = run(&bot.home, &bot.credential, &["run", "show", &answered_run]);
+    assert!(
+        !shown.starts_with(&format!("Run {answered_run}: waiting")),
+        "the text answer resumes the run:\n{shown}"
+    );
+    let shown = run(
+        &bot.home,
+        &bot.credential,
+        &["question", "show", &answered_question],
+    );
+    assert!(
+        shown.starts_with(&format!("Question {answered_question}: answered")),
+        "{shown}"
+    );
+    assert!(shown.contains("  answer text Use Staging"), "{shown}");
+    let read = run(&bot.home, &bot.credential, &["chat", "read", &bot.chat]);
+    assert!(read.contains("User: Use Staging"), "{read}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_skip_resumes_the_run_without_a_user_message() {
+    let (bot, script) = question_bot().await;
+    script.call("ask_user", serde_json::json!({"text": "Continue?"}));
+    script.say("I continued without an answer.");
+    let sent = run(
+        &bot.home,
+        &bot.credential,
+        &["chat", "send", "--chat", &bot.chat, "continue"],
+    );
+    let (skipped_run, skipped_question) = waiting_question(&sent);
+    let skipped = run(
+        &bot.home,
+        &bot.credential,
+        &["question", "skip", &skipped_question],
+    );
+    assert_eq!(
+        skipped.trim(),
+        format!("Skipped {skipped_question} for run {skipped_run}.")
+    );
+    let shown = run(&bot.home, &bot.credential, &["run", "show", &skipped_run]);
+    assert!(
+        !shown.starts_with(&format!("Run {skipped_run}: waiting")),
+        "the skip resumes the run:\n{shown}"
+    );
+    let shown = run(
+        &bot.home,
+        &bot.credential,
+        &["question", "show", &skipped_question],
+    );
+    assert!(
+        shown.starts_with(&format!("Question {skipped_question}: skipped")),
+        "{shown}"
+    );
+    assert!(
+        run(&bot.home, &bot.credential, &["question", "list"])
+            .trim()
+            .is_empty()
+    );
+    let read = run(&bot.home, &bot.credential, &["chat", "read", &bot.chat]);
+    assert!(!read.contains("User: skipped"), "{read}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_run_leaves_no_waiting_question_row() {
+    let (bot, script) = question_bot().await;
+    script.call("ask_user", serde_json::json!({"text": "Continue?"}));
+    let sent = run(
+        &bot.home,
+        &bot.credential,
+        &["chat", "send", "--chat", &bot.chat, "continue"],
+    );
+    let (run_id, question) = waiting_question(&sent);
+    run(&bot.home, &bot.credential, &["run", "stop", &run_id]);
+    assert!(
+        run(&bot.home, &bot.credential, &["question", "list"])
+            .trim()
+            .is_empty()
+    );
+    assert!(
+        run(&bot.home, &bot.credential, &["question", "show", &question])
+            .starts_with(&format!("Question {question}: closed"))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

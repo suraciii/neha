@@ -3,7 +3,7 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Approval, RecordEvent } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
-import { drain, element, openChat, record, useView, type View } from "@/test/view";
+import { drain, element, openChat, record, renderApp, useView, type View } from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -124,6 +124,32 @@ function requested(approval: Approval) {
 useView();
 
 describe("App with approvals", () => {
+  it("waits for the expired event when an Allow response races expiry", async () => {
+    waitingRun();
+    space.expiredCommands.push("approval_decide");
+    const view = await openChat();
+    press(view, "Allow once");
+    await waitFor(() => expect(space.decisions).toHaveLength(1));
+    await drain();
+    expect(card(view)).not.toContain("Action denied");
+    expect(view.container.querySelector(".approval__outcome")).toBeNull();
+    expect(view.container.querySelector(".chat__stop")).not.toBeNull();
+    record("neha.approval.expired", { approval: "a1", run: "r1" });
+    await waitFor(() => expect(card(view)).toContain("Approval expired"));
+  });
+
+  it("keeps an expiry that arrives before a delayed pending Approval list", async () => {
+    space.approvals.push(firstUse);
+    space.holdApprovals();
+    const view = renderApp();
+    await waitFor(() => expect(space.handlers).not.toBeNull());
+    await waitFor(() => expect(space.asked).toContain("approval_list"));
+    record("neha.approval.expired", { approval: "a1", run: "r1" });
+    space.releaseApprovals();
+    await waitFor(() => expect(card(view)).toContain("Approval expired"));
+    expect(buttons(view)).toEqual([]);
+  });
+
   it("shows a first-use card that asks about the Bot, runs its command, and offers no lasting answer", async () => {
     space.approvals.push(firstUse);
     const view = await openChat();
@@ -928,36 +954,6 @@ describe("App with approvals", () => {
       ),
     );
     expect(place(view)).toBe("2 of 2");
-  });
-
-  it("closes a waiting card's offer after the period without an answer", async () => {
-    // The record holds no time, so the page keeps the moment it saw the card and
-    // closes the offer itself after the period the Space allows it by default.
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      space.approvals.push(firstUse);
-      const view = await openChat();
-      expect(view.container.querySelector(".approval__outcome")).toBeNull();
-      expect(buttons(view).map((button) => button.textContent)).toEqual(["Allow once", "Deny"]);
-
-      // The page saw the card; the first tick inside the period keeps it.
-      const seen = Date.now();
-      vi.setSystemTime(seen + 29 * 60 * 1000);
-      vi.advanceTimersByTime(30 * 1000);
-      await drain();
-      expect(view.container.querySelector(".approval__outcome")).toBeNull();
-      expect(buttons(view).map((button) => button.textContent)).toEqual(["Allow once", "Deny"]);
-
-      // The first tick after the period closes the offer.
-      vi.setSystemTime(seen + 30 * 60 * 1000);
-      vi.advanceTimersByTime(30 * 1000);
-      await waitFor(() => expect(card(view)).toContain("Approval expired"));
-      // The offer takes no answer: the page no longer sends one.
-      expect(buttons(view)).toEqual([]);
-      expect(space.decisions).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it("shows control characters in a command as escapes", async () => {

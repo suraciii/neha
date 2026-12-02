@@ -21,7 +21,8 @@ use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
     APP_CARD_KIND, ActionStatus as RecordedActionStatus, ApprovalReason, ApprovalScope, Author,
     CardData, Caution, Compacted, Event, EventDraft, EventKind, MAX_FILE_NAME_BYTES, McpTransport,
-    MemoryAdded, MemoryAnswered, PlanState, RuleEffect, RunPlanned,
+    MemoryAdded, MemoryAnswered, PlanState, QUESTION_CARD_KIND, QuestionRequested, RuleEffect,
+    RunPlanned,
 };
 use neha::seq::Seq;
 use neha::surface::{ProviderProtocol, Thinking, ThinkingLevel};
@@ -37,14 +38,15 @@ use neha_loop::Recorder;
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
 use neha_loop::tools::{MemoryCall, PlanCall};
 use neha_loop::{
-    Decision, LoopError, RecordedCall as LoopCall, Resume, RunOutcome, RunRequest, SpaceCall,
-    VaultAnswer, Yield, call_id,
+    Decision, LoopError, QuestionAnswer, RecordedCall as LoopCall, Resume, RunOutcome, RunRequest,
+    SpaceCall, VaultAnswer, Yield, call_id,
 };
 use serde_json::{Value, json};
 
 use crate::blobs::Blobs;
 use crate::computer_link::ComputerLinks;
 use crate::diagnostics::scrub_error;
+use crate::expiry::Expiry;
 use crate::home::Home;
 use crate::identity::Account;
 use crate::model::{ModelClient, SpaceModel};
@@ -68,10 +70,10 @@ use super::pause_wait_before_record;
 use super::{
     CommandContext, MCP_CREDENTIAL_REFUSAL, MCP_VAULT_REFUSAL, Outcome, VAULT_WITHHELD_FAILURE,
     VAULT_WITHHELD_SUCCESS, append, apply, existing, existing_outcome, is_memory_call,
-    is_plan_call, is_vault_call, json_error, memory_entry_json, memory_limits_json,
-    memory_used_json, open_stored_vault_value, preflight_bot, provider_protocol, read,
-    refresh_vault_value, replayed_memory_answer, replayed_plan_answer, replayed_vault_answer,
-    store_error,
+    is_plan_call, is_question_call, is_vault_call, json_error, memory_entry_json,
+    memory_limits_json, memory_used_json, open_stored_vault_value, preflight_bot,
+    provider_protocol, read, refresh_vault_value, replayed_memory_answer, replayed_plan_answer,
+    replayed_question_answer, replayed_vault_answer, store_error,
 };
 
 /// Whether the account may stop the Run.
@@ -676,6 +678,7 @@ pub async fn finish_run(
     approvals: &tokio::sync::Mutex<()>,
     pending: PendingRun,
     runs: &RunQueue,
+    expiry: &Expiry,
 ) -> Result<Finished, ApiError> {
     let history = build_history(state, &pending)?;
     let compactor = Compactor::new(model, &pending)?;
@@ -699,6 +702,7 @@ pub async fn finish_run(
         runs,
         blobs,
         approvals,
+        expiry: expiry.clone(),
         bot: pending.bot.id,
         acting: pending.acting,
         run: pending.run,
@@ -739,6 +743,7 @@ pub async fn finish_run(
         attempted,
         offered,
         runs,
+        expiry,
     )
     .await
 }
@@ -942,6 +947,7 @@ pub async fn resume_run(
     approvals: &tokio::sync::Mutex<()>,
     run: &crate::state::RunView,
     runs: &RunQueue,
+    expiry: &Expiry,
 ) -> Result<Finished, ApiError> {
     let (resumable, recovering) = {
         let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
@@ -1017,6 +1023,7 @@ pub async fn resume_run(
             std::sync::Arc::new(AtomicBool::new(false)),
             offered,
             runs,
+            expiry,
         )
         .await;
     }
@@ -1161,6 +1168,7 @@ pub async fn resume_run(
                 // loop uses the same one instead of discovering again.
                 recovered_offered,
                 runs,
+                expiry,
             )
             .await
         }
@@ -1298,6 +1306,13 @@ pub(super) fn append_results(
             history.push(neha_loop::Message::tool_result(
                 call_id(&call.call, step, index),
                 replayed_vault_answer(state, run, step, call),
+            ));
+            continue;
+        }
+        if is_question_call(call) {
+            history.push(neha_loop::Message::tool_result(
+                call_id(&call.call, step, index),
+                replayed_question_answer(state, run, step, call),
             ));
             continue;
         }
@@ -2241,32 +2256,7 @@ pub(super) fn prepare_resume(
             "an action started and never returned; it cannot run again",
         ));
     }
-    // A run that waits for a credential request continues from that request,
-    // not from an approval: the request names the step and the call the saved
-    // entry answers.
-    if let Some(request) = state.saved_vault_request(run.id) {
-        return prepare_vault_resume(&state, run, request, mcp, pictures);
-    }
-    let approval = state
-        .approvals
-        .iter()
-        .filter(|view| view.run == run.id && view.decided == Some(true))
-        .max_by_key(|view| view.seq)
-        .ok_or_else(|| ApiError::internal("the run has no allowed approval"))?;
     let replies = state.run_replies(run.id);
-    let reply = replies
-        .iter()
-        .find(|reply| reply.step == approval.step)
-        .ok_or_else(|| ApiError::internal("the waiting step has no recorded reply"))?;
-    // The position is the record's own ordinal, never a call identifier the
-    // Model chose: duplicate identifiers must not let a finished call run
-    // again under another call's approval.
-    let from = usize::try_from(approval.index)
-        .map_err(|_| ApiError::internal("the approval index is out of range"))?;
-    if from >= reply.calls.len() {
-        return Err(ApiError::internal("the approval index is out of range"));
-    }
-
     let mut messages = history_messages_for_run(
         &state,
         run.chat,
@@ -2276,69 +2266,246 @@ pub(super) fn prepare_resume(
         Some(run.message),
     );
     let mut base_usage = neha::usage::Usage::default();
-    for recorded in replies.iter().filter(|reply| reply.step < approval.step) {
-        let completed = run
-            .steps
-            .iter()
-            .find(|step| step.index == recorded.step)
-            .ok_or_else(|| ApiError::internal("a reply has no completed step"))?;
-        if completed.tool_calls as usize != recorded.calls.len() {
-            return Err(ApiError::internal("a step's calls do not match its result"));
-        }
+    let mut current = None;
+    for recorded in replies {
         let actions: Vec<&crate::state::ActionView> = run
             .actions
             .iter()
             .filter(|action| action.step == recorded.step)
             .collect();
-        append_replay(
-            &state,
-            run.id,
-            &mut messages,
-            recorded.step,
-            recorded,
-            &actions,
-            &completed.skipped,
-            mcp,
-            pictures,
-        )
-        .map_err(ApiError::internal)?;
-        base_usage += recorded.usage.unwrap_or_default();
+        if let Some(completed) = run.steps.iter().find(|step| step.index == recorded.step) {
+            if completed.tool_calls as usize != recorded.calls.len() {
+                return Err(ApiError::internal("a step's calls do not match its result"));
+            }
+            append_replay(
+                &state,
+                run.id,
+                &mut messages,
+                recorded.step,
+                recorded,
+                &actions,
+                &completed.skipped,
+                mcp,
+                pictures,
+            )
+            .map_err(ApiError::internal)?;
+            base_usage += recorded.usage.unwrap_or_default();
+            continue;
+        }
+        if current.is_some() {
+            return Err(ApiError::internal(
+                "a run has more than one unfinished step",
+            ));
+        }
+        let skipped = state.wait_skips.get(&run.id).cloned().unwrap_or_default();
+        let mut remaining_actions = actions.iter();
+        let mut consumed_skips = vec![false; skipped.len()];
+        let mut from = recorded.calls.len();
+        let mut approved_action = None;
+        let mut handoff = false;
+        let mut after_wait = false;
+        for (index, call) in recorded.calls.iter().enumerate() {
+            let position = u32::try_from(index).unwrap_or(u32::MAX);
+            let approval = state.approvals.iter().find(|approval| {
+                approval.run == run.id
+                    && approval.step == recorded.step
+                    && approval.index == position
+            });
+            if approval.is_some_and(|approval| approval.expired) {
+                handoff |= approval.is_some_and(|approval| approval.handoff);
+            }
+            if state.questions.values().any(|question| {
+                question.run == run.id
+                    && question.step == recorded.step
+                    && question.index == position
+                    && (question.call != call.call
+                        || call.tool != neha_loop::tools::ASK_USER
+                        || call.server.is_some())
+            }) {
+                return Err(ApiError::internal(
+                    "the Question does not name its position's call",
+                ));
+            }
+            if state.vault_requests.values().any(|request| {
+                request.run == run.id
+                    && request.step == recorded.step
+                    && request.index == position
+                    && (request.call != call.call
+                        || call.tool != neha_loop::tools::REQUEST_CREDENTIAL
+                        || call.server.is_some())
+            }) {
+                return Err(ApiError::internal(
+                    "the credential request does not name its position's call",
+                ));
+            }
+            if let Some(skip) = consumed_skips.iter().enumerate().find_map(|(index, used)| {
+                (!used && skipped[index].answers(position, &call.call)).then_some(index)
+            }) {
+                consumed_skips[skip] = true;
+                after_wait = true;
+                continue;
+            }
+            if is_memory_call(call) {
+                if state
+                    .memory_answer(run.id, recorded.step, &call.call)
+                    .is_some()
+                    || call.refused.is_some()
+                {
+                    after_wait = true;
+                    continue;
+                }
+                if after_wait {
+                    from = index;
+                    break;
+                }
+                // A record written before memory answers keeps a stand-in.
+                continue;
+            } else if is_plan_call(call) {
+                if state
+                    .plan_write(run.id, recorded.step, &call.call)
+                    .is_some()
+                    || call.refused.is_some()
+                {
+                    after_wait = true;
+                    continue;
+                }
+                if after_wait {
+                    from = index;
+                    break;
+                }
+                return Err(ApiError::internal("a plan call has no recorded result"));
+            } else if is_vault_call(call) {
+                if state
+                    .vault_answer(run.id, recorded.step, &call.call)
+                    .is_some()
+                    || call.refused.is_some()
+                {
+                    after_wait = true;
+                    continue;
+                }
+                if after_wait {
+                    from = index;
+                    break;
+                }
+                if call.tool != neha_loop::tools::REQUEST_CREDENTIAL {
+                    // A record written before Vault answers keeps a stand-in.
+                    continue;
+                }
+            } else if is_question_call(call) {
+                if state
+                    .question_answer(run.id, recorded.step, &call.call)
+                    .is_some()
+                    || call.refused.is_some()
+                {
+                    after_wait = true;
+                    continue;
+                }
+            } else if let Some(action) = remaining_actions.next() {
+                if !call_matches_action(action, call, mcp) {
+                    return Err(ApiError::internal(
+                        "a step's calls do not match its results",
+                    ));
+                }
+                continue;
+            }
+
+            if let Some(approval) = approval {
+                if approval.decided == Some(true) {
+                    if approval.tool != call.tool
+                        || approval.server != call.server
+                        || approval.arguments != call.arguments
+                    {
+                        return Err(ApiError::internal(
+                            "the approval does not name its position's call",
+                        ));
+                    }
+                    from = index;
+                    approved_action = Some(approval.action);
+                    handoff = approval.handoff;
+                    break;
+                }
+                if approval.expired {
+                    return Err(ApiError::internal(
+                        "an expired approval has no recorded skip",
+                    ));
+                }
+                return Err(ApiError::internal("a pending approval cannot resume a run"));
+            }
+            let question = state.questions.values().find(|question| {
+                question.run == run.id
+                    && question.step == recorded.step
+                    && question.index == position
+            });
+            if let Some(question) = question {
+                if question.call != call.call
+                    || call.tool != neha_loop::tools::ASK_USER
+                    || call.server.is_some()
+                {
+                    return Err(ApiError::internal(
+                        "the Question does not name its position's call",
+                    ));
+                }
+                if !question.pending() {
+                    from = index;
+                    break;
+                }
+                return Err(ApiError::internal("a pending Question cannot resume a run"));
+            }
+            let request = state.vault_requests.values().find(|request| {
+                request.run == run.id && request.step == recorded.step && request.index == position
+            });
+            if let Some(request) = request {
+                if request.call != call.call
+                    || call.tool != neha_loop::tools::REQUEST_CREDENTIAL
+                    || call.server.is_some()
+                {
+                    return Err(ApiError::internal(
+                        "the credential request does not name its position's call",
+                    ));
+                }
+                if !request.pending() && !request.answered {
+                    from = index;
+                    break;
+                }
+                if request.answered {
+                    continue;
+                }
+                return Err(ApiError::internal(
+                    "a pending credential request cannot resume a run",
+                ));
+            }
+            if after_wait {
+                from = index;
+                break;
+            }
+            return Err(ApiError::internal(
+                "a run step has a call with no recorded result",
+            ));
+        }
+        current = Some((recorded, from, approved_action, handoff, skipped));
+        break;
     }
-    let step_actions: Vec<&crate::state::ActionView> = run
+    let (reply, from, approved_action, handoff, skipped) =
+        current.ok_or_else(|| ApiError::internal("the run has no unfinished step to resume"))?;
+    let actions: Vec<&crate::state::ActionView> = run
         .actions
         .iter()
-        .filter(|action| action.step == approval.step)
+        .filter(|action| action.step == reply.step)
         .collect();
-    // The calls the card's step skipped before it waited are a prefix of the
-    // replayed results, recorded with the card.
-    let skipped = state.wait_skips.get(&run.id).cloned().unwrap_or_default();
-    // Exactly the Computer actions before the approved one have results, each
-    // at its own position and with the same tool and arguments. A memory call
-    // before the approved one leaves no action; the resumed step runs it
-    // again.
     append_results(
         &state,
         run.id,
         &mut messages,
-        approval.step,
+        reply.step,
         &reply.calls[..from],
-        &step_actions,
+        &actions,
         &skipped,
         mcp,
         pictures,
     )
     .map_err(ApiError::internal)?;
-    let approved = &reply.calls[from];
-    if approved.tool != approval.tool
-        || approved.server != approval.server
-        || approved.arguments != approval.arguments
-    {
-        return Err(ApiError::internal(
-            "the approval does not name its position's call",
-        ));
-    }
     let resume = Resume {
-        step: approval.step,
+        step: reply.step,
         content: reply.content.clone(),
         calls: reply
             .calls
@@ -2353,135 +2520,12 @@ pub(super) fn prepare_resume(
             })
             .collect(),
         from,
-        approved_action: Some(approval.action),
+        approved_action,
         usage: reply.usage.unwrap_or_default(),
         recovered: false,
-        handoff: approval.handoff,
+        handoff,
         skipped,
         observation_recorded: state.observed_after_handoff(run.id),
-        continuation: None,
-    };
-
-    Ok((messages, resume, base_usage))
-}
-
-/// Rebuilds the Messages and the [`Resume`] a credential request continues.
-///
-/// The request names the step and the call it answers, so the resume starts
-/// exactly there: the calls before it replay from the record, the Vault call
-/// itself asks the recorder for the saved entry's answer, and the step then
-/// continues with the calls after it.
-fn prepare_vault_resume(
-    state: &State,
-    run: &crate::state::RunView,
-    request: &VaultRequestView,
-    mcp: &McpCatalog,
-    pictures: &HashMap<String, Picture>,
-) -> Result<(Vec<neha_loop::Message>, Resume, neha::usage::Usage), ApiError> {
-    let replies = state.run_replies(run.id);
-    let reply = replies
-        .iter()
-        .find(|reply| reply.step == request.step)
-        .ok_or_else(|| ApiError::internal("the credential request's step has no recorded reply"))?;
-    // The position is the record's own ordinal, never a call identifier the
-    // Model chose: duplicate identifiers must not let a finished call run
-    // again under another call's card.
-    let from = usize::try_from(request.index)
-        .map_err(|_| ApiError::internal("the credential request index is out of range"))?;
-    let Some(call) = reply.calls.get(from) else {
-        return Err(ApiError::internal(
-            "the credential request index is out of range",
-        ));
-    };
-    if call.tool != neha_loop::tools::REQUEST_CREDENTIAL
-        || call.call != request.call
-        || call.server.is_some()
-    {
-        return Err(ApiError::internal(
-            "the credential request does not name its position's call",
-        ));
-    }
-
-    let mut messages = history_messages_for_run(
-        state,
-        run.chat,
-        run.bot,
-        run.acting,
-        run.started.unwrap_or(run.seq),
-        Some(run.message),
-    );
-    let mut base_usage = neha::usage::Usage::default();
-    for recorded in replies.iter().filter(|reply| reply.step < request.step) {
-        let completed = run
-            .steps
-            .iter()
-            .find(|step| step.index == recorded.step)
-            .ok_or_else(|| ApiError::internal("a reply has no completed step"))?;
-        if completed.tool_calls as usize != recorded.calls.len() {
-            return Err(ApiError::internal("a step's calls do not match its result"));
-        }
-        let actions: Vec<&crate::state::ActionView> = run
-            .actions
-            .iter()
-            .filter(|action| action.step == recorded.step)
-            .collect();
-        append_replay(
-            state,
-            run.id,
-            &mut messages,
-            recorded.step,
-            recorded,
-            &actions,
-            &[],
-            mcp,
-            pictures,
-        )
-        .map_err(ApiError::internal)?;
-        base_usage += recorded.usage.unwrap_or_default();
-    }
-    // The calls before the request replay from the record: a Computer result
-    // is the one the record gives back and a record operation's answer is the
-    // one it kept. The request's own call runs in the resumed step and the
-    // recorder answers it with the saved entry.
-    let step_actions: Vec<&crate::state::ActionView> = run
-        .actions
-        .iter()
-        .filter(|action| action.step == request.step)
-        .collect();
-    append_results(
-        state,
-        run.id,
-        &mut messages,
-        request.step,
-        &reply.calls[..from],
-        &step_actions,
-        &[],
-        mcp,
-        pictures,
-    )
-    .map_err(ApiError::internal)?;
-    let resume = Resume {
-        step: request.step,
-        content: reply.content.clone(),
-        calls: reply
-            .calls
-            .iter()
-            .map(|call| LoopCall {
-                call: call.call.clone(),
-                tool: recorded_model_name(mcp, call),
-                server: call.server,
-                tool_name: call.server.map(|_| call.tool.clone()),
-                arguments: call.arguments.clone(),
-                refused: call.refused.clone(),
-            })
-            .collect(),
-        from,
-        approved_action: None,
-        usage: reply.usage.unwrap_or_default(),
-        recovered: false,
-        handoff: false,
-        skipped: Vec::new(),
-        observation_recorded: false,
         continuation: None,
     };
 
@@ -4378,6 +4422,7 @@ pub(super) fn scrubbed_app_card(
         input: matches!(input, Value::Object(_) | Value::Array(_) | Value::Null).then_some(input),
         result: Some(result),
         csp: Some(scrubbed_credential_text(csp, credential, scrubbed)),
+        question: None,
     }
 }
 
@@ -4734,6 +4779,8 @@ pub(super) struct RunLog<'a> {
     /// against the same projection must not both write, or the record holds
     /// an event the projection refuses on replay.
     pub(super) approvals: &'a tokio::sync::Mutex<()>,
+    /// The clock and limit used when this run asks an unattended request.
+    pub(super) expiry: Expiry,
     pub(super) bot: Id,
     pub(super) acting: Id,
     pub(super) run: Id,
@@ -4781,6 +4828,20 @@ impl RunLog<'_> {
             .lock()
             .ok()
             .and_then(|state| state.run_decision(self.run))
+    }
+
+    /// Returns the deadline this run's next unattended request carries.
+    pub(super) fn expires_at(&self) -> Result<Option<neha::time::Timestamp>, LoopError> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+        let run = state
+            .runs
+            .get(&self.run)
+            .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
+
+        Ok(self.expiry.expires_at(&state, run))
     }
 
     /// Whether the run owes a fresh screenshot after the action being
@@ -6620,6 +6681,7 @@ async fn approve_mcp(
         // changes, and the card names no caution.
         "cautions": Vec::<Caution>::new(),
         "decision": recorder.log.decision(),
+        "expires_at": recorder.log.expires_at()?,
     });
     add_approval_skips(&mut data, skipped, handoff);
     recorder
@@ -6971,6 +7033,7 @@ impl Recorder for RunRecorder<'_> {
             "cwd": self.log.cwd.clone(),
             "cautions": cautions(&call.tool),
             "decision": self.log.decision(),
+            "expires_at": self.log.expires_at()?,
         });
         add_approval_skips(&mut data, skipped, handoff);
         self.log
@@ -7354,6 +7417,84 @@ impl Recorder for RunRecorder<'_> {
         Ok(VaultAnswer::Answered(answer))
     }
 
+    async fn question(&mut self, step: u32, call: &LoopCall) -> Result<QuestionAnswer, LoopError> {
+        // A request commits with its Bot Message and Card. The answer lock
+        // orders that commit with an answer, a redirect answer, and expiry,
+        // which take the same lock before the Bot gate.
+        let _write = self.log.approvals.lock().await;
+        if self.question_at(step, call)?.is_some() {
+            let answer = self
+                .log
+                .state
+                .lock()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?
+                .question_answer(self.log.run, step, &call.call);
+            return Ok(match answer {
+                Some(answer) => QuestionAnswer::Answered(answer),
+                None => QuestionAnswer::Wait,
+            });
+        }
+        let parsed = match &call.refused {
+            Some(refusal) => Err(refusal.clone()),
+            None => neha_loop::tools::parse(&call.tool, &call.arguments.to_string()),
+        };
+        let input = match parsed {
+            Ok(neha_loop::tools::Call::Question(input)) => input,
+            Ok(_) => {
+                return Err(LoopError::Record(
+                    "ask_user did not parse as a Question".to_owned(),
+                ));
+            }
+            Err(refusal) => return Ok(QuestionAnswer::Answered(refusal)),
+        };
+        let index = self.call_index(step, call)?;
+        let question = Id::new();
+        let message = Id::new();
+        let requested = QuestionRequested {
+            question,
+            message,
+            run: self.log.run,
+            chat: self.log.chat,
+            bot: self.log.bot,
+            acting: self.log.acting,
+            step,
+            index,
+            call: call.call.clone(),
+            input: input.clone(),
+            expires_at: self.log.expires_at()?,
+        };
+        let data = serde_json::to_value(&requested)
+            .map_err(|error| LoopError::Record(error.to_string()))?;
+        let card = CardData {
+            kind: QUESTION_CARD_KIND.to_owned(),
+            file: None,
+            input: Some(
+                serde_json::to_value(&input)
+                    .map_err(|error| LoopError::Record(error.to_string()))?,
+            ),
+            result: None,
+            csp: None,
+            question: Some(question),
+        };
+        self.log
+            .append(vec![
+                self.log.bot_draft(
+                    EventKind::MessageAdded,
+                    json!({
+                        "message": message,
+                        "chat": self.log.chat,
+                        "text": input.text,
+                        "run": self.log.run,
+                        "card": card,
+                    }),
+                ),
+                self.log.bot_draft(EventKind::QuestionRequested, data),
+            ])
+            .await?;
+
+        Ok(QuestionAnswer::Wait)
+    }
+
     async fn compact(
         &mut self,
         _step: u32,
@@ -7523,6 +7664,27 @@ impl RunRecorder<'_> {
             .cloned())
     }
 
+    /// Returns the Question this run made for one call, if any.
+    fn question_at(
+        &self,
+        step: u32,
+        call: &LoopCall,
+    ) -> Result<Option<crate::state::QuestionView>, LoopError> {
+        let state = self
+            .log
+            .state
+            .lock()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+
+        Ok(state
+            .questions
+            .values()
+            .find(|question| {
+                question.run == self.log.run && question.step == step && question.call == call.call
+            })
+            .cloned())
+    }
+
     /// Answers one Vault call from the request it already made.
     pub(super) async fn answer_vault_request(
         &mut self,
@@ -7536,6 +7698,11 @@ impl RunRecorder<'_> {
             return Ok(VaultAnswer::Answered(
                 "The credential request was declined, so there is no entry to read.".to_owned(),
             ));
+        }
+        if request.expired {
+            let answer = "expired".to_owned();
+            self.answer_vault_call(step, call, &answer).await?;
+            return Ok(VaultAnswer::Answered(answer));
         }
         if !request.saved {
             return Ok(VaultAnswer::Wait);
@@ -7608,6 +7775,7 @@ impl RunRecorder<'_> {
                     "label": label,
                     "purpose": purpose,
                     "replace": replaced,
+                    "expires_at": self.log.expires_at()?,
                 }),
             )])
             .await?;
@@ -8423,6 +8591,7 @@ async fn finish_run_with(
     attempted: std::sync::Arc<AtomicBool>,
     offered: OfferedTools,
     runs: &RunQueue,
+    expiry: &Expiry,
 ) -> Result<Finished, ApiError> {
     let mut history = history;
     let mut resume = resume;
@@ -8528,6 +8697,7 @@ async fn finish_run_with(
         runs,
         blobs,
         approvals,
+        expiry: expiry.clone(),
         bot: pending.bot.id,
         acting: pending.acting,
         run: pending.run,

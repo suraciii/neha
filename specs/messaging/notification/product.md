@@ -26,7 +26,7 @@ A Bot's progress never starts a Notification, and a stopped Run starts none: it 
 
 A Notification for a waiting item points at that item. [Messaging](../product.md#waiting) states what waits and when the wait ends, and [State](../product.md#state) states where the wait shows.
 
-The header keeps its waiting pill while its Chat waits, and the pill opens the Approval or Credential request Card that asked.
+The header keeps its waiting pill while its Chat waits, and the pill opens the waiting Card that asked.
 
 ## Mute controls
 
@@ -44,11 +44,10 @@ A subscription belongs to one device. The Space stores it and sends only to the 
 
 The payload names the Bot and what happened, not the content of the work, and carries a same-origin address, never a token.
 
-Opening a Notification opens the Chat or Group at the Message that started it. A result opens the Bot's reply Message; a waiting Approval or Credential request opens its Card.
+Opening a Notification opens the Chat or Group at the Message that started it. A result opens the Bot's reply Message; a waiting request opens its Card.
 
 ## Gaps
 
-- A Question has no record event yet; the roster row and the Chat header name only the Approvals and Credential requests the record holds.
-- Questions and mute controls are not implemented. Group unread and waiting state are implemented, while Web Push in this build still covers one-to-one Chats.
+- Mute controls are not implemented. Group unread and waiting state are implemented, while Web Push in this build still covers one-to-one Chats.
 - The client's Space mute lasts one hour.
 - The Electron desktop shell does not use Web Push in this build; use the installed browser app.

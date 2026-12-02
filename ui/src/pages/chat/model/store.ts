@@ -14,6 +14,7 @@ import type {
   MemoryList,
   Message,
   Preview,
+  QuestionView,
   Rule,
   RunProgress,
   RunWait,
@@ -49,6 +50,8 @@ export interface ChatState {
   // The active Chat's approval cards, oldest first: those still waiting and
   // the ones answered on this page.
   approvals: Approval[];
+  // Question Cards, by Question, with the record's answer or expiry.
+  questions: Record<string, QuestionView>;
   // Every Group Approval this page knows, including the bounded projections
   // shown to members who are not the Acting User.
   groupApprovals: Record<string, GroupApproval[]>;
@@ -86,6 +89,7 @@ export interface ChatState {
   deciding: string | null;
   // The credential request whose answer is on its way to the Space.
   answering: string | null;
+  decidingQuestion: string | null;
   // Why a Run waits for the User's screen, by Run: its screen is held, or it
   // asked the User to take control. The record names each wait, so the page
   // can say why a Chat waits without reading it again.
@@ -117,6 +121,7 @@ export function emptyChatState(): ChatState {
     messages: [],
     files: {},
     approvals: [],
+    questions: {},
     groupApprovals: {},
     credentials: [],
     activeBot: null,
@@ -132,6 +137,7 @@ export function emptyChatState(): ChatState {
     requests: {},
     deciding: null,
     answering: null,
+    decidingQuestion: null,
     waits: {},
     takeover: null,
     pageBot: null,
@@ -290,10 +296,102 @@ export function showApproval(setChat: ChatSetter, approval: Approval) {
 }
 
 // Records the User's answer on its card.
-export function answerApproval(setChat: ChatSetter, approval: string, allow: boolean) {
+export function answerApproval(
+  setChat: ChatSetter,
+  approval: string,
+  allow: boolean,
+  seq?: string,
+) {
   setChat((draft) => {
     const known = draft.approvals.find((card) => card.approval === approval);
-    if (known) known.decided = allow;
+    if (known) {
+      known.decided = allow;
+      if (seq) known.seq = seq;
+    }
+  });
+}
+
+export function showQuestion(setChat: ChatSetter, question: QuestionView) {
+  setChat((draft) => {
+    const known = draft.questions[question.question];
+    if (!known)
+      draft.questions = {
+        ...draft.questions,
+        [question.question]: { ...question },
+      };
+    else {
+      // A Message can arrive just before its requested event. Fill in the
+      // request's metadata without replacing a newer answer or outcome.
+      if (known.call === "") known.call = question.call;
+      if (known.acting === "") known.acting = question.acting;
+      if (known.expires_at === null) known.expires_at = question.expires_at;
+      if (known.seq < question.seq) known.seq = question.seq;
+    }
+  });
+}
+
+export function decideQuestion(
+  setChat: ChatSetter,
+  question: string,
+  decision: QuestionView["decision"],
+  seq?: string,
+) {
+  setChat((draft) => {
+    const known = draft.questions[question];
+    if (known)
+      draft.questions = {
+        ...draft.questions,
+        [question]: { ...known, decision, ...(seq ? { seq } : {}) },
+      };
+  });
+}
+
+export function expireQuestion(setChat: ChatSetter, question: string, seq?: string) {
+  setChat((draft) => {
+    const known = draft.questions[question];
+    if (known)
+      draft.questions = {
+        ...draft.questions,
+        [question]: { ...known, expired: true, ...(seq ? { seq } : {}) },
+      };
+  });
+}
+
+export function expireApproval(setChat: ChatSetter, approval: string, seq?: string) {
+  setChat((draft) => {
+    const known = draft.approvals.find((card) => card.approval === approval);
+    if (known) {
+      known.expired = true;
+      if (seq) known.seq = seq;
+    }
+    for (const cards of Object.values(draft.groupApprovals)) {
+      const card = cards.find((candidate) => candidate.approval === approval);
+      if (card) {
+        card.expired = true;
+        if (seq && "run" in card) card.seq = seq;
+      }
+    }
+    for (const [id, card] of Object.entries(draft.pending)) {
+      if (id === approval) {
+        card.expired = true;
+        if (seq) card.seq = seq;
+      }
+    }
+  });
+}
+
+export function expireRequest(setChat: ChatSetter, request: string, seq?: string) {
+  setChat((draft) => {
+    const known = draft.credentials.find((card) => card.request === request);
+    if (known) {
+      known.expired = true;
+      if (seq) known.seq = seq;
+    }
+    const pending = draft.requests[request];
+    if (pending) {
+      pending.expired = true;
+      if (seq) pending.seq = seq;
+    }
   });
 }
 

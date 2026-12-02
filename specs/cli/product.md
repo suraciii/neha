@@ -193,7 +193,9 @@ These commands are not `neha bot access`, which shows and changes the folders a 
 
 `neha run stop <run>` stops a Run that works or waits for the User, and prints the Run and that it stopped. It refuses a Run that already ended, and a Run that only waits in the queue.
 
-Sending the same stop again answers the stopped Run, so the command runs once. A `chat send` without a terminal names the Run when it waits for an Approval or Credential answer, and when the Run ends. While the Run only works, another client shows the id, so a caller stops a working Run by that id.
+Sending the same stop again answers the stopped Run, so the command runs once. A `chat send` without a terminal names the Run when it waits for an Approval, and when the Run ends.
+
+It also names the Run for a Credential answer or a Question. While the Run only works, another client shows the id, so a caller stops a working Run by that id.
 
 A User whose access the owner took away MAY still stop their own Run, and the Bot's owner MAY stop it once the access no longer covers that User.
 
@@ -244,9 +246,11 @@ A Group send accepts `--file` and refuses `--cwd`; Group working directories are
 
 `neha chat send` follows its Run and prints the Bot's reply. A Run that waits for the User's screen keeps the command following until the User acts, even when no terminal can answer it.
 
-A Group send follows every Run it started. Without a terminal, a waiting Approval prints all Run ids and the waiting Approval ids, then exits while the Runs continue. With a terminal, it handles each waiting Approval in turn.
+A Group send follows every Run it started. Without a terminal, a waiting Approval or Question prints all Run ids and the waiting request ids, then exits while the Runs continue. With a terminal, it handles each waiting Approval in turn.
 
-A `neha chat send` while the Bot works or waits redirects the work: the Run in progress ends stopped, and the new Message becomes the Bot's Run. The redirecting command prints its own Run and the Bot's reply.
+A waiting Question prints its Card and the commands that answer or skip it.
+
+A `neha chat send` while the Bot works or waits for an Approval or Credential answer redirects the work: the Run in progress ends stopped, and the new Message becomes the Bot's Run. The redirecting command prints its own Run and the Bot's reply. A Message that answers an open Question settles it instead, and the same Run continues.
 
 The command that was waiting on the redirected Run prints `The run was stopped before it finished.` and its stopped status, and exits normally. A send that finds earlier requests queued joins the queue behind them and prints its place.
 
@@ -334,6 +338,37 @@ At a terminal, `neha chat send` shows a waiting approval with the cautions the S
 An ambiguous form gives the reason `a form no rule can judge`, not a rule the User set. When the action cannot make a lasting rule, the card shows no Always allow and no scope.
 
 It offers Allow, Always allow, Deny, or leaving it waiting; without a terminal it prints the run and approval ids and exits, for `neha approval allow` to answer. A Group Approval offers no Always allow.
+
+## Questions
+
+[Bot](../bot/product.md#questions) owns what a Question asks and how its answer resumes a Run. The CLI shows the same Questions and sends the same answers as the browser Card.
+
+| Command | What it does |
+| --- | --- |
+| `neha question list [--chat <id> \| --group <id>]` | Lists the Questions that wait for the signed-in User |
+| `neha question show <id>` | Prints one readable Question and its state |
+| `neha question answer <id> [--option <n>] [text]` | Answers one Question |
+| `neha question skip <id>` | Skips one Question without writing an answer Message |
+
+`neha question list` reads every Conversation the User can read. `--chat` and `--group` narrow it to one Conversation and MUST NOT appear together. Each row identifies the Question and its Run.
+
+It names the Bot and shows the Question text with numbered options. A row with an expiry also shows the remaining minutes.
+
+`neha question show <id>` prints the Question and its supporting text. It lists the options and identifies the Conversation and Run. It also names the Bot.
+
+The step and call index follow. An answered Question also prints its answer Message and text.
+
+| State | What `question show` reports |
+| --- | --- |
+| `waiting` | The acting User has not answered |
+| `answered` | The recorded answer and its Message |
+| `skipped` | The Question was skipped and has no answer Message |
+| `expired` | The unattended request reached its expiry |
+| `closed` | The Run ended before the Question was answered |
+
+`neha question answer <id>` MUST name `--option` or `text`. Option numbers start at one and follow the order `question list` and `question show` print. An option without text sends the option's text; text with an option follows it on a new line, as the browser Card does.
+
+At a terminal, `neha chat send` prints a waiting Question and says that a new `neha chat send` in the same Conversation answers it. It also prints the `neha question skip` command. Without a terminal, it prints the Run and Question ids and exits while the Run waits.
 
 ## Gaps
 

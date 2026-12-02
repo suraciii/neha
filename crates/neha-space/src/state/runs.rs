@@ -62,6 +62,7 @@ pub(super) fn apply_queued(
             error: None,
             approval: None,
             vault_request: None,
+            question: None,
             cwd: None,
             cwd_writable: false,
             once_grant: None,
@@ -111,6 +112,7 @@ pub(super) fn apply_started(
                 error: None,
                 approval: None,
                 vault_request: None,
+                question: None,
                 cwd: None,
                 cwd_writable: false,
                 once_grant: None,
@@ -193,7 +195,15 @@ pub(super) fn apply_finished(
     run.error = data.error;
     run.approval = None;
     run.vault_request = None;
+    run.question = None;
     run.waiting = None;
+    for question in state
+        .questions
+        .values_mut()
+        .filter(|question| question.run == data.run && question.pending())
+    {
+        question.closed = true;
+    }
     // A finished run never resumes, so its live decision binding
     // and the screenshots it never finished are dead weight.
     state.run_decisions.remove(&data.run);

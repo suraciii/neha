@@ -11,7 +11,8 @@ use futures_util::{StreamExt as _, stream::FuturesUnordered};
 use neha::id::Id;
 use neha::memory::MemoryKind;
 use neha::record::{
-    BotAccess, ComputerSharing, GroupMemberRef, McpScope, PageAccess, RuleEffect, SkillLibrary,
+    BotAccess, ComputerSharing, GroupMemberRef, McpScope, PageAccess, QuestionDecision, RuleEffect,
+    SkillLibrary,
 };
 use neha::seq::Seq;
 use neha::surface::{
@@ -20,6 +21,7 @@ use neha::surface::{
     ProviderConnect, ProviderProtocol, QueuedRun, Search, SkillAdd, SkillAddScript, ThinkingLevel,
     ThinkingLevelInput, VaultSet, VaultUpdate,
 };
+use neha::time::Timestamp;
 use neha::vault::{VaultBots, VaultKind};
 use neha_space::Home;
 use serde_json::Value;
@@ -195,6 +197,11 @@ enum Top {
     Approval {
         #[command(subcommand)]
         command: ApprovalCommand,
+    },
+    /// List, show, answer, or skip Questions.
+    Question {
+        #[command(subcommand)]
+        command: QuestionCommand,
     },
     /// Manage approval rules.
     Rule {
@@ -893,6 +900,44 @@ enum ApprovalCommand {
 }
 
 #[derive(Subcommand)]
+enum QuestionCommand {
+    /// List Questions waiting for you.
+    ///
+    /// Without --chat or --group, reads every Conversation you can read.
+    List {
+        /// Only this Chat's Questions.
+        #[arg(long, conflicts_with = "group")]
+        chat: Option<Id>,
+        /// Only this Group's Questions.
+        #[arg(long)]
+        group: Option<Id>,
+    },
+    /// Show one Question and its answer, skip, or expiry state.
+    Show {
+        /// The Question identifier.
+        question: Id,
+    },
+    /// Answer one Question; the waiting run continues.
+    ///
+    /// Give TEXT, --option, or both.
+    Answer {
+        /// The Question identifier.
+        question: Id,
+        /// The one-based option number shown by `question list` or `show`.
+        #[arg(long, value_name = "N", value_parser = parse_option_number)]
+        option: Option<usize>,
+        /// Answer text; quote text that contains spaces.
+        #[arg(value_name = "TEXT", required_unless_present = "option")]
+        text: Option<String>,
+    },
+    /// Skip one Question; the waiting run continues without an answer Message.
+    Skip {
+        /// The Question identifier.
+        question: Id,
+    },
+}
+
+#[derive(Subcommand)]
 enum RuleCommand {
     /// List rules.
     List {
@@ -1240,6 +1285,7 @@ pub async fn run() -> Result<()> {
         } => search(query, chat.or(group), bot, file, since, until, older).await,
         Top::Run { command } => run_command(command).await,
         Top::Approval { command } => approval(command).await,
+        Top::Question { command } => question(command).await,
         Top::Rule { command } => rule(command).await,
         Top::Skill { command } => skill_command(command).await,
         Top::Mcp { command } => mcp_command(command).await,
@@ -2379,6 +2425,18 @@ fn parse_thinking(value: &str) -> Result<ThinkingLevel> {
             bail!("unknown thinking level {other:?}; use off, minimal, low, medium, high, or max")
         }
     }
+}
+
+/// Parses the one-based option number a Question answer names.
+fn parse_option_number(value: &str) -> Result<usize> {
+    let number = value
+        .parse::<usize>()
+        .with_context(|| format!("{value:?} is not a whole option number"))?;
+    if number == 0 {
+        bail!("--option starts at 1");
+    }
+
+    Ok(number)
 }
 
 /// Parses the RFC 3339 time a `search` filter names.
@@ -3661,7 +3719,7 @@ async fn follow_group_send(
         }
     }
     if waiting && !terminal {
-        report_group_waits(credential, &result.runs).await?;
+        report_group_waits(credential, conversation, &result.runs).await?;
     }
     if let Some(failure) = failure {
         return Err(failure);
@@ -3866,12 +3924,24 @@ async fn report_finished_run(
 }
 
 /// Reports every Run a non-interactive Group send started and its current wait.
-async fn report_group_waits(credential: &Credential, runs: &[QueuedRun]) -> Result<()> {
+async fn report_group_waits(
+    credential: &Credential,
+    conversation: Id,
+    runs: &[QueuedRun],
+) -> Result<()> {
     for queued in runs {
         let view = client::command(credential, CommandCall::RunShow { run: queued.run }).await?;
         match view["status"].as_str() {
             Some("waiting") => {
-                if let Some(approval) = view["approval"].as_str() {
+                if let Some(question) = view["question"].as_str() {
+                    let question = question
+                        .parse()
+                        .context("the run names no valid Question")?;
+                    println!(
+                        "{}",
+                        waiting_question_advice(queued.run, question, conversation, true)
+                    );
+                } else if let Some(approval) = view["approval"].as_str() {
                     let approval = approval
                         .parse()
                         .context("the run names no valid Approval")?;
@@ -4259,6 +4329,9 @@ fn write_run(out: &mut impl Write, result: &Value) -> Result<()> {
     if let Some(approval) = result["approval"].as_str() {
         writeln!(out, "  approval {approval}")?;
     }
+    if let Some(question) = result["question"].as_str() {
+        writeln!(out, "  question {question}")?;
+    }
     if let Some(cwd) = result["cwd"].as_str() {
         writeln!(out, "  cwd {cwd}")?;
     }
@@ -4315,10 +4388,17 @@ async fn decide(credential: &Credential, approval: Id, allow: bool, always: bool
         },
     )
     .await?;
-    let run = result.get("run").and_then(Value::as_str);
-    println!("{}", decision_line(allow, approval, run));
+    println!("{}", approval_decision_line(&result, allow, approval)?);
 
     Ok(())
+}
+
+fn approval_decision_line(result: &Value, allow: bool, approval: Id) -> Result<String> {
+    if result["status"].as_str() == Some("expired") {
+        bail!("Approval {approval} expired; no action was executed.");
+    }
+    let run = result.get("run").and_then(Value::as_str);
+    Ok(decision_line(allow, approval, run))
 }
 
 /// The line that reports one answered approval.
@@ -4354,6 +4434,344 @@ async fn approval(command: ApprovalCommand) -> Result<()> {
         }
         ApprovalCommand::Deny { approval } => {
             decide(&credential, approval, false, false).await?;
+        }
+    }
+
+    Ok(())
+}
+
+/// The Questions and names needed to render one conversation or all of them.
+struct QuestionDirectory {
+    /// Every Question in the selected Conversations, including decided ones.
+    questions: Vec<Value>,
+    /// The Bots whose names the rows show.
+    bots: Value,
+    /// The Chats and Groups whose names the details show.
+    conversations: Value,
+}
+
+/// Reads Questions from one Conversation or every Conversation the User reads.
+async fn question_directory(
+    credential: &Credential,
+    chat: Option<Id>,
+    group: Option<Id>,
+) -> Result<QuestionDirectory> {
+    let conversations = client::command(credential, CommandCall::ConversationList).await?;
+    let ids = match (chat, group) {
+        (Some(chat), None) => vec![chat],
+        (None, Some(group)) => vec![group],
+        (None, None) => conversations
+            .as_array()
+            .context("no Conversations in the answer")?
+            .iter()
+            .map(|conversation| id_of(conversation, "id"))
+            .collect::<Result<Vec<_>>>()?,
+        (Some(_), Some(_)) => bail!("a Question read names either --chat or --group"),
+    };
+    let mut questions = Vec::new();
+    for conversation in ids {
+        let listed =
+            client::command(credential, CommandCall::QuestionList { conversation }).await?;
+        questions.extend(
+            listed
+                .as_array()
+                .context("no Questions in the answer")?
+                .iter()
+                .cloned(),
+        );
+    }
+    let bots = client::command(credential, CommandCall::BotList).await?;
+
+    Ok(QuestionDirectory {
+        questions,
+        bots,
+        conversations,
+    })
+}
+
+/// Runs one Question command.
+async fn question(command: QuestionCommand) -> Result<()> {
+    let credential = Credential::load()?;
+    match command {
+        QuestionCommand::List { chat, group } => {
+            let directory = question_directory(&credential, chat, group).await?;
+            for view in directory
+                .questions
+                .iter()
+                .filter(|view| pending_question_for(view, credential.account.id))
+            {
+                let run = entity_id(view, &["run"])?;
+                let shown = client::command(&credential, CommandCall::RunShow { run }).await?;
+                if shown["status"].as_str() == Some("waiting")
+                    && shown["question"].as_str() == view["question"].as_str()
+                {
+                    println!("{}", question_row(view, &directory.bots)?);
+                }
+            }
+        }
+        QuestionCommand::Show { question } => {
+            let directory = question_directory(&credential, None, None).await?;
+            let found = find_question(&directory.questions, question)?
+                .with_context(|| format!("there is no readable Question {question}"))?;
+            write_question_details(
+                &mut std::io::stdout().lock(),
+                &found,
+                &directory.bots,
+                &directory.conversations,
+            )?;
+        }
+        QuestionCommand::Answer {
+            question,
+            option,
+            text,
+        } => {
+            let directory = question_directory(&credential, None, None).await?;
+            let found = find_question(&directory.questions, question)?
+                .with_context(|| format!("there is no readable Question {question}"))?;
+            let decision = question_answer(&found, option, text)?;
+            let result = client::command(
+                &credential,
+                CommandCall::QuestionDecide { question, decision },
+            )
+            .await?;
+            print_question_decision(&result, question, false)?;
+        }
+        QuestionCommand::Skip { question } => {
+            let result = client::command(
+                &credential,
+                CommandCall::QuestionDecide {
+                    question,
+                    decision: QuestionDecision::Skipped,
+                },
+            )
+            .await?;
+            print_question_decision(&result, question, true)?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Prints a recorded Question decision, or fails when the request expired.
+fn print_question_decision(result: &Value, question: Id, skipped: bool) -> Result<()> {
+    if result["status"].as_str() == Some("expired") {
+        bail!("Question {question} expired; no answer was recorded.");
+    }
+    if skipped {
+        println!("Skipped {question} for run {}.", id_of(result, "run")?);
+    } else {
+        println!("Answered {question} for run {}.", id_of(result, "run")?);
+    }
+    Ok(())
+}
+
+/// Returns one readable Question by identifier.
+fn find_question(questions: &[Value], question: Id) -> Result<Option<Value>> {
+    let wanted = question.to_string();
+
+    Ok(questions
+        .iter()
+        .find(|view| view["question"].as_str() == Some(wanted.as_str()))
+        .cloned())
+}
+
+/// Returns whether one Question still waits for this User.
+fn pending_question_for(view: &Value, user: Id) -> bool {
+    view["acting"].as_str() == Some(user.to_string().as_str())
+        && view["decision"].is_null()
+        && !view["expired"].as_bool().unwrap_or(false)
+        && !view["closed"].as_bool().unwrap_or(false)
+}
+
+/// The Bot name a row shows, or its identifier when the Bot is gone.
+fn question_bot_name(bots: &Value, bot: Id) -> Result<String> {
+    Ok(find_entity(bots, "id", bot)?
+        .and_then(|view| view["name"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| bot.to_string()))
+}
+
+/// The Chat or Group label a Question's details show.
+fn question_conversation(conversations: &Value, chat: Id) -> Result<String> {
+    let Some(conversation) = find_entity(conversations, "id", chat)? else {
+        return Ok(format!("chat {chat}"));
+    };
+    if conversation["kind"].as_str() == Some("group") {
+        let name = conversation["name"].as_str().unwrap_or_default();
+        return Ok(format!("group {chat} ({})", escape_text(name)));
+    }
+
+    Ok(format!("chat {chat}"))
+}
+
+/// Formats one waiting Question as a single line.
+fn question_row(question: &Value, bots: &Value) -> Result<String> {
+    let bot = entity_id(question, &["bot"])?;
+    let options = question["input"]["options"]
+        .as_array()
+        .map(|options| {
+            options
+                .iter()
+                .enumerate()
+                .map(|(index, option)| {
+                    format!(
+                        "  {}. {}",
+                        index + 1,
+                        escape_text(option.as_str().unwrap_or_default())
+                    )
+                })
+                .collect::<String>()
+        })
+        .unwrap_or_default();
+    let expiry = question["expires_at"]
+        .as_str()
+        .and_then(|expires| remaining_minutes(expires, Timestamp::now()))
+        .map(|minutes| {
+            format!(
+                "  expires in {minutes} minute{}",
+                if minutes == 1 { "" } else { "s" }
+            )
+        })
+        .unwrap_or_default();
+
+    Ok(format!(
+        "{}  {}  {} ({})  {}{options}{expiry}",
+        entity_id(question, &["question"])?,
+        entity_id(question, &["run"])?,
+        escape_text(&question_bot_name(bots, bot)?),
+        bot,
+        escape_text(text_of(&question["input"], "text")?),
+    ))
+}
+
+/// The state a Question's details show.
+fn question_state(question: &Value) -> &'static str {
+    if question["closed"].as_bool().unwrap_or(false) {
+        "closed"
+    } else if question["expired"].as_bool().unwrap_or(false) {
+        "expired"
+    } else {
+        match question["decision"]["kind"].as_str() {
+            Some("answered") => "answered",
+            Some("skipped") => "skipped",
+            _ => "waiting",
+        }
+    }
+}
+
+/// Whole minutes until a deadline, rounded up; zero when it has passed.
+fn remaining_minutes(expires_at: &str, now: Timestamp) -> Option<u64> {
+    let expires = expires_at.parse::<Timestamp>().ok()?;
+    let micros = i128::from(expires.as_microseconds()) - i128::from(now.as_microseconds());
+    let minute = 60_000_000;
+    Some(if micros <= 0 {
+        0
+    } else {
+        ((micros + minute - 1) / minute) as u64
+    })
+}
+
+/// Builds the decision `question answer` sends from its option and text.
+fn question_answer(
+    question: &Value,
+    option: Option<usize>,
+    text: Option<String>,
+) -> Result<QuestionDecision> {
+    let Some(option) = option else {
+        let text = text.unwrap_or_default();
+        if text.trim().is_empty() {
+            bail!("a Question answer needs text or --option");
+        }
+        return Ok(QuestionDecision::Answered {
+            text: text.trim().to_owned(),
+            option: None,
+        });
+    };
+    let options = question["input"]["options"]
+        .as_array()
+        .context("this Question has no options")?;
+    let chosen = options
+        .get(option.checked_sub(1).context("--option starts at 1")?)
+        .and_then(Value::as_str)
+        .with_context(|| format!("--option {option} is not offered by this Question"))?
+        .to_owned();
+    let typed = text.unwrap_or_default();
+    let typed = typed.trim();
+    let text = if typed.is_empty() {
+        chosen
+    } else {
+        format!("{chosen}\n{typed}")
+    };
+
+    Ok(QuestionDecision::Answered {
+        text,
+        option: Some(option - 1),
+    })
+}
+
+/// Prints one Question, its Conversation, and its current state.
+fn write_question_details(
+    out: &mut impl Write,
+    question: &Value,
+    bots: &Value,
+    conversations: &Value,
+) -> Result<()> {
+    let id = entity_id(question, &["question"])?;
+    let run = entity_id(question, &["run"])?;
+    let bot = entity_id(question, &["bot"])?;
+    let chat = entity_id(question, &["chat"])?;
+    writeln!(out, "Question {id}: {}", question_state(question))?;
+    writeln!(out, "  run {run}")?;
+    writeln!(
+        out,
+        "  bot {bot} ({})",
+        escape_text(&question_bot_name(bots, bot)?)
+    )?;
+    writeln!(out, "  {}", question_conversation(conversations, chat)?)?;
+    writeln!(
+        out,
+        "  step {}",
+        question["step"].as_u64().unwrap_or_default()
+    )?;
+    writeln!(
+        out,
+        "  index {}",
+        question["index"].as_u64().unwrap_or_default()
+    )?;
+    writeln!(
+        out,
+        "  question {}",
+        escape_text(text_of(&question["input"], "text")?)
+    )?;
+    if let Some(detail) = question["input"]["detail"]
+        .as_str()
+        .filter(|detail| !detail.is_empty())
+    {
+        writeln!(out, "  detail {}", escape_text(detail))?;
+    }
+    if let Some(options) = question["input"]["options"].as_array() {
+        for (index, option) in options.iter().enumerate() {
+            writeln!(
+                out,
+                "  option {} {}",
+                index + 1,
+                escape_text(option.as_str().unwrap_or_default())
+            )?;
+        }
+    }
+    if let Some(answer) = question["answer"].as_str() {
+        writeln!(out, "  answer {answer}")?;
+    }
+    if let Some(text) = question["decision"]["text"].as_str() {
+        writeln!(out, "  answer text {}", escape_text(text))?;
+    }
+    if let Some(expires) = question["expires_at"].as_str() {
+        match remaining_minutes(expires, Timestamp::now()) {
+            Some(minutes) if question_state(question) == "waiting" => writeln!(
+                out,
+                "  expires {expires} ({minutes} minute{} remaining)",
+                if minutes == 1 { "" } else { "s" }
+            )?,
+            _ => writeln!(out, "  expires {expires}")?,
         }
     }
 
@@ -5402,6 +5820,9 @@ fn credential_advice(run: Id, request: Id) -> String {
 
 /// The line that reports one answered credential request.
 fn submitted_line(result: &Value, request: Id) -> Result<String> {
+    if result["status"].as_str() == Some("expired") {
+        bail!("Credential request {request} expired; no Vault entry was saved.");
+    }
     let entry = id_of(result, "entry")?;
     let run = id_of(result, "run")?;
 
@@ -7108,6 +7529,16 @@ fn waiting_advice(run: Id, approval: Id) -> String {
     )
 }
 
+/// The line that tells a User how to answer a waiting Question.
+fn waiting_question_advice(run: Id, question: Id, conversation: Id, group: bool) -> String {
+    let target = if group { "--group" } else { "--chat" };
+    format!(
+        "run {run} is waiting for question {question}; answer with \
+         `neha chat send {target} {conversation} <text>`, or skip with \
+         `neha question skip {question}`"
+    )
+}
+
 /// The line that tells a script a run waits for a takeover answer.
 fn takeover_advice(run: Id) -> String {
     format!("run {run} is waiting for takeover; answer it in the web app")
@@ -7178,8 +7609,8 @@ fn read_takeover_choice(
 enum Follow {
     /// The run ended; this is its last view.
     Finished(Value),
-    /// The run still waits for the User, who answers an approval, a
-    /// credential request, or a takeover request from another client.
+    /// The run still waits for the User, who answers a Question, an
+    /// approval, a credential request, or a takeover request from another client.
     Waiting,
 }
 
@@ -7192,7 +7623,7 @@ enum CredentialFollow {
 }
 
 /// Follows one run, answering approvals, credential requests, and takeover
-/// requests on a terminal and reporting them to a script.
+/// requests on a terminal and reporting Questions and script waits.
 ///
 /// A wait for control belongs to the web panel: this command keeps following
 /// and prints the reason once. A takeover request offers two answers, and a
@@ -7256,7 +7687,7 @@ async fn follow_run(
             return Ok(Follow::Finished(view));
         }
         // A waiting run waits on exactly one card: a credential request it
-        // asked for, a takeover request, or an approval. The request is read
+        // asked for, a takeover request, an approval, or a Question. The request is read
         // from the Vault list so this command shows the same card every client
         // shows.
         if let Some(request) = view["vault_request"].as_str() {
@@ -7267,6 +7698,26 @@ async fn follow_run(
                 return Ok(Follow::Waiting);
             }
             continue;
+        }
+        if let Some(question) = view["question"].as_str() {
+            let question = question
+                .parse()
+                .context("the run names no valid Question")?;
+            if std::io::stdin().is_terminal() {
+                let directory = question_directory(credential, Some(chat), None).await?;
+                let found = find_question(&directory.questions, question)?
+                    .with_context(|| format!("Question {question} is no longer waiting"))?;
+                write_question_details(
+                    &mut std::io::stdout().lock(),
+                    &found,
+                    &directory.bots,
+                    &directory.conversations,
+                )?;
+            }
+            if announce_wait {
+                println!("{}", waiting_question_advice(run, question, chat, group));
+            }
+            return Ok(Follow::Waiting);
         }
         let wait = view.get("waiting").filter(|wait| !wait.is_null());
         if let Some(wait) = wait {
@@ -7653,8 +8104,9 @@ mod tests {
         ClientFrame, CommandCall, McpAdd, McpSignInStart, PROTOCOL_VERSION, ServerFrame,
         VaultUpdate,
     };
+    use neha::time::Timestamp;
     use neha::vault::{VaultBots, VaultKind};
-    use serde_json::json;
+    use serde_json::{Value, json};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio_tungstenite::tungstenite::Message;
 
@@ -7671,11 +8123,12 @@ mod tests {
     };
 
     use super::{
-        ApprovalCard, ApprovalCommand, Decision, LastingScope, RuleCommand, RuleEffectChoice,
-        TakeoverChoice, approval_row, control_release_advice, decision_from_input, decision_line,
-        escape_text, mcp_row, mcp_rows, read_decision, read_takeover_choice, rule_add_line,
-        rule_add_report, rule_rows, takeover_advice, takeover_choice_from_input,
-        validate_rule_arguments, waiting_advice, write_approval_details,
+        ApprovalCard, ApprovalCommand, Decision, LastingScope, QuestionCommand, RuleCommand,
+        RuleEffectChoice, TakeoverChoice, approval_row, control_release_advice,
+        decision_from_input, decision_line, escape_text, mcp_row, mcp_rows, question_answer,
+        question_row, question_state, read_decision, read_takeover_choice, remaining_minutes,
+        rule_add_line, rule_add_report, rule_rows, takeover_advice, takeover_choice_from_input,
+        validate_rule_arguments, waiting_advice, waiting_question_advice, write_approval_details,
     };
 
     use super::{
@@ -8315,6 +8768,213 @@ mod tests {
             _ => panic!("approval deny did not parse"),
         }
         assert!(Cli::try_parse_from(["neha", "approval", "allow"]).is_err());
+    }
+
+    #[test]
+    fn the_question_commands_parse() {
+        let question = Id::new();
+        let text = question.to_string();
+        let chat = Id::new();
+        let group = Id::new();
+        assert!(matches!(
+            parse(&["question", "list"]),
+            Top::Question {
+                command: QuestionCommand::List {
+                    chat: None,
+                    group: None
+                }
+            }
+        ));
+        assert!(matches!(
+            parse(&["question", "list", "--chat", &chat.to_string()]),
+            Top::Question {
+                command: QuestionCommand::List { chat: Some(shown), group: None }
+            } if shown == chat
+        ));
+        assert!(matches!(
+            parse(&["question", "list", "--group", &group.to_string()]),
+            Top::Question {
+                command: QuestionCommand::List { chat: None, group: Some(shown) }
+            } if shown == group
+        ));
+        assert!(
+            Cli::try_parse_from([
+                "neha",
+                "question",
+                "list",
+                "--chat",
+                &chat.to_string(),
+                "--group",
+                &group.to_string(),
+            ])
+            .is_err()
+        );
+        assert!(matches!(
+            parse(&["question", "show", &text]),
+            Top::Question {
+                command: QuestionCommand::Show { question: shown }
+            } if shown == question
+        ));
+        assert!(matches!(
+            parse(&["question", "answer", &text, "--option", "2", "Use staging"]),
+            Top::Question {
+                command: QuestionCommand::Answer {
+                    question: shown,
+                    option: Some(2),
+                    text: Some(answer),
+                }
+            } if shown == question && answer == "Use staging"
+        ));
+        assert!(matches!(
+            parse(&["question", "answer", &text, "Use staging"]),
+            Top::Question {
+                command: QuestionCommand::Answer { option: None, text: Some(answer), .. }
+            } if answer == "Use staging"
+        ));
+        assert!(Cli::try_parse_from(["neha", "question", "answer", &text]).is_err());
+        assert!(
+            Cli::try_parse_from(["neha", "question", "answer", &text, "--option", "0",]).is_err()
+        );
+        assert!(matches!(
+            parse(&["question", "skip", &text]),
+            Top::Question {
+                command: QuestionCommand::Skip { question: shown }
+            } if shown == question
+        ));
+    }
+
+    #[test]
+    fn a_question_option_is_one_based_and_keeps_the_offered_text() {
+        let view = json!({
+            "input": {"text": "Which environment?", "options": ["Staging", "Production"]},
+        });
+        assert_eq!(
+            question_answer(&view, Some(1), None).unwrap(),
+            neha::record::QuestionDecision::Answered {
+                text: "Staging".to_owned(),
+                option: Some(0),
+            }
+        );
+        assert_eq!(
+            question_answer(&view, Some(1), Some("Only this account".to_owned())).unwrap(),
+            neha::record::QuestionDecision::Answered {
+                text: "Staging\nOnly this account".to_owned(),
+                option: Some(0),
+            }
+        );
+        assert_eq!(
+            question_answer(&view, None, Some("  Our own environment  ".to_owned())).unwrap(),
+            neha::record::QuestionDecision::Answered {
+                text: "Our own environment".to_owned(),
+                option: None,
+            }
+        );
+        for option in [0, 3] {
+            assert!(question_answer(&view, Some(option), None).is_err());
+        }
+    }
+
+    #[test]
+    fn a_question_row_shows_options_and_rounded_expiry() {
+        let question = Id::new();
+        let run = Id::new();
+        let bot = Id::new();
+        let user = Id::new();
+        let now = Timestamp::from_microseconds(1_764_112_704_000_000).unwrap();
+        let expires = Timestamp::from_microseconds(now.as_microseconds() + 60_000_001).unwrap();
+        assert_eq!(remaining_minutes(&expires.to_string(), now), Some(2));
+        assert_eq!(remaining_minutes(&now.to_string(), now), Some(0));
+        let mut view = json!({
+            "question": question,
+            "run": run,
+            "bot": bot,
+            "acting": user,
+            "input": {
+                "text": "Which environment?",
+                "options": ["Staging", "Production"],
+            },
+            "expires_at": expires,
+        });
+        let bots = json!([{"id": bot, "name": "Scout"}]);
+        let row = question_row(&view, &bots).unwrap();
+        assert!(
+            row.starts_with(&format!("{question}  {run}  Scout ({bot})")),
+            "{row}"
+        );
+        assert!(row.contains("  1. Staging  2. Production"), "{row}");
+        assert!(row.contains("expires in "), "{row}");
+        view["decision"] = json!({"kind": "answered", "text": "Staging"});
+        assert_eq!(question_state(&view), "answered");
+        view["decision"] = json!({"kind": "skipped"});
+        assert_eq!(question_state(&view), "skipped");
+        view["decision"] = Value::Null;
+        view["expired"] = json!(true);
+        assert_eq!(question_state(&view), "expired");
+        view["expired"] = Value::Bool(false);
+        view["closed"] = json!(true);
+        assert_eq!(question_state(&view), "closed");
+        assert!(!super::pending_question_for(&view, user));
+    }
+
+    #[test]
+    fn an_expired_question_decision_is_an_error() {
+        let question = Id::new();
+        for skipped in [false, true] {
+            let error =
+                super::print_question_decision(&json!({"status": "expired"}), question, skipped)
+                    .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("expired; no answer was recorded")
+            );
+        }
+    }
+
+    #[test]
+    fn an_expired_approval_decision_is_an_error() {
+        let approval = Id::new();
+        for allow in [false, true] {
+            let error =
+                super::approval_decision_line(&json!({"status": "expired"}), allow, approval)
+                    .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("expired; no action was executed")
+            );
+        }
+    }
+
+    #[test]
+    fn an_expired_credential_submission_is_an_error() {
+        let error = super::submitted_line(&json!({"status": "expired"}), Id::new()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("expired; no Vault entry was saved")
+        );
+    }
+
+    #[test]
+    fn question_wait_advice_names_the_conversation_and_both_commands() {
+        let run = Id::new();
+        let question = Id::new();
+        let chat = Id::new();
+        let advice = waiting_question_advice(run, question, chat, false);
+        assert!(
+            advice.contains(&format!("run {run} is waiting for question {question}")),
+            "{advice}"
+        );
+        assert!(
+            advice.contains(&format!("neha chat send --chat {chat} <text>")),
+            "{advice}"
+        );
+        assert!(
+            advice.contains(&format!("neha question skip {question}")),
+            "{advice}"
+        );
+        assert!(waiting_question_advice(run, question, chat, true).contains("--group"));
     }
 
     #[test]

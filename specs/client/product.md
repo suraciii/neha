@@ -170,6 +170,8 @@ The Group header shows the same state marks as a Chat. Waiting for you appears o
 
 An Approval follows the Group's visibility rule. A member who is not the Acting User sees a read-only card with the Bot, tool, cautions, and waiting User, and no action details or answer controls.
 
+A Question follows the Group's visibility rule. Every member sees the Question Card and whom it waits for; only the Acting User receives answer controls.
+
 ## The installed client
 
 The browser client installs from its Space's public origin as a web app. An installed client opens in its own window and keeps the same pages, record, and session as the browser.
@@ -178,9 +180,9 @@ An installed client respects the device's safe areas and keeps the composer abov
 
 An installed client keeps its shell when the Space cannot be reached and offers to retry. The shell holds no copy of the record.
 
-An installed browser client can receive a system notification when a Bot finishes a run or waits for the User's Approval or Credential request. Notifications are off until the User enables them on that device. On iPhone and iPad, Web Push requires the installed Home Screen app; the client shows that prerequisite instead of a permission prompt.
+An installed browser client can receive a system notification when a Bot finishes a run or waits on a request Card; [Notification](../messaging/notification/product.md#what-starts-a-notification) lists those requests. Notifications are off until the User enables them on that device. On iPhone and iPad, Web Push requires the installed Home Screen app; the client shows that prerequisite.
 
-A notification names the Bot, not the content of the work, and opens the Chat at the Bot's reply or the Approval or Credential request Card. The User can mute the whole Space for one hour, or turn notifications off for that device. A mute silences every subscribed device.
+A notification names the Bot, not the content of the work, and opens the Chat at the Bot's reply or the waiting Card. The User can mute the whole Space for one hour, or turn notifications off for that device. A mute silences every subscribed device.
 
 A new build of the client takes effect the next time the client opens.
 
@@ -217,7 +219,7 @@ A Chat that works on a Run with a [Plan](../bot/product.md#plan) shows the done 
 
 Unread is the client's own memory of a Message that landed while the User was not looking at the Chat. The record holds no such state, and the state clears when the User opens the Chat.
 
-A waiting row names the reason the Bot waits: `Waiting on you: {reason}`.
+A waiting row names the reason the Bot waits, including Question: `Waiting on you: {reason}`.
 
 ## Search
 
@@ -267,15 +269,25 @@ A Message that carries a File shows a file card with the File's name and size. C
 
 The Chat header names the Bot with its picture in one quiet line, with no rule under it. On a phone the picture and name ride in one floating pill. The Computer kind (Local Computer or Hosted Computer) and whether the Computer is online stay in the Bot's details panel, which the name opens, and in the Computer panel.
 
-The header shows the Chat's [state](../messaging/product.md#state): working, waiting for an Approval or a Credential request, or failed. The Approval Card and the Credential request Card remain in the stream while the Run waits.
+The header shows the Chat's [state](../messaging/product.md#state): working, waiting, or failed. A waiting header names the pending request by its Card kind, including Question. Each waiting Card remains in the stream while its Run waits.
 
-The page holds a waiting card's offer for 30 minutes, the unattended default [Bot product](../bot/product.md#asking-before-an-action) states. After that the card shows Approval expired and takes no answer. The Space has not expired the request, so the Run still waits and the header still reads Waiting.
+A waiting Card's state comes from the Record. After its Space-recorded expiry, the Card shows Approval expired or Question expired and takes no answer. The client keeps no independent expiry timer.
 
-The offer belongs to the page: a newly loaded page starts a new offer. The page closes every card it holds, including one from a run the User started, because the client cannot tell whether the User is with the run.
+A waiting Question Card renders the Bot's recorded Question:
+
+| Element | When it shows |
+| --- | --- |
+| Question text | Always |
+| Supporting text | When present |
+| Options | When present; two through six choices |
+| Free-text field | Always |
+| Send | Always |
+| Skip | Always |
+| Time remaining | Only for a pending Question from an unattended Run |
 
 An Approval for a server's tool names the server and the tool.
 
-The Approval Card, the Credential request Card, and the activity row share one shell: a raised surface with a hairline border. The two question cards answer with an ink primary control, a quiet secondary where one applies, and a danger-outlined denial. A File card stays a compact row inside the Message bubble.
+The Approval Card, the Question Card, the Credential request Card, and the activity row share one shell: a raised surface with a hairline border. An answer Card uses an ink primary control, a quiet secondary where one applies, and a danger-outlined denial where one applies. A File card stays a compact row inside the Message bubble.
 
 On a phone every inline card takes the reference's 16px corner.
 
@@ -299,15 +311,17 @@ A draft is the client's own state, and the Space record holds none. A File picke
 
 A Message the Space refused, or that never left the composer, leaves its draft in the composer. The composer puts the sent text back only while the User has written none since. A Message whose delivery the client cannot confirm is not put back.
 
-While a Run is active, the Chat shows that the Bot is working; its composer stays live, and a caption above it says that sending a Message redirects the Bot's work.
+While a Run is active, the Chat shows that the Bot is working and its composer stays live. A caption above the composer says that sending a Message redirects the Bot's work, except when the Run waits for a Question.
 
-Sending a Message while the Bot works, or while it waits for an approval or an answer, redirects it: the request in progress stops and the new Message becomes the Bot's next work. The new Run MAY wait in the queue for that request's in-flight Model answer to land.
+Sending a Message while the Bot works, or while it waits for an Approval or Credential request, redirects it: the request in progress stops and the new Message becomes the Bot's next work. The new Run MAY wait in the queue for that request's in-flight Model answer to land.
+
+Sending a Message while the Bot waits for a Question answers that Question instead. The same Run continues.
 
 Sending while earlier requests wait in the queue joins that queue instead, and a caption above the composer shows how many requests are ahead, such as `Waiting behind 2 requests`.
 
-A Chat shows a Stop control in its header while the Bot works or waits for the User. Choosing it stops the current request; the control says when the stop is on its way. The Stop control answers no Approval or Credential request for the User.
+A Chat shows a Stop control in its header while the Bot works or waits for the User. Choosing it stops the current request; the control says when the stop is on its way. The Stop control answers no waiting Card for the User.
 
-A stopped Run does no more work and leaves no Bot Message. The Chat shows one quiet row that says the User stopped it, and a Run that starts beside it shows its own row. The page keeps that row while the page holds the stop; the record holds the Run's stopped end.
+A stopped Run does no more work and leaves no reply. The Chat shows one quiet row that says the User stopped it, and a Run that starts beside it shows its own row. The page keeps that row while the page holds the stop; the record holds the Run's stopped end.
 
 A failed Run leaves a Bot Message that states the failure. The Chat keeps the Message in its place.
 
@@ -577,7 +591,7 @@ Product terms stay in English in both locales: Space, Bot, Chat, Computer, Provi
 ## Accessibility
 
 - Every control has an accessible name; focus is visible.
-- A waiting Approval is exposed as a status, not by color alone.
+- A waiting Question or Approval is exposed as a status, not by color alone.
 - Progress is stated as text: the count of done lines appears beside the bar, not by the bar alone.
 - On a narrow viewport, controls meet the touch targets in [design-system.md](design-system.md).
 
@@ -589,7 +603,6 @@ A failed command keeps the record the client already shows. The client retries n
 
 ## Gaps
 
-- The Space's unattended-approval expiry is not yet available ([Bot product](../bot/product.md#gaps)); the page's 30-minute offer ends only the card's offer, a reload starts a new one, and the header keeps reading Waiting.
 - A Local Computer's screen remains unavailable; the Chat offers Screen only for a Computer that declares one.
 - Typing Chinese or another composed script into a controlled screen is not yet available. The panel sends the keys a keyboard sends and ignores a key while an input method composes it.
 - An installed client's launch screen uses the web app manifest's one light background, because the browser draws it before the client runs and reads the stored theme. A reader who chose Dark MAY see a light launch frame before the first paint.

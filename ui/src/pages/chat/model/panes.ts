@@ -10,6 +10,7 @@ import type {
   Group,
   GroupApproval,
   Message,
+  QuestionView,
   RunActivity,
   RunProgress,
   RunWait,
@@ -30,6 +31,7 @@ export interface FrozenChat {
   messages: Message[];
   files: Record<string, FileSummary>;
   approvals: Approval[];
+  questions: Record<string, QuestionView>;
   credentials: VaultRequest[];
   submitting: boolean;
   stopping: boolean;
@@ -41,7 +43,7 @@ export interface FrozenChat {
   stopped: RunActivity | null;
   deciding: string | null;
   answering: string | null;
-  expired: Record<string, boolean>;
+  decidingQuestion: string | null;
   waiting: RunWait | null;
   waitingRun: string | null;
   takeoverPending: boolean;

@@ -178,6 +178,8 @@ A Bot works on one request at a time. A new Message stops the request in progres
 
 In a Group, a new Message redirects only a request of the User who sent it. Another User's Message waits in the Bot's queue, and only the Acting User MAY stop or redirect the request.
 
+A Message that answers an open Question follows [Questions](#questions) instead.
+
 A run that waits for a User's screen control or takeover answer is waiting, and the Chat says why. It resumes from the record when the screen is given back or the User cannot take over. An accepted Takeover request stays on its Card until the User holds the screen, and Not now withdraws it.
 
 When work fails, the Bot says so as a Message, and the work is done.
@@ -222,15 +224,60 @@ An Ask or Allow rule covers an action or a call the Space answers, never a memor
 
 A rule for a call the Space answers itself — a skill's script or an MCP server's tool — belongs to a Bot on either Computer, because that call asks on both.
 
-A Run whose request waits for an answer keeps no place in the queue, so runs already queued behind it go on. A Message sent to the Chat now redirects the waiting request instead.
+A Run whose request waits for an answer keeps no place in the queue, so runs already queued behind it go on. A Message sent to the Chat now redirects the waiting request instead, unless it answers an open Question.
 
 A Deny ends the run, and the Bot says that it stopped.
 
-A request from a run the User started has no time limit. By default, a request from a run no User is with expires after 30 minutes; the Space can change that period.
+A request from a run a User's Message started has no time limit. By default, a request from a run no User started expires after 30 minutes; the Space's Operator sets the period in the Space's configuration.
 
-The Bot does not do an expired action and says so.
+The Bot does not run an expired action. It receives `expired` as that tool call's result, and the run continues. The Bot says that the action expired.
 
 A request also ends when the User leaves the conversation, the Computer is revoked, or the run is cancelled.
+
+## Questions
+
+A Bot MAY ask the Acting User a Question within a Run. The Bot writes one Message with a `question` Card in the Chat or Group where the Run works.
+
+| Part | Rule |
+| --- | --- |
+| Question | The text the Bot asks |
+| Options | Optional; two through six choices |
+| Supporting text | Optional |
+
+Only the Acting User MAY answer. An answer becomes one User Message in that conversation.
+
+| Answer | What the Message carries |
+| --- | --- |
+| One option | The selected option |
+| Free text | The typed text |
+| One option and free text | Both |
+
+The Card's Send control submits the same answer.
+
+Skip answers `skipped` and writes no Message.
+
+A new Message from the Acting User in that conversation also answers the open Question instead of redirecting the Run.
+
+The Bot receives the answer or `skipped`, and the Run continues. The Card shows its answered or skipped state from the Record.
+
+One Run has at most one pending Question. A new Question does not affect a pending Card of another Run.
+
+The request limits in [Asking before an action](#asking-before-an-action) apply to a Question.
+
+An expired Question writes no answer Message. The Bot receives `expired`, and the Run continues. The Bot says that the Question expired.
+
+```mermaid
+stateDiagram-v2
+    [*] --> waiting
+    waiting --> answered: Acting User answers
+    waiting --> skipped: Acting User chooses Skip
+    waiting --> expired: Unattended request reaches its limit
+    waiting --> cancelled: Run or request ends
+    answered --> [*]
+    skipped --> [*]
+    expired --> [*]
+    cancelled --> [*]
+```
 
 ## Actions that always ask
 
@@ -248,6 +295,10 @@ These actions always need the Acting User's Allow, and a lasting rule never cove
 A Bot can ask the Acting User for a credential, such as an API key. The Card appears in the Chat, its Bot's roster row names the wait, and it names what the Bot needs the credential for.
 
 The User types the value into a field that hides it, then saves or declines. A save lets the Bot continue, and a decline ends the run.
+
+The request limits in [Asking before an action](#asking-before-an-action) apply to a Credential request.
+
+An expired Credential request saves no value. The Bot receives `expired` as the tool call's result, and the run continues. The Bot says that the request expired.
 
 The value goes to the Vault and never appears in the Chat, the record, or what the Bot reads. The Bot's shell can use it while it works, and the Space scrubs it from what the Bot reads back.
 
@@ -290,7 +341,7 @@ The owner shares a Bot as a template: a link that admits any User of the Space t
 
 ## Gaps
 
-- A Question, an unattended approval's expiry, and cancelling an approval are not yet available.
+- Cancelling an approval is not yet available.
 - The built-in approval triggers other than the first use of a Local Computer and the first use of a screen are not yet available.
 - A Hosted Computer asks before the first use of its screen and no other action it runs.
 - The Bot's details panel does not show approvals yet.

@@ -494,6 +494,32 @@ describe("the installed shell worker", () => {
     );
   });
 
+  it("shows a Question in English and Chinese", async () => {
+    const english = fakeWorker(async () => new Response("ok"));
+    await pushed(english.handlers, {
+      kind: "question",
+      title: "Scout",
+      url: "/?chat=h1&question=q1",
+      tag: "chat-h1",
+    });
+    expect(english.showNotification).toHaveBeenCalledWith(
+      "Scout",
+      expect.objectContaining({ body: "Has a question for you." }),
+    );
+
+    const chinese = fakeWorker(async () => new Response("ok"), "zh-CN");
+    await pushed(chinese.handlers, {
+      kind: "question",
+      title: "Scout",
+      url: "/?chat=h1&question=q1",
+      tag: "chat-h1",
+    });
+    expect(chinese.showNotification).toHaveBeenCalledWith(
+      "Scout",
+      expect.objectContaining({ body: "有一个问题要问你。" }),
+    );
+  });
+
   it("opens a window when the click cannot focus the app", async () => {
     const worker = fakeWorker(async () => new Response("ok"));
     worker.clients.matchAll.mockResolvedValue([{ focus: worker.focus, navigate: worker.navigate }]);

@@ -28,6 +28,7 @@ fn main() {
         neha::record::ActionStarted,
         neha::record::ActionStatus,
         neha::record::ApprovalDecided,
+        neha::record::ApprovalExpired,
         neha::record::ApprovalReason,
         neha::record::ApprovalScope,
         neha::record::ApprovalRequested,
@@ -46,6 +47,7 @@ fn main() {
         neha::record::ComputerCreated,
         neha::record::ComputerSharing,
         neha::record::ComputerUpdated,
+        neha::record::CredentialExpired,
         neha::record::ComputerRenamed,
         neha::record::ComputerDeleted,
         neha::record::Event,
@@ -77,6 +79,11 @@ fn main() {
         neha::record::ProviderKeyReplaced,
         neha::record::ProviderModelsUpdated,
         neha::record::ProviderRemoved,
+        neha::record::QuestionDecided,
+        neha::record::QuestionDecision,
+        neha::record::QuestionExpired,
+        neha::record::QuestionInput,
+        neha::record::QuestionRequested,
         neha::record::RecordedCall,
         neha::record::RuleAdded,
         neha::record::RuleEffect,
@@ -193,6 +200,7 @@ fn main() {
         neha_space::state::ModelView,
         neha_space::state::PlanProgress,
         neha_space::state::ProviderView,
+        neha_space::state::QuestionView,
         neha_space::state::RuleView,
         neha_space::state::RunView,
         neha_space::state::RunWaitView,
@@ -200,4 +208,19 @@ fn main() {
         neha_space::state::StepView,
         neha_space::state::UserView,
     );
+    // The browser client states this version in its hello frame and the Space
+    // refuses another; exporting it here keeps the two from drifting apart.
+    let export_dir = std::env::var("TS_RS_EXPORT_DIR").unwrap_or_else(|_| "./bindings".to_owned());
+    let surface = std::path::Path::new(&export_dir).join("surface.ts");
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&surface)
+        .unwrap_or_else(|error| panic!("cannot open {}: {error}", surface.display()));
+    use std::io::Write as _;
+    writeln!(
+        file,
+        "\n/** The protocol version this client states in its hello frame. */\nexport const PROTOCOL_VERSION = {};",
+        neha::surface::PROTOCOL_VERSION
+    )
+    .unwrap_or_else(|error| panic!("cannot write {}: {error}", surface.display()));
 }

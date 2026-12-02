@@ -5,7 +5,7 @@
 //! Run and Bot shells, and shared record/replay helpers stay in the parent
 //! module.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
 
 use neha::id::Id;
@@ -19,7 +19,9 @@ use serde_json::{Value, json};
 use crate::blobs::Blobs;
 use crate::identity::Account;
 use crate::server::ApiError;
-use crate::state::{ChatStatus, ChatView, ConversationView, RunStatus, State};
+use crate::state::{
+    ChatStatus, ChatView, ConversationView, QuestionView, RunStatus, RunView, State,
+};
 use crate::store::Store;
 
 use super::{
@@ -798,6 +800,29 @@ fn resolve_group_route(
     })
 }
 
+fn pending_question_candidates(
+    state: &State,
+    chat: Id,
+    account: Id,
+) -> Vec<(QuestionView, RunView)> {
+    let mut candidates: Vec<(QuestionView, RunView)> = state
+        .questions_in(chat)
+        .into_iter()
+        .filter(|question| {
+            question.acting == account
+                && question.pending()
+                && state.can_use_bot(question.bot, account).is_some()
+        })
+        .filter_map(|question| {
+            let run = state.runs.get(&question.run)?;
+            (run.status == RunStatus::Waiting && run.question == Some(question.question))
+                .then(|| (question.clone(), run.clone()))
+        })
+        .collect();
+    candidates.sort_by_key(|(question, _)| question.seq);
+    candidates
+}
+
 pub(super) async fn message_send(
     context: &CommandContext<'_>,
     account: &Account,
@@ -931,18 +956,72 @@ pub(super) async fn message_send(
         )?;
         vec![bot.id]
     };
-    let _group = if is_group {
-        Some(context.groups.lock_many(&[arguments.chat]).await)
-    } else {
-        None
-    };
-    let mut admits = Vec::new();
-    for bot in &initial_bots {
-        admits.push(context.runs.admit(*bot).await);
-    }
-    let mut gates = Vec::new();
-    for bot in &initial_bots {
-        gates.push(context.runs.gate(*bot).await);
+    let mut question_candidates;
+    let mut lock_bots;
+    let mut _group;
+    let mut admits;
+    let mut gates;
+    let mut retries = 0;
+    loop {
+        question_candidates = {
+            let state = context
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            pending_question_candidates(&state, arguments.chat, account.id)
+        };
+        let answer_bots: HashSet<Id> = question_candidates
+            .iter()
+            .map(|(question, _)| question.bot)
+            .collect();
+        lock_bots = initial_bots.clone();
+        lock_bots.extend(answer_bots.iter().copied());
+        lock_bots.sort_unstable();
+        lock_bots.dedup();
+        #[cfg(feature = "test-support")]
+        for bot in &answer_bots {
+            super::question_pause::before_gate(*bot).await;
+        }
+        _group = if is_group {
+            Some(context.groups.lock_many(&[arguments.chat]).await)
+        } else {
+            None
+        };
+        admits = Vec::new();
+        for bot in &lock_bots {
+            admits.push(context.runs.admit(*bot).await);
+        }
+        gates = Vec::new();
+        for bot in &lock_bots {
+            gates.push(context.runs.gate(*bot).await);
+        }
+        let current = {
+            let state = context
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            pending_question_candidates(&state, arguments.chat, account.id)
+        };
+        let changed = question_candidates
+            .iter()
+            .map(|(question, _)| question.question)
+            .ne(current.iter().map(|(question, _)| question.question));
+        if !changed {
+            break;
+        }
+        // A wait was answered and its Run immediately asked another Question
+        // while this Message waited for the gates. Release the now-stale lock
+        // set and retry against the current pending Questions.
+        drop(gates);
+        drop(admits);
+        drop(_group);
+        retries += 1;
+        if retries >= 8 {
+            return Err(ApiError::internal(
+                "Questions kept changing while the Message waited",
+            ));
+        }
+        tokio::task::yield_now().await;
     }
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
         drop(gates);
@@ -1009,11 +1088,45 @@ pub(super) async fn message_send(
         }
     };
 
+    // A candidate cloned before the gates may have been answered by another
+    // device while this command waited. Only still-pending Questions are
+    // answered here; a lost candidate falls back to its Bot's normal route.
+    let question_candidates = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        question_candidates
+            .into_iter()
+            .filter(|(question, _)| {
+                state.question(question.question).is_some_and(|current| {
+                    current.pending()
+                        && state.runs.get(&question.run).is_some_and(|run| {
+                            run.status == RunStatus::Waiting
+                                && run.question == Some(question.question)
+                        })
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let answer_bots: HashSet<Id> = question_candidates
+        .iter()
+        .map(|(question, _)| question.bot)
+        .collect();
+    let routing_bots: Vec<Id> = route
+        .bots
+        .iter()
+        .copied()
+        .filter(|bot| !answer_bots.contains(bot))
+        .collect();
+
     let mut drafts = Vec::new();
     let mut confirmations = Vec::new();
     let mut positions = BTreeMap::new();
-    for bot in &route.bots {
-        let redirect = {
+    let mut question_answers = Vec::new();
+    let mut queue_bots = Vec::new();
+    for bot in &routing_bots {
+        let active = {
             let state = context
                 .state
                 .lock()
@@ -1028,6 +1141,8 @@ pub(super) async fn message_send(
                 })
                 .cloned()
         };
+        let redirect = active;
+        queue_bots.push(*bot);
         if let Some(run) = &redirect {
             let (mut ended, confirmation) = stop_end_events(context, run)?;
             if run.settles_command {
@@ -1058,11 +1173,39 @@ pub(super) async fn message_send(
         positions.insert(*bot, position);
     }
 
+    let mut question_expiries = Vec::new();
+    for (question, run) in question_candidates {
+        let due = {
+            let state = context
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            crate::expiry::due_request(
+                &state,
+                &context.expiry,
+                crate::expiry::ExpiryKind::Question,
+                question.question,
+            )
+        };
+        if let Some(due) = due {
+            question_expiries.push(due);
+            continue;
+        }
+        let answer_text = {
+            let state = context
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            state.message_text(&arguments.text, arguments.file)
+        };
+        question_answers.push((question, run, answer_text));
+    }
+
     let message_at = drafts.len();
     let message = Id::new();
     let mut runs = Vec::new();
     let mut run_ids = Vec::new();
-    for bot in &route.bots {
+    for bot in &queue_bots {
         let run = Id::new();
         run_ids.push(run);
         runs.push(QueuedRun {
@@ -1114,7 +1257,11 @@ pub(super) async fn message_send(
         "message": message,
         "chat": arguments.chat,
         "text": arguments.text,
-        "run": if is_group { json!(null) } else { json!(run_ids.first().copied()) },
+        "run": if is_group {
+            json!(null)
+        } else {
+            json!(run_ids.first().copied().or_else(|| question_answers.first().map(|(_, run, _)| run.id)))
+        },
         "runs": run_ids,
         "mentions": route.mentions,
         "all_bots": route.all_bots,
@@ -1129,6 +1276,28 @@ pub(super) async fn message_send(
         message_at,
         EventDraft::new(EventKind::MessageAdded, Author::User(account.id), added),
     );
+    drafts.extend(
+        question_expiries
+            .iter()
+            .copied()
+            .map(crate::expiry::expiry_draft),
+    );
+    for (question, run, text) in &question_answers {
+        drafts.push(
+            EventDraft::new(
+                EventKind::QuestionDecided,
+                Author::User(account.id),
+                json!({
+                    "question": question.question,
+                    "run": run.id,
+                    "user": account.id,
+                    "message": message,
+                    "decision": {"kind": "answered", "text": text},
+                }),
+            )
+            .acting(account.id),
+        );
+    }
     let result = if is_group {
         serde_json::to_value(MessageSendResult {
             message,
@@ -1143,16 +1312,35 @@ pub(super) async fn message_send(
         })
         .map_err(json_error)?
     } else {
-        let run = runs.first().expect("a Chat send queues its Bot");
-        let mut result = json!({
-            "run": run.run,
-            "status": RESULT_QUEUED,
-            "position": run.position,
-        });
-        if let Some(cwd) = &run.cwd {
-            result["cwd"] = json!(cwd);
+        if let Some(run) = runs.first() {
+            let mut result = json!({
+                "run": run.run,
+                "status": RESULT_QUEUED,
+                "position": run.position,
+            });
+            if let Some(cwd) = &run.cwd {
+                result["cwd"] = json!(cwd);
+            }
+            result
+        } else {
+            if let Some((question, run, _)) = question_answers.first() {
+                json!({
+                    "message": message,
+                    "run": run.id,
+                    "question": question.question,
+                    "status": "answered",
+                })
+            } else if let Some(due) = question_expiries.first() {
+                json!({
+                    "message": message,
+                    "run": due.run(),
+                    "question": due.id(),
+                    "status": "expired",
+                })
+            } else {
+                return Err(ApiError::internal("a Chat send has no run"));
+            }
         }
-        result
     };
     let appended = append_confirming(
         context.store,
@@ -1170,7 +1358,14 @@ pub(super) async fn message_send(
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
-        queued: route.bots,
+        queued: {
+            let mut bots = queue_bots;
+            bots.extend(question_answers.iter().map(|(_, run, _)| run.bot));
+            bots.extend(question_expiries.iter().map(|due| due.bot()));
+            bots.sort_unstable();
+            bots.dedup();
+            bots
+        },
         events: appended.events,
     })
 }

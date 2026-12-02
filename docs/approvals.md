@@ -1,6 +1,6 @@
 # Approvals
 
-This guide shows when a Bot asks before an action, how to answer, and how to make lasting Ask and Allow rules. It follows [Computers](computer.md), so a Local Computer is paired and a Bot works on it.
+This guide shows when a Bot asks before an action, how to answer Approvals and Questions, and how to make lasting Ask and Allow rules. It follows [Computers](computer.md), so a Local Computer is paired and a Bot works on it.
 
 ## When a Bot asks
 
@@ -145,14 +145,70 @@ The same holds for a skill's script: an Ask rule on the pair makes each run ask,
 
 ## While a run waits
 
-A waiting approval does not block the Bot: runs already queued behind it go on while it waits. A Message sent to the Chat now redirects the waiting run instead, which records the run's stopped end and ends its approval.
+A waiting approval does not block the Bot: runs already queued behind it go on while it waits. A Message sent to the Chat redirects the waiting run, records its stopped end, and ends its approval.
+
+A Message that answers an open Question settles that Question instead, and the same run continues.
 
 The waiting run resumes after its last recorded action when allowed, and no action runs twice. A Space restart continues a working run from its record: completed steps replay, and an action that started before the stop is checked rather than run again.
 
-## What this milestone does not do
+## If nobody answers
 
-- A Question from the Bot, and a Model asking for approval on its own, are not available.
-- An approval of a run no User is with does not expire yet.
+Requests from a run a User's Message started have no time limit. Requests from a run no User started expire after 30 minutes by default. The Space's Operator sets the period in the Space's configuration.
+
+```toml
+[limits]
+unattended_expiry = "30m"
+```
+
+The value is a duration string from 1 minute to 30 days, such as `90m`, `2h`, or `1 day`.
+
+| Request | What expiry does | What the Bot receives |
+| --- | --- | --- |
+| Approval | Does not run the action | `expired` |
+| Question | Writes no answer Message | `expired` |
+| Credential request | Saves no value | `expired` |
+
+After any of these, the run continues and the Bot says what expired. Deny still ends the run.
+
+## Answer a Question
+
+A Bot can ask a Question while it works. The Bot sends a Message with a Question Card that shows the question, any supporting text, and optional choices.
+
+Choose one option, type an answer, or combine both, then choose Send. The answer becomes your Message in that Chat or Group. Choose Skip to continue without sending a Message.
+
+Only the User the Bot acts for can answer. In a Group, other members see the Card and whom it waits for.
+
+Sending a new Message in that conversation also answers the open Question. The same run continues; no new run starts.
+
+After an answer or Skip, the run continues. An unattended Question can expire, and the run continues without an answer.
+
+### Answer from the CLI
+
+List the Questions that wait for you, or narrow the list to one Chat or Group:
+
+```bash
+target/debug/neha question list
+target/debug/neha question list --chat "$CHAT_ID"
+target/debug/neha question list --group "$GROUP_ID"
+```
+
+Each row identifies the Question and its run. It names the Bot and shows the Question text with numbered options. An expiry adds the remaining minutes. Use `neha question show <question-id>` to read the supporting text and the Question's state.
+
+Answer with text, an option, or both:
+
+```bash
+target/debug/neha question answer "$QUESTION_ID" "Use staging"
+target/debug/neha question answer "$QUESTION_ID" --option 1
+target/debug/neha question answer "$QUESTION_ID" --option 1 "Only this account"
+```
+
+Option numbers start at one. With both an option and text, the answer carries the option's text followed by your text on a new line, as the browser Card does. Use `neha question skip <question-id>` to continue without an answer Message.
+
+At a terminal, `neha chat send` prints the waiting Question and these commands. Without a terminal, it prints the run and Question ids and exits while the run waits.
+
+## Limits
+
+- A Model asking for approval on its own is not available.
 - The other actions that always ask, such as paying or filling a saved credential, are not available.
 - Cancelling an approval and undoing a decision are not available.
 - A Hosted Computer asks only before a screen action, the first run of a skill's script, and the first call of an MCP server's tool.

@@ -1466,6 +1466,12 @@ mod tests {
                 }),
             )
             .acting(user),
+            EventKind::ApprovalExpired => EventDraft::new(
+                kind,
+                Author::Bot(Id::new()),
+                serde_json::json!({"approval": Id::new(), "run": Id::new()}),
+            )
+            .acting(user),
             EventKind::RuleAdded => EventDraft::new(
                 kind,
                 Author::User(user),
@@ -1675,6 +1681,46 @@ mod tests {
                 kind,
                 Author::User(user),
                 serde_json::json!({"request": Id::new(), "run": Id::new(), "user": user}),
+            )
+            .acting(user),
+            EventKind::CredentialExpired => EventDraft::new(
+                kind,
+                Author::Bot(Id::new()),
+                serde_json::json!({"request": Id::new(), "run": Id::new()}),
+            )
+            .acting(user),
+            EventKind::QuestionRequested => EventDraft::new(
+                kind,
+                Author::Bot(Id::new()),
+                serde_json::json!({
+                    "question": Id::new(),
+                    "message": Id::new(),
+                    "run": Id::new(),
+                    "chat": Id::new(),
+                    "bot": Id::new(),
+                    "acting": user,
+                    "step": 1,
+                    "index": 0,
+                    "call": "call-1-0",
+                    "input": {"text": "Continue?"},
+                }),
+            )
+            .acting(user),
+            EventKind::QuestionDecided => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({
+                    "question": Id::new(),
+                    "run": Id::new(),
+                    "user": user,
+                    "decision": {"kind": "skipped"},
+                }),
+            )
+            .acting(user),
+            EventKind::QuestionExpired => EventDraft::new(
+                kind,
+                Author::Bot(Id::new()),
+                serde_json::json!({"question": Id::new(), "run": Id::new()}),
             )
             .acting(user),
             EventKind::VaultRemoved => EventDraft::new(

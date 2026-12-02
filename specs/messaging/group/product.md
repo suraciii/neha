@@ -91,4 +91,3 @@ Deletion keeps the append-only record and File bytes for audit, but no client ca
 ## Gaps
 
 - Group memory, Group compaction, and Group Page sharing are not implemented yet.
-- A Question Card and unattended Approval expiry are not implemented yet.

@@ -6,8 +6,8 @@
 //! answer changes; the sealed bytes stay in the Space's secret store.
 
 use neha::record::{
-    Author, Event, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequested, VaultSaved,
-    VaultUpdated, VaultUsed,
+    Author, CredentialExpired, Event, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequested,
+    VaultSaved, VaultUpdated, VaultUsed,
 };
 
 use super::{RunStatus, State, VaultRequestView, VaultView};
@@ -71,7 +71,9 @@ pub(super) fn apply_requested(
             replace: data.replace,
             saved: false,
             declined: false,
+            expired: false,
             answered: false,
+            expires_at: data.expires_at,
             seq: event.seq,
         },
     );
@@ -97,7 +99,7 @@ pub(super) fn apply_saved(
                 .vault_requests
                 .get(&request)
                 .ok_or("a Vault save must answer a recorded request")?;
-            if view.saved || view.declined {
+            if view.saved || view.declined || view.expired {
                 return Err("a Vault request is answered once".to_owned());
             }
             if view.acting != data.owner {
@@ -195,8 +197,8 @@ pub(super) fn apply_answered(
         if view.declined {
             return Err("a declined Vault request takes no answer".to_owned());
         }
-        if !view.saved {
-            return Err("a Vault answer belongs to a saved request".to_owned());
+        if !view.saved && !view.expired {
+            return Err("a Vault answer belongs to a saved or expired request".to_owned());
         }
     }
     let request = waited.map(|view| view.request);
@@ -220,6 +222,45 @@ pub(super) fn apply_answered(
     Ok(())
 }
 
+/// Expires one unattended credential request without saving an entry.
+pub(super) fn apply_expired(
+    state: &mut State,
+    event: &Event,
+    data: CredentialExpired,
+) -> Result<(), String> {
+    let view = state
+        .vault_requests
+        .get(&data.request)
+        .ok_or("an expired credential request must exist")?;
+    if !view.pending() {
+        return Err("a credential request expires only while it is pending".to_owned());
+    }
+    if view.run != data.run {
+        return Err("an expired credential request names its run".to_owned());
+    }
+    if !matches!(event.author, Author::Bot(bot) if bot == view.bot)
+        || event.acting != Some(view.acting)
+    {
+        return Err("a credential request expires as its run's Bot".to_owned());
+    }
+    let run = state
+        .runs
+        .get(&data.run)
+        .ok_or("an expired credential request must belong to a run")?;
+    if run.status != RunStatus::Waiting || run.vault_request != Some(data.request) {
+        return Err("a credential request expires only while its run waits for it".to_owned());
+    }
+    state.vault_requests.get_mut(&data.request).unwrap().expired = true;
+    let run = state
+        .runs
+        .get_mut(&data.run)
+        .ok_or("an expired credential request must belong to a run")?;
+    run.vault_request = None;
+    run.status = RunStatus::Running;
+    state.follow_run(data.run);
+    Ok(())
+}
+
 /// Declines a Vault request as its acting User.
 pub(super) fn apply_declined(
     state: &mut State,
@@ -230,7 +271,7 @@ pub(super) fn apply_declined(
         .vault_requests
         .get(&data.request)
         .ok_or("a declined Vault request must exist")?;
-    if view.saved || view.declined {
+    if view.saved || view.declined || view.expired {
         return Err("a Vault request is answered once".to_owned());
     }
     if view.run != data.run {

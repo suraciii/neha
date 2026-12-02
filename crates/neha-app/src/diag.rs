@@ -258,6 +258,11 @@ pub fn startup_failure(error: &neha_space::ServerError) -> (&'static str, &'stat
         ),
         ServerError::Home(_) => ("home", "home", "the Space home cannot be opened".to_owned()),
         ServerError::Store(_) => ("store", "store", "the record cannot be opened".to_owned()),
+        ServerError::Expiry(_) => (
+            "store",
+            "expiry",
+            "expired requests cannot be recorded".to_owned(),
+        ),
         ServerError::Identity(_) => (
             "identity",
             "identity",

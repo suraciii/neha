@@ -166,6 +166,9 @@ pub enum EventKind {
     /// The acting User answered an approval.
     #[serde(rename = "neha.approval.decided")]
     ApprovalDecided,
+    /// An unattended run's approval expired without an answer.
+    #[serde(rename = "neha.approval.expired")]
+    ApprovalExpired,
     /// A lasting rule about what a Bot may do without asking.
     #[serde(rename = "neha.rule.added")]
     RuleAdded,
@@ -241,6 +244,9 @@ pub enum EventKind {
     /// The acting User declined a Vault request.
     #[serde(rename = "neha.vault.declined")]
     VaultDeclined,
+    /// An unattended run's credential request expired without an answer.
+    #[serde(rename = "neha.credential.expired")]
+    CredentialExpired,
     /// A Vault entry was removed.
     #[serde(rename = "neha.vault.removed")]
     VaultRemoved,
@@ -259,6 +265,15 @@ pub enum EventKind {
     /// A run that stood aside resumed its work.
     #[serde(rename = "neha.run.resumed")]
     RunResumed,
+    /// A Bot asked the acting User a Question.
+    #[serde(rename = "neha.question.requested")]
+    QuestionRequested,
+    /// The acting User answered or skipped a Question.
+    #[serde(rename = "neha.question.decided")]
+    QuestionDecided,
+    /// An unattended run's Question expired without an answer.
+    #[serde(rename = "neha.question.expired")]
+    QuestionExpired,
 }
 
 impl EventKind {
@@ -310,6 +325,7 @@ impl EventKind {
             Self::RunReply => "neha.run.reply",
             Self::ApprovalRequested => "neha.approval.requested",
             Self::ApprovalDecided => "neha.approval.decided",
+            Self::ApprovalExpired => "neha.approval.expired",
             Self::RuleAdded => "neha.rule.added",
             Self::RuleRemoved => "neha.rule.removed",
             Self::SkillAdded => "neha.skill.added",
@@ -335,12 +351,16 @@ impl EventKind {
             Self::VaultSaved => "neha.vault.saved",
             Self::VaultAnswered => "neha.vault.answered",
             Self::VaultDeclined => "neha.vault.declined",
+            Self::CredentialExpired => "neha.credential.expired",
             Self::VaultRemoved => "neha.vault.removed",
             Self::VaultUsed => "neha.vault.used",
             Self::VaultUpdated => "neha.vault.updated",
             Self::ScreenControl => "neha.computer.control",
             Self::RunWaiting => "neha.run.waiting",
             Self::RunResumed => "neha.run.resumed",
+            Self::QuestionRequested => "neha.question.requested",
+            Self::QuestionDecided => "neha.question.decided",
+            Self::QuestionExpired => "neha.question.expired",
         }
     }
 
@@ -387,6 +407,9 @@ impl EventKind {
             | Self::VaultRemoved
             | Self::VaultUsed
             | Self::VaultUpdated => EventClass::Presentation,
+            // Expiry ends a wait without deciding authority: a reader that
+            // does not know it keeps the old card and reads on.
+            Self::ApprovalExpired | Self::CredentialExpired => EventClass::Presentation,
             // Who holds a screen's keyboard and mouse is the Space's live
             // state, not authority the record replays: a reader that does not
             // know a control change reads on.
@@ -399,6 +422,11 @@ impl EventKind {
             // the work it does, and a reader that does not know the kind keeps
             // the wait it read and reads on.
             Self::RunResumed => EventClass::Presentation,
+            // A Question is conversation content. Its state is rebuilt by the
+            // Space, so a reader that does not know these kinds reads on.
+            Self::QuestionRequested | Self::QuestionDecided | Self::QuestionExpired => {
+                EventClass::Presentation
+            }
             // Steps and actions decide which work may run again and what a
             // budget counted: a reader that does not know them must stop.
             Self::RunContext
@@ -499,6 +527,7 @@ impl FromStr for EventKind {
             "neha.run.reply" => Ok(Self::RunReply),
             "neha.approval.requested" => Ok(Self::ApprovalRequested),
             "neha.approval.decided" => Ok(Self::ApprovalDecided),
+            "neha.approval.expired" => Ok(Self::ApprovalExpired),
             "neha.rule.added" => Ok(Self::RuleAdded),
             "neha.rule.removed" => Ok(Self::RuleRemoved),
             "neha.skill.added" => Ok(Self::SkillAdded),
@@ -524,12 +553,16 @@ impl FromStr for EventKind {
             "neha.vault.saved" => Ok(Self::VaultSaved),
             "neha.vault.answered" => Ok(Self::VaultAnswered),
             "neha.vault.declined" => Ok(Self::VaultDeclined),
+            "neha.credential.expired" => Ok(Self::CredentialExpired),
             "neha.vault.removed" => Ok(Self::VaultRemoved),
             "neha.vault.used" => Ok(Self::VaultUsed),
             "neha.vault.updated" => Ok(Self::VaultUpdated),
             "neha.computer.control" => Ok(Self::ScreenControl),
             "neha.run.waiting" => Ok(Self::RunWaiting),
             "neha.run.resumed" => Ok(Self::RunResumed),
+            "neha.question.requested" => Ok(Self::QuestionRequested),
+            "neha.question.decided" => Ok(Self::QuestionDecided),
+            "neha.question.expired" => Ok(Self::QuestionExpired),
             _ => Err(UnknownEventKind(text.to_owned())),
         }
     }
@@ -613,16 +646,18 @@ mod tests {
         MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES,
         MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES, McpScope, McpServerAdded,
         McpTransport, MemoryAdded, MemoryAnswered, MemoryRemoved, MessageAdded, PAGE_CARD_KIND,
-        PageCardReference, PageCreated, PageSaved, PlanEntry, PlanState, PluginReported, RunAccess,
-        RunPlanned, RunQueued, RunResumeReason, RunResumed, RunStep, RunWaitReason, RunWaiting,
-        ScreenControl, ScreenControlAction, SkillAdded, SkillLibrary, SkillScript, SkippedCall,
-        TakeoverAnswer, VaultAnswered, VaultDeclined, VaultKind, VaultRemoved, VaultRequested,
-        VaultSaved, VaultUpdated, VaultUsed, check_page_title,
+        PageCardReference, PageCreated, PageSaved, PlanEntry, PlanState, PluginReported,
+        QuestionDecided, QuestionDecision, QuestionInput, QuestionRequested, RunAccess, RunPlanned,
+        RunQueued, RunResumeReason, RunResumed, RunStep, RunWaitReason, RunWaiting, ScreenControl,
+        ScreenControlAction, SkillAdded, SkillLibrary, SkillScript, SkippedCall, TakeoverAnswer,
+        VaultAnswered, VaultDeclined, VaultKind, VaultRemoved, VaultRequested, VaultSaved,
+        VaultUpdated, VaultUsed, check_page_title,
     };
     use crate::event::EventClass;
     use crate::file::MAX_FILE_BYTES;
     use crate::id::Id;
     use crate::memory::{MemoryKind, MemoryScope, MemorySourceKind};
+    use crate::time::Timestamp;
     use crate::vault::VaultBots;
 
     #[test]
@@ -1981,6 +2016,7 @@ mod tests {
                 input: Some(serde_json::json!({"page": page})),
                 result: None,
                 csp: None,
+                question: None,
             }
             .validate()
             .is_err(),
@@ -1993,6 +2029,7 @@ mod tests {
                 input: Some(serde_json::json!({"page": page, "version": 1})),
                 result: None,
                 csp: None,
+                question: None,
             }
             .validate()
             .is_err(),
@@ -2065,6 +2102,7 @@ mod tests {
             input: Some(serde_json::json!([1, 2])),
             result: Some(serde_json::Value::Null),
             csp: Some("default-src 'none'".to_owned()),
+            question: None,
         };
         assert!(fit.validate().is_ok());
 
@@ -3547,6 +3585,7 @@ mod tests {
             label: "Site API key".to_owned(),
             purpose: "Call the site's API".to_owned(),
             replace: None,
+            expires_at: None,
         }
     }
 
@@ -3904,6 +3943,134 @@ mod tests {
         );
         assert!(EventKind::VaultUpdated.validate_author(bot, None).is_err());
     }
+
+    #[test]
+    fn question_input_enforces_its_character_and_option_bounds() {
+        let valid = QuestionInput {
+            text: "Which environment?".to_owned(),
+            options: Some(vec!["Staging".to_owned(), "Production".to_owned()]),
+            detail: Some("Pick the one this run should change.".to_owned()),
+        };
+        assert!(valid.validate().is_ok());
+        for invalid in [
+            QuestionInput {
+                text: String::new(),
+                options: None,
+                detail: None,
+            },
+            QuestionInput {
+                text: "x".repeat(2001),
+                options: None,
+                detail: None,
+            },
+            QuestionInput {
+                text: "Pick one".to_owned(),
+                options: Some(vec!["only one".to_owned()]),
+                detail: None,
+            },
+            QuestionInput {
+                text: "Pick one".to_owned(),
+                options: Some((0..7).map(|_| "option".to_owned()).collect()),
+                detail: None,
+            },
+            QuestionInput {
+                text: "Pick one".to_owned(),
+                options: Some(vec!["x".repeat(81), "ok".to_owned()]),
+                detail: None,
+            },
+            QuestionInput {
+                text: "Pick one".to_owned(),
+                options: None,
+                detail: Some("x".repeat(4001)),
+            },
+        ] {
+            assert!(invalid.validate().is_err());
+        }
+        let boundary = QuestionInput {
+            text: "x".repeat(2000),
+            options: Some(vec!["x".repeat(80); 6]),
+            detail: Some("x".repeat(4000)),
+        };
+        assert!(boundary.validate().is_ok());
+    }
+
+    #[test]
+    fn question_events_round_trip_and_take_their_authors() {
+        let requested = QuestionRequested {
+            question: Id::new(),
+            message: Id::new(),
+            run: Id::new(),
+            chat: Id::new(),
+            bot: Id::new(),
+            acting: Id::new(),
+            step: 1,
+            index: 0,
+            call: "call-1-0".to_owned(),
+            input: QuestionInput {
+                text: "Continue?".to_owned(),
+                options: Some(vec!["Yes".to_owned(), "No".to_owned()]),
+                detail: None,
+            },
+            expires_at: Some(Timestamp::from_microseconds(1_764_112_704_123_456).unwrap()),
+        };
+        let value = serde_json::to_value(&requested).unwrap();
+        assert_eq!(
+            EventKind::QuestionRequested.decode(&value).unwrap(),
+            EventData::QuestionRequested(requested.clone())
+        );
+        let decided = QuestionDecided {
+            question: requested.question,
+            run: requested.run,
+            user: requested.acting,
+            message: Some(Id::new()),
+            decision: QuestionDecision::Answered {
+                text: "Yes".to_owned(),
+                option: Some(0),
+            },
+        };
+        assert_eq!(
+            EventKind::QuestionDecided
+                .decode(&serde_json::to_value(&decided).unwrap())
+                .unwrap(),
+            EventData::QuestionDecided(decided)
+        );
+        assert!(
+            serde_json::from_value::<QuestionDecision>(serde_json::json!({
+                "kind": "answered",
+                "text": "Yes",
+                "extra": true,
+            }))
+            .is_err()
+        );
+        let bot = Author::Bot(requested.bot);
+        let user = Author::User(requested.acting);
+        for kind in [EventKind::QuestionRequested, EventKind::QuestionExpired] {
+            assert!(kind.validate_author(bot, Some(requested.acting)).is_ok());
+            assert!(kind.validate_author(bot, None).is_err());
+            assert!(kind.validate_author(user, Some(requested.acting)).is_err());
+        }
+        assert!(
+            EventKind::QuestionDecided
+                .validate_author(user, Some(requested.acting))
+                .is_ok()
+        );
+        assert!(
+            EventKind::QuestionDecided
+                .validate_author(bot, Some(requested.acting))
+                .is_err()
+        );
+        for kind in [
+            EventKind::QuestionRequested,
+            EventKind::QuestionDecided,
+            EventKind::QuestionExpired,
+        ] {
+            assert_eq!(kind.class(), EventClass::Presentation);
+            assert_eq!(
+                crate::surface::event_capability(kind),
+                Some(crate::surface::QUESTION_CAPABILITY)
+            );
+        }
+    }
 }
 
 /// Where a run is: waiting, working, or how it ended.
@@ -3915,8 +4082,9 @@ pub enum RunStatus {
     Queued,
     /// The run is still working.
     Running,
-    /// The run waits for the acting User: to allow or deny an action, to hold
-    /// the screen, or to answer a takeover request.
+    /// The run waits for the acting User: to allow or deny an action, to answer
+    /// a Question or credential request, to hold the screen, or to answer a
+    /// takeover request.
     Waiting,
     /// The run produced a reply.
     Succeeded,
@@ -4017,6 +4185,8 @@ pub enum EventData {
     ApprovalRequested(Box<ApprovalRequested>),
     /// The acting User answered an approval.
     ApprovalDecided(ApprovalDecided),
+    /// An unattended run's approval expired.
+    ApprovalExpired(ApprovalExpired),
     /// A lasting rule was added.
     RuleAdded(RuleAdded),
     /// A lasting rule was removed.
@@ -4063,6 +4233,8 @@ pub enum EventData {
     VaultAnswered(VaultAnswered),
     /// The acting User declined a Vault request.
     VaultDeclined(VaultDeclined),
+    /// An unattended run's credential request expired.
+    CredentialExpired(CredentialExpired),
     /// A Vault entry was removed.
     VaultRemoved(VaultRemoved),
     /// A Bot used a Vault entry in a Computer action.
@@ -4075,6 +4247,12 @@ pub enum EventData {
     RunWaiting(RunWaiting),
     /// A run that stood aside resumed its work.
     RunResumed(RunResumed),
+    /// A Bot asked the acting User a Question.
+    QuestionRequested(QuestionRequested),
+    /// The acting User answered or skipped a Question.
+    QuestionDecided(QuestionDecided),
+    /// An unattended run's Question expired.
+    QuestionExpired(QuestionExpired),
 }
 
 /// The first version of every event kind.
@@ -4201,6 +4379,7 @@ impl EventKind {
                 EventData::ApprovalRequested(Box::new(decode_approval_requested(data)?))
             }
             Self::ApprovalDecided => EventData::ApprovalDecided(decode(data)?),
+            Self::ApprovalExpired => EventData::ApprovalExpired(decode(data)?),
             Self::RuleAdded => EventData::RuleAdded(decode(data)?),
             Self::RuleRemoved => EventData::RuleRemoved(decode(data)?),
             Self::SkillAdded => {
@@ -4272,6 +4451,7 @@ impl EventKind {
                 EventData::VaultAnswered(data)
             }
             Self::VaultDeclined => EventData::VaultDeclined(decode(data)?),
+            Self::CredentialExpired => EventData::CredentialExpired(decode(data)?),
             Self::VaultRemoved => EventData::VaultRemoved(decode(data)?),
             Self::VaultUsed => EventData::VaultUsed(decode(data)?),
             Self::VaultUpdated => {
@@ -4293,6 +4473,19 @@ impl EventKind {
 
                 EventData::RunResumed(data)
             }
+            Self::QuestionRequested => {
+                let data: QuestionRequested = decode(data)?;
+                data.validate()?;
+
+                EventData::QuestionRequested(data)
+            }
+            Self::QuestionDecided => {
+                let data: QuestionDecided = decode(data)?;
+                data.validate()?;
+
+                EventData::QuestionDecided(data)
+            }
+            Self::QuestionExpired => EventData::QuestionExpired(decode(data)?),
         };
 
         Ok(decoded)
@@ -4369,7 +4562,11 @@ impl EventKind {
             | Self::ActionStarted
             | Self::ActionFinished
             | Self::RunReply
-            | Self::ApprovalRequested => {
+            | Self::ApprovalRequested
+            | Self::QuestionRequested
+            | Self::ApprovalExpired
+            | Self::CredentialExpired
+            | Self::QuestionExpired => {
                 if !matches!(author, Author::Bot(_)) || acting.is_none() {
                     return Err(EventDataError::Author);
                 }
@@ -4387,7 +4584,7 @@ impl EventKind {
                     return Err(EventDataError::Author);
                 }
             }
-            Self::ApprovalDecided | Self::RuleAdded | Self::RuleRemoved => {
+            Self::ApprovalDecided | Self::QuestionDecided | Self::RuleAdded | Self::RuleRemoved => {
                 if !matches!(author, Author::User(_)) || acting.is_none() {
                     return Err(EventDataError::Author);
                 }
@@ -5177,6 +5374,9 @@ pub const APP_CARD_KIND: &str = "app";
 /// The kind of Card that opens a Page.
 pub const PAGE_CARD_KIND: &str = "page";
 
+/// The kind of Card that asks the acting User a Question.
+pub const QUESTION_CARD_KIND: &str = "question";
+
 /// The Page and version a `page` Card names in its input.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -5220,6 +5420,9 @@ pub struct CardData {
     /// The Content Security Policy a client applies to an `app` Card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub csp: Option<String>,
+    /// The Question a `question` Card asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<Id>,
 }
 
 impl CardData {
@@ -5256,6 +5459,30 @@ impl CardData {
                     "a page Card's version must be positive".to_owned(),
                 ));
             }
+        }
+        if self.kind == QUESTION_CARD_KIND {
+            if self.file.is_some() || self.result.is_some() || self.csp.is_some() {
+                return Err(EventDataError::Data(
+                    "a question Card carries only its Question and input".to_owned(),
+                ));
+            }
+            if self.question.is_none() {
+                return Err(EventDataError::Data(
+                    "a question Card must name its Question".to_owned(),
+                ));
+            }
+            let Some(input) = &self.input else {
+                return Err(EventDataError::Data(
+                    "a question Card must carry its input".to_owned(),
+                ));
+            };
+            let input: QuestionInput = serde_json::from_value(input.clone())
+                .map_err(|error| EventDataError::Data(error.to_string()))?;
+            input.validate()?;
+        } else if self.question.is_some() {
+            return Err(EventDataError::Data(
+                "only a question Card names a Question".to_owned(),
+            ));
         }
         for (what, value) in [("input", &self.input), ("result", &self.result)] {
             let Some(value) = value else {
@@ -6532,6 +6759,9 @@ pub struct ApprovalRequested {
     /// written before the field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<u64>,
+    /// When an unattended run's request expires; absent for an attended run.
+    #[serde(default)]
+    pub expires_at: Option<Timestamp>,
 }
 
 /// The wire shape of `neha.approval.requested`.
@@ -6613,6 +6843,9 @@ pub(crate) struct ApprovalRequestedWire {
     /// written before the field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<u64>,
+    /// When an unattended run's request expires; absent for an attended run.
+    #[serde(default)]
+    pub expires_at: Option<Timestamp>,
     /// The cautions this record wrote, in the version-12 vocabulary.
     #[serde(default)]
     pub cautions: Option<Vec<Caution>>,
@@ -6673,9 +6906,21 @@ impl TryFrom<ApprovalRequestedWire> for ApprovalRequested {
             skipped: wire.skipped,
             handoff: wire.handoff,
             decision: wire.decision,
+            expires_at: wire.expires_at,
             cautions,
         })
     }
+}
+
+/// The data of `neha.approval.expired`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalExpired {
+    /// The approval that expired.
+    pub approval: Id,
+    /// The run that waited for it.
+    pub run: Id,
 }
 
 /// The data of `neha.approval.decided`.
@@ -7865,6 +8110,9 @@ pub struct VaultRequested {
     /// The entry this request replaces, when the name is taken.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replace: Option<Id>,
+    /// When an unattended run's request expires; absent for an attended run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<Timestamp>,
 }
 
 impl VaultRequested {
@@ -7990,6 +8238,195 @@ pub struct VaultDeclined {
     pub run: Id,
     /// The User who declined.
     pub user: Id,
+}
+
+/// The data of `neha.credential.expired`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct CredentialExpired {
+    /// The credential request that expired.
+    pub request: Id,
+    /// The run that waited for it.
+    pub run: Id,
+}
+
+/// The content one `ask_user` call asks the acting User.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct QuestionInput {
+    /// The Question the User reads.
+    pub text: String,
+    /// The choices the User may pick, when the Question offers any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<String>>,
+    /// Optional detail shown with the Question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl QuestionInput {
+    /// Checks the user-visible bounds of one Question.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        if self.text.trim().is_empty() || self.text.chars().count() > 2000 {
+            return Err(EventDataError::Data(
+                "a Question has 1 to 2000 characters".to_owned(),
+            ));
+        }
+        if let Some(options) = &self.options
+            && (!(2..=6).contains(&options.len())
+                || options
+                    .iter()
+                    .any(|option| option.trim().is_empty() || option.chars().count() > 80))
+        {
+            return Err(EventDataError::Data(
+                "a Question has 2 to 6 options of 1 to 80 characters each".to_owned(),
+            ));
+        }
+        if self
+            .detail
+            .as_ref()
+            .is_some_and(|detail| detail.chars().count() > 4000)
+        {
+            return Err(EventDataError::Data(
+                "a Question's detail has at most 4000 characters".to_owned(),
+            ));
+        }
+
+        Ok(())
+    }
+}
+
+/// The acting User's answer to a Question.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(deny_unknown_fields)]
+pub enum QuestionDecision {
+    /// The User answered in their own words or picked an option.
+    Answered {
+        /// The answer text; an option's text when only an option was picked.
+        text: String,
+        /// The zero-based option index, when the User picked one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        option: Option<usize>,
+    },
+    /// The User skipped the Question.
+    Skipped,
+}
+
+impl QuestionDecision {
+    /// Checks the parts of an answer its fields alone decide.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        if let Self::Answered { text, .. } = self
+            && text.trim().is_empty()
+        {
+            return Err(EventDataError::Data(
+                "a Question answer has text".to_owned(),
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// Returns the exact text the Model reads, or `None` for a skip.
+    #[must_use]
+    pub fn output(&self) -> Option<&str> {
+        match self {
+            Self::Answered { text, .. } => Some(text),
+            Self::Skipped => None,
+        }
+    }
+}
+
+/// The data of `neha.question.requested`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct QuestionRequested {
+    /// The Question.
+    pub question: Id,
+    /// The Bot Message that carries the Question's Card.
+    pub message: Id,
+    /// The run that waits for the answer.
+    pub run: Id,
+    /// The Chat the card appears in.
+    pub chat: Id,
+    /// The Bot that asks.
+    pub bot: Id,
+    /// The User the Bot acts for; they answer.
+    pub acting: Id,
+    /// The step the request belongs to.
+    pub step: u32,
+    /// The call's position among the step's calls, from zero.
+    pub index: u32,
+    /// The tool-call identifier.
+    pub call: String,
+    /// What the User reads and may answer.
+    pub input: QuestionInput,
+    /// When an unattended run's Question expires; absent for an attended run.
+    #[serde(default)]
+    pub expires_at: Option<Timestamp>,
+}
+
+impl QuestionRequested {
+    /// Checks the parts of one request that its fields alone decide.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        self.input.validate()?;
+        if self.step == 0 {
+            return Err(EventDataError::Data(
+                "a Question starts at step 1 or later".to_owned(),
+            ));
+        }
+        if self.call.trim().is_empty() {
+            return Err(EventDataError::Data("a Question names its call".to_owned()));
+        }
+
+        Ok(())
+    }
+}
+
+/// The data of `neha.question.decided`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct QuestionDecided {
+    /// The Question that was answered or skipped.
+    pub question: Id,
+    /// The run that waited for it.
+    pub run: Id,
+    /// The User who answered.
+    pub user: Id,
+    /// The User Message that carries the answer; absent when the User skipped.
+    pub message: Option<Id>,
+    /// The answer.
+    pub decision: QuestionDecision,
+}
+
+impl QuestionDecided {
+    /// Checks the parts of one answer that its fields alone decide.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        self.decision.validate()?;
+        if self.message.is_some() != matches!(self.decision, QuestionDecision::Answered { .. }) {
+            return Err(EventDataError::Data(
+                "an answered Question names its answer Message; a skipped one names none"
+                    .to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The data of `neha.question.expired`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct QuestionExpired {
+    /// The Question that expired.
+    pub question: Id,
+    /// The run that waited for it.
+    pub run: Id,
 }
 
 /// The data of `neha.vault.removed`.

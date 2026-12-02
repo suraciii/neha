@@ -37,6 +37,8 @@ import type {
   PageView,
   PlanEntry,
   Provider,
+  QuestionDecision,
+  QuestionView,
   RecordEvent,
   Rule,
   RunView,
@@ -643,6 +645,8 @@ let vaultListGate: Promise<void> | null = null;
 let openVaultList: (() => void) | null = null;
 let approvalGate: Promise<void> | null = null;
 let openApproval: (() => void) | null = null;
+let questionGate: Promise<void> | null = null;
+let openQuestion: (() => void) | null = null;
 // A rule read for one Bot can be held open, so a test can move to another page
 // while the answer the first page asked for is still in flight.
 let ruleGate: { bot: string; gate: Promise<void>; open: () => void } | null = null;
@@ -1018,6 +1022,11 @@ export const space = {
   vaultValues: {} as Record<string, string>,
   // The decisions the client sent, in order.
   decisions: [] as { approval: string; allow: boolean; lasting: boolean }[],
+  questions: [] as QuestionView[],
+  questionDecisions: [] as { question: string; decision: QuestionDecision }[],
+  // Commands that race the request's expiry and answer successfully without
+  // recording an answer. The expired event arrives separately.
+  expiredCommands: [] as string[],
   // Decisions that settled in the fake Space.
   decidesDone: 0,
   // The Providers the Space has connected, like provider_list answers.
@@ -1131,6 +1140,7 @@ export const space = {
     space.releaseVault();
     space.releaseVaultList();
     space.releaseApprovals();
+    space.releaseQuestions();
     space.releaseLists();
     space.releaseDetails();
     space.releasePreview();
@@ -1258,6 +1268,9 @@ export const space = {
     space.vaultReplacements = [];
     space.vaultValues = {};
     space.decisions = [];
+    space.questions = [];
+    space.questionDecisions = [];
+    space.expiredCommands = [];
     space.decidesDone = 0;
     space.providers = [
       { id: "v1", protocol: "chat_completions", base_url: "http://provider", vendor: null },
@@ -1414,6 +1427,16 @@ export const space = {
     openApproval?.();
     openApproval = null;
     approvalGate = null;
+  },
+  holdQuestions() {
+    questionGate = new Promise<void>((resolve) => {
+      openQuestion = resolve;
+    });
+  },
+  releaseQuestions() {
+    openQuestion?.();
+    openQuestion = null;
+    questionGate = null;
   },
   holdDecide() {
     decideGate = new Promise<void>((resolve) => {
@@ -1969,6 +1992,15 @@ export class FakeCommands {
           )
           .map((approval) => ({ ...approval }));
         return [...chatCards, ...groupCards] as T;
+      }
+      case "question_list": {
+        const asked = args as { conversation: string };
+        if (questionGate) await questionGate;
+        return JSON.parse(
+          JSON.stringify(
+            space.questions.filter((question) => question.chat === asked.conversation),
+          ),
+        ) as T;
       }
       case "computer_list":
         return space.computers.map((known) => ({ ...known })) as T;
@@ -2558,6 +2590,8 @@ export class FakeCommands {
         if (vaultGate) await vaultGate;
         const waiting = space.vaultRequests.find((request) => request.request === asked.request);
         if (!waiting) throw refuseCommand("not_found", "no such credential request");
+        if (space.expiredCommands.includes("vault_submit"))
+          return { request: waiting.request, run: waiting.run, status: "expired" } as T;
         // The request stays in the Chat's record with its answer, so opening the
         // Chat again still shows the saved Card.
         waiting.saved = true;
@@ -2601,6 +2635,8 @@ export class FakeCommands {
         if (vaultGate) await vaultGate;
         const waiting = space.vaultRequests.find((request) => request.request === asked.request);
         if (!waiting) throw refuseCommand("not_found", "no such credential request");
+        if (space.expiredCommands.includes("vault_decline"))
+          return { request: waiting.request, run: waiting.run, status: "expired" } as T;
         waiting.declined = true;
         emit("neha.vault.declined", {
           request: waiting.request,
@@ -2894,6 +2930,12 @@ export class FakeCommands {
         try {
           if (decideGate) await decideGate;
           const waiting = space.approvals.find((known) => known.approval === decided.approval);
+          if (space.expiredCommands.includes("approval_decide"))
+            return {
+              approval: decided.approval,
+              run: waiting?.run ?? "r0",
+              status: "expired",
+            } as T;
           if (waiting) space.approvals = space.approvals.filter((known) => known !== waiting);
           const groupCard = space.groupApprovals.find(
             (known) => known.approval === decided.approval,
@@ -2921,6 +2963,27 @@ export class FakeCommands {
         } finally {
           space.decidesDone += 1;
         }
+      }
+      case "question_decide": {
+        const asked = args as { question: string; decision: QuestionDecision };
+        space.questionDecisions.push(asked);
+        const question = space.questions.find((known) => known.question === asked.question);
+        if (space.expiredCommands.includes("question_decide"))
+          return {
+            question: asked.question,
+            run: question?.run ?? "r0",
+            status: "expired",
+          } as T;
+        space.questions = space.questions.map((known) =>
+          known.question === asked.question ? { ...known, decision: asked.decision } : known,
+        );
+        emit("neha.question.decided", {
+          question: asked.question,
+          run: question?.run ?? "r0",
+          user: account.id,
+          decision: asked.decision,
+        });
+        return { question: asked.question, run: question?.run ?? "r0" } as T;
       }
       case "run_stop": {
         const stopped = args as { run: string };

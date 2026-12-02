@@ -73,6 +73,8 @@ The Space Owner or an Admin changes the Space's settings. Every User reads the s
 
 First Bot decides whether a User who joins receives My Bot; it is on by default. [Bot](../bot/product.md#creating-a-bot) covers what a join creates.
 
+The Space's Operator sets the unattended request period in the Space's configuration. It defaults to 30 minutes. [Bot](../bot/product.md#asking-before-an-action) owns which requests use it and what expiry does.
+
 The Space Owner or an Admin sets the Space's Desktop quotas, per User and per Space. The Operator's defaults apply until one does.
 
 ## Model providers

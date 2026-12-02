@@ -19,8 +19,13 @@ A Message carries text, and it can carry a File or a Card.
 | Text | The text | The text |
 | Text with a File | The text and the file | The text and the File's id, name, type, and size |
 | Card | A rendered card | The Card's data, valid against its schema |
+| `question` Card | A rendered Question Card | The Bot-owned question, optional options, and optional supporting text |
 
 A Card has a kind. [Messaging](../product.md#cards) states the kinds Neha provides and who owns each, and a Plugin can add more.
+
+The Bot owns a `question` Card's data. [Bot product](../../bot/product.md#questions) owns its behavior.
+
+A `question` Card shows its answered, skipped, expired, or cancelled state from the Record. An expired or cancelled Card takes no answer.
 
 A Page Card names a Page and the version its Message showed. It carries no Page content, title, or HTML, and it is not a File. It opens the Page's current version, never the version it names; when the current version is newer, the Card says **New updates available**.
 

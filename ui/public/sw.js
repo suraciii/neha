@@ -16,12 +16,14 @@ const COPY = {
     failed: "A run failed.",
     approval: "Needs your approval.",
     credential: "Waits for a credential.",
+    question: "Has a question for you.",
   },
   zh: {
     finished: "完成了一次运行。",
     failed: "运行失败。",
     approval: "等待你的审批。",
     credential: "等待你提供凭据。",
+    question: "有一个问题要问你。",
   },
 };
 

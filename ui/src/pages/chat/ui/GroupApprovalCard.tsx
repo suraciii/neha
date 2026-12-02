@@ -13,11 +13,10 @@ const CAUTIONS: Record<Caution, MessageKey> = {
 };
 
 interface GroupApprovalCardProps {
-  approval: ApprovalAudienceView;
+  approval: ApprovalAudienceView & { expired?: boolean };
   botName: string;
   botPicture?: { shape: BotShape; colour: BotColour; value?: number | null };
   waitingName: string;
-  expired?: boolean;
   position?: number;
   total?: number;
   onNavigate?: (position: number) => void;
@@ -31,7 +30,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
   const outcome = () => {
     if (props.approval.decided === true) return t("approval.outcome.allowed");
     if (props.approval.decided === false) return t("approval.outcome.denied");
-    return props.expired ? t("approval.outcome.expired") : null;
+    return props.approval.expired ? t("approval.outcome.expired") : null;
   };
   const total = () => props.total ?? 0;
   const place = () => (props.position ?? 0) + 1;
