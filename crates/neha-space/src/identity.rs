@@ -30,6 +30,7 @@ use crate::schema;
 mod account;
 mod pairing;
 mod session;
+pub(crate) mod ticket;
 
 pub use account::{
     Account, AuthenticatorChange, AuthenticatorStarted, Login, MAX_DISPLAY_NAME_CHARS,
