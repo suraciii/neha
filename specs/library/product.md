@@ -1,8 +1,10 @@
-# Page
+# Library
+
+A Bot's Library groups the Pages it authored, which a reader opens, and the Files it delivered, which a reader downloads. This page states both: the Library, which a reader opens, and the Page, which a Bot authors and a User owns.
 
 ## Authority
 
-Owned by page. A Page depends on [Space](../space/product.md) for its bytes and identities, on [Bot](../bot/product.md) for the author and its shell, on [Chat](../messaging/chat/product.md) for its source, and on [Message](../messaging/message/product.md) for the Page Card. [Client](../client/product.md) owns how a reader sees it.
+Owned by library. A Library depends on [Space](../space/product.md) for its bytes and identities, on [Bot](../bot/product.md) for the author and its shell, on [Chat](../messaging/chat/product.md) for a Page's source, and on [Message](../messaging/message/product.md) for the Page Card. [Client](../client/product.md) owns how a reader sees it.
 
 ## Laws
 
@@ -11,89 +13,13 @@ Owned by page. A Page depends on [Space](../space/product.md) for its bytes and 
 3. A Page's access is independent of its source Chat and of the Bot's access.
 4. A Page Card names a Page and a version; it carries no Page content.
 5. Only the owner changes a Page's title, sharing, or existence.
+6. A Library holds no record of its own.
 
-## Creation
-
-A Bot creates a Page in its Chat. It writes an HTML document and a title in its Workspace, then saves the document through its shell CLI. [CLI](../cli/product.md#pages) owns the commands.
-
-The first save creates the Page with version 1, stores the HTML as a blob, and posts one Page Card in the Chat. A later save of the same Page appends a version and posts no new Card.
-
-Every save is authored by the Bot and acts for the User the run acts for; that User is the Page's owner. A later save keeps the Page's title.
-
-A Page's source Chat is the Chat whose run saved it. It records where the Page came from; it grants no access.
-
-A Page's content is UTF-8 HTML. A version is 1 byte to 2 MiB; the Space refuses a larger or empty document before it records the version.
-
-A title is 1 to 200 UTF-8 bytes with no control characters. A Page MAY carry inline CSS and scripts; it loads no network resource and cannot reach the Space, its Files, or another origin.
-
-## Page Card
-
-A Page Card is a Card of kind `page`. Its data names the Page and the version the Message showed; it carries no title, HTML, or other Page content.
-
-The Card opens the Page's current version, never the version its data names. When the current version is newer than the Card's version, the Card says **New updates available**.
-
-A reader without Page access sees a generic Private page Card. It shows no title, version, or content, and it names no Page that the reader cannot already see.
-
-A Page Card is a Message's Card, not a File. Deleting the source Chat removes its Messages and Cards; it does not delete the Page.
-
-## Versions
-
-A Page version is immutable. A Page opens its current version, and the version number increases by one with every save.
-
-The record keeps every version, but the first release offers no browser for an older version. A Page Card's version is provenance for the update notice, not a request for old content.
-
-A title is metadata, not content: renaming a Page appends no version and changes every Card that can open it.
-
-## Reading and sharing
-
-A new Page is private to its owner. The owner shares it in one of three ways:
-
-| Access | Who reads it |
-| --- | --- |
-| Private | Only the owner |
-| People | The owner and the named Users of the Space |
-| Space | Every member of the Space |
-
-A Page has no public link and no Group sharing in the first release. A source Chat's readers do not inherit access, and a Bot's Users do not inherit access. Only the Page's owner changes its access; a Space Admin has no special Page right.
-
-Sharing a Page with a User who is not a member of the Space is refused. A People list never names the owner.
-
-A change to sharing takes effect for the next read. A reader whose access is revoked loses the Page and its content immediately, even when a viewer is already open.
-
-## Opening a Page
-
-A reader opens a Page Card or a Page from its Bot's [Library](#library). The viewer shows the Page's current title and version and its HTML, and a Back control returns to the Chat or Library it came from.
-
-The HTML runs sandboxed: it MAY run inline scripts and styles, but it has no same-origin access, no network, no forms, no popups, no top-level navigation, and no access to the Space. The Space serves the current version only, with a policy that enforces those limits and with the reader's access checked on every request.
-
-A Page that the reader cannot read shows a generic unavailable state. The client does not reveal whether the Page exists.
-
-## Renaming and deleting
-
-The owner renames a Page with `neha page rename <id> <title>` or in the viewer. A rename changes the title on every card, viewer, and Library row that shows the Page; it adds no version.
-
-The owner deletes a Page with `neha page delete <id>` or in the viewer. Deletion revokes every share, removes the Page from its Bot's Library, and makes its Cards show the unavailable state. The record keeps the content blobs; no reader reaches them.
-
-Only the owner deletes a Page. A Space Admin cannot delete another User's Page.
-
-## Lifecycle
-
-A Page survives the deletion of its source Chat. Its Cards go with the Chat; the Page and its Library entry stay, and its Chat link is unavailable.
-
-A Page follows its Bot and its Space membership:
-
-- deleting a Bot deletes the Pages in its Library and revokes their shares;
-- a Page owner who leaves the Space transfers the Page to a Space Admin.
-
-## CLI
-
-[CLI](../cli/product.md#pages) owns the commands. A Bot's shell saves Page content; a User's credential reads and manages a Page but never authors one.
-
-## Library
+## Library view
 
 A reader reaches a Bot's Library only through the fifth tab of the Bot's page, beside Activity, Computer, Info, and Rules & memory, which [Client](../client/product.md#bots) shows. It lists the Pages the reader can read and the Files the Bot delivered in Chats the reader can read.
 
-A Library is a view: it holds no record of its own, and pinning an item changes no Page, File, Message, or Space state.
+A Library is a view: pinning an item changes no Page, File, Message, or Space state.
 
 ### What it holds
 
@@ -132,6 +58,85 @@ A Page Event or a File arrival refreshes the open Library. The Library follows t
 A Library is not a file manager. It does not upload, rename, move, delete, preview, or edit a File, and it does not show older Page versions. It offers no search.
 
 A Library is not a folder tree, a Workspace, or a knowledge base. A Bot's Library holds only what the Bot made and what the reader can read.
+
+## Pages
+
+### Creation
+
+A Bot creates a Page in its Chat. It writes an HTML document and a title in its Workspace, then saves the document through its shell CLI. [CLI](../cli/product.md#pages) owns the commands.
+
+The first save creates the Page with version 1, stores the HTML as a blob, and posts one Page Card in the Chat. A later save of the same Page appends a version and posts no new Card.
+
+Every save is authored by the Bot and acts for the User the run acts for; that User is the Page's owner. A later save keeps the Page's title.
+
+A Page's source Chat is the Chat whose run saved it. It records where the Page came from; it grants no access.
+
+A Page's content is UTF-8 HTML. A version is 1 byte to 2 MiB; the Space refuses a larger or empty document before it records the version.
+
+A title is 1 to 200 UTF-8 bytes with no control characters. A Page MAY carry inline CSS and scripts; it loads no network resource and cannot reach the Space, its Files, or another origin.
+
+### Page Card
+
+A Page Card is a Card of kind `page`. Its data names the Page and the version the Message showed; it carries no title, HTML, or other Page content.
+
+The Card opens the Page's current version, never the version its data names. When the current version is newer than the Card's version, the Card says **New updates available**.
+
+A reader without Page access sees a generic Private page Card. It shows no title, version, or content, and it names no Page that the reader cannot already see.
+
+A Page Card is a Message's Card, not a File. Deleting the source Chat removes its Messages and Cards; it does not delete the Page.
+
+### Versions
+
+A Page version is immutable. A Page opens its current version, and the version number increases by one with every save.
+
+The record keeps every version, but the first release offers no browser for an older version. A Page Card's version is provenance for the update notice, not a request for old content.
+
+A title is metadata, not content: renaming a Page appends no version and changes every Card that can open it.
+
+### Reading and sharing
+
+A new Page is private to its owner. The owner shares it in one of three ways:
+
+| Access | Who reads it |
+| --- | --- |
+| Private | Only the owner |
+| People | The owner and the named Users of the Space |
+| Space | Every member of the Space |
+
+A Page has no public link and no Group sharing in the first release. A source Chat's readers do not inherit access, and a Bot's Users do not inherit access. Only the Page's owner changes its access; a Space Admin has no special Page right.
+
+Sharing a Page with a User who is not a member of the Space is refused. A People list never names the owner.
+
+A change to sharing takes effect for the next read. A reader whose access is revoked loses the Page and its content immediately, even when a viewer is already open.
+
+### Opening a Page
+
+A reader opens a Page Card or a Page from its Bot's [Library view](#library-view). The viewer shows the Page's current title and version and its HTML, and a Back control returns to the Chat or Library it came from.
+
+The HTML runs sandboxed: it MAY run inline scripts and styles, but it has no same-origin access, no network, no forms, no popups, no top-level navigation, and no access to the Space. The Space serves the current version only, with a policy that enforces those limits and with the reader's access checked on every request.
+
+A Page that the reader cannot read shows a generic unavailable state. The client does not reveal whether the Page exists.
+
+### Renaming and deleting
+
+The owner renames a Page with `neha page rename <id> <title>` or in the viewer. A rename changes the title on every card, viewer, and Library row that shows the Page; it adds no version.
+
+The owner deletes a Page with `neha page delete <id>` or in the viewer. Deletion revokes every share, removes the Page from its Bot's Library, and makes its Cards show the unavailable state. The record keeps the content blobs; no reader reaches them.
+
+Only the owner deletes a Page. A Space Admin cannot delete another User's Page.
+
+### Lifecycle
+
+A Page survives the deletion of its source Chat. Its Cards go with the Chat; the Page and its Library entry stay, and its Chat link is unavailable.
+
+A Page follows its Bot and its Space membership:
+
+- deleting a Bot deletes the Pages in its Library and revokes their shares;
+- a Page owner who leaves the Space transfers the Page to a Space Admin.
+
+### CLI
+
+[CLI](../cli/product.md#pages) owns the commands. A Bot's shell saves Page content; a User's credential reads and manages a Page but never authors one.
 
 ## Gaps
 

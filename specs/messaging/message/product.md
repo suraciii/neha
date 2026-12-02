@@ -24,7 +24,7 @@ A Card has a kind. [Messaging](../product.md#cards) states the kinds Neha provid
 
 A Page Card names a Page and the version its Message showed. It carries no Page content, title, or HTML, and it is not a File. It opens the Page's current version, never the version it names; when the current version is newer, the Card says **New updates available**.
 
-A reader without Page access sees a generic **Private page** Card. It shows no title or version, and requests no Page content. [Page](../../page/product.md) owns who reads a Page, its versions, and the viewer.
+A reader without Page access sees a generic **Private page** Card. It shows no title or version, and requests no Page content. [Library](../../library/product.md#reading-and-sharing) owns who reads a Page, its versions, and the viewer.
 
 An Approval card names one action of one run. Its heading is a sentence about the Bot, such as "Allow Ada to run a command on your computer?". The client derives that sentence from the action's tool and the reason the Bot asks.
 
