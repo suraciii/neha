@@ -24,10 +24,16 @@ mod approvals;
 mod bot;
 mod chats;
 mod computer;
+mod output;
 mod plugin;
 mod providers;
 mod search;
 mod space;
+
+// Command modules keep using the CLI module's existing `super::` imports.
+pub(in crate::cli) use output::{
+    entity_id, escape_text, find_entity, id_of, text_of, visible_text,
+};
 
 /// Run a Space and talk to its Bots.
 #[derive(Parser)]
@@ -573,33 +579,6 @@ fn parse_vault_kind(value: &str) -> Result<VaultKind> {
         })
 }
 
-/// Makes a memory text printable on one line.
-///
-/// A memory text is what the Bot or a User wrote, so it may hold a line break
-/// or a terminal control sequence. Escaping those keeps one entry on one line
-/// and keeps the terminal's state out of the Bot's memory. Only a control
-/// character changes; a literal backslash stays as it was written.
-fn visible_text(text: &str) -> String {
-    let mut shown = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '\n' => shown.push_str("\\n"),
-            '\r' => shown.push_str("\\r"),
-            '\t' => shown.push_str("\\t"),
-            // A line or paragraph separator ends a line the same way a
-            // newline does.
-            '\u{2028}' => shown.push_str("\\u{2028}"),
-            '\u{2029}' => shown.push_str("\\u{2029}"),
-            ch if ch.is_control() => {
-                shown.push_str(&format!("\\u{{{:x}}}", ch as u32));
-            }
-            ch => shown.push(ch),
-        }
-    }
-
-    shown
-}
-
 async fn page(command: PageCommand) -> Result<()> {
     if let Some(bot) = client::BotSession::from_env()? {
         match command {
@@ -778,25 +757,6 @@ fn write_run(out: &mut impl Write, result: &Value) -> Result<()> {
     }
 
     Ok(())
-}
-
-/// Escapes control characters and the escape character so a card cannot hide
-/// or rewrite itself. A literal `\n` renders as `\\n`, so no raw control
-/// character and no ambiguous escape reaches the reader.
-fn escape_text(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '\\' => escaped.push_str("\\\\"),
-            '\n' => escaped.push_str("\\n"),
-            '\r' => escaped.push_str("\\r"),
-            '\t' => escaped.push_str("\\t"),
-            ch if ch.is_control() => escaped.push_str(&format!("\\u{{{:04x}}}", ch as u32)),
-            ch => escaped.push(ch),
-        }
-    }
-
-    escaped
 }
 
 /// Names the files an Always allow would cover from a path.
@@ -2515,29 +2475,6 @@ fn mcp_connection_label(server: &Value) -> &'static str {
     }
 }
 
-/// Returns the identifier in one of the candidate fields.
-fn entity_id(value: &Value, fields: &[&str]) -> Result<Id> {
-    for field in fields {
-        if value.get(*field).is_some() {
-            return id_of(value, field);
-        }
-    }
-
-    bail!("the answer has none of {}", fields.join(", "))
-}
-
-/// Returns the entry with this identifier, when the answer has one.
-fn find_entity(list: &Value, field: &str, id: Id) -> Result<Option<Value>> {
-    let wanted = id.to_string();
-
-    Ok(list
-        .as_array()
-        .context("no entries in the answer")?
-        .iter()
-        .find(|entry| entry[field].as_str() == Some(wanted.as_str()))
-        .cloned())
-}
-
 /// What an approval view said about an Always allow's reach.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LastingScope {
@@ -3224,22 +3161,6 @@ fn read_mcp_credential() -> Result<String> {
     Ok(token)
 }
 
-fn id_of(value: &Value, field: &str) -> Result<Id> {
-    value
-        .get(field)
-        .and_then(Value::as_str)
-        .with_context(|| format!("the answer has no {field}"))?
-        .parse()
-        .with_context(|| format!("the answer's {field} is not an Id"))
-}
-
-fn text_of<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
-    value
-        .get(field)
-        .and_then(Value::as_str)
-        .with_context(|| format!("the answer has no {field}"))
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -3296,12 +3217,9 @@ mod tests {
         sign_in_lines, sign_in_state,
     };
 
-    use super::{
-        bot::{
-            BotCommand, MemoryCommand, byte_size, confirm_bot_delete, confirm_full_access,
-            listed_user, memory_rows, normalized_grant, sharing_label, write_access,
-        },
-        visible_text,
+    use super::bot::{
+        BotCommand, MemoryCommand, byte_size, confirm_bot_delete, confirm_full_access, listed_user,
+        memory_rows, normalized_grant, sharing_label, write_access,
     };
 
     use super::{
@@ -7512,27 +7430,6 @@ mod tests {
             row.ends_with(r"first line\nsecond\tone\rbell\u{7}\u{85} — 注意 📌"),
             "{row:?}"
         );
-    }
-
-    #[test]
-    fn a_memory_text_escapes_controls_and_keeps_unicode() {
-        assert_eq!(visible_text("plain text"), "plain text");
-        assert_eq!(visible_text("one\ntwo"), r"one\ntwo");
-        assert_eq!(visible_text("one\ttwo"), r"one\ttwo");
-        assert_eq!(visible_text("one\rtwo"), r"one\rtwo");
-        assert_eq!(visible_text("one\u{2028}two"), r"one\u{2028}two");
-        // Every other control character, including the C1 block, is named.
-        assert_eq!(
-            visible_text("\u{0}\u{7}\u{1b}\u{7f}\u{85}"),
-            r"\u{0}\u{7}\u{1b}\u{7f}\u{85}"
-        );
-        // Unicode that is not a control character passes through unchanged.
-        assert_eq!(
-            visible_text("记住：部署笔记 — naïve 📌"),
-            "记住：部署笔记 — naïve 📌"
-        );
-        // Only a control character changes; a literal backslash stays as typed.
-        assert_eq!(visible_text(r"a\nb"), r"a\nb");
     }
 
     #[test]
