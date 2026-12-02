@@ -11,7 +11,7 @@ A subdomain is one class of problem: the same actor wanting the same outcome, fa
 | Bot | Core | Handing work to a teammate that remembers how you work and keeps working while you are away | Bot: Bot (Rule, Memory entry, the Bot's own Skills, Schedule, Watcher), Run (Step, Plan, Action), Approval |
 | Computer | Core | Letting a Bot act on a machine its owner controls, under the owner's permission | Computer: Computer (Workspace, credential, folder grants), Screen |
 | Messaging | Core | Getting words, Files, and Cards to the other side, and seeing what happened while away | Messaging: Chat, Group, Message (File, Card), Notification |
-| Board | Core | Several Bots taking work in parallel, claiming it, and handing it off in the open | Board: Task (state, claim and its lease, dependencies); Board is the view with its scope and filters |
+| Board | Core | Several Bots taking work in parallel, claiming it, and handing it off in the open | Board: Task (state, claim and its lease, dependencies), Handoff; Board is the view with its scope and filters |
 | Space | Supporting | The product is the User's, runs where they choose, and keeps its Record | Space / Record: Space, Record (Event), File bytes; a Projection is a read model |
 | Identity | Supporting | Who belongs to a Space, and which role they hold | Identity: Account (Authenticator), Invitation, Session, Pairing ticket |
 | Library | Supporting | Reading again what a Bot made | Library: Page (versions); the Library view lists Pages and delivered Files |
@@ -278,7 +278,7 @@ The conversation between one User and one Bot. Each User allowed to use a Bot ha
 _Avoid_: home, DM, 1:1, main chat, private chat
 
 **Group**:
-A conversation among any number of Users and Bots, created by a User. Users and Bots take part alike, and the Group is the shared record in which they coordinate: Tasks, handoffs, and Approvals happen in it.
+A conversation among any number of Users and Bots, created by a User. Users and Bots take part alike, and the Group is the shared record in which they coordinate: Tasks, Handoffs, and Approvals happen in it.
 _Avoid_: channel, room, chat (unqualified), thread (as a container)
 
 **Group Owner**:
@@ -329,8 +329,12 @@ _Avoid_: block, widget, embed, canvas
 A Card with a state, an owner, an optional assignee, and optional tags and dependencies; its Thread is the work log. A Task is made when work needs to be claimed, handed off, or waited on.
 _Avoid_: ticket, issue, work item, job
 
+**Handoff**:
+A Bot giving work to another Bot in the open: a Message in the Group that addresses the next Bot, which acts on it under the first Bot's Acting User's authority and never more; [Board](specs/board/product.md#handoffs) states the chain it may form.
+_Avoid_: pass, relay, delegation (as the term)
+
 **Board**:
-A named view over selected Chats and Groups, with optional filters and a roster of Bots that claim its Tasks. A Board holds no Task of its own.
+A named view over selected Chats and Groups, with optional filters and the claimants, the Bots that can claim its Tasks. A Board holds no Task of its own.
 _Avoid_: kanban, project, workspace (as a board)
 
 **Schedule**:

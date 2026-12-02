@@ -97,13 +97,13 @@ The end of a wait is recorded as `neha.run.resumed` with reason `control`, `take
 
 A resumed run reads one sentence in its first request: the User has finished using the screen and it takes a fresh screenshot, or the User cannot take over and it continues another way. The sentence is read once, and a later request keeps only the rebuilt prompt.
 
-A run that resumes after a User held its screen does not run the Computer calls its reply made before the handoff, a skill's script included. The step completes with those calls recorded as not run, and the Model reads that result. The run's first input action then waits for a fresh screenshot.
+A run that resumes after a User held its screen does not run the Computer calls its reply made before the control change, a skill's script included. The step completes with those calls recorded as not run, and the Model reads that result. The run's first input action then waits for a fresh screenshot.
 
 A run that was working while the screen changed hands stands aside before its next input action, even with no wait recorded for it: its resume reads the same sentence.
 
 A reply is bound to the picture the run held when its request began: a screenshot the same reply takes does not count as its look.
 
-A reply whose run holds no picture binds the generation the screen had when its request began. A handoff during that request makes the reply stale like one made from an older picture.
+A reply whose run holds no picture binds the generation the screen had when its request began. A control change during that request makes the reply stale like one made from an older picture.
 
 A run that never took a picture keeps that generation across requests: asking the Model again is not a look at the screen.
 
@@ -315,7 +315,7 @@ Before its first ordinary run step request, a run checks the threshold, and the 
 
 A run compacts its starting history before that request when the estimate reaches the threshold. The compaction state belongs to one Chat or Group and one Bot.
 
-The summary is one separate request to the same Model, with a handoff prompt that adds no instruction to the summary and an output cap of 8192 tokens.
+The summary is one separate request to the same Model, with a prompt that asks for the facts the next Model needs to continue the work and adds no instruction to it, and an output cap of 8192 tokens.
 
 The summary becomes the record Event `neha.chat.compacted`, whose data [Space](../space/design.md#chat-events) owns. It is no Message in the conversation, and the Model sees it and the original text after the cut.
 
@@ -359,7 +359,7 @@ A Message from the User the Bot acts for that answers the run's request steers t
 
 Runs of different Bots run in parallel.
 
-A handoff from one Bot to another carries the authority of the User the first Bot acted for, and never more.
+A Handoff from one Bot to another carries the authority of the User the first Bot acted for, and never more.
 
 ## Gaps
 

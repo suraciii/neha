@@ -45,13 +45,13 @@ As a user with a task that repeats or a condition to watch for, I want to tell m
 
 ### S3 · A team in the open
 
-As a user with a multi-stage job, I want to assign one Bot to each stage in a Group, so that handoffs happen where I can see them.
+As a user with a multi-stage job, I want to assign one Bot to each stage in a Group, so that Handoffs happen where I can see them.
 
 - Exercises:
   - Group
   - Task
   - Thread
-  - handoff
+  - Handoff
 - Starter:
   - "@Researcher gather the sources; @Writer draft it; @Reviewer check it against the sources."
 

@@ -49,7 +49,7 @@ Reply is a fallback to the author of the Message it answers, within the same Con
 
 The route records every target Bot once, in Bot-id order. A target that is not a current Bot member, or whose Bot Access the acting User lost, refuses the whole send before any Message or Run is recorded.
 
-A handoff is a Bot-authored Message with a `handoff` projection: root Message, hop, Bot path, and send command. The existing Bot Message endpoint takes the Group lock, then the source and target Bot gates in id order, rechecks membership and Access, and appends the Message and target Run together.
+A Handoff is a Bot-authored Message with a `handoff` projection: root Message, hop, Bot path, and send command. The existing Bot Message endpoint takes the Group lock, then the source and target Bot gates in id order, rechecks membership and Access, and appends the Message and target Run together.
 
 The target queue never redirects another User's or the same User's Run.
 
@@ -57,7 +57,7 @@ The Space writes one `neha.message.added` and one `neha.run.queued` per target B
 
 An unaddressed Message targets every Bot member whose response mode is `all`, unless it names a User. A silent success records `neha.run.finished` with no reply Message.
 
-A successful handoff send permits the source Run to end with an empty final reply. The permission is derived from the recorded handoff Message, so recovery keeps the same silent outcome without a separate flag.
+A successful Handoff send permits the source Run to end with an empty final reply. The permission is derived from the recorded Handoff Message, so recovery keeps the same silent outcome without a separate flag.
 
 The snapshot is marked settled and bound to the sending Account. Only that Account MAY replay it, including after it leaves the Group.
 

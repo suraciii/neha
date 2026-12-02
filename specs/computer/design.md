@@ -193,7 +193,7 @@ The record takes a control change before the Space applies it: a change the reco
 
 A screenshot records the change in force when it started: a result that lands after a later change is no fresher than the picture it took.
 
-A screen's handoff generation counts its control transitions: each claim, release, expiry, and move. The Space states it with every control notice, and a reconnection restates it for every screen a User holds.
+A screen's control generation counts its control transitions: each claim, release, expiry, and move. The Space states it with every control notice, and a reconnection restates it for every screen a User holds.
 
 A screen-input action names the generation its reply was decided from. The Space checks it under the screen's guard before dispatch, and the Computer refuses one the screen moved past.
 
