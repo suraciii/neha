@@ -10072,39 +10072,56 @@ async fn a_send_replays_a_pre_receipt_result() {
 async fn a_malformed_receipt_is_refused() {
     use neha::surface::CommandCall;
 
-    let (url, _commands, space) = fake_space(move |command| match command {
-        CommandCall::MessageSend(_) => Ok(serde_json::json!({
+    let payloads = [
+        serde_json::json!({
             "message": neha::id::Id::new(),
             "sender": neha::id::Id::new(),
             "targets": [{"kind": "bogus"}],
-        })),
-        other => Err((
-            neha::error::ErrorCode::InvalidArgument,
-            format!("the fake Space did not expect {other:?}"),
-        )),
-    });
-    let directory = tempfile::tempdir().unwrap();
-    let home = directory.path().join("home");
-    let credential = fake_credential(directory.path(), &url);
-    let output = cli(
-        &home,
-        &credential,
-        &[
-            "chat",
-            "send",
-            "--chat",
-            &neha::id::Id::new().to_string(),
-            "hello",
-        ],
-    );
-    assert!(
-        !output.status.success(),
-        "a malformed target must fail: {}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("malformed Message result"), "{stderr}");
-    space.abort();
+        }),
+        serde_json::json!({"run": neha::id::Id::new(), "status": 17}),
+        serde_json::json!({"runs": [null], "status": "bogus"}),
+        serde_json::json!({
+            "message": neha::id::Id::new(),
+            "sender": neha::id::Id::new(),
+        }),
+    ];
+    for payload in payloads {
+        let (url, _commands, space) = fake_space({
+            let payload = payload.clone();
+            move |command| match command {
+                CommandCall::MessageSend(_) => Ok(payload.clone()),
+                other => Err((
+                    neha::error::ErrorCode::InvalidArgument,
+                    format!("the fake Space did not expect {other:?}"),
+                )),
+            }
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let home = directory.path().join("home");
+        let credential = fake_credential(directory.path(), &url);
+        let output = cli(
+            &home,
+            &credential,
+            &[
+                "chat",
+                "send",
+                "--chat",
+                &neha::id::Id::new().to_string(),
+                "hello",
+            ],
+        );
+        assert!(
+            !output.status.success(),
+            "a malformed result must fail ({payload}): {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("Message result") || stderr.contains("legacy"),
+            "{payload}: {stderr}"
+        );
+        space.abort();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -10126,15 +10143,27 @@ async fn a_chat_send_follows_every_resumed_target() {
                 {"kind": "answered", "bot": bot, "run": second, "question": neha::id::Id::new()},
             ],
         })),
-        CommandCall::RunShow { .. } => Ok(serde_json::json!({
-            "id": first,
-            "status": "succeeded",
-            "reply": first_reply,
-            "approval": null,
-            "waiting": null,
-            "steps": [],
-            "actions": [],
-        })),
+        CommandCall::RunShow { run } => {
+            let reply = if run == first {
+                first_reply
+            } else if run == second {
+                second_reply
+            } else {
+                return Err((
+                    neha::error::ErrorCode::InvalidArgument,
+                    "the fake Space follows an unknown Run".to_owned(),
+                ));
+            };
+            Ok(serde_json::json!({
+                "id": run,
+                "status": "succeeded",
+                "reply": reply,
+                "approval": null,
+                "waiting": null,
+                "steps": [],
+                "actions": [],
+            }))
+        }
         CommandCall::ChatRead { .. } | CommandCall::ConversationRead { .. } => {
             Ok(serde_json::json!([{
                 "id": first_reply,
@@ -10158,13 +10187,18 @@ async fn a_chat_send_follows_every_resumed_target() {
         &["chat", "send", "--chat", &chat.to_string(), "answer"],
     );
     assert!(output.contains("first done"), "{output}");
+    assert!(output.contains("second done"), "{output}");
     let commands = commands.lock().unwrap();
     let followed = commands
         .iter()
-        .filter(|command| matches!(command, CommandCall::RunShow { run } if *run == first || *run == second))
-        .count();
+        .filter_map(|command| match command {
+            CommandCall::RunShow { run } => Some(*run),
+            _ => None,
+        })
+        .collect::<std::collections::HashSet<_>>();
     assert_eq!(
-        followed, 2,
+        followed,
+        [first, second].into_iter().collect(),
         "both resumed targets are followed: {commands:?}"
     );
     space.abort();

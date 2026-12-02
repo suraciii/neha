@@ -405,19 +405,51 @@ fn decode_send(result: &Value) -> Result<SendOutcome> {
             .context("the Space returned a malformed Message result")?;
         return Ok(SendOutcome::Receipt(receipt));
     }
-    if let Some(run) = result["run"].as_str() {
+    // The two shapes recorded before the receipt. Anything else is malformed,
+    // not an old success.
+    if result.get("run").is_some() {
+        let run = result["run"]
+            .as_str()
+            .and_then(|run| run.parse().ok())
+            .context("the legacy result names no valid Run")?;
+        let status = result["status"]
+            .as_str()
+            .filter(|status| {
+                matches!(
+                    *status,
+                    "queued" | "answered" | "expired" | "succeeded" | "failed" | "cancelled"
+                )
+            })
+            .context("the legacy result names no valid status")?;
         return Ok(SendOutcome::Legacy {
-            run: Some(
-                run.parse()
-                    .context("the legacy result names no valid Run")?,
-            ),
-            status: result["status"].as_str().unwrap_or("settled").to_owned(),
+            run: Some(run),
+            status: status.to_owned(),
         });
     }
-    if result["runs"].is_array() && result["status"].is_string() {
+    if result.get("runs").is_some() {
+        let runs = result["runs"]
+            .as_array()
+            .context("the legacy Group result has no Runs")?;
+        for run in runs {
+            run.get("bot")
+                .and_then(Value::as_str)
+                .and_then(|bot| bot.parse::<Id>().ok())
+                .context("a legacy Group Run names no valid Bot")?;
+            run.get("run")
+                .and_then(Value::as_str)
+                .and_then(|run| run.parse::<Id>().ok())
+                .context("a legacy Group Run names no valid Run")?;
+            run.get("position")
+                .and_then(Value::as_u64)
+                .context("a legacy Group Run names no position")?;
+        }
+        let status = result["status"]
+            .as_str()
+            .filter(|status| matches!(*status, "sent" | "queued"))
+            .context("the legacy Group result names no valid status")?;
         return Ok(SendOutcome::Legacy {
             run: None,
-            status: result["status"].as_str().unwrap_or("sent").to_owned(),
+            status: status.to_owned(),
         });
     }
     bail!("the Space returned no Message result")
@@ -486,7 +518,7 @@ async fn follow_group_send(
             follows.push(async move {
                 (
                     run,
-                    follow_run(credential, conversation, run, progress, true, false).await,
+                    follow_run(credential, conversation, run, progress, in_group, false).await,
                 )
             });
         }
@@ -503,7 +535,7 @@ async fn follow_group_send(
         let mut outcomes = Vec::with_capacity(result.targets.len());
         for (target, progress) in result.targets.iter().zip(&mut progresses) {
             let run = target.run();
-            let outcome = follow_run(credential, conversation, run, progress, true, true).await;
+            let outcome = follow_run(credential, conversation, run, progress, in_group, true).await;
             let waiting = matches!(outcome, Ok(Follow::Waiting));
             outcomes.push((run, outcome));
             if waiting {
@@ -517,7 +549,8 @@ async fn follow_group_send(
     for (run, outcome) in outcomes {
         match outcome {
             Ok(Follow::Finished(view)) => {
-                if let Err(error) = report_finished_run(credential, conversation, run, &view).await
+                if let Err(error) =
+                    report_finished_run(credential, conversation, run, &view, in_group).await
                 {
                     failure.get_or_insert(error);
                 }
@@ -713,12 +746,13 @@ async fn report_finished_run(
     conversation: Id,
     run: Id,
     view: &Value,
+    in_group: bool,
 ) -> Result<()> {
     let status = text_of(view, "status")?;
     if status == "succeeded" && view["reply"].is_string() {
         println!(
             "{}",
-            reply_text(credential, conversation, view, true).await?
+            reply_text(credential, conversation, view, in_group).await?
         );
     }
     println!("  run {run} ({status})");
