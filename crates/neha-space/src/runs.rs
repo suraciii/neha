@@ -27,6 +27,7 @@ use tokio::task::JoinHandle;
 use tracing::Instrument as _;
 
 mod lifecycle;
+mod prompt;
 mod recorder;
 mod recovery;
 mod runtime;
@@ -38,6 +39,11 @@ pub use lifecycle::{
 pub(crate) use lifecycle::{fail_resume, fail_run, known_usage};
 #[cfg(test)]
 pub(crate) use lifecycle::{pinned_access, resumed_access};
+#[cfg(test)]
+pub(crate) use prompt::{
+    MemoryPrompt, compaction_span, history_messages, memory_prompt, model_message, system_prompt,
+};
+pub(crate) use prompt::{build_history, history_messages_for_run};
 #[cfg(feature = "test-support")]
 pub(crate) use recorder::memory_pause;
 pub(crate) use recorder::{Compactor, McpCatalog, PromptParts, RunLog};
@@ -59,17 +65,14 @@ pub(crate) use recovery::{
 pub use runtime::Finished;
 pub(crate) use runtime::{
     ActionScrubber, OfferedTools, RunActionRuntime, RunExecution, RunMcpCapabilities,
-    RunRecoveryPlanner, RunRuntime, bot_environment, build_history, compact_history,
-    discover_tools, execute_run, finish_completion, finish_recovered_final,
-    history_messages_for_run, load_resume_continuation, maybe_settle_legacy_command,
-    replay_pictures, run_access, screens_offered,
+    RunRecoveryPlanner, RunRuntime, bot_environment, compact_history, discover_tools, execute_run,
+    finish_completion, finish_recovered_final, load_resume_continuation,
+    maybe_settle_legacy_command, replay_pictures, run_access, screens_offered,
 };
 #[cfg(test)]
 pub(crate) use runtime::{
-    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, MemoryPrompt, compaction_span,
-    declaration_carries, history_messages, mcp_declaration_fits, memory_prompt, model_message,
-    record_recovered_action, recorded_pictures, screens_offered_in, system_prompt,
-    unrecoverable_action_reply,
+    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, declaration_carries, mcp_declaration_fits,
+    record_recovered_action, recorded_pictures, screens_offered_in, unrecoverable_action_reply,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use runtime::{pause_wait_before_record_for_test, verify_recovered_action};
