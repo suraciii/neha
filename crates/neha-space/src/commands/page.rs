@@ -1,0 +1,285 @@
+//! The Page commands: renaming, sharing, deleting, and reading the Pages a
+//! Bot saved.
+//!
+//! Each Page has one owner and one author Bot. The client commands change
+//! metadata and access; the Bot shell that writes a Page stays in the parent
+//! module because it is a separate run-token entry point.
+
+use neha::id::Id;
+use neha::record::{
+    Author, EventDraft, EventKind, PageAccess, PageAccessChanged, PageDeleted, PageRenamed,
+    check_page_title,
+};
+use neha::surface::PageLibraryView;
+use serde_json::json;
+
+use crate::identity::Account;
+use crate::server::ApiError;
+
+use super::{
+    CommandContext, Outcome, append, json_error, read, recorded_outcome, replay_owned, store_error,
+};
+
+/// Returns a Page the account owns, as the command surface shows it.
+fn owned_page(
+    state: &crate::state::State,
+    page: Id,
+    account: Id,
+) -> Result<neha::surface::PageView, ApiError> {
+    state
+        .page(page)
+        .filter(|view| view.owner == account)
+        .cloned()
+        .ok_or_else(|| ApiError::not_found("no such Page"))
+}
+
+/// Checks that a new Page access names only other Users of the Space.
+fn checked_page_access(
+    state: &crate::state::State,
+    owner: Id,
+    access: PageAccess,
+) -> Result<PageAccess, ApiError> {
+    access
+        .validate()
+        .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+    if let PageAccess::People { users } = &access {
+        for user in users {
+            if *user == owner || !state.users.contains_key(user) {
+                return Err(ApiError::invalid_argument(
+                    "a Page may be shared only with other Users of this Space",
+                ));
+            }
+        }
+    }
+
+    Ok(access)
+}
+
+pub(super) async fn page_rename(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    page: Id,
+    title: String,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let title = title.trim().to_owned();
+    check_page_title(&title).map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+    let _library = context.library.lock().await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let (result, changed) = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let mut view = owned_page(&state, page, account.id)?;
+        let changed = view.title != title;
+        view.title = title.clone();
+        let mut result = serde_json::to_value(view).map_err(json_error)?;
+        result["user"] = json!(account.id);
+        (result, changed)
+    };
+    if !changed {
+        context
+            .store
+            .record_command_result(command_id, fingerprint, result.clone())
+            .await
+            .map_err(store_error)?;
+        return Ok(Outcome {
+            committed: None,
+            result,
+            queued: Vec::new(),
+            events: Vec::new(),
+        });
+    }
+    let data = PageRenamed { page, title };
+    let draft = EventDraft::new(
+        EventKind::PageRenamed,
+        Author::User(account.id),
+        serde_json::to_value(data).map_err(json_error)?,
+    );
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+pub(super) async fn page_sharing(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    page: Id,
+    access: PageAccess,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let _library = context.library.lock().await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let (result, previous, changed) = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let mut view = owned_page(&state, page, account.id)?;
+        let access = checked_page_access(&state, view.owner, access.clone())?;
+        let previous = view.access.clone();
+        let changed = previous != access;
+        view.access = access.clone();
+        let mut result = serde_json::to_value(view).map_err(json_error)?;
+        result["user"] = json!(account.id);
+        (result, previous, changed)
+    };
+    if !changed {
+        context
+            .store
+            .record_command_result(command_id, fingerprint, result.clone())
+            .await
+            .map_err(store_error)?;
+        return Ok(Outcome {
+            committed: None,
+            result,
+            queued: Vec::new(),
+            events: Vec::new(),
+        });
+    }
+    let data = PageAccessChanged {
+        page,
+        previous,
+        access,
+    };
+    let draft = EventDraft::new(
+        EventKind::PageAccessChanged,
+        Author::User(account.id),
+        serde_json::to_value(data).map_err(json_error)?,
+    );
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+pub(super) async fn page_delete(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    page: Id,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let _library = context.library.lock().await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let access = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        owned_page(&state, page, account.id)?.access
+    };
+    let result = json!({"page": page, "user": account.id});
+    let data = PageDeleted { page, access };
+    let draft = EventDraft::new(
+        EventKind::PageDeleted,
+        Author::User(account.id),
+        serde_json::to_value(data).map_err(json_error)?,
+    );
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+/// Reads one Page the caller may see.
+pub(super) fn page_show(
+    context: &CommandContext<'_>,
+    account: &Account,
+    page: Id,
+) -> Result<Outcome, ApiError> {
+    read(context.state, |state| {
+        let page = state
+            .reads_page(page, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Page"))?;
+        serde_json::to_value(page).map_err(json_error)
+    })
+}
+
+/// Lists a Bot's Pages and the Files the caller may read.
+pub(super) fn page_library(
+    context: &CommandContext<'_>,
+    account: &Account,
+    bot: Id,
+) -> Result<Outcome, ApiError> {
+    read(context.state, |state| {
+        state
+            .can_use_bot(bot, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+        let pages = state.pages_for(bot, account.id);
+        let files = state
+            .files
+            .iter()
+            .filter(|file| file.author == Author::Bot(bot))
+            .filter(|file| state.reads_chat(file.chat, account.id).is_some())
+            .cloned()
+            .collect::<Vec<_>>();
+        serde_json::to_value(PageLibraryView { bot, pages, files }).map_err(json_error)
+    })
+}
