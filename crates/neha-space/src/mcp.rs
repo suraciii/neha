@@ -18,6 +18,7 @@ use base64::engine::general_purpose::STANDARD_NO_PAD;
 use serde_json::{Value, json};
 
 mod http;
+pub(super) mod oauth;
 pub use http::McpClient;
 
 /// The MCP protocol revision this client speaks.
