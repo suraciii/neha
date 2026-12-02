@@ -111,6 +111,8 @@ To change your password, enter the current password and the new one twice. The S
 
 From a terminal, `neha session list` shows the same list, `neha session revoke <session>` ends one, `neha logout` signs this client out, `neha logout --all` signs out everywhere, and `neha password` changes the password without echoing it.
 
+A terminal whose session ended says so and asks you to run `neha login`, instead of reporting the Space as unreachable.
+
 ## Sign in with an Authenticator
 
 An Authenticator is an app such as Google Authenticator that shows a six-digit code. Once you add one, signing in asks for a code after your password.

@@ -8241,15 +8241,45 @@ fn the_cli_lists_and_ends_its_other_session() {
     let listed = run(&home, &this, &["session", "list"]);
     assert_eq!(listed.lines().count(), 1, "{listed}");
 
-    // The removed client is refused on its next command.
+    // The removed client is refused on its next command, and the refusal
+    // names the ended session rather than reading as an outage.
     let refused = cli(&home, &other, &["whoami"]);
     assert!(!refused.status.success(), "the removed session is refused");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("not signed in")
-            || String::from_utf8_lossy(&refused.stderr).contains("unauthorized")
-            || String::from_utf8_lossy(&refused.stderr).contains("refused"),
-        "stderr: {}",
-        String::from_utf8_lossy(&refused.stderr)
+        stderr.contains("the session has ended; run `neha login`"),
+        "stderr: {stderr}"
+    );
+
+    drop(server);
+}
+
+#[test]
+fn a_wrong_password_names_the_password_not_an_ended_session() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("credential.json");
+    let (server, url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+    run(&home, &credential, &["logout"]);
+
+    // A sign-in that fails is refused for its own reason: the hint belongs to
+    // a session that ended, not to an attempt that never had one.
+    let refused = cli_command(&home, &credential)
+        .args(["login", "--name", "Ada", "--server", &url])
+        .env("NEHA_PASSWORD", "the wrong password")
+        .output()
+        .expect("neha runs");
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("invalid credentials"),
+        "the Space's own refusal survives: {stderr}"
+    );
+    assert!(
+        !stderr.contains("the session has ended"),
+        "a failed sign-in is not an ended session: {stderr}"
     );
 
     drop(server);
@@ -8288,6 +8318,32 @@ fn the_cli_signs_out_and_out_everywhere() {
     assert!(
         !refused.status.success(),
         "logout --all ended the other session, not only the caller's"
+    );
+    // An ended session names itself rather than reading as an outage, over
+    // HTTP and over the command socket.
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("the session has ended; run `neha login`"),
+        "{stderr}"
+    );
+    let refused = cli(&home, &third, &["user", "list"]);
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("the session has ended; run `neha login`"),
+        "{stderr}"
+    );
+    // A File request carries the session too, and names its end the same way.
+    let refused = cli(
+        &home,
+        &third,
+        &["file", "get", &neha::id::Id::new().to_string()],
+    );
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("the session has ended; run `neha login`"),
+        "{stderr}"
     );
 
     // A credential the Space already ended must still be removable.

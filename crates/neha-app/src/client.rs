@@ -362,7 +362,7 @@ pub async fn me(credential: &Credential) -> Result<SignedIn> {
         .send()
         .await
         .context("the Space could not be reached")?;
-    let body: Value = accepted(response)
+    let body: Value = accepted_session(response)
         .await?
         .json()
         .await
@@ -449,7 +449,7 @@ pub async fn diagnostics(credential: &Credential) -> Result<Value> {
         .send()
         .await
         .context("the Space could not be reached")?;
-    accepted(response)
+    accepted_session(response)
         .await?
         .json()
         .await
@@ -457,7 +457,7 @@ pub async fn diagnostics(credential: &Credential) -> Result<Value> {
 }
 
 pub async fn request_ticket(space_url: &str, token: &str) -> Result<String> {
-    let body: Value = accepted(
+    let body: Value = accepted_session(
         local_pairing_client()?
             .post(ticket_url(space_url))
             .bearer_auth(token)
@@ -1008,7 +1008,7 @@ pub async fn upload_file(credential: &Credential, chat: Id, path: &Path) -> Resu
         .send()
         .await
         .context("the Space could not be reached")?;
-    accepted(response)
+    accepted_session(response)
         .await?
         .json()
         .await
@@ -1020,7 +1020,7 @@ pub async fn upload_file(credential: &Credential, chat: Id, path: &Path) -> Resu
 /// The name is only a suggestion for a destination: the caller decides
 /// whether it needs one, and an explicit path ignores it.
 pub async fn download_file(credential: &Credential, file: Id) -> Result<(Option<String>, Vec<u8>)> {
-    let response = accepted(
+    let response = accepted_session(
         reqwest::Client::new()
             .get(format!("{}/api/files/{file}", credential.url))
             .bearer_auth(&credential.token)
@@ -1247,6 +1247,37 @@ fn socket_url(url: &str) -> String {
         .replacen("https://", "wss://", 1)
 }
 
+/// The answer a client gets when it presents a session the Space no longer
+/// accepts, whether the request went over HTTP or the command socket.
+pub(crate) const SESSION_ENDED: &str = "the session has ended; run `neha login` to sign in again";
+
+/// Reads an answer to a request that carried a User's session.
+///
+/// Only a session request can be refused because its session ended. A sign-in,
+/// a join, a pairing ticket, and a Bot's run token each answer 401 for a reason
+/// of their own, and they keep the refusal the Space states.
+async fn accepted_session(response: reqwest::Response) -> Result<reqwest::Response> {
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        bail!("{SESSION_ENDED}");
+    }
+
+    accepted(response).await
+}
+
+/// Turns a refused upgrade into the answer its status names.
+///
+/// The socket carries the session token, so a 401 means the session ended and
+/// retrying the same credential cannot help; a network failure stays what it
+/// is, because the Space may come back.
+fn session_refused(error: &anyhow::Error) -> Option<anyhow::Error> {
+    match crate::computer::http_status(error)? {
+        status if status == tokio_tungstenite::tungstenite::http::StatusCode::UNAUTHORIZED => {
+            Some(anyhow::anyhow!(SESSION_ENDED))
+        }
+        _ => None,
+    }
+}
+
 async fn connect(credential: &Credential) -> Result<Socket> {
     let url = socket_url(&credential.url);
     let mut request = format!("{url}/api/socket")
@@ -1260,7 +1291,11 @@ async fn connect(credential: &Credential) -> Result<Socket> {
     );
     let (mut socket, _) = tokio_tungstenite::connect_async(request)
         .await
-        .context("the Space could not be reached")?;
+        .map_err(|error| {
+            let error = anyhow::Error::new(error);
+            session_refused(&error)
+                .unwrap_or_else(|| error.context("the Space could not be reached"))
+        })?;
     socket
         .send(Message::Text(
             serde_json::to_string(&ClientFrame::Hello {
