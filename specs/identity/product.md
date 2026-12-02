@@ -85,7 +85,7 @@ The CLI signing in shows a code.
 
 The terminal runs `neha login --device-code`, prints the code and a link, and waits. The link opens the Space's Devices section with the code entered; a signed-in User approves it there, or runs `neha device approve`. The CLI then joins the Space on that User's behalf and acts as the User.
 
-The code admits one terminal token once, expires after fifteen minutes, and never returns the token itself. The Space keeps only the token's hash, and the terminal saves its credential only after the Space accepts it for an authenticated command.
+The code admits one terminal token once, expires after fifteen minutes, and never returns the token itself. The Space keeps only the token's hash, and the terminal saves its session credential only after the Space accepts it for an authenticated command.
 
 A Local Computer on the Space's own machine needs no code. A User starts the pairing there and confirms it. The Computer belongs to the User the ticket names: the Space Owner for a startup ticket, or the signed-in User who asked for one; [design](design.md#codes) covers the ticket.
 

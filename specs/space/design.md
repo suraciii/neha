@@ -214,7 +214,7 @@ The record holds these kinds for the Vault and a Credential request:
 | `neha.vault.requested` | Bot, acting | The request: its id, run, step, index, and call; the Chat, Bot, and Acting User; the kind, name, label, and purpose; and the entry it replaces |
 | `neha.vault.saved` | User | The entry: its id, owner, kind, name, label, and hint; the Bots that MAY use it; the sealed generation that holds its value; the request it answers; and the entry it replaces |
 | `neha.vault.updated` | User | The entry: its id and owner, its label, hint, and Bots; `value_replaced`, whether the same command replaced its value; and the new sealed generation when it did, absent for a metadata edit |
-| `neha.vault.answered` | Bot, acting | The run, step, and call, and the answer a credential tool gave |
+| `neha.vault.answered` | Bot, acting | The run, step, and call, and the answer a Vault tool gave |
 | `neha.vault.declined` | User | The request, its run, and the User who declined |
 | `neha.vault.removed` | User, or Bot acting | The entry's id |
 | `neha.vault.used` | Bot, acting | The entry, the Bot, and the Computer of one action that carried the value |

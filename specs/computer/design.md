@@ -25,9 +25,9 @@ A Hosted Computer depends on [Space](../space/product.md) for the Workspace it k
 
 A Local Computer runs Neha as a persistent process. The process holds one outgoing connection to the Space for control and data, and one more for each client watching one of its screens; it listens on no network port.
 
-A machine joins a Space by pairing; [Identity](../identity/design.md#codes) covers the local ticket, pairing code, and the token the machine keeps. A Local Computer reports the Space origin it reaches in its greeting, and the Space gives that origin to the Bot's shell commands.
+A machine joins a Space by pairing; [Identity](../identity/design.md#codes) covers the local ticket, pairing code, and the machine token the paired Computer keeps. A Local Computer reports the Space origin it reaches in its greeting, and the Space gives that origin to the Bot's shell commands.
 
-A Space-provisioned Hosted Computer worker receives its token from the Space and opens the same channel.
+A Space-provisioned Hosted Computer worker receives its machine token from the Space and opens the same channel.
 
 The channel carries commands, file reads and writes, process streams, and the screen. A File's bytes cross it as their own exchange. A Hosted Computer runs its actions in an environment the Space provides; a worker-backed or provider-backed Hosted Computer uses the same channel.
 
@@ -79,7 +79,7 @@ Working files do not migrate. The old Computer keeps them, and the new Computer 
 
 ## Credentials and revocation
 
-A Local Computer's token is reserved with its pairing claim and becomes final before the Space publishes the Computer; a crash between the two is reconciled on the next start. Its owner MAY revoke that credential; revocation deletes the token and every pairing row that could restore it, so a restart cannot rebuild it.
+A Local Computer's token is reserved with its pairing claim and becomes final before the Space publishes the Computer; a crash between the two is reconciled on the next start. Its owner MAY revoke that machine credential; revocation deletes the token and every pairing row that could restore it, so a restart cannot rebuild it.
 
 The revoke closes the machine's channel and serializes with a channel registration, so a handshake racing it either completes before the revoke or cannot publish a link. The Computer record stays, its Bots wait, and a later pairing creates a new Computer.
 
@@ -109,7 +109,7 @@ A machine that cannot start its sandbox does not serve as a process-local Comput
 
 The desktop sets the opt-in for its bundled Space after the owner accepts the warning. Such a Computer has no OS fence, and its owner MUST treat approvals and Bot trust as the boundary.
 
-A Local Computer's configuration directory is hidden from a Bot with granted folders. It holds the saved pairing and the token, at `~/.config/neha` by default, and the file tools and the shell cannot reach it.
+A Local Computer's configuration directory is hidden from a Bot with granted folders. It holds the saved pairing and the machine token, at `~/.config/neha` by default, and the file tools and the shell cannot reach it.
 
 On a Local Computer with full access, the shell starts no sandbox, and the file tools apply no hidden path and no write fence. The Bot then reaches the configuration directory as the machine user does.
 

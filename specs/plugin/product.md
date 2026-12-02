@@ -36,9 +36,9 @@ A Plugin reads and writes the Space's record like a member. Removing a Plugin le
 
 ## Adding tools directly
 
-An Admin adds an MCP server for the Space under a name, and a User adds one for themselves or connects a Space's server with their own credential. The one who connects it supplies the credential: an access token, or a sign-in the browser completes.
+An Admin adds an MCP server for the Space under a name, and a User adds one for themselves or connects a Space's server with their own credential for it. The one who connects it supplies the server's credential: an access token, or a sign-in the browser completes.
 
-The Bot never sees the credential. A server the Space cannot reach stays listed and shows as not connected; a Bot that calls its tool gets that answer and says so.
+The Bot never sees the server's credential. A server the Space cannot reach stays listed and shows as not connected; a Bot that calls its tool gets that answer and says so.
 
 ## Installing a package
 

@@ -30,7 +30,7 @@ A Bot's shell runs the same CLI with a short-lived run token instead of a sign-i
 
 `neha user list` prints each User's role and display name. Every signed-in User MAY run it.
 
-`neha whoami` asks the Space which account the saved credential signs in as, so it shows the role the Space holds now, not the one the credential saved when it signed in.
+`neha whoami` asks the Space which account the saved session credential signs in as, so it shows the role the Space holds now, not the role saved at sign-in.
 
 A command that names a `<user>` reads a display name first. If the argument is also another listed User's identifier, the command refuses and asks for `--id`; otherwise a name no User has is read as an identifier.
 
@@ -42,7 +42,7 @@ A command that names a `<user>` reads a display name first. If the argument is a
 
 `neha login --device-code [--server <origin>]` signs in a terminal that cannot prompt for one: it prints a code and waits while a signed-in User approves it with `neha device approve <code>` or in the browser's Settings, Devices.
 
-The terminal saves its credential only after the approved token works for an authenticated command; a failed or cancelled sign-in leaves any saved credential unchanged.
+The terminal saves its session credential only after the approved token works for an authenticated command; a failed or cancelled sign-in leaves any saved session credential unchanged.
 
 `neha session list` prints each client signed in as the saved account: its identifier, kind, name, sign-in time, last activity, and which is the current client. `neha session revoke <session>` ends one of them.
 

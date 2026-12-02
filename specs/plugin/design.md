@@ -114,7 +114,7 @@ A tool's result enters the record as an action's result: text as text, an image 
 
 An MCP server's credential belongs to the Space or to one User. An Admin connects a server for the Space; a User connects it with their own credential.
 
-A call finds the credential by the server's id: the Acting User's when one exists, and otherwise the Space's. With neither, the tool returns that the server is not connected and the call sends no request; a `stdio` server's call launches without a credential instead, and a credential attached to it reaches the process as `NEHA_MCP_TOKEN`.
+A call finds the server's credential by the server's id: the Acting User's when one exists, and otherwise the Space's. With neither, the tool returns that the server is not connected and the call sends no request; a `stdio` server's call launches without the server's credential instead, and a server credential attached to it reaches the process as `NEHA_MCP_TOKEN`.
 
 ## Record
 

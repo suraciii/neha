@@ -14,7 +14,7 @@ Owned by identity. [CLI](../cli/product.md) and [Computer](../computer/product.m
 4. A device on another machine validates the Space's certificate against the system trust store before it connects; without a public certificate it checks a key it received from a signed-in User.
 5. The Space stores only a hash of a token, never its plaintext.
 
-6. A client that loads the Space's own pages keeps its token only in an HttpOnly cookie. Any other client sends its token in the Authorization header.
+6. A client that loads the Space's own pages keeps its session token only in an HttpOnly cookie. Any other client sends its session token in the Authorization header.
 7. An invitation admits one User, and the Space stores only a hash of its secret.
 
 ## Passkey
@@ -38,11 +38,11 @@ Attestation is none. A credential that has only ever reported zero is accepted; 
 
 ## Sessions
 
-A signed-in client is one row of the `sessions` table: an identifier the wire carries, the digest of its token, its account, the kind of client, the name the client gave, when it signed in, and when it last acted. The table replaces the older token table, and an upgrade copies its rows as sessions of an unknown client.
+A signed-in client is one row of the `sessions` table. The row holds the identifier the wire carries, the session token's digest, the account, the client's kind, the name it supplied, when it signed in, and when it last acted. The table replaces the older token table, and an upgrade copies its rows as sessions of an unknown client.
 
 Login and join name the client. A browser is named by its user agent's family, and the CLI sends its machine name. No session stores an address.
 
-`authenticate` reads the token's account and session and records the session's last activity at most once a minute, so reading does not write on every request.
+`authenticate` reads the session token's account and session and records the session's last activity at most once a minute, so reading does not write on every request.
 
 The session's times are read with it, and every reader of a session filters on them: authentication, a socket's check before each command, the push dispatch, the list of sessions, and the broadcast of live sessions. An expired client therefore never authenticates, receives, or lists, and no timer sweeps the table.
 
@@ -136,7 +136,7 @@ A device that receives a link from a signed-in User trusts the certificate the l
 
 ## Codes
 
-A pairing code admits one caller to one Space, works once, and expires. A pairing code is typed, so a User gets only a limited number of tries at it. The Space keeps a pairing code only as a hash, and a paired machine keeps the token that admits it.
+A pairing code admits one caller to one Space, works once, and expires. A pairing code is typed, so a User gets only a limited number of tries at it. The Space keeps a pairing code only as a hash, and a paired machine keeps the machine token that admits it.
 
 A Local Computer started on the Space's own machine uses no code. The User who pairs the machine confirms the pairing there.
 
@@ -144,7 +144,7 @@ A Local Computer started on another machine uses a pairing code. The machine sho
 
 A pairing code is eight letters shown as `XXXX-XXXX`, and it expires after fifteen minutes. The machine polls the Space for its answer; an approved code records the Computer, and an expired or replaced code answers no poll.
 
-A CLI signing in without a session uses the same code shape and lifetime. The CLI generates its token and polling secret, the Space stores only their digests, and approving the code inserts the token hash as that User's ordinary session in the same transaction that claims the code.
+A CLI signing in without a session uses the same code shape and lifetime. The CLI generates its session token and polling secret, the Space stores only their digests, and approving the code inserts the session token's hash as that User's ordinary session in the same transaction that claims the code.
 
 A retry of the approving command answers the account already bound instead of minting a second session.
 

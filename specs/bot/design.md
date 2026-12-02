@@ -4,7 +4,7 @@
 
 ## Authority
 
-Owned by bot. A Bot's work depends on [Computer](../computer/product.md) for where its actions execute, on [CLI](../cli/product.md) for how its loop reaches the Space, and on [Identity](../identity/product.md) for the credential its loop uses.
+Owned by bot. A Bot's work depends on [Computer](../computer/product.md) for where its actions execute, on [CLI](../cli/product.md) for how its loop reaches the Space, and on [Identity](../identity/product.md) for the run credential its loop uses.
 
 ## Laws
 
@@ -19,17 +19,17 @@ Owned by bot. A Bot's work depends on [Computer](../computer/product.md) for whe
 
 ## Where work runs
 
-The built-in loop runs with the Space. It reaches the Space as the Bot does, through the Command surface, with the credential the Space gave the Bot.
+The built-in loop runs with the Space. It reaches the Space as the Bot does, through the Command surface, with the run credential the Space gave the Bot.
 
 The built-in loop sends a Bot's actions to the Computer: commands, file reads and writes, and screen actions. The Model, the Bot's memory, and its conversation live in the Space.
 
 A tool of an MCP server is an action the Space runs: it calls the server and records the answer. [Plugin](../plugin/design.md#tools) states how the Model sees such a tool.
 
-A Bot moves Files with its CLI, not with a tool: its shell can run `neha file get` and `neha chat send --file` with the run token in its environment. The system prompt carries this built-in skill and tells the Bot never to print the token.
+A Bot moves Files with its CLI, not with a tool: its shell can run `neha file get` and `neha chat send --file` with the run token in its environment. The system prompt carries this built-in skill and tells the Bot never to print the run token.
 
 A Bot authors Pages with its CLI too: `neha page save` reads the run token, records the Page and its Card, and needs no loop tool.
 
-A run token answers for one run, its Chat, and the User it acts for. Each attempt of the run holds one, and a token lapses an hour after the last request it authenticated, so an attempt that keeps reaching the Space keeps its credential.
+A run token answers for one run, its Chat, and the User it acts for. Each attempt of the run holds one, and a run token lapses an hour after the last request it authenticated, so an attempt that keeps reaching the Space keeps its run credential.
 
 An outside harness is a loop that runs on the Bot's Computer. Its work lands in the record as any Bot's work does.
 
