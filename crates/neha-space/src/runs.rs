@@ -27,6 +27,7 @@ use tokio::task::JoinHandle;
 use tracing::Instrument as _;
 
 mod lifecycle;
+mod recorder;
 mod recovery;
 
 pub use lifecycle::{
@@ -36,6 +37,16 @@ pub use lifecycle::{
 pub(crate) use lifecycle::{fail_resume, fail_run, known_usage, run_is_active};
 #[cfg(test)]
 pub(crate) use lifecycle::{pinned_access, resumed_access};
+#[cfg(feature = "test-support")]
+pub(crate) use recorder::memory_pause;
+pub(crate) use recorder::{
+    Compactor, ExposedMcpTool, KEPT_TEXT_PERCENT, McpCatalog, PromptParts, PromptPartsSystem,
+    RunLog, RunRecorder, bot_replied_since, summary_message,
+};
+#[cfg(test)]
+pub(crate) use recorder::{
+    MAX_TOOL_NAME_BYTES, mcp_call_identity_matches, plan_credential_request,
+};
 #[cfg(test)]
 pub(crate) use recovery::{
     REPLAYED_MEMORY_RESULT, a_write_can_be_verified, append_replay, is_memory_call, is_plan_call,

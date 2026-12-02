@@ -48,6 +48,11 @@ use crate::identity::{Account, Identity};
 pub(crate) use crate::memory::{memory_entry_json, memory_limits_json, memory_used_json};
 #[cfg(test)]
 use crate::model::ModelClient;
+#[cfg(test)]
+use crate::runs::{MAX_TOOL_NAME_BYTES, mcp_call_identity_matches, plan_credential_request};
+
+#[cfg(feature = "test-support")]
+pub(crate) use crate::runs::memory_pause;
 
 use crate::secrets::Secrets;
 use crate::server::{ApiError, PairingAttempts};
@@ -82,8 +87,17 @@ mod vault;
 #[cfg(test)]
 use crate::plugins::PackageView;
 #[cfg(test)]
+use crate::runs::ExposedMcpTool;
+pub(crate) use crate::runs::McpCatalog;
+#[cfg(test)]
+use crate::runs::RunLog;
+#[cfg(test)]
+use crate::runs::RunRecorder;
+#[cfg(test)]
 pub(crate) use crate::runs::allows_silent;
 pub(crate) use crate::runs::known_usage;
+#[cfg(test)]
+use crate::runs::{Compactor, PromptParts};
 pub use crate::runs::{
     ContinuePlan, PendingRun, RecoveryPlan, fail_denied_run, fail_queued_run, resume_pending,
     start_run,
@@ -157,14 +171,7 @@ use providers::{
 };
 use questions::question_decide;
 #[cfg(test)]
-use runs::ExposedMcpTool;
-pub(crate) use runs::McpCatalog;
-#[cfg(test)]
 use runs::RedactingRuntime;
-#[cfg(test)]
-use runs::RunLog;
-#[cfg(test)]
-use runs::RunRecorder;
 #[cfg(any(test, feature = "test-support"))]
 use runs::RunRuntime;
 #[cfg(test)]
@@ -178,13 +185,11 @@ pub(crate) use runs::prepare_recovery;
 #[cfg(test)]
 use runs::prepare_resume;
 pub(crate) use runs::stop_end_events;
-#[cfg(test)]
-use runs::{Compactor, PromptParts};
 pub use runs::{Finished, finish_run, resume_run};
 #[cfg(test)]
 use runs::{
-    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, MAX_TOOL_NAME_BYTES, declaration_carries,
-    mcp_declaration_fits, screens_offered_in,
+    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, declaration_carries, mcp_declaration_fits,
+    screens_offered_in,
 };
 #[cfg(test)]
 use runs::{McpCallClient, VaultSelection};
@@ -193,8 +198,8 @@ use runs::{MemoryPrompt, compaction_span, history_messages_for_run, model_messag
 #[cfg(test)]
 use runs::{
     MemoryWrite, ambiguous_path, ambiguous_path_at, grant_folder, lasting_rule_path, lasting_scope,
-    mcp_call_identity_matches, path_matches, path_matches_at, path_parent, plan_credential_request,
-    plan_memory, resolve_action_path, rule_matches, rule_matches_at, under_root,
+    path_matches, path_matches_at, path_parent, plan_memory, resolve_action_path, rule_matches,
+    rule_matches_at, under_root,
 };
 #[cfg(any(test, feature = "test-support"))]
 use runs::{Scrubbed, redacted_result};
@@ -2673,71 +2678,10 @@ async fn pause_wait_before_record(bot: Id) {
     }
 }
 
-/// A test seam: a test pauses one Bot's next memory write between planning it
-/// and appending it, so a command can be interleaved deterministically.
-#[cfg(feature = "test-support")]
-mod memory_pause {
-    use std::collections::HashMap;
-    use std::sync::{Arc, Mutex};
+#[cfg(test)]
+mod prompt_tests {
+    use super::*;
 
-    use neha::id::Id;
-    use tokio::sync::Notify;
-
-    pub(crate) type MemoryPause = (Arc<Notify>, Arc<Notify>);
-
-    static MEMORY_PAUSES: Mutex<Option<HashMap<Id, MemoryPause>>> = Mutex::new(None);
-
-    /// Installs a pause for one Bot's next memory write; returns (reached,
-    /// release). The write holds the Space's write lock while it waits.
-    pub(crate) fn pause_for_test(bot: Id) -> MemoryPause {
-        let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-        MEMORY_PAUSES
-            .lock()
-            .expect("memory pause lock")
-            .get_or_insert_with(HashMap::new)
-            .insert(bot, pause.clone());
-
-        pause
-    }
-
-    static MEMORY_AFTER_PAUSES: Mutex<Option<HashMap<Id, MemoryPause>>> = Mutex::new(None);
-
-    /// Installs a pause after one Bot's next memory write commits; returns
-    /// (reached, release).
-    pub(crate) fn pause_after_for_test(bot: Id) -> MemoryPause {
-        let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-        MEMORY_AFTER_PAUSES
-            .lock()
-            .expect("memory pause lock")
-            .get_or_insert_with(HashMap::new)
-            .insert(bot, pause.clone());
-
-        pause
-    }
-
-    /// Waits for the test to release a write that already committed.
-    pub(crate) async fn after_append(bot: Id) {
-        let pause = MEMORY_AFTER_PAUSES
-            .lock()
-            .ok()
-            .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&bot)));
-        if let Some((reached, release)) = pause {
-            reached.notify_one();
-            release.notified().await;
-        }
-    }
-
-    /// Waits for the test to release the paused write.
-    pub(crate) async fn before_append(bot: Id) {
-        let pause = MEMORY_PAUSES
-            .lock()
-            .ok()
-            .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&bot)));
-        if let Some((reached, release)) = pause {
-            reached.notify_one();
-            release.notified().await;
-        }
-    }
     #[test]
     fn a_group_history_labels_other_authors_as_data() {
         use crate::state::{ChatStatus, MessageView, State};
