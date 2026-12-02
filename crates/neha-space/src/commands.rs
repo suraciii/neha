@@ -200,6 +200,7 @@ use runs::{distinct_forms, percent_encoded, redaction_spans};
 #[cfg(test)]
 use runs::{history_messages, memory_prompt, system_prompt};
 pub(crate) use runs::{known_usage, prepare_recovery};
+#[cfg(test)]
 use runs::{lasting_rule_path_at, path_covers, persistable_grant};
 #[cfg(any(test, feature = "test-support"))]
 use runs::{load_resume_continuation, verify_recovered_action};
