@@ -17,14 +17,14 @@ use axum::body::Bytes;
 use axum::extract::Path as PathParams;
 use axum::extract::rejection::{BytesRejection, FailedToBufferBody, QueryRejection};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Query, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Query, State};
 use axum::http::header::{
     AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, COOKIE, HOST, ORIGIN,
     SET_COOKIE, USER_AGENT,
 };
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
-use axum::middleware::{self, Next};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
+use axum::middleware;
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{any, delete, get, post};
 use axum::{Json, Router};
@@ -71,6 +71,7 @@ use crate::proxy::{self, TrustedProxies};
 use card_sandbox::mcp_card_sandbox;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use card_sandbox::{CARD_SANDBOX_CSP, CARD_SANDBOX_PAGE};
+use guard::{guard, matched_route, trace_request};
 
 /// How many anonymous pairing requests may wait on the record at once.
 ///
@@ -85,6 +86,7 @@ use crate::store::{AppendRequest, Projection, Store, StoreError, StoreReader};
 use crate::ticket::{self, PairLimiter, TicketError};
 
 mod card_sandbox;
+mod guard;
 
 pub const LOGIN_ATTEMPTS: usize = 5;
 const SOURCE_ATTEMPTS: usize = 20;
@@ -1177,209 +1179,6 @@ async fn start_prepared(
         push_task: Some(push_task),
         worker_task,
     })
-}
-
-/// Records the matched route template on the response.
-///
-/// The raw path is client-controlled and can name a file; only the router's
-/// template (`/api/chats/{chat}/files`) may reach a diagnostic.
-async fn matched_route(request: Request, next: Next) -> Response {
-    let route = request
-        .extensions()
-        .get::<axum::extract::MatchedPath>()
-        .map(|matched| matched.as_str().to_owned());
-    let mut response = next.run(request).await;
-    if let Some(route) = route {
-        response.extensions_mut().insert(MatchedRoute(route));
-    }
-    response
-}
-
-/// The label for the request method; an unusual method gets `OTHER`, so a
-/// client cannot put arbitrary text into the field.
-fn method_label(method: &axum::http::Method) -> &'static str {
-    match *method {
-        axum::http::Method::GET => "GET",
-        axum::http::Method::POST => "POST",
-        axum::http::Method::PUT => "PUT",
-        axum::http::Method::DELETE => "DELETE",
-        axum::http::Method::PATCH => "PATCH",
-        axum::http::Method::HEAD => "HEAD",
-        axum::http::Method::OPTIONS => "OPTIONS",
-        _ => "OTHER",
-    }
-}
-
-/// Names every request, joins its W3C trace, and records its outcome.
-async fn trace_request(request: Request, next: Next) -> Response {
-    use tracing::Instrument as _;
-
-    let method = method_label(request.method());
-    let request_id = request
-        .headers()
-        .get("x-request-id")
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| {
-            !value.is_empty()
-                && value.len() <= 64
-                && value.chars().all(|character| {
-                    character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')
-                })
-        })
-        .map(str::to_owned)
-        .unwrap_or_else(crate::diagnostics::request_id);
-    let parent = crate::diagnostics::inbound_parent(request.headers());
-    let span = tracing::info_span!(
-        target: "neha::http",
-        "http.request",
-        request_id = %request_id,
-        "http.request.method" = method,
-        route = tracing::field::Empty,
-        otel.kind = "server",
-    );
-    crate::diagnostics::set_parent(&span, parent.clone());
-
-    let started = Instant::now();
-    let response = next.run(request).instrument(span.clone()).await;
-    let status = response.status();
-    let route = response
-        .extensions()
-        .get::<MatchedRoute>()
-        .map_or("unmatched", |route| route.0.as_str());
-    let cause = response
-        .extensions()
-        .get::<ErrorCause>()
-        .map_or("internal", |cause| cause.0);
-    span.record("route", route);
-    let elapsed = started.elapsed();
-    let duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
-    let instruments = crate::metrics::install();
-    instruments.http_request(route, method, status.as_u16(), elapsed.as_secs_f64());
-    if status.is_server_error() {
-        instruments.internal_error("http");
-    }
-    span.in_scope(|| {
-        tracing::debug!(
-            target: "neha::http",
-            event = "http.request",
-            request_id = %request_id,
-            method,
-            route,
-            status = status.as_u16(),
-            duration_ms,
-            "request finished"
-        );
-        if status.is_server_error() {
-            tracing::error!(
-                target: "neha::http",
-                event = "http.failed",
-                request_id = %request_id,
-                status = status.as_u16(),
-                error_kind = cause,
-                "the request answered with a server error"
-            );
-        }
-    });
-
-    let mut response = response;
-    if let Ok(value) = HeaderValue::from_str(&request_id) {
-        response
-            .headers_mut()
-            .insert(HeaderName::from_static("x-request-id"), value);
-    }
-    let traceparent = crate::diagnostics::response_traceparent(&span, &parent);
-    if let Ok(value) = HeaderValue::from_str(&traceparent) {
-        response
-            .headers_mut()
-            .insert(HeaderName::from_static("traceparent"), value);
-    }
-
-    response
-}
-
-async fn guard(State(server): State<Arc<SpaceServer>>, request: Request, next: Next) -> Response {
-    let path = request.uri().path().to_owned();
-    let host = request
-        .headers()
-        .get(HOST)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
-    let Some(host) = host.as_deref() else {
-        tracing::warn!(target: "neha::security", event = "security.reject", reason = "host", "a request named no valid Host");
-        return ApiError::forbidden("the Host header must name this Space").into_response();
-    };
-    let browser_host = is_browser_authority(&server, host);
-    if !loopback_host(host) && !browser_host {
-        tracing::warn!(target: "neha::security", event = "security.reject", reason = "host", "a request named no valid Host");
-        return ApiError::forbidden("the Host header must name this Space").into_response();
-    }
-    let origin = request
-        .headers()
-        .get(ORIGIN)
-        .and_then(|value| value.to_str().ok());
-    let bearer = request
-        .headers()
-        .get(AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("Bearer "));
-    if let Some(origin) = origin {
-        let same_site = same_authority(origin, host, server.browser_scheme());
-        if (!same_site || !browser_host) && !bearer {
-            tracing::warn!(target: "neha::security", event = "security.reject", reason = "origin", "a browser Origin did not name this Space");
-            return ApiError::forbidden("a browser Origin must name this Space").into_response();
-        }
-    }
-
-    let mut response = next.run(request).await;
-    add_security_headers(&mut response, &server, host);
-    if path == "/healthz" || path == "/api" || path.starts_with("/api/") {
-        response
-            .headers_mut()
-            .insert("cache-control", HeaderValue::from_static("no-store"));
-    }
-    response
-}
-
-/// Adds the headers every response uses, and HSTS on a public origin.
-fn add_security_headers(response: &mut Response, server: &SpaceServer, host: &str) {
-    let headers = response.headers_mut();
-    headers.insert(
-        "x-content-type-options",
-        HeaderValue::from_static("nosniff"),
-    );
-    headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
-    // A route that answers documents of its own states the frame policy it
-    // needs; the Space-wide DENY stays for everything else.
-    if !headers.contains_key("x-frame-options") {
-        headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
-    }
-    // A route may bring its own policy (the Card sandbox proxy does); it is
-    // the narrower one, so it wins over the Space-wide policy.
-    if !headers.contains_key("content-security-policy")
-        && let Ok(value) = HeaderValue::from_str(&content_security_policy(server, host))
-    {
-        headers.insert("content-security-policy", value);
-    }
-    if server.public_url.is_some() {
-        headers.insert(
-            "strict-transport-security",
-            HeaderValue::from_static("max-age=31536000"),
-        );
-    }
-}
-
-/// Names the origin the client may load from and talk to.
-fn content_security_policy(server: &SpaceServer, host: &str) -> String {
-    let (http, ws) = match &server.public_url {
-        Some(public) => (public.clone(), public.replacen("https://", "wss://", 1)),
-        None => (format!("http://{host}"), format!("ws://{host}")),
-    };
-    format!(
-        "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; \
-         form-action 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
-         font-src 'self'; manifest-src 'self'; worker-src 'self'; \
-         connect-src 'self' {http} {ws}"
-    )
 }
 
 fn same_authority(origin: &str, host: &str, scheme: &str) -> bool {
