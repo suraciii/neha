@@ -60,6 +60,22 @@ pub enum PasskeyError {
     Record(String),
 }
 
+/// Whether a browser performs a WebAuthn ceremony on one origin.
+///
+/// An HTTPS origin is secure, and so is `localhost` and any `*.localhost`
+/// address: browsers resolve those to the loopback interface and treat them
+/// as secure, which is how a Local Space on one machine offers a passkey.
+pub fn ceremony_origin(origin: &Url) -> bool {
+    match origin.scheme() {
+        "https" => true,
+        "http" => origin.host_str().is_some_and(|host| {
+            host.eq_ignore_ascii_case("localhost")
+                || host.to_ascii_lowercase().ends_with(".localhost")
+        }),
+        _ => false,
+    }
+}
+
 /// What one pending ceremony will do when it is answered.
 enum Purpose {
     /// Add a credential to the signed-in account.
@@ -98,12 +114,16 @@ pub struct PasskeyView {
 }
 
 impl Passkeys {
-    /// Builds the ceremonies for one Space's origin.
+    /// Builds the ceremonies for one Space's browser origin.
     ///
-    /// The origin must be the Space's public HTTPS origin: a browser offers a
-    /// passkey only to a secure origin, and WebAuthn binds the credential to
-    /// its host.
+    /// A browser performs a ceremony only on an origin it treats as secure,
+    /// and WebAuthn binds the credential to that origin's host: the Space's
+    /// public HTTPS origin, or the loopback `.localhost` one a Local Space
+    /// serves, which browsers accept as secure too.
     pub fn new(origin: &Url) -> Result<Self, PasskeyError> {
+        if !ceremony_origin(origin) {
+            return Err(PasskeyError::Unavailable);
+        }
         let Some(host) = origin.domain() else {
             return Err(PasskeyError::Unavailable);
         };

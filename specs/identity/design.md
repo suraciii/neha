@@ -19,7 +19,7 @@ Owned by identity. [CLI](../cli/product.md) and [Computer](../computer/product.m
 
 ## Passkey
 
-A Space offers a passkey when it answers on a domain over HTTPS. Both ceremonies use the Space's [configured public HTTPS origin](../client/design.md#serving) as their expected origin, and the RP ID is that origin's exact DNS hostname.
+A Space offers a passkey when its browser origin is one a browser treats as secure: HTTPS, or the loopback `.localhost` address a Local Space serves. Both ceremonies use that origin as their expected origin, and the RP ID is its exact DNS hostname.
 
 Each ceremony starts with a challenge the Space holds for five minutes and binds to one account and one purpose; a challenge authorizes one completion, so two responses with one challenge earn one result.
 

@@ -25,21 +25,40 @@ function toBase64Url(bytes: ArrayBuffer): string {
   return btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
+// Every binary option field the Space's answer spells as text. A relying
+// party identifier is a domain, not bytes, so an `id` decodes only where it
+// names a User or a credential.
 const decoders: Record<string, (value: string) => ArrayBuffer | Uint8Array> = {
   challenge: toBytes,
   userHandle: toBytes,
 };
 
-/** Turns one ceremony's options into what `navigator.credentials` takes. */
-function decodeOptions<T>(options: unknown): T {
+/** Whether one field of an options object is bytes the browser expects. */
+function isBytes(key: string, parent: string | undefined): boolean {
+  if (key in decoders) return true;
+
+  return (
+    key === "id" &&
+    (parent === "user" || parent === "allowCredentials" || parent === "excludeCredentials")
+  );
+}
+
+/** Turns one ceremony's options into what `navigator.credentials` takes.
+ *
+ * Every binary field is decoded wherever it sits: a nested User entity, and
+ * the identifiers inside the arrays a ceremony allows or skips.
+ */
+export function decodeOptions<T>(options: unknown, parent?: string): T {
   if (options === null || typeof options !== "object") return options as T;
   const decoded: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(options)) {
     if (Array.isArray(value)) {
-      decoded[key] = value.map((entry) => decodeOptions(entry));
-    } else if (typeof value === "string" && key in decoders) {
-      const decode = decoders[key];
-      decoded[key] = decode === undefined ? value : decode(value);
+      decoded[key] = value.map((entry) => decodeOptions(entry, key));
+    } else if (typeof value === "string" && isBytes(key, parent)) {
+      const decode = decoders[key] ?? toBytes;
+      decoded[key] = decode(value);
+    } else if (typeof value === "object" && value !== null) {
+      decoded[key] = decodeOptions(value, key);
     } else {
       decoded[key] = value;
     }

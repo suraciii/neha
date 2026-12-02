@@ -450,11 +450,7 @@ impl SpaceServer {
             login: Mutex::new(LoginLimiter::default()),
             joins: Mutex::new(LoginLimiter::default()),
             authenticators: crate::authenticator::Challenges::default(),
-            passkeys: public_url
-                .as_deref()
-                .and_then(|url| url.parse::<crate::passkey::Origin>().ok())
-                .filter(|origin| origin.scheme() == "https")
-                .and_then(|origin| crate::passkey::Passkeys::new(&origin).ok()),
+            passkeys: None,
             state: Mutex::new(state),
             secrets,
             catalog,
@@ -1057,6 +1053,16 @@ async fn start_prepared(
         SpaceServer::open_with_ui_workers(home, ui, tool_timeout, public_url, worker_config)
             .await?;
     server.trusted_proxies = trusted_proxies;
+    // A ceremony names the origin the browser loaded, which includes the
+    // port a Space on port zero learns only after its listener is bound.
+    let browser_origin = match &server.public_url {
+        Some(public) => public.clone(),
+        None => format!("http://{}:{}", server.browser_host, addr.port()),
+    };
+    server.passkeys = browser_origin
+        .parse::<crate::passkey::Origin>()
+        .ok()
+        .and_then(|origin| crate::passkey::Passkeys::new(&origin).ok());
     let server = Arc::new(server);
     validate_client_directory(&server).await?;
     let browser_authority = match &server.public_url {

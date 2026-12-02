@@ -99,6 +99,14 @@ Every member sees a Group Approval, but only the Acting User can answer it. Remo
 
 [Chat in a Group](groups.md) covers member management, full history, `@Bot`, `@User`, `@all`, Replies, parallel Bots, and the Group limits.
 
+## Signing in with a passkey
+
+On a Space that answers on a domain over HTTPS, or on the browser address of a Space on the same machine, you can sign in without the password. Open Settings, then Account, choose Add a passkey, and let your fingerprint, face, or security key make one. The Space never receives the private key.
+
+To sign in, type your display name on the sign-in page and choose Use a passkey, then confirm with the same authenticator. Settings lists your passkeys, and Remove ends one.
+
+Your password still works, so a lost device does not lock you out.
+
 ## Sessions and passwords
 
 Open Settings, then Account, to see every client signed in as you: its kind, its name, when it signed in, and when it last acted. The client you are using is marked.

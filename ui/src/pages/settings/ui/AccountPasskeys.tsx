@@ -94,12 +94,14 @@ export default function AccountPasskeys() {
               <For each={list()}>
                 {(key) => (
                   <div class="row">
-                    <div class="row__main">
+                    <span class="row__text">
                       <span class="row__name">{t("settings.account.passkeys.one")}</span>
                       <span class="row__meta">
-                        {new Date(key.createdAt / 1000).toLocaleString()}
+                        {t("settings.account.passkeys.addedAt", {
+                          time: new Date(key.createdAt / 1000).toLocaleString(),
+                        })}
                       </span>
-                    </div>
+                    </span>
                     <button
                       class="btn btn--quiet"
                       type="button"
