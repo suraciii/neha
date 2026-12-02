@@ -1867,10 +1867,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         queueRefresh();
         return;
       }
-      settledRuns.add(run);
-      settleChat(runChats.get(run), run, outcome);
-      // The Run's plan belongs to it and does not outlive it.
-      forgetPlan(run);
+      // A stop's answer may settle a predecessor before the record's end event
+      // arrives; that event must not rebuild the stopped row from the followed
+      // sibling's card. A Run the page already settled keeps its row.
+      if (!settledRuns.has(run)) {
+        settledRuns.add(run);
+        settleChat(runChats.get(run), run, outcome);
+        // The Run's plan belongs to it and does not outlive it.
+        forgetPlan(run);
+      }
       // A Run of this Bot ahead of ours may have ended and left a better place.
       if (followed?.step === "queued") void refreshRunPlace(followed.run);
       else if (
@@ -2278,8 +2283,21 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       await commands.command<RunStopResult>("run_stop", { run });
       if (generation !== runGeneration || settledRuns.has(run)) return;
       // The event that carries the end may land after this answer; settling the
-      // Run here keeps the row visible either way.
-      finishFollowing(run, { failed: false, stopped: true, error: null });
+      // Run here keeps the row visible either way. A followed Run still holds
+      // the live card; a predecessor the queued Run waits behind is settled on
+      // the non-followed path, while the card that holds its work is still
+      // here, so the stopped row keeps what it did.
+      if (isFollowing(run)) {
+        finishFollowing(run, { failed: false, stopped: true, error: null });
+      } else {
+        settledRuns.add(run);
+        settleChat(runChats.get(run) ?? activeId() ?? undefined, run, {
+          failed: false,
+          stopped: true,
+          error: null,
+        });
+        forgetPlan(run);
+      }
       queueRefresh();
     } catch (reason) {
       if (generation === runGeneration) {

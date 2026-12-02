@@ -154,10 +154,76 @@ describe("App live composer", () => {
     expect(space.runs.r1?.status).toBe("running");
     expect(space.runs.r2?.status).toBe("queued");
 
+    // The Run that works does identifiable work before Stop.
+    record("neha.action.started", { run: "r1", step: 1, action: "a1", tool: "write_file" });
+    await waitFor(() =>
+      expect(element(view, ".activity__tools").textContent).toContain("write_file"),
+    );
+
     // Stop ends the Run that works, not the queued one that took the focus.
     flush(() => fireEvent.click(stopControl(view) as HTMLButtonElement));
     await waitFor(() => expect(space.stoppedRuns).toEqual(["r1"]));
+    // The record's end reaches the page before the answer here, and the stopped
+    // row still shows the work the Run did.
+    await waitFor(() =>
+      expect(view.container.querySelector(".activity--stopped")?.textContent).toContain(
+        "write_file",
+      ),
+    );
     expect(space.runs.r2?.status).toBe("queued");
+  });
+
+  it("keeps a stopped predecessor's work when the answer arrives first", async () => {
+    space.messages.push(request("m1", "r7"));
+    space.runs.r7 = { status: "running" };
+    space.statuses.h1 = "working";
+    space.activeRuns.h1 = "r7";
+    const view = await openChat();
+    record("neha.action.started", { run: "r7", step: 1, action: "a1", tool: "read_file" });
+    space.files.push(fileOf({ id: "f9", name: "report.txt" }));
+    record("neha.message.added", {
+      chat: "h1",
+      message: "m9",
+      text: "here it is",
+      file: "f9",
+      run: "r7",
+    });
+    await waitFor(() =>
+      expect(element(view, ".activity__tools").textContent).toContain("read_file"),
+    );
+
+    // A Message queues behind the working Run; the page follows the queue while
+    // the Run it waits behind keeps working.
+    type(view, "queue this instead");
+    submit(view);
+    await waitFor(() =>
+      expect(element(view, ".composer__queue").textContent).toBe("Waiting behind 1 request"),
+    );
+    expect(element(view, ".activity__tools").textContent).toContain("read_file");
+
+    // The Space answers Stop before its end event for r7 reaches the page. The
+    // stopped row must keep the work the Run did, and the queued Run must stay
+    // the one the page follows.
+    space.holdStopEvents();
+    flush(() => fireEvent.click(stopControl(view) as HTMLButtonElement));
+    const stopped = () => view.container.querySelector(".activity--stopped");
+    await waitFor(() => expect(stopped()?.textContent).toContain("read_file"));
+    flush(() => fireEvent.click(element(view, ".activity--stopped .activity__head")));
+    await waitFor(() =>
+      expect(element(view, ".activity--stopped .file-card").textContent).toContain("report.txt"),
+    );
+    expect(element(view, ".composer__queue").textContent).toBe("Waiting behind 1 request");
+    expect(space.runs.r1?.status).toBe("queued");
+    expect(stopControl(view)).toBeNull();
+
+    // The end event lands later and leaves the stopped row and the follow alone.
+    space.releaseStopEvents();
+    await drain();
+    expect(stopped()?.textContent).toContain("read_file");
+    expect(view.container.querySelector(".activity--stopped .file-card")?.textContent).toContain(
+      "report.txt",
+    );
+    expect(element(view, ".composer__queue").textContent).toBe("Waiting behind 1 request");
   });
 
   it("keeps the predecessor's card current while a newer Run queues", async () => {

@@ -666,6 +666,10 @@ let openPreview: (() => void) | null = null;
 // are still being read.
 let browseGate: Promise<void> | null = null;
 let openBrowse: (() => void) | null = null;
+// A stopped Run's end event can be held back, so a test can read the page
+// between the Stop answer and the record's event.
+let holdStopEvent = false;
+let heldStopEnds: string[] = [];
 
 // The URL a browser sign-in is opened at: the Space's own origin, never the
 // provider's. The bind route sets the Space's cookie and redirects to the
@@ -1331,6 +1335,8 @@ export const space = {
     sendAckLost = null;
     sendAckGate = null;
     openSendAck = null;
+    holdStopEvent = false;
+    heldStopEnds = [];
   },
   // Holds a recorded Message's acknowledgement open, after its Run exists.
   holdSendAck() {
@@ -1352,6 +1358,24 @@ export const space = {
     openSend?.();
     openSend = null;
     sendGate = null;
+  },
+  // Holds the end event of a stopped Run, so the Stop answer can be read before
+  // the record's event lands.
+  holdStopEvents() {
+    holdStopEvent = true;
+  },
+  // Emits the end events the held Stop answers deferred.
+  releaseStopEvents() {
+    holdStopEvent = false;
+    for (const run of heldStopEnds.splice(0)) {
+      emit("neha.run.finished", {
+        run,
+        status: "cancelled",
+        reply: null,
+        usage: null,
+        error: null,
+      });
+    }
   },
   // Makes the next `message_send` record its Message and lose the answer given,
   // as a Space that took the Message and never answered does.
@@ -2909,6 +2933,10 @@ export class FakeCommands {
         known.status = "cancelled";
         delete known.approval;
         space.approvals = space.approvals.filter((approval) => approval.run !== stopped.run);
+        if (holdStopEvent) {
+          heldStopEnds.push(stopped.run);
+          return { run: stopped.run, status: "cancelled" } as T;
+        }
         emit("neha.run.finished", {
           run: stopped.run,
           status: "cancelled",
