@@ -1,0 +1,1612 @@
+//! Space startup, listener lifecycle, observability, and crash recovery.
+
+use std::collections::HashMap;
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::extract::State;
+use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
+use neha::id::Id;
+use serde_json::json;
+
+use crate::blobs::Blobs;
+use crate::catalog::CatalogStore;
+use crate::commands;
+use crate::computer_link::ComputerLinks;
+use crate::config::{Config, Storage};
+use crate::model::ModelClient;
+use crate::proxy::TrustedProxies;
+use crate::runs::RunQueue;
+use crate::secrets::Secrets;
+use crate::state::RunStatus;
+use crate::store::{AppendRequest, Projection, Store, StoreError};
+use crate::ticket::{self, PairLimiter};
+
+use super::*;
+
+/// Moves a Hosted Workspace written before one root per Computer into the
+/// current layout.
+///
+/// An old record names `<home>/computers/<computer>/workspace`; its Hosted
+/// Computer held one Bot. The new layout is
+/// `<home>/workspaces/<computer>/<bot>`. The move is idempotent: the old path
+/// is absent after the first start, and an existing new directory is never
+/// overwritten. Hosted views always name the derived root, even when no old
+/// directory exists.
+pub(super) fn migrate_legacy_hosted_workspaces(
+    home: &Home,
+    state: &mut SpaceState,
+) -> Result<(), ServerError> {
+    for computer in state.computers.values_mut() {
+        if computer.kind != "hosted" {
+            continue;
+        }
+        computer.workspace = home
+            .workspace_dir(computer.id)
+            .to_string_lossy()
+            .into_owned();
+    }
+
+    let home_root = std::fs::canonicalize(home.root())?;
+    let legacy_root = home_root.join("computers");
+    let workspaces_root = home_root.join("workspaces");
+    // The migration only touches the exact directories the old layout names.
+    // A symlink anywhere on the path would make that name resolve elsewhere,
+    // so every existing level must be a real directory under the home.
+    if !is_real_directory(&legacy_root) || !is_real_directory(&workspaces_root) {
+        return Ok(());
+    }
+    let computers: Vec<Id> = state
+        .computers
+        .values()
+        .filter(|computer| computer.kind == "hosted")
+        .map(|computer| computer.id)
+        .collect();
+    for computer in computers {
+        let source = legacy_root.join(computer.to_string());
+        if !is_real_directory(&source) {
+            continue;
+        }
+        let legacy = source.join("workspace");
+        if !is_real_directory(&legacy) {
+            continue;
+        }
+        let bots: Vec<Id> = state
+            .bots
+            .values()
+            .filter(|bot| bot.computer == computer)
+            .map(|bot| bot.id)
+            .collect();
+        // The old layout held one Bot per Hosted Computer. Anything else is
+        // not ours to guess at; leave the files where they are.
+        if bots.len() != 1 {
+            continue;
+        }
+        let target_root = workspaces_root.join(computer.to_string());
+        match std::fs::symlink_metadata(&target_root) {
+            Ok(metadata) if !metadata.file_type().is_symlink() && metadata.is_dir() => {}
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // The parent is a verified real directory, so this creates the
+                // exact Computer root, not an alias to another one.
+                std::fs::create_dir(&target_root)?;
+            }
+            Err(error) => return Err(ServerError::Io(error)),
+        }
+        let target = target_root.join(bots[0].to_string());
+        if std::fs::symlink_metadata(&target).is_ok() {
+            continue;
+        }
+        std::fs::rename(&legacy, &target)?;
+        let _ = std::fs::remove_dir(&source);
+    }
+
+    if is_real_directory(&legacy_root)
+        && std::fs::read_dir(&legacy_root)
+            .map(|mut entries| entries.next().is_none())
+            .unwrap_or(false)
+    {
+        let _ = std::fs::remove_dir(&legacy_root);
+    }
+
+    Ok(())
+}
+
+/// Returns whether `path` is a directory and not a symlink.
+fn is_real_directory(path: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|metadata| !metadata.file_type().is_symlink() && metadata.is_dir())
+        .unwrap_or(false)
+}
+
+impl SpaceServer {
+    /// Opens a home and prepares its invitation when it has no account.
+    pub async fn open(home: Home) -> Result<Self, ServerError> {
+        Self::open_with(home, neha_computer::local::DEFAULT_TIMEOUT).await
+    }
+
+    async fn open_with(home: Home, tool_timeout: Duration) -> Result<Self, ServerError> {
+        Self::open_with_ui(home, None, tool_timeout, None).await
+    }
+
+    /// Opens a home and serves the browser client from `ui`.
+    async fn open_with_ui(
+        home: Home,
+        ui: Option<PathBuf>,
+        tool_timeout: Duration,
+        public_url: Option<String>,
+    ) -> Result<Self, ServerError> {
+        Self::open_with_ui_workers(
+            home,
+            ui,
+            tool_timeout,
+            public_url,
+            crate::workers::WorkerConfig::from_env(),
+        )
+        .await
+    }
+
+    async fn open_with_ui_workers(
+        home: Home,
+        ui: Option<PathBuf>,
+        tool_timeout: Duration,
+        public_url: Option<String>,
+        worker_config: Option<crate::workers::WorkerConfig>,
+    ) -> Result<Self, ServerError> {
+        Self::open_with_ui_workers_with_clock(
+            home,
+            ui,
+            tool_timeout,
+            public_url,
+            worker_config,
+            Arc::new(crate::expiry::SystemClock),
+            Box::new(crate::presence::SystemClock),
+        )
+        .await
+    }
+
+    async fn open_with_ui_workers_with_clock(
+        mut home: Home,
+        ui: Option<PathBuf>,
+        tool_timeout: Duration,
+        public_url: Option<String>,
+        worker_config: Option<crate::workers::WorkerConfig>,
+        clock: Arc<dyn crate::expiry::Clock>,
+        presence_clock: Box<dyn crate::presence::Clock>,
+    ) -> Result<Self, ServerError> {
+        // One Space per home. Take the lock before anything under the home is
+        // touched: a second server that replayed a stale projection would undo
+        // changes the first one appends, and it must not clear the running
+        // Space's scratch or rename its database while it is refused.
+        let home_lock = HomeLock::acquire(&home)?;
+        home.prepare_after_lock()?;
+        let session_cookie = session_cookie_name(home.root());
+        let browser_host = public_url
+            .as_deref()
+            .and_then(|value| reqwest::Url::parse(value).ok())
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .unwrap_or_else(|| browser_host(home.root()));
+        let config = Config::load(&home)?;
+        let storage = config.storage.clone();
+        let instructions_only = config.skills.instructions_only;
+        let plugins = config.plugins.clone();
+        let catalog = std::sync::Arc::new(CatalogStore::open(&home, &config.catalog));
+        let store = Store::open(&home).await?;
+        let identity = Identity::open(&home).await?;
+        let blobs = Blobs::open(&home, &storage)?;
+        match blobs.check().await {
+            Ok(()) => {}
+            // A store that is temporarily unreachable does not refuse the
+            // start: File operations answer 503 until it returns.
+            Err(error) if error.is_unavailable() => {}
+            Err(source) => {
+                return Err(ServerError::FileStore {
+                    storage: Box::new(storage.clone()),
+                    source: Box::new(source),
+                });
+            }
+        }
+        let mut state = SpaceState::default();
+        store.replay(&mut state).await?;
+        reconcile_identity(&identity, &state).await?;
+        flush_invitation_notices(&store, &identity).await?;
+        migrate_legacy_hosted_workspaces(&home, &mut state)?;
+        let invite = if identity.has_accounts().await? {
+            None
+        } else {
+            Some(Invite::generate())
+        };
+        let secrets = Secrets::load(&home)?;
+        warn_legacy_vault_files(&home);
+        let push_contact = public_url
+            .clone()
+            .unwrap_or_else(|| "mailto:neha@localhost".to_owned());
+        let push = crate::push::Push::open(&home, &secrets, push_contact);
+        let model = ModelClient::new()?;
+        let (events, _) = broadcast::channel(256);
+        let (revocations, _) = broadcast::channel(64);
+        let (stopping, _) = broadcast::channel(1);
+        let worker_runtime = match worker_config {
+            Some(config) => {
+                Some(crate::workers::WorkerRuntime::new(config).map_err(ServerError::Worker)?)
+            }
+            None => None,
+        };
+
+        Ok(Self {
+            home,
+            _home_lock: home_lock,
+            store,
+            identity,
+            blobs,
+            storage,
+            invite: Mutex::new(invite),
+            login: Mutex::new(LoginLimiter::default()),
+            joins: Mutex::new(LoginLimiter::default()),
+            authenticators: crate::authenticator::Challenges::default(),
+            passkeys: None,
+            state: Mutex::new(state),
+            secrets,
+            catalog,
+            model,
+            events,
+            revocations,
+            stopping,
+            tool_timeout,
+            links: if worker_runtime.is_some() {
+                ComputerLinks::with_hosted_workers()
+            } else {
+                ComputerLinks::new()
+            },
+            screens: crate::screens::Screens::default(),
+            presence: crate::presence::Presence::with_clock(presence_clock),
+            pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
+            approvals: tokio::sync::Mutex::new(()),
+            groups: crate::commands::GroupLocks::default(),
+            computer_assignments: tokio::sync::Mutex::new(()),
+            provider_writes: tokio::sync::Mutex::new(()),
+            library: tokio::sync::Mutex::new(()),
+            roles: tokio::sync::Mutex::new(()),
+            instructions_only,
+            plugins,
+            plugin_indexes: crate::plugin_index::PluginIndexCache::default(),
+            pairs: Mutex::new(PairLimiter::default()),
+            device_polls: Mutex::new(PairLimiter::default()),
+            pair_work: tokio::sync::Semaphore::new(ANONYMOUS_PAIR_PERMITS),
+            start_ticket: Mutex::new(None),
+            closed: AtomicBool::new(false),
+            ws_clients: AtomicU64::new(0),
+            live_sockets: AtomicU64::new(0),
+            workers_running: AtomicU64::new(0),
+            worker_runtime,
+            runs: Arc::new(RunQueue::new()),
+            expiry: crate::expiry::Expiry::with_clock(clock, config.limits.unattended_expiry),
+            uploads: Mutex::new(std::collections::HashMap::new()),
+            ui,
+            session_cookie,
+            browser_host,
+            browser_authority: Mutex::new(None),
+            public_url,
+            trusted_proxies: None,
+            push,
+            signins: tokio::sync::Mutex::new(HashMap::new()),
+            signin_start: tokio::sync::Mutex::new(()),
+            oauth: crate::oauth::OAuthClient::new(),
+        })
+    }
+
+    /// Returns the origin the browser client uses for this Space.
+    ///
+    /// A trusted TLS proxy's origin when configured, otherwise the Space's
+    /// stable browser hostname on the loopback port it bound. An authorization
+    /// server sends the browser to exactly this origin, so it must be the one
+    /// the Host guard and the session cookie name.
+    pub(crate) fn browser_origin(&self) -> String {
+        if let Some(public_url) = &self.public_url {
+            return public_url.clone();
+        }
+        let port = self
+            .state
+            .lock()
+            .ok()
+            .and_then(|state| state.url.clone())
+            .and_then(|url| reqwest::Url::parse(&url).ok())
+            .and_then(|url| url.port());
+        match port {
+            Some(port) => format!("http://{}:{port}", self.browser_host),
+            None => format!("http://{}", self.browser_host),
+        }
+    }
+
+    /// Returns the lock that serializes uploads in one Chat.
+    ///
+    /// Two uploads of the same bytes must not both record a File; a Bot's run
+    /// holds its own lock and never waits on this one.
+    pub(super) fn upload_lock(&self, chat: Id) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.uploads.lock().expect("upload lock");
+        Arc::clone(
+            locks
+                .entry(chat)
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
+    }
+
+    /// Returns whether the Space has stopped accepting work.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    /// Waits for every accepted upgrade handler to end, bounded.
+    ///
+    /// Each handler owns a server handle and the home lock lives as long as the
+    /// last one, so a stop must wait for the handlers themselves: a fixed
+    /// reference-count deadline could return while a starved handler still owned
+    /// the lock. The count starts at the upgrade response, before axum spawns
+    /// the task, so a handler the runtime has not polled yet is still counted.
+    /// A handler stuck past the bound is reported and the stop continues: it
+    /// must never hang, and the OS releases the lock at process exit anyway.
+    pub(super) async fn wait_for_accepted_sockets(&self) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while self.live_sockets.load(Ordering::SeqCst) > 0 && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let sockets_left = self.live_sockets.load(Ordering::SeqCst);
+        if sockets_left > 0 {
+            tracing::warn!(
+                target: "neha::space",
+                event = "space.shutdown.sockets",
+                remaining = sockets_left,
+                "accepted sockets are still running after the stop deadline"
+            );
+        }
+    }
+
+    /// Refuses new work, then lets the queue drain.
+    ///
+    /// Accepted sockets are told to end: their handlers hold a server handle,
+    /// and the home lock lives as long as the last one.
+    pub(super) fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        let _ = self.stopping.send(());
+    }
+
+    /// Returns the home.
+    #[must_use]
+    pub fn home(&self) -> &Home {
+        &self.home
+    }
+
+    /// Returns the router a listener serves.
+    pub fn router(self: &Arc<Self>) -> Router {
+        let router = Router::new()
+            .route("/healthz", get(health))
+            .route("/readyz", get(ready))
+            .route("/metrics", any(metrics))
+            .route("/api/join", post(join))
+            .route("/api/login", post(login))
+            .route("/api/passkey", get(passkey_list))
+            .route("/api/passkey/{id}", delete(passkey_remove))
+            .route("/api/passkey/register/start", post(passkey_register_start))
+            .route(
+                "/api/passkey/register/finish",
+                post(passkey_register_finish),
+            )
+            .route("/api/passkey/login/start", post(passkey_login_start))
+            .route("/api/passkey/login/finish", post(passkey_login_finish))
+            .route("/api/me", get(me))
+            .route("/api/diagnostics", get(diagnostics))
+            .route("/api/logout", post(logout))
+            .route("/api/push", get(push_status))
+            .route(
+                "/api/push/subscriptions",
+                post(push_subscribe).delete(push_unsubscribe),
+            )
+            .route("/api/socket", get(socket))
+            .route("/api/computer/socket", get(computer_socket))
+            .route("/api/computer/screen", get(computer_screen))
+            .route("/api/screens/{bot}", get(screen))
+            .route("/api/computer/ticket", post(computer_ticket))
+            .route("/api/computer/pair", post(computer_pair))
+            .route("/api/computers/pair", post(computer_pair_start))
+            .route("/api/computers/pair/{device}", post(computer_pair_poll))
+            .route("/api/devices/login", post(device_login_start))
+            .route("/api/devices/login/{device}", post(device_login_poll))
+            .route(
+                "/api/chats/{chat}/files",
+                post(file_upload).layer(DefaultBodyLimit::max(MAX_FILE_BYTES as usize)),
+            )
+            .route("/api/files/{id}", get(file_download))
+            .route(
+                "/api/runs/{run}/actions/{action}/image",
+                get(run_action_image),
+            )
+            .route("/api/bot/messages", post(bot_message))
+            .route(
+                "/api/bot/files",
+                post(bot_file_upload).layer(DefaultBodyLimit::max(MAX_FILE_BYTES as usize)),
+            )
+            .route("/api/bot/files/{id}", get(bot_file_download))
+            .route(
+                "/api/bot/pages",
+                post(bot_page_create).layer(DefaultBodyLimit::max(MAX_PAGE_BYTES as usize)),
+            )
+            .route(
+                "/api/bot/pages/{page}",
+                post(bot_page_save).layer(DefaultBodyLimit::max(MAX_PAGE_BYTES as usize)),
+            )
+            .route("/api/pages/{page}/content", get(page_content))
+            .route("/api/mcp/signin/bind", get(mcp_sign_in_bind))
+            .route("/api/mcp/signin/{key}/callback", get(mcp_sign_in_callback))
+            .route("/api/mcp/card/sandbox", get(mcp_card_sandbox))
+            .route("/api", any(api_not_found))
+            .route("/api/", any(api_not_found))
+            .route("/api/{*rest}", any(api_not_found));
+        let router = if self.ui.is_some() {
+            router.fallback(get(client_file))
+        } else {
+            router.route("/invite", get(invite_page))
+        };
+        router
+            .route_layer(middleware::from_fn(matched_route))
+            .layer(DefaultBodyLimit::max(64 * 1024))
+            .layer(middleware::from_fn_with_state(Arc::clone(self), guard))
+            .layer(middleware::from_fn(trace_request))
+            .with_state(Arc::clone(self))
+    }
+
+    /// Returns the invitation secret while the Space has no account.
+    pub fn invite_secret(&self) -> Option<String> {
+        self.invite
+            .lock()
+            .expect("invite lock")
+            .as_ref()
+            .map(|invite| invite.secret.clone())
+    }
+
+    pub(super) fn consume_invite(&self) {
+        *self.invite.lock().expect("invite lock") = None;
+    }
+}
+
+impl Running {
+    /// Returns the base URL.
+    #[must_use]
+    pub fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    /// Returns the URL the browser client uses.
+    #[must_use]
+    pub fn browser_url(&self) -> String {
+        self.server
+            .public_url
+            .clone()
+            .unwrap_or_else(|| format!("http://{}:{}", self.browser_host, self.addr.port()))
+    }
+
+    /// Returns the public HTTPS origin, when the Space serves one.
+    #[must_use]
+    pub fn public_url(&self) -> Option<String> {
+        self.server.public_url.clone()
+    }
+
+    /// Returns the browser invitation, when the Space has no Admin yet.
+    #[must_use]
+    pub fn browser_invite(&self) -> Option<String> {
+        self.invite
+            .as_ref()
+            .map(|_| format!("{}/invite#{}", self.browser_url(), self.invite_secret()))
+    }
+
+    fn invite_secret(&self) -> String {
+        self.invite
+            .as_deref()
+            .and_then(|invite| invite.split_once('#').map(|(_, secret)| secret.to_owned()))
+            .unwrap_or_default()
+    }
+
+    /// Returns the Space's home.
+    #[must_use]
+    pub fn server_home(&self) -> std::path::PathBuf {
+        self.home.root().to_path_buf()
+    }
+
+    /// Returns where the bytes of Files are stored.
+    #[must_use]
+    pub fn storage(&self) -> &Storage {
+        &self.storage
+    }
+
+    /// Stops the server.
+    ///
+    /// It refuses new work first, then stops the queues, so a command that
+    /// arrives during the stop cannot start a run. A run still working is
+    /// abandoned the way it was before a stop. Accepted sockets are told to
+    /// end; the stop waits for their handlers to return (bounded), then briefly
+    /// for other in-flight requests, so the home becomes available again
+    /// without racing the previous Space's teardown. A handler that is still
+    /// running after the deadline is logged and the stop returns anyway: the OS
+    /// releases the lock when the process exits.
+    pub async fn shutdown(mut self) {
+        self.server.close();
+        self.server.runs.shutdown().await;
+        if let Some(push) = self.push_task.take() {
+            push.abort();
+            let _ = push.await;
+        }
+        if let Some(expiry) = self.expiry_task.take() {
+            expiry.abort();
+            let _ = expiry.await;
+        }
+        if let Some(worker) = self.worker_task.take() {
+            worker.abort();
+            let _ = worker.await;
+        }
+        if let Some(task) = self.task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+        self.server.wait_for_accepted_sockets().await;
+        // Other request handlers (a streaming response, an HTTP call in flight)
+        // hold a server handle without being counted above: give them the old
+        // budget once the sockets are gone.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while Arc::strong_count(&self.server) > 1 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // A dropped Running stops its work even when the caller did not wait
+        // for `shutdown`. The push task holds the server, so leaving it alive
+        // would also keep the record's event sender open.
+        self.server.close();
+        if let Some(task) = &self.task {
+            task.abort();
+        }
+        if let Some(push) = &self.push_task {
+            push.abort();
+        }
+        if let Some(expiry) = &self.expiry_task {
+            expiry.abort();
+        }
+        if let Some(worker) = &self.worker_task {
+            worker.abort();
+        }
+    }
+}
+
+/// Notes old Vault files without importing or deleting them.
+///
+/// SQLite is authoritative after the upgrade. Old files may be the only copy of
+/// a pre-upgrade value, so the start leaves them in place and tells the operator
+/// that affected entries need to be filled again.
+fn warn_legacy_vault_files(home: &Home) {
+    let directory = home.root().join("secrets");
+    let listing = match std::fs::read_dir(&directory) {
+        Ok(listing) => listing,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::vault",
+                event = "vault.legacy_files.unreadable",
+                error = %error,
+                "cannot check for old Vault files; the start continues"
+            );
+            return;
+        }
+    };
+    let mut found = 0usize;
+    for file in listing.flatten() {
+        if file
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with("vault-") && name.ends_with(".key"))
+        {
+            found += 1;
+        }
+    }
+    if found > 0 {
+        tracing::warn!(
+            target: "neha::vault",
+            event = "vault.legacy_files",
+            files = found,
+            "old Vault files are ignored; affected entries need to be filled again"
+        );
+    }
+}
+
+/// Binds a home on loopback and starts serving it.
+pub async fn start(home: Home, port: u16) -> Result<Running, ServerError> {
+    start_with(
+        home,
+        port,
+        None,
+        neha_computer::local::DEFAULT_TIMEOUT,
+        public_url_from_env()?,
+    )
+    .await
+}
+
+/// Binds a home on loopback and starts serving it with a browser client.
+pub async fn start_with_ui(
+    home: Home,
+    port: u16,
+    ui: Option<PathBuf>,
+) -> Result<Running, ServerError> {
+    start_with_ui_public(home, port, ui, public_url_from_env()?).await
+}
+
+/// Starts a UI-serving Space with an explicit public origin.
+///
+/// The origin is a full `https://` origin. `--domain` builds one from a host;
+/// tests pass an origin directly.
+pub async fn start_with_ui_public(
+    home: Home,
+    port: u16,
+    ui: Option<PathBuf>,
+    public_url: Option<String>,
+) -> Result<Running, ServerError> {
+    start_with(
+        home,
+        port,
+        ui,
+        neha_computer::local::DEFAULT_TIMEOUT,
+        normalize_public_url(public_url)?,
+    )
+    .await
+}
+
+/// Binds a home on loopback and starts serving it with a tool time limit.
+pub async fn start_with_tool_timeout(
+    home: Home,
+    port: u16,
+    tool_timeout: Duration,
+) -> Result<Running, ServerError> {
+    start_with(home, port, None, tool_timeout, public_url_from_env()?).await
+}
+
+async fn start_with(
+    home: Home,
+    port: u16,
+    ui: Option<PathBuf>,
+    tool_timeout: Duration,
+    public_url: Option<String>,
+) -> Result<Running, ServerError> {
+    start_with_workers(
+        home,
+        port,
+        ui,
+        tool_timeout,
+        public_url,
+        crate::workers::WorkerConfig::from_env(),
+    )
+    .await
+}
+
+/// Starts a Space with an explicit worker configuration, for tests.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn start_with_worker_config(
+    home: Home,
+    port: u16,
+    worker_config: Option<crate::workers::WorkerConfig>,
+) -> Result<Running, ServerError> {
+    start_with_workers(
+        home,
+        port,
+        None,
+        neha_computer::local::DEFAULT_TIMEOUT,
+        public_url_from_env()?,
+        worker_config,
+    )
+    .await
+}
+
+/// Starts a test Space with an explicit clock for unattended expiry.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn start_with_clock(
+    home: Home,
+    port: u16,
+    clock: Arc<dyn crate::expiry::Clock>,
+) -> Result<Running, ServerError> {
+    let startup = prepare_start_with(port, None, None).await?;
+    start_prepared_with_clock(
+        home,
+        None,
+        neha_computer::local::DEFAULT_TIMEOUT,
+        startup,
+        clock,
+        Box::new(crate::presence::SystemClock),
+    )
+    .await
+}
+
+/// Validates the startup configuration and binds its listener.
+///
+/// Resolve the configuration in one place before the caller opens its home.
+/// A hostname is resolved once here and every address is checked; the bound
+/// address is checked again so a wildcard listener cannot pass by name. This
+/// is the production entry, so it also reads the deployment's worker
+/// configuration.
+pub async fn prepare_start(port: u16, public_url: Option<String>) -> Result<Startup, ServerError> {
+    prepare_start_with(port, public_url, crate::workers::WorkerConfig::from_env()).await
+}
+
+pub(super) async fn prepare_start_with(
+    port: u16,
+    public_url: Option<String>,
+    worker_config: Option<crate::workers::WorkerConfig>,
+) -> Result<Startup, ServerError> {
+    let public_url = normalize_public_url(public_url)?;
+    let trusted_proxies = TrustedProxies::from_env().map_err(ServerError::TrustedProxies)?;
+    // A containerized Space listens on its private network so Caddy and its
+    // workers can reach it; a Local Space keeps the loopback default. A
+    // listener beyond this machine needs the TLS proxy its public origin names.
+    let bind = std::env::var("NEHA_BIND").unwrap_or_else(|_| "127.0.0.1".to_owned());
+    let addresses = (bind.as_str(), port)
+        .to_socket_addrs()
+        .map_err(ServerError::Io)?
+        .collect::<Vec<_>>();
+    if addresses.is_empty() {
+        return Err(ServerError::Io(std::io::Error::new(
+            std::io::ErrorKind::AddrNotAvailable,
+            format!("{bind}:{port} resolves to no address"),
+        )));
+    }
+    for address in &addresses {
+        refuse_unencrypted_listener(*address, public_url.as_deref())?;
+    }
+    let mut last_error = None;
+    let mut listener = None;
+    for address in addresses {
+        match TcpListener::bind(address).await {
+            Ok(bound) => {
+                listener = Some(bound);
+                break;
+            }
+            Err(error) => last_error = Some(error),
+        }
+    }
+    let listener = listener.ok_or_else(|| {
+        ServerError::Io(last_error.unwrap_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::AddrNotAvailable, "no address to bind")
+        }))
+    })?;
+    let addr = listener.local_addr()?;
+    refuse_unencrypted_listener(addr, public_url.as_deref())?;
+
+    Ok(Startup {
+        listener,
+        addr,
+        public_url,
+        trusted_proxies,
+        worker_config,
+    })
+}
+
+/// Starts a UI-serving Space from a prepared start.
+pub async fn start_with_ui_prepared(
+    home: Home,
+    ui: Option<PathBuf>,
+    startup: Startup,
+) -> Result<Running, ServerError> {
+    start_prepared(home, ui, neha_computer::local::DEFAULT_TIMEOUT, startup).await
+}
+
+async fn start_with_workers(
+    home: Home,
+    port: u16,
+    ui: Option<PathBuf>,
+    tool_timeout: Duration,
+    public_url: Option<String>,
+    worker_config: Option<crate::workers::WorkerConfig>,
+) -> Result<Running, ServerError> {
+    let startup = prepare_start_with(port, public_url, worker_config).await?;
+    start_prepared(home, ui, tool_timeout, startup).await
+}
+
+async fn start_prepared(
+    home: Home,
+    ui: Option<PathBuf>,
+    tool_timeout: Duration,
+    startup: Startup,
+) -> Result<Running, ServerError> {
+    start_prepared_with_clock(
+        home,
+        ui,
+        tool_timeout,
+        startup,
+        Arc::new(crate::expiry::SystemClock),
+        Box::new(crate::presence::SystemClock),
+    )
+    .await
+}
+
+pub(super) async fn start_prepared_with_clock(
+    home: Home,
+    ui: Option<PathBuf>,
+    tool_timeout: Duration,
+    startup: Startup,
+    clock: Arc<dyn crate::expiry::Clock>,
+    presence_clock: Box<dyn crate::presence::Clock>,
+) -> Result<Running, ServerError> {
+    crate::diagnostics::install_propagator();
+    let _ = crate::metrics::install();
+    if let Some(reason) = crate::metrics::token_problem() {
+        tracing::warn!(
+            target: "neha::metrics",
+            event = "metrics.disabled",
+            reason,
+            "NEHA_METRICS_TOKEN is invalid, so the metrics endpoint stays closed"
+        );
+    }
+    let ui_enabled = ui.is_some();
+    if let Some(dir) = &ui
+        && !dir.join("index.html").is_file()
+    {
+        return Err(ServerError::Ui(dir.clone()));
+    }
+    let Startup {
+        listener,
+        addr,
+        public_url,
+        trusted_proxies,
+        worker_config,
+    } = startup;
+    let mut server = SpaceServer::open_with_ui_workers_with_clock(
+        home,
+        ui,
+        tool_timeout,
+        public_url,
+        worker_config,
+        clock,
+        presence_clock,
+    )
+    .await?;
+    server.trusted_proxies = trusted_proxies;
+    // A ceremony names the origin the browser loaded, which includes the
+    // port a Space on port zero learns only after its listener is bound.
+    let browser_origin = match &server.public_url {
+        Some(public) => public.clone(),
+        None => format!("http://{}:{}", server.browser_host, addr.port()),
+    };
+    server.passkeys = browser_origin
+        .parse::<crate::passkey::Origin>()
+        .ok()
+        .and_then(|origin| crate::passkey::Passkeys::new(&origin).ok());
+    let server = Arc::new(server);
+    validate_client_directory(&server).await?;
+    let browser_authority = match &server.public_url {
+        Some(public) => public.strip_prefix("https://").unwrap_or(public).to_owned(),
+        None => format!("{}:{}", server.browser_host, addr.port()),
+    };
+    *server
+        .browser_authority
+        .lock()
+        .expect("browser authority lock") = Some(browser_authority);
+    if let Ok(mut state) = server.state.lock() {
+        state.url = Some(format!("http://{addr}"));
+    }
+    // Capture the cursor before recovery. A run that recovery fails during
+    // startup is a RunFinished and belongs to this start's notification stream.
+    let push_cursor = server.store.last_seq().await.map_err(ServerError::Store)?;
+    recover_interrupted(&server.store, &server.state).await?;
+    server.catalog.clone().spawn_background();
+    reconcile_pairings(&server).await?;
+    // The record is the truth about Computers: a token whose Computer the
+    // replay does not hold is an orphan from a crash between a pairing's token
+    // write and its append, and must not authenticate anything.
+    let recorded: Vec<Id> = server
+        .state
+        .lock()
+        .map_err(|_| {
+            ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
+        })?
+        .computers
+        .keys()
+        .copied()
+        .collect();
+    server
+        .identity
+        .forget_unrecorded_computer_tokens(&recorded)
+        .await?;
+    // A local ticket binds one start of the Space: the previous start's
+    // tickets are void before this one issues its own for the Admin.
+    ticket::clear(&server.identity).await?;
+    // The standard configuration directory is the only place the file lives.
+    // A Space clears and writes only its own `spaces/<home-key>` folder, so
+    // starting one Space never removes another Space's waiting ticket. When
+    // neither XDG_CONFIG_HOME nor HOME names a directory no file ticket is
+    // issued; a pairing takes its ticket from the signed-in CLI instead.
+    let ticket_path = ticket::path(&server.home);
+    if let Some(path) = &ticket_path {
+        ticket::remove_file(path).await?;
+    }
+    let start_ticket = match (server.identity.owner_account().await?, ticket_path) {
+        (Some(admin), Some(path)) => {
+            let url = format!("http://{addr}");
+            let start = ticket::issue_for_start(&server.identity, &path, admin.id, &url).await?;
+            *server.start_ticket.lock().expect("start ticket lock") = Some(start.clone());
+            Some(start)
+        }
+        (Some(_), None) | (None, _) => None,
+    };
+    // Start after recovery so the follower catches up through the ordered store
+    // and can notify the runs recovery just failed. `wake_all` runs after this
+    // spawn, and the task's catch-up covers the window before its subscription.
+    let push_task = crate::push::spawn(Arc::clone(&server), push_cursor);
+    let expiry_task = crate::expiry::spawn(Arc::clone(&server))
+        .await
+        .map_err(ServerError::Expiry)?;
+    let worker_task = server
+        .worker_runtime
+        .clone()
+        .map(|runtime| crate::workers::spawn(Arc::clone(&server), runtime));
+    server.runs.wake_all(&server);
+    let invite_base = server
+        .public_url
+        .clone()
+        .unwrap_or_else(|| format!("http://{addr}"));
+    let invite = server
+        .invite_secret()
+        .map(|secret| format!("{invite_base}/invite#{secret}"));
+    let router = server.router();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+
+    tracing::info!(
+        target: "neha::space",
+        event = "space.start",
+        version = env!("CARGO_PKG_VERSION"),
+        schema_version = crate::schema::SCHEMA_VERSION,
+        protocol_version = neha::surface::PROTOCOL_VERSION,
+        addr = %addr,
+        public_origin = server.public_url.as_deref().unwrap_or(""),
+        storage_kind = storage_kind(&server.storage),
+        worker_mode = server.worker_runtime.is_some(),
+        ui = ui_enabled,
+        "the Space is serving"
+    );
+
+    Ok(Running {
+        addr,
+        invite,
+        local_ticket: start_ticket.map(|start| start.path),
+        browser_host: server.browser_host.clone(),
+        home: server.home().clone(),
+        storage: server.storage.clone(),
+        server,
+        task: Some(task),
+        push_task: Some(push_task),
+        expiry_task: Some(expiry_task),
+        worker_task,
+    })
+}
+
+async fn validate_client_directory(server: &SpaceServer) -> Result<(), ServerError> {
+    let Some(dir) = &server.ui else {
+        return Ok(());
+    };
+    let root = tokio::fs::canonicalize(dir)
+        .await
+        .map_err(|_| ServerError::Ui(dir.clone()))?;
+    let index = tokio::fs::canonicalize(root.join("index.html"))
+        .await
+        .map_err(|_| ServerError::Ui(dir.clone()))?;
+    if !index.starts_with(&root) || !index.is_file() {
+        return Err(ServerError::Ui(dir.clone()));
+    }
+    let home = tokio::fs::canonicalize(server.home.root())
+        .await
+        .map_err(|_| ServerError::Ui(dir.clone()))?;
+    if root.starts_with(&home) || home.starts_with(&root) {
+        return Err(ServerError::UiOverlapsHome(dir.clone()));
+    }
+    // The standard configuration directory holds the plaintext local ticket
+    // (and the saved Computer credential). A static root that can reach it
+    // would serve the secret as a File, and the file's 0600 mode would not
+    // stop the Space itself from reading it. The check is by path, so it also
+    // covers a ticket folder the current start has not created yet.
+    if let Some(config) = crate::ticket::configuration_directory(&server.home) {
+        let config = resolve_path(&config)
+            .await
+            .map_err(|_| ServerError::Ui(dir.clone()))?;
+        if root.starts_with(&config) || config.starts_with(&root) {
+            return Err(ServerError::UiOverlapsConfiguration(dir.clone()));
+        }
+    }
+    // A credential file named in the environment is hidden from Bots like the
+    // saved pairing; a static root that can reach it (or its folder) would
+    // hand the secret to a caller that has not signed in.
+    if let Some(credential) = std::env::var_os("NEHA_CREDENTIAL").map(PathBuf::from) {
+        let credential = resolve_path(&credential)
+            .await
+            .map_err(|_| ServerError::Ui(dir.clone()))?;
+        let parent = credential
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| credential.clone());
+        if root.starts_with(&parent)
+            || parent.starts_with(&root)
+            || credential.starts_with(&root)
+            || root == credential
+        {
+            return Err(ServerError::UiOverlapsConfiguration(dir.clone()));
+        }
+    }
+    // The daemon's machine configuration directory holds `computer.json`,
+    // which carries a Computer's credential; a static root that reaches it
+    // would serve that bearer to a caller that has not signed in.
+    if let Some(computer_home) = std::env::var_os("NEHA_COMPUTER_HOME").map(PathBuf::from) {
+        let directory = resolve_path(&computer_home)
+            .await
+            .map_err(|_| ServerError::Ui(dir.clone()))?;
+        if root.starts_with(&directory) || directory.starts_with(&root) {
+            return Err(ServerError::UiOverlapsConfiguration(dir.clone()));
+        }
+    }
+
+    Ok(())
+}
+
+/// Resolves `path` to an absolute path even when it does not exist yet.
+///
+/// The deepest existing ancestor is canonicalized and the missing names are
+/// appended, so the result follows symlinks of the part that exists while the
+/// rest is compared by name.
+async fn resolve_path(path: &Path) -> Result<PathBuf, std::io::Error> {
+    let mut path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        match tokio::fs::canonicalize(&path).await {
+            Ok(mut resolved) => {
+                for name in missing.iter().rev() {
+                    resolved.push(name);
+                }
+
+                return Ok(resolved);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let Some(name) = path.file_name().map(|name| name.to_os_string()) else {
+                    return Err(error);
+                };
+                path.pop();
+                missing.push(name);
+                if path.as_os_str().is_empty() {
+                    return Err(error);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+async fn ready(State(server): State<Arc<SpaceServer>>) -> Response {
+    if server.is_closed() {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"status": "shutting_down"})),
+        )
+            .into_response()
+    } else {
+        (StatusCode::OK, Json(serde_json::json!({"status": "ready"}))).into_response()
+    }
+}
+
+async fn metrics(
+    State(server): State<Arc<SpaceServer>>,
+    method: axum::http::Method,
+    headers: HeaderMap,
+) -> Response {
+    let Some(expected) = crate::metrics::token() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if method != axum::http::Method::GET {
+        return (
+            StatusCode::METHOD_NOT_ALLOWED,
+            [(axum::http::header::ALLOW, "GET")],
+        )
+            .into_response();
+    }
+    let supplied = bearer(&headers).unwrap_or("");
+    let authorized = supplied.len() == expected.len()
+        && bool::from(supplied.as_bytes().ct_eq(expected.as_bytes()));
+    if !authorized {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+
+    let instruments = crate::metrics::install();
+    instruments.scrape();
+    let (queued, running, waiting) = server.state.lock().ok().map_or((0, 0, 0), |state| {
+        let mut queued = 0_u64;
+        let mut running = 0_u64;
+        let mut waiting = 0_u64;
+        for run in state.runs.values() {
+            match run.status {
+                crate::state::RunStatus::Queued => queued += 1,
+                crate::state::RunStatus::Running => running += 1,
+                crate::state::RunStatus::Waiting => waiting += 1,
+                crate::state::RunStatus::Succeeded
+                | crate::state::RunStatus::Failed
+                | crate::state::RunStatus::Cancelled => {}
+            }
+        }
+        (queued, running, waiting)
+    });
+    instruments.runs_queued.record(queued, &[]);
+    instruments.runs_running.record(running, &[]);
+    instruments.runs_waiting.record(waiting, &[]);
+    instruments
+        .ws_clients
+        .record(server.ws_clients.load(Ordering::Relaxed), &[]);
+    instruments
+        .computers_connected
+        .record(server.links.connected() as u64, &[]);
+    instruments
+        .workers_running
+        .record(server.workers_running.load(Ordering::Relaxed), &[]);
+    let seq = server
+        .store
+        .last_seq()
+        .await
+        .map_or(0, |seq| u64::try_from(seq.as_i64()).unwrap_or(0));
+    instruments.record_seq.record(seq, &[]);
+    let bytes = std::fs::metadata(server.home.db_path())
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
+    instruments.record_bytes.record(bytes, &[]);
+
+    match instruments.render() {
+        Ok(body) => (
+            [
+                (CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8"),
+                (CACHE_CONTROL, "no-store"),
+            ],
+            body,
+        )
+            .into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn health() -> &'static str {
+    "ok"
+}
+
+async fn api_not_found() -> Response {
+    ApiError::not_found("no such API route").into_response()
+}
+
+/// Reports the log filter without echoing a custom directive's private text.
+fn log_report_value() -> &'static str {
+    match std::env::var("NEHA_LOG").as_deref() {
+        Ok("off") => "off",
+        Ok("error") => "error",
+        Ok("warn") => "warn",
+        Ok("info") => "info",
+        Ok("debug") => "debug",
+        Ok("trace") => "trace",
+        Ok(_) => "custom",
+        Err(_) => "default",
+    }
+}
+
+/// Answers the Admin with a local, content-free report for support.
+///
+/// The report carries identifiers and counts so it can be correlated with the
+/// logs, but never message text, display names, paths, prompts, tool arguments,
+/// credentials, or raw error strings.
+async fn diagnostics(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { account, .. }: Authed,
+) -> Result<Json<Value>, ApiError> {
+    if !account.is_admin {
+        return Err(ApiError::forbidden("only the Admin may read diagnostics"));
+    }
+    let (counts, recent_runs) = {
+        let state = server
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let mut runs: Vec<_> = state.runs.values().collect();
+        runs.sort_by_key(|run| std::cmp::Reverse(run.seq));
+        let recent_runs: Vec<Value> = runs
+            .into_iter()
+            .take(10)
+            .map(|run| {
+                json!({
+                    "run": run.id,
+                    "bot": run.bot,
+                    "status": run.status,
+                    "queued_seq": run.seq,
+                    "started_seq": run.started,
+                    "usage": run.usage,
+                })
+            })
+            .collect();
+        let counts = json!({
+            "accounts": state.users.len(),
+            "bots": state.bots.len(),
+            "chats": state.chats.len(),
+            "computers": {
+                // A simulated Computer is online whenever the Space is; a
+                // remote one only while its channel is up, exactly as the
+                // Computer views show it.
+                "online": state.computers.values().filter(|computer| {
+                    let remote = computer.kind == "local"
+                        || (computer.kind == "hosted" && server.links.hosted_workers());
+                    !remote || server.links.online(computer.id)
+                }).count(),
+                "offline": state.computers.values().filter(|computer| {
+                    let remote = computer.kind == "local"
+                        || (computer.kind == "hosted" && server.links.hosted_workers());
+                    remote && !server.links.online(computer.id)
+                }).count(),
+            },
+            "runs": {
+                "queued": state.runs.values().filter(|run| run.status == RunStatus::Queued).count(),
+                "running": state.runs.values().filter(|run| run.status == RunStatus::Running).count(),
+                "waiting": state.runs.values().filter(|run| run.status == RunStatus::Waiting).count(),
+            },
+            "approvals_pending": state.approvals.iter().filter(|approval| approval.decided.is_none()).count(),
+        });
+        (counts, recent_runs)
+    };
+    let storage = match &server.storage {
+        Storage::Local => "local",
+        Storage::S3(_) => "s3",
+    };
+    Ok(Json(json!({
+        "report": "neha-diagnostics/1",
+        "notice": "This report comes from this machine and contains no message content; review it before sharing.",
+        "build": {
+            "version": env!("CARGO_PKG_VERSION"),
+            "schema_version": crate::schema::SCHEMA_VERSION,
+            "protocol_version": neha::surface::PROTOCOL_VERSION,
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+        },
+        "runtime": {
+            "uptime_seconds": crate::metrics::uptime_seconds(),
+            "address": if server.public_url.is_some() { "public" } else { "loopback" },
+            "storage": storage,
+            "workers": server.worker_runtime.is_some(),
+            "catalog_refresh_hours": server.catalog.refresh_hours(),
+        },
+        "counts": counts,
+        "recent_runs": recent_runs,
+        "configuration": {
+            // A report is shareable: a custom filter can name private targets,
+            // so only a plain level is echoed and everything else is `custom`.
+            "log": log_report_value(),
+            "log_format": match std::env::var("NEHA_LOG_FORMAT").as_deref() {
+                Ok("json") => "json",
+                Ok("text") => "text",
+                Ok(_) => "custom",
+                Err(_) => "json",
+            },
+            "metrics_enabled": crate::metrics::token().is_some(),
+        },
+    })))
+}
+
+/// Heals a join a crash left between the account, the record, and the
+/// invitation it claimed.
+///
+/// A join claims the invitation, writes the account, appends
+/// `neha.user.joined`, and finishes the claim. A crash between any two steps
+/// leaves one of these states, and this settles each before the Space accepts
+/// connections:
+///
+/// - the claim names a User the record holds: finish the claim, so the link
+///   admits no one else;
+/// - the claim names no recorded User: release it, so the link admits one
+///   Person again; the account, when it exists, is dropped below;
+/// - an account the record never saw: drop it and its tokens.
+///
+/// The record decides every role, so the stored roles are brought in step
+/// here too. A record whose User has no account cannot sign in and is refused
+/// rather than served broken.
+async fn reconcile_identity(identity: &Identity, state: &SpaceState) -> Result<(), ServerError> {
+    let recorded: std::collections::HashMap<Id, neha::role::Role> = state
+        .users
+        .iter()
+        .map(|(id, user)| (*id, user.role))
+        .collect();
+    let accounts = identity.account_ids().await?;
+    for claim in identity.invitation_claims().await? {
+        if recorded.contains_key(&claim) {
+            identity.finalize_invitation(claim).await?;
+        } else {
+            identity.release_invitation(claim).await?;
+        }
+    }
+    for account in &accounts {
+        if !recorded.contains_key(account) {
+            identity.forget_account(*account).await?;
+        }
+    }
+    for account in recorded.keys() {
+        if !accounts.contains(account) {
+            return Err(ServerError::IdentityOutOfStep(format!(
+                "the record names the User {account} but no account signs it in"
+            )));
+        }
+    }
+    let roles: Vec<(Id, neha::role::Role)> = recorded
+        .iter()
+        .map(|(account, role)| (*account, *role))
+        .collect();
+    identity.sync_roles(&roles).await?;
+
+    Ok(())
+}
+
+/// Appends the invitation-change events a crash left unappended.
+///
+/// A create or revoke records its event command in the transaction that made
+/// the change. A crash before the append leaves that notice behind; the start
+/// appends the same event and forgets the notice, so no open client keeps a
+/// stale pending invitation.
+async fn flush_invitation_notices(store: &Store, identity: &Identity) -> Result<(), ServerError> {
+    for (command, event_command, author) in identity.pending_notices().await? {
+        store
+            .append(AppendRequest::new(
+                event_command,
+                format!("invitation-notice:{command}"),
+                vec![EventDraft::new(
+                    EventKind::InvitationChanged,
+                    Author::User(author),
+                    serde_json::json!({}),
+                )],
+            ))
+            .await?;
+        // The projection holds nothing for this Presentation event, so the
+        // record's readers get it from the subscription they open next.
+        identity.clear_notice(command).await?;
+    }
+
+    Ok(())
+}
+
+/// Heals a pairing a crash left between its claim and its Computer's record.
+///
+/// `computer_add` claims the code, appends the Computer and its command result,
+/// then finishes the claim by writing the machine's token. A crash between the
+/// steps leaves one of two states, and this settles both before the Space
+/// accepts connections:
+///
+/// - the claim has no recorded Computer: roll it back, so the code works again
+///   and the machine keeps polling pending;
+/// - the record has the Computer but the claim is not finished: write the
+///   token, so the machine becomes approved and can authenticate.
+async fn reconcile_pairings(server: &Arc<SpaceServer>) -> Result<(), ServerError> {
+    for claim in server.identity.pairing_claims().await? {
+        let recorded = {
+            let state = server.state.lock().map_err(|_| {
+                ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
+            })?;
+            state
+                .computers
+                .get(&claim.computer)
+                .is_some_and(|computer| computer.owner == claim.owner)
+        };
+        if recorded {
+            if !claim.finalized
+                && !server
+                    .identity
+                    .finalize_pairing(claim.owner, claim.computer)
+                    .await?
+            {
+                tracing::warn!(
+                    target: "neha::computer",
+                    event = "computer.pairing.reconcile.failed",
+                    computer_id = %claim.computer,
+                    reason = "claim_vanished",
+                    "a recorded Computer's pairing claim vanished while reconciling"
+                );
+            }
+        } else {
+            server
+                .identity
+                .release_pairing(claim.owner, claim.computer)
+                .await?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Finishes runs the previous Space run left working.
+///
+/// A one-shot run is answered or failed; it is never silently dropped. The
+/// Bot says the work was interrupted and the command that started the run
+/// receives that failure as its result. This runs after the Space owns its
+/// port and before it serves, so a start that cannot listen writes nothing.
+async fn recover_interrupted(store: &Store, state: &Mutex<SpaceState>) -> Result<(), StoreError> {
+    // A run whose action waited keeps waiting when its approval is undecided;
+    // an allowed one is left for the pump to resume. Anything else that was
+    // still running when the Space stopped is recovered from its record: the
+    // pump replays the completed steps and verifies or refuses an action that
+    // started and never returned. A record that cannot be replayed fails the
+    // run here, with its own message, instead of being dropped or rerun.
+    let interrupted: Vec<crate::state::RunView> = {
+        let state = state
+            .lock()
+            .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
+        state
+            .runs
+            .values()
+            .filter(|run| {
+                run.status == crate::state::RunStatus::Running || resume_reason(run).is_some()
+            })
+            .filter(|run| !state.is_resumable(run))
+            .cloned()
+            .collect()
+    };
+    for run in interrupted {
+        // A run that stood aside resumes once no User can hold the screen it
+        // waited for: control is live state and the previous Space process is
+        // gone. Its first request reads the sentence the wait implies, and the
+        // resume is recorded so a later restart reads the run as working.
+        let resume = resume_reason(&run);
+        match commands::prepare_recovery(
+            state,
+            &run,
+            &commands::McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        ) {
+            Ok(plan) => {
+                if let Some((reason, instruction)) = resume {
+                    let draft = crate::screens::run_resumed_draft(&run, reason, instruction);
+                    record_startup_events(
+                        store,
+                        state,
+                        format!("run.resume:{}", run.id),
+                        vec![draft],
+                    )
+                    .await?;
+                }
+                let mut state = state
+                    .lock()
+                    .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
+                if matches!(plan, commands::RecoveryPlan::Final { .. }) {
+                    state.mark_final_recovered(run.id);
+                } else if resume.is_none() {
+                    state.mark_recovered(run.id);
+                }
+            }
+            Err(reason) => {
+                fail_interrupted(store, state, &run, &reason).await?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Appends and applies events a start records before it serves. Returns
+/// whether the record took them.
+async fn record_startup_events(
+    store: &Store,
+    state: &Mutex<SpaceState>,
+    key: String,
+    drafts: Vec<EventDraft>,
+) -> Result<bool, StoreError> {
+    if drafts.is_empty() {
+        return Ok(false);
+    }
+    let appended = store
+        .append(AppendRequest::new(Id::new(), key, drafts))
+        .await?;
+    if !appended.existing {
+        let mut state = state
+            .lock()
+            .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
+        for event in &appended.events {
+            state.apply(event).map_err(StoreError::Corrupt)?;
+        }
+    }
+
+    Ok(!appended.events.is_empty())
+}
+
+/// Why a run that stood aside resumes when the Space starts, and the sentence
+/// its first request reads.
+///
+/// A wait for control is over at a start because control is live state; a
+/// takeover the User declined resumes with the sentence that says so. A
+/// takeover nobody answered stays waiting.
+fn resume_reason(
+    run: &crate::state::RunView,
+) -> Option<(neha::record::RunResumeReason, &'static str)> {
+    let waiting = run.waiting.as_ref()?;
+    match waiting.reason {
+        neha::record::RunWaitReason::Control => Some((
+            if waiting.answer == Some(neha::record::TakeoverAnswer::TakeControl) {
+                neha::record::RunResumeReason::TakeoverAccepted
+            } else {
+                neha::record::RunResumeReason::Control
+            },
+            crate::state::AFTER_CONTROL_NOTE,
+        )),
+        neha::record::RunWaitReason::Takeover => {
+            (waiting.answer == Some(neha::record::TakeoverAnswer::NotNow)).then_some((
+                neha::record::RunResumeReason::TakeoverDeclined,
+                crate::state::TAKEOVER_DECLINED_NOTE,
+            ))
+        }
+    }
+}
+
+/// Records an interrupted run the record cannot replay as failed.
+async fn fail_interrupted(
+    store: &Store,
+    state: &Mutex<SpaceState>,
+    run: &crate::state::RunView,
+    reason: &str,
+) -> Result<(), StoreError> {
+    let message = Id::new();
+    let text = format!("I could not continue after the interruption: {reason}.");
+    let error = format!("the Space stopped before the run finished: {reason}");
+    let usage = commands::known_usage(state, run.id);
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::Bot(run.bot),
+            serde_json::json!({"message": message, "chat": run.chat, "text": text, "run": run.id}),
+        )
+        .acting(run.acting),
+        EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(run.bot),
+            serde_json::json!({
+                "run": run.id,
+                "status": crate::state::RunStatus::Failed,
+                "reply": message,
+                "usage": usage,
+                "error": error,
+            }),
+        )
+        .acting(run.acting),
+    ];
+    let mut request = AppendRequest::new(Id::new(), format!("recover:{}", run.id), drafts);
+    if run.settles_command {
+        request = request.with_confirmation(
+            run.command,
+            serde_json::json!({
+                "run": run.id,
+                "message": run.message,
+                "status": "failed",
+                "reply": message,
+                "text": text,
+                "error": error,
+            }),
+        );
+    }
+    let appended = store.append(request).await?;
+    let mut state = state
+        .lock()
+        .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
+    for event in &appended.events {
+        state.apply(event).map_err(StoreError::Corrupt)?;
+    }
+
+    Ok(())
+}

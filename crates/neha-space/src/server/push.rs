@@ -1,4 +1,6 @@
 //! Browser push status and subscription endpoints.
+//!
+//! `crate::push` owns subscription storage, live-session filtering, and mute state.
 
 use std::sync::Arc;
 
