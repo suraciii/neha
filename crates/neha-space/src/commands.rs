@@ -338,7 +338,9 @@ pub struct CommandContext<'a> {
     /// Where this Space may install a package from.
     pub plugins: &'a crate::config::PluginsConfig,
     /// The package indexes this Space has read, with when.
-    pub plugin_indexes: &'a crate::plugin_index::PluginIndexCache,
+    ///
+    /// The field keeps its original public name for source compatibility.
+    pub plugin_indexes: &'a crate::package_index::PackageIndexCache,
     /// The browser sign-ins the Space is waiting on, by sign-in.
     pub(crate) signins: &'a tokio::sync::Mutex<HashMap<Id, PendingSignIn>>,
     /// Serializes the planning of one sign-in start, so two deliveries of one
@@ -2656,7 +2658,7 @@ mod tests {
         revocations: tokio::sync::broadcast::Sender<Id>,
         catalog: CatalogStore,
         plugins: PluginsConfig,
-        plugin_indexes: crate::plugin_index::PluginIndexCache,
+        package_indexes: crate::package_index::PackageIndexCache,
         signins: tokio::sync::Mutex<HashMap<Id, PendingSignIn>>,
         signin_start: tokio::sync::Mutex<()>,
         oauth: crate::oauth::OAuthClient,
@@ -2705,7 +2707,7 @@ mod tests {
                 revocations,
                 catalog,
                 plugins: PluginsConfig::default(),
-                plugin_indexes: crate::plugin_index::PluginIndexCache::default(),
+                package_indexes: crate::package_index::PackageIndexCache::default(),
                 signins: tokio::sync::Mutex::new(HashMap::new()),
                 signin_start: tokio::sync::Mutex::new(()),
                 oauth: crate::oauth::OAuthClient::new(),
@@ -2743,7 +2745,7 @@ mod tests {
                 revocations: &self.revocations,
                 catalog: &self.catalog,
                 plugins: &self.plugins,
-                plugin_indexes: &self.plugin_indexes,
+                plugin_indexes: &self.package_indexes,
                 signins: &self.signins,
                 signin_start: &self.signin_start,
                 oauth: &self.oauth,

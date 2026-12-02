@@ -24,8 +24,8 @@ pub mod metrics;
 pub mod model;
 pub use model::catalog;
 pub mod oauth;
+pub mod package_index;
 pub mod passkey;
-pub mod plugin_index;
 pub mod plugins;
 mod presence;
 mod proxy;
@@ -45,6 +45,11 @@ pub mod store;
 pub mod ticket;
 mod vault;
 pub mod workers;
+
+/// The package index API under its former module path.
+pub mod plugin_index {
+    pub use crate::package_index::*;
+}
 
 pub use blobs::{Blobs, BlobsError};
 pub use config::{Config, ConfigError, S3Storage, Storage};

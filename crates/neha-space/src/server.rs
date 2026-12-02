@@ -190,7 +190,7 @@ pub struct SpaceServer {
     /// Where this Space may install a package from.
     pub(crate) plugins: crate::config::PluginsConfig,
     /// The package indexes this Space has read, with when.
-    pub(crate) plugin_indexes: crate::plugin_index::PluginIndexCache,
+    pub(crate) package_indexes: crate::package_index::PackageIndexCache,
     /// Local-ticket and device-code starts, counted per source address.
     pub(crate) pairs: Mutex<PairLimiter>,
     /// Device-code polls, counted per source address at polling pace.
@@ -344,7 +344,7 @@ impl SpaceServer {
             revocations: &self.revocations,
             catalog: &self.catalog,
             plugins: &self.plugins,
-            plugin_indexes: &self.plugin_indexes,
+            plugin_indexes: &self.package_indexes,
             signins: &self.signins,
             signin_start: &self.signin_start,
             oauth: &self.oauth,

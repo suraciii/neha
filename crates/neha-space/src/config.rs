@@ -203,10 +203,10 @@ impl PluginsSettings {
         }
 
         let indexes = self.indexes.unwrap_or_default();
-        if indexes.len() > crate::plugin_index::MAX_INDEXES {
+        if indexes.len() > crate::package_index::MAX_INDEXES {
             return Err(ConfigError::Invalid(format!(
                 "plugins.indexes names at most {} indexes",
-                crate::plugin_index::MAX_INDEXES
+                crate::package_index::MAX_INDEXES
             )));
         }
         // One parser decides what a base is, for the configuration and for
@@ -219,10 +219,10 @@ impl PluginsSettings {
         let mut normalized = Vec::with_capacity(indexes.len());
         let mut seen = std::collections::HashSet::with_capacity(indexes.len());
         for index in indexes {
-            let base = crate::plugin_index::parse_base(&index).map_err(|reason| {
+            let base = crate::package_index::parse_base(&index).map_err(|reason| {
                 ConfigError::Invalid(format!("a plugins.indexes entry {reason}"))
             })?;
-            if !seen.insert(crate::plugin_index::base_key(&base)) {
+            if !seen.insert(crate::package_index::base_key(&base)) {
                 return Err(ConfigError::Invalid(format!(
                     "plugins.indexes names `{base}` more than once"
                 )));

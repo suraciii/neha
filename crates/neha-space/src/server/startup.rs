@@ -278,7 +278,7 @@ impl SpaceServer {
             roles: tokio::sync::Mutex::new(()),
             instructions_only,
             plugins,
-            plugin_indexes: crate::plugin_index::PluginIndexCache::default(),
+            package_indexes: crate::package_index::PackageIndexCache::default(),
             pairs: Mutex::new(PairLimiter::default()),
             device_polls: Mutex::new(PairLimiter::default()),
             pair_work: tokio::sync::Semaphore::new(ANONYMOUS_PAIR_PERMITS),
