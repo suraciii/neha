@@ -25,7 +25,6 @@ use subtle::ConstantTimeEq;
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
-use tokio::task::JoinHandle;
 
 use crate::blobs::{Blobs, BlobsError};
 use crate::catalog::CatalogStore;
@@ -44,6 +43,7 @@ use crate::proxy::{self as proxy_config, TrustedProxies};
 
 use crate::runs::RunQueue;
 use crate::secrets::{Secrets, SecretsError};
+pub use crate::space::Running;
 use crate::state::State as SpaceState;
 use crate::store::{Store, StoreError};
 use crate::ticket::{PairLimiter, TicketError};
@@ -222,11 +222,11 @@ pub struct SpaceServer {
     uploads: Mutex<std::collections::HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
     ui: Option<PathBuf>,
     session_cookie: String,
-    browser_host: String,
+    pub(crate) browser_host: String,
     /// The authority the browser uses: the public origin or the local host and port.
     browser_authority: Mutex<Option<String>>,
     /// The public https origin a trusted TLS proxy forwards to this Space.
-    public_url: Option<String>,
+    pub(crate) public_url: Option<String>,
     /// The peers whose forwarded client address this Space reads.
     trusted_proxies: Option<TrustedProxies>,
     /// The installed browser clients' push subscriptions.
@@ -271,25 +271,6 @@ impl Drop for AcceptedSocket {
     }
 }
 
-/// A server listening on a bound address.
-pub struct Running {
-    /// The address the server listens on.
-    pub addr: std::net::SocketAddr,
-    /// The invitation URL, when the Space has no Admin yet.
-    pub invite: Option<String>,
-    /// The local ticket `neha computer pair` reads, when the Space has an Admin.
-    pub local_ticket: Option<PathBuf>,
-    /// The per-Space hostname the browser client uses.
-    pub browser_host: String,
-    home: Home,
-    storage: Storage,
-    server: Arc<SpaceServer>,
-    task: Option<JoinHandle<()>>,
-    push_task: Option<JoinHandle<()>>,
-    expiry_task: Option<JoinHandle<()>>,
-    worker_task: Option<JoinHandle<()>>,
-}
-
 /// Starts a test Space with independently advanceable expiry and presence clocks.
 #[cfg(feature = "test-support")]
 pub async fn start_with_presence_clock(
@@ -326,7 +307,7 @@ pub struct Startup {
 
 impl SpaceServer {
     /// The authority one command reads and writes through.
-    fn command_context(&self) -> crate::commands::CommandContext<'_> {
+    pub(crate) fn command_context(&self) -> crate::commands::CommandContext<'_> {
         self.command_context_for_connection(Id::new())
     }
 
@@ -917,18 +898,6 @@ pub mod test_support {
             super::SignInStatus::Failed { reason } => Some(reason.clone()),
             _ => None,
         }
-    }
-}
-
-/// The command context an integration test executes commands through.
-///
-/// It is not part of the Space's API: only a test build or the integration
-/// tests' `test-support` feature sees it.
-#[cfg(any(test, feature = "test-support"))]
-impl Running {
-    /// Returns the command context a test executes commands through.
-    pub fn command_context(&self) -> crate::commands::CommandContext<'_> {
-        self.server.command_context()
     }
 }
 

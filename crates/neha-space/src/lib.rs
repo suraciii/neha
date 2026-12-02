@@ -38,6 +38,7 @@ pub mod screens;
 pub mod secrets;
 pub mod server;
 pub mod skills;
+mod space;
 pub mod state;
 pub mod stdio;
 pub mod store;
@@ -52,12 +53,13 @@ pub use identity::{Account, Identity, IdentityError, MAX_PASSKEYS};
 pub use model::{ChatMessage, ChatReply, ChatRole, ModelClient, ModelError, Usage};
 pub use secrets::{Secrets, SecretsError};
 pub use server::{
-    Running, ServerError, SpaceServer, Startup, prepare_start, start, start_with_ui,
-    start_with_ui_prepared, start_with_ui_public,
+    ServerError, SpaceServer, Startup, prepare_start, start, start_with_ui, start_with_ui_prepared,
+    start_with_ui_public,
 };
 #[cfg(feature = "test-support")]
 pub use server::{start_with_clock, start_with_worker_config};
 pub use skills::{SkillDocument, SkillError};
+pub use space::Running;
 pub use state::{
     BotView, ChatStatus, ChatView, ComputerView, FileView, MessageView, ModelView, ProviderView,
     RunStatus, RunView, State, UserView,
