@@ -2,17 +2,27 @@
 
 use std::io::{BufRead, IsTerminal as _, Write};
 
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
-use neha::memory::MemoryKind;
-use neha::record::{BotAccess, FULL_ACCESS_CONSENT_VERSION};
+use neha::record::FULL_ACCESS_CONSENT_VERSION;
 use neha::surface::{BotComputer, BotCreate, BotSharing, BotUpdate, CommandCall, ThinkingLevel};
 use serde_json::Value;
 
-use super::{id_of, parse_thinking, text_of, visible_text};
+use super::{id_of, parse_thinking, text_of};
 use crate::client;
 use crate::client::Credential;
+
+mod access;
+mod memory;
+mod sharing;
+
+pub(super) use access::{checked_grant, revocable_grant};
+use access::{parse_full_access, print_access, update_access, write_access};
+use memory::{MemoryCommand, memory_rows};
+use sharing::{
+    named_sharing_access, shared_access, sharing_label, sharing_line, space_users, unshared_access,
+};
 
 #[derive(Subcommand)]
 pub(super) enum BotCommand {
@@ -159,17 +169,6 @@ pub(super) enum BotCommand {
 }
 
 #[derive(Subcommand)]
-pub(super) enum MemoryCommand {
-    /// Remove one memory entry.
-    Remove {
-        /// The Bot whose memory holds the entry.
-        bot: Id,
-        /// The memory entry identifier.
-        entry: Id,
-    },
-}
-
-#[derive(Subcommand)]
 pub(super) enum BotSkillCommand {
     /// Give a Bot a skill.
     Enable {
@@ -205,15 +204,6 @@ pub(super) enum BotMcpCommand {
     },
 }
 
-/// Parses `on|off` for a Bot's full access.
-fn parse_full_access(value: &str) -> Result<bool> {
-    match value {
-        "on" | "true" | "yes" => Ok(true),
-        "off" | "false" | "no" => Ok(false),
-        other => bail!("expects on or off, not {other:?}"),
-    }
-}
-
 /// Parses a Bot's Group response mode.
 fn parse_response_mode(value: &str) -> Result<neha::surface::BotResponseMode> {
     match value {
@@ -221,76 +211,6 @@ fn parse_response_mode(value: &str) -> Result<neha::surface::BotResponseMode> {
         "all" => Ok(neha::surface::BotResponseMode::All),
         other => bail!("a response mode is mentions or all, not {other:?}"),
     }
-}
-
-/// Checks one grant path and returns its normalized spelling.
-///
-/// A grant names one absolute folder: an empty, relative, or `..` path is
-/// refused here, where the message can name the path. The Space reads the
-/// path with the same rule and folds repeated separators and `.` components
-/// away, so two spellings of one folder are one grant.
-pub(super) fn normalized_grant(path: &std::path::Path) -> Result<String> {
-    let spelled = path.to_string_lossy();
-    let trimmed = spelled.trim();
-    let refusal = |message: &str| anyhow!("{message}: {trimmed}");
-    neha::folder::normalize_folder(trimmed).map_err(|error| match error {
-        neha::folder::FolderError::Empty => anyhow!("a grant cannot be empty"),
-        neha::folder::FolderError::Relative => refusal("a grant must be an absolute path"),
-        neha::folder::FolderError::ParentDir => refusal("a grant must not use `..`"),
-        neha::folder::FolderError::Nul => refusal("a grant must not contain a NUL"),
-    })
-}
-
-/// Checks one grant path and returns it in the form the Space records.
-///
-/// The folder may be on another machine, so this client checks only the
-/// syntax: it cannot see whether the path exists or what it resolves to. The
-/// Computer resolves the folder when it opens the write root, and a grant for
-/// a folder that is not there fails the action that uses it.
-pub(super) fn checked_grant(path: &std::path::Path) -> Result<String> {
-    normalized_grant(path)
-}
-
-/// Returns the folder a revoke names, preferring the path the record shows.
-///
-/// A grant may name a folder on another machine, so this client compares the
-/// argument with the record's paths and never resolves it against this
-/// machine's filesystem. The argument is compared as the User spelled it
-/// first, without trimming anything: a directory name that ends in a space
-/// keeps it, so `logs ` cannot take the grant for `logs`. Only after that does
-/// the raw path get normalized at the edge.
-pub(super) fn revocable_grant(path: &std::path::Path, shown: &[String]) -> Result<String> {
-    let spelled = path.to_string_lossy();
-    // The exact spelling, keeping every component. A path that is not a
-    // folder form at all falls through to the edge normalization below.
-    if let Ok(exact) = neha::folder::normalize_recorded(&spelled)
-        && let Some(recorded) = recorded_grant(shown, &exact)
-    {
-        return Ok(recorded);
-    }
-    let normalized = normalized_grant(path)?;
-    if let Some(recorded) = recorded_grant(shown, &normalized) {
-        return Ok(recorded);
-    }
-
-    Ok(normalized)
-}
-
-/// Returns the recorded grant that names one folder, if the Bot has it.
-fn recorded_grant(shown: &[String], folder: &str) -> Option<String> {
-    let folder = recorded_form(folder);
-    shown
-        .iter()
-        .find(|grant| recorded_form(grant) == folder)
-        .cloned()
-}
-
-/// Returns one grant path in the form a comparison reads it.
-///
-/// A stored path keeps every component exactly; a path a User typed is trimmed
-/// at the CLI boundary before it gets here.
-fn recorded_form(grant: &str) -> String {
-    neha::folder::normalize_recorded(grant).unwrap_or_else(|_| grant.trim().to_owned())
 }
 
 /// A Bot update that changes nothing yet, for a caller to name its one change.
@@ -311,303 +231,9 @@ fn access_update(bot: Id) -> BotUpdate {
     }
 }
 
-/// Sends one access change and returns the updated Bot.
-async fn update_access(credential: &Credential, update: BotUpdate) -> Result<Value> {
-    client::command(credential, CommandCall::BotUpdate(update)).await
-}
-
-/// Prints one Bot's file access from a `bot show` answer or an access change.
-fn print_access(credential: &Credential, bot: &Value) -> Result<()> {
-    println!("Bot {} ({})", id_of(bot, "id")?, text_of(bot, "name")?);
-    if owns_bot(credential, bot) {
-        write_access(&mut std::io::stdout().lock(), bot)
-    } else {
-        // The Space hides the owner's file access from another User, so the
-        // CLI says whose business it is rather than printing the mask as fact.
-        println!("  file access: the owner's");
-        Ok(())
-    }
-}
-
 /// Whether the saved account owns the Bot an answer carries.
-fn owns_bot(credential: &Credential, bot: &Value) -> bool {
+pub(super) fn owns_bot(credential: &Credential, bot: &Value) -> bool {
     bot["owner"].as_str() == Some(credential.account.id.to_string().as_str())
-}
-
-/// Writes one Bot's file access: its full-access state, then its grants.
-pub(super) fn write_access(out: &mut impl Write, bot: &Value) -> Result<()> {
-    let full_access = if bot["full_access"].as_bool().unwrap_or(false) {
-        "on"
-    } else {
-        "off"
-    };
-    writeln!(out, "  full access: {full_access}")?;
-    match bot["grants"].as_array() {
-        Some(grants) if !grants.is_empty() => {
-            for grant in grants {
-                writeln!(out, "  grant {}", grant.as_str().unwrap_or_default())?;
-            }
-        }
-        _ => writeln!(out, "  grants: none")?,
-    }
-
-    Ok(())
-}
-
-/// The access a `bot share` asks for.
-///
-/// The option pair says which sharing it is: `--everyone` names no User and
-/// `--user` names at least one, so a command that passes both or neither is
-/// refused before the Space sees it.
-async fn shared_access(
-    credential: &Credential,
-    everyone: bool,
-    users: &[String],
-) -> Result<BotAccess> {
-    match (everyone, users) {
-        (true, []) => Ok(BotAccess::Everyone),
-        (false, []) => {
-            bail!("a share names --everyone or at least one --user, not neither")
-        }
-        (true, _) => bail!("a share names --everyone or --user, not both"),
-        (false, users) => {
-            let listed = space_users(credential).await?;
-            let users = users
-                .iter()
-                .map(|user| listed_user(&listed, user))
-                .collect::<Result<Vec<_>>>()?;
-            Ok(BotAccess::Named { users })
-        }
-    }
-}
-
-/// The access a `bot unshare` asks for.
-///
-/// Without a `--user` the Bot goes back to its owner alone. With one the named
-/// list is read first and the named Users are taken out of it; the Users that
-/// stay are sent, so a list that empties records the owner alone.
-async fn unshared_access(credential: &Credential, bot: Id, users: &[String]) -> Result<BotAccess> {
-    if users.is_empty() {
-        return Ok(BotAccess::OwnerOnly);
-    }
-    let listed = space_users(credential).await?;
-    let removed = users
-        .iter()
-        .map(|user| listed_user(&listed, user))
-        .collect::<Result<Vec<_>>>()?;
-    let shown = client::command(credential, CommandCall::BotShow { bot }).await?;
-    // An `everyone` list names no User to take out: naming who MAY use it is a
-    // new list, not a removal, and guessing would take the Bot from everyone.
-    if shown["bot"]["access"]["kind"].as_str() == Some("everyone") {
-        bail!(
-            "the Bot is shared with everyone: name the Users who MAY use it with \
-             `neha bot share {bot} --user <name|id>`"
-        );
-    }
-    let remaining = shown["bot"]["access"]["users"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter_map(|user| user.parse::<Id>().ok())
-        .filter(|user| !removed.contains(user))
-        .collect::<Vec<_>>();
-    if remaining.is_empty() {
-        return Ok(BotAccess::OwnerOnly);
-    }
-    Ok(BotAccess::Named { users: remaining })
-}
-
-/// Reads the Space's Users, with the display name each holds.
-async fn space_users(credential: &Credential) -> Result<Vec<(Id, String)>> {
-    let result = client::command(credential, CommandCall::UserList).await?;
-    result
-        .as_array()
-        .with_context(|| "the answer carries no User list")?
-        .iter()
-        .map(|user| {
-            Ok((
-                id_of(user, "id")?,
-                text_of(user, "display_name")?.to_owned(),
-            ))
-        })
-        .collect()
-}
-
-/// Resolves the User a `share --user` value names.
-///
-/// A listed identifier wins, so a User is never read as a name; otherwise the
-/// value is a display name, and a name several Users share names no one User:
-/// the refusal lists their identifiers instead of guessing which one was
-/// meant.
-pub(super) fn listed_user(users: &[(Id, String)], value: &str) -> Result<Id> {
-    let parsed = value.parse::<Id>().ok();
-    if let Some(id) = parsed
-        && let Some((id, _)) = users.iter().find(|(listed, _)| *listed == id)
-    {
-        return Ok(*id);
-    }
-    let mut named = users.iter().filter(|(_, name)| name == value);
-    match (named.next(), named.next()) {
-        (Some((id, _)), None) => Ok(*id),
-        (Some(_), Some(_)) => bail!(
-            "several Users are named {value}: {}",
-            users
-                .iter()
-                .filter(|(_, name)| name == value)
-                .map(|(id, _)| id.to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        (None, _) => match parsed {
-            Some(_) => bail!("no User has the identifier {value}"),
-            None => bail!("no User is named {value}"),
-        },
-    }
-}
-
-/// The text that says who may use a Bot.
-///
-/// A named access prints the display names it lists, in the order the record
-/// holds them; a User the Space's list no longer holds prints its identifier.
-pub(super) fn sharing_label(access: &Value, users: &[(Id, String)]) -> String {
-    match access["kind"].as_str() {
-        Some("everyone") => "everyone".to_owned(),
-        Some("named") => access["users"]
-            .as_array()
-            .map(|named| {
-                named
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(|id| listed_name(users, id))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .unwrap_or_else(|| "owner only".to_owned()),
-        _ => "owner only".to_owned(),
-    }
-}
-
-/// The display name a listed User holds, or its identifier when the list has
-/// none.
-fn listed_name(users: &[(Id, String)], id: &str) -> String {
-    id.parse::<Id>()
-        .ok()
-        .and_then(|id| users.iter().find(|(listed, _)| *listed == id))
-        .map(|(_, name)| name.clone())
-        .unwrap_or_else(|| id.to_owned())
-}
-
-/// The sharing line a command prints, reading the Space's User list only when a
-/// named access needs the display names.
-async fn sharing_line(credential: &Credential, access: &Value) -> Result<String> {
-    let users = if named_sharing_access(access) {
-        space_users(credential).await?
-    } else {
-        Vec::new()
-    };
-    Ok(sharing_label(access, &users))
-}
-
-/// Whether one access value names the Users who may use a Bot.
-fn named_sharing_access(access: &Value) -> bool {
-    access["kind"].as_str() == Some("named")
-}
-
-/// The line that says how a Bot gets its first memory entry.
-const EMPTY_MEMORY: &str = "No memory entries. Ask the Bot in a Chat to remember something.";
-
-/// Formats a memory list: one line per entry, then the room each kind has.
-pub(super) fn memory_rows(list: &Value) -> Result<Vec<String>> {
-    let entries = list["entries"]
-        .as_array()
-        .context("no memory entries in the answer")?;
-    let mut rows: Vec<String> = entries.iter().map(memory_row).collect::<Result<_>>()?;
-    if entries.is_empty() {
-        rows.push(EMPTY_MEMORY.to_owned());
-    }
-    rows.extend(memory_usage_rows(list)?);
-
-    Ok(rows)
-}
-
-/// Formats one memory entry as a single line.
-///
-/// An entry the caller does not read prints its metadata and `(metadata only)`
-/// in place of the text the Space withheld.
-fn memory_row(entry: &Value) -> Result<String> {
-    let content = if entry["readable"].as_bool().unwrap_or(false) {
-        visible_text(text_of(entry, "text")?)
-    } else {
-        "(metadata only)".to_owned()
-    };
-
-    Ok(format!(
-        "{}  {}  {}  author {}  source {} {}  {}  {}",
-        id_of(entry, "memory")?,
-        text_of(entry, "kind")?,
-        text_of(entry, "scope")?,
-        text_of(entry, "author")?,
-        text_of(entry, "source_kind")?,
-        text_of(entry, "source")?,
-        byte_size(size_of(entry, "size")?),
-        content,
-    ))
-}
-
-/// The room each memory kind has: its used size and its limit.
-fn memory_usage_rows(list: &Value) -> Result<Vec<String>> {
-    let used = list["used"]
-        .as_object()
-        .context("the answer has no memory usage")?;
-    let limits = list["limits"]
-        .as_object()
-        .context("the answer has no memory limits")?;
-    let mut rows = Vec::new();
-    for kind in MemoryKind::ALL {
-        let name = kind.as_str();
-        let used = used
-            .get(name)
-            .and_then(Value::as_u64)
-            .with_context(|| format!("the answer has no {name} memory usage"))?;
-        let limit = limits
-            .get(name)
-            .and_then(Value::as_u64)
-            .with_context(|| format!("the answer has no {name} memory limit"))?;
-        rows.push(format!(
-            "{name}: {} used / {} limit",
-            byte_size(used),
-            byte_size(limit)
-        ));
-    }
-
-    Ok(rows)
-}
-
-/// Returns the number in one of a list's fields.
-fn size_of(value: &Value, field: &str) -> Result<u64> {
-    value[field]
-        .as_u64()
-        .with_context(|| format!("the answer has no numeric {field}"))
-}
-
-/// A byte count for a reader: `62 B`, `1.5 KiB`, `4.0 KiB`, `16 KiB`.
-pub(super) fn byte_size(bytes: u64) -> String {
-    const UNITS: [&str; 3] = ["KiB", "MiB", "GiB"];
-    if bytes < 1024 {
-        return format!("{bytes} B");
-    }
-    let mut value = bytes as f64 / 1024.0;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if value < 10.0 {
-        format!("{value:.1} {}", UNITS[unit])
-    } else {
-        format!("{value:.0} {}", UNITS[unit])
-    }
 }
 
 /// Prints the risk full access takes and asks the User to confirm it.
