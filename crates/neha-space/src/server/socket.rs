@@ -497,7 +497,7 @@ async fn handle_socket(
                         // pumps whether the reset succeeded or failed: the mark
                         // is gone either way.
                         if reset {
-                            server.runs.wake_all(&server);
+                            server.runs.wake_all_deps(&server.run_deps());
                         }
                         let result = match outcome {
                             Ok(outcome) => {
@@ -505,7 +505,7 @@ async fn handle_socket(
                                 // The pump is woken before any frame whose failure
                                 // ends this loop: a lost answer must not lose the run.
                                 for bot in outcome.queued {
-                                    server.runs.enqueue(&server, bot);
+                                    server.runs.enqueue_deps(&server.run_deps(), bot);
                                 }
                                 drop(admit);
                                 if let Some(seq) = outcome.committed

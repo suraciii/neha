@@ -16,17 +16,70 @@
 //! the pump, and the next start of the Space recovers what it left.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use neha::id::Id;
-use tokio::sync::{Notify, watch};
+use neha::record::Event;
+use tokio::sync::{Notify, broadcast, watch};
 use tokio::task::JoinHandle;
 use tracing::Instrument as _;
 
+mod lifecycle;
+
+pub use lifecycle::{
+    ContinuePlan, PendingRun, RecoveryPlan, fail_denied_run, fail_queued_run, resume_pending,
+    start_run,
+};
+pub(crate) use lifecycle::{fail_resume, fail_run, known_usage, run_is_active};
+#[cfg(test)]
+pub(crate) use lifecycle::{pinned_access, resumed_access};
+
+use crate::blobs::Blobs;
 use crate::commands;
+use crate::computer_link::ComputerLinks;
 use crate::diagnostics::scrub_error;
-use crate::server::SpaceServer;
+use crate::expiry::Expiry;
+use crate::home::Home;
+use crate::model::ModelClient;
+use crate::screens::Screens;
+use crate::secrets::Secrets;
 use crate::state::{RunStatus, RunView};
+use crate::store::Store;
+
+/// The capabilities one Run pump needs from its Space.
+///
+/// The queue owns clones of these handles, not the HTTP server that also holds
+/// them. A pump therefore does not keep the command surface or sockets alive;
+/// only the record, Model execution, and home-lock capabilities it uses remain.
+#[derive(Clone)]
+pub(crate) struct RunDeps {
+    /// Keeps the home exclusive until the last pump ends.
+    pub(crate) _home_lock: Arc<crate::home::HomeLock>,
+    pub(crate) store: Arc<Store>,
+    pub(crate) state: Arc<Mutex<crate::state::State>>,
+    pub(crate) home: Home,
+    pub(crate) blobs: Arc<Blobs>,
+    pub(crate) instructions_only: bool,
+    pub(crate) secrets: Arc<Secrets>,
+    pub(crate) model: Arc<ModelClient>,
+    pub(crate) events: broadcast::Sender<Event>,
+    pub(crate) tool_timeout: Duration,
+    pub(crate) links: Arc<ComputerLinks>,
+    pub(crate) screens: Arc<Screens>,
+    pub(crate) approvals: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) provider_commit: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) runs: Arc<RunQueue>,
+    pub(crate) expiry: Expiry,
+    pub(crate) closed: Arc<AtomicBool>,
+}
+
+impl RunDeps {
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+}
 
 /// The pumps that work the runs of each Bot.
 pub struct RunQueue {
@@ -131,10 +184,10 @@ impl RunQueue {
     ///
     /// The record already holds the run, so a lost wake-up, or a pump that
     /// ended after a store failure, is healed by the next wake or start.
-    pub fn enqueue(&self, server: &Arc<SpaceServer>, bot: Id) {
+    pub(crate) fn enqueue_deps(&self, deps: &RunDeps, bot: Id) {
         let mut bots = self.bots.lock().expect("run queue lock");
         // A shutdown that began before this call must not see a new pump.
-        if server.is_closed() {
+        if deps.is_closed() {
             return;
         }
         let pump = bots.entry(bot).or_insert_with(Pump::new);
@@ -144,7 +197,7 @@ impl RunQueue {
         if pump.worker.is_none() {
             let wake = Arc::clone(&pump.wake);
             let stop = self.stop.subscribe();
-            pump.worker = Some(tokio::spawn(work(Arc::clone(server), bot, wake, stop)));
+            pump.worker = Some(tokio::spawn(work(deps.clone(), bot, wake, stop)));
         }
         pump.wake.notify_one();
     }
@@ -154,9 +207,9 @@ impl RunQueue {
     /// A start after a stop and a Computer connecting or leaving need it: the
     /// pumps then work the record in its own order, so no wake-up has to be
     /// remembered.
-    pub fn wake_all(&self, server: &Arc<SpaceServer>) {
+    pub(crate) fn wake_all_deps(&self, deps: &RunDeps) {
         let bots: Vec<Id> = {
-            let Ok(state) = server.state.lock() else {
+            let Ok(state) = deps.state.lock() else {
                 return;
             };
             let mut bots: Vec<Id> = state
@@ -179,7 +232,7 @@ impl RunQueue {
             bots
         };
         for bot in bots {
-            self.enqueue(server, bot);
+            self.enqueue_deps(deps, bot);
         }
     }
 
@@ -366,12 +419,7 @@ async fn pause_work(bot: Id) {
 }
 
 /// Works the runs of one Bot, one at a time.
-async fn work(
-    server: Arc<SpaceServer>,
-    bot: Id,
-    wake: Arc<Notify>,
-    mut stop: watch::Receiver<bool>,
-) {
+async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiver<bool>) {
     loop {
         tokio::select! {
             _ = stop.changed() => break,
@@ -392,9 +440,9 @@ async fn work(
             // one started after it uses the new one. The lock is released before
             // any wait and before the run itself, so commands and the run never
             // block each other.
-            let admit = server.runs.admit(bot).await;
+            let admit = deps.runs.admit(bot).await;
             let work = {
-                let state = server.state.lock().ok();
+                let state = deps.state.lock().ok();
                 state.and_then(|state| {
                     // An allowed run that can run now resumes first. One whose
                     // Computer is away is skipped instead of holding the Bot:
@@ -403,13 +451,13 @@ async fn work(
                     // reconnects, because the run keeps the Computer it began
                     // with.
 
-                    if let Some(run) = next_resumable(&state, &server.links, bot) {
+                    if let Some(run) = next_resumable(&state, &deps.links, bot) {
                         return Some(Work::Resume(run));
                     }
                     if let Some(run) = state.denied_run(bot) {
                         return Some(Work::Deny(run.clone()));
                     }
-                    next_queued(&state, bot, &server.links).map(Work::Queued)
+                    next_queued(&state, bot, &deps.links).map(Work::Queued)
                 })
             };
             let Some(work) = work else {
@@ -419,14 +467,9 @@ async fn work(
             match work {
                 Work::Deny(run) => {
                     drop(admit);
-                    if let Err(error) = commands::fail_denied_run(
-                        &server.store,
-                        &server.state,
-                        &server.events,
-                        &run,
-                        &server.runs,
-                    )
-                    .await
+                    if let Err(error) =
+                        fail_denied_run(&deps.store, &deps.state, &deps.events, &run, &deps.runs)
+                            .await
                     {
                         crate::metrics::install().store_error("fail_denied_run");
                         tracing::error!(
@@ -464,42 +507,42 @@ async fn work(
                         );
                     });
                     match commands::resume_run(
-                        &server.store,
-                        &server.state,
-                        &server.home,
-                        &server.blobs,
-                        server.instructions_only,
-                        &server.model,
-                        &server.secrets,
-                        &server.events,
-                        server.tool_timeout,
-                        &server.links,
-                        &server.screens,
-                        &server.approvals,
-                        &server.provider_commit,
+                        &deps.store,
+                        &deps.state,
+                        &deps.home,
+                        &deps.blobs,
+                        deps.instructions_only,
+                        &deps.model,
+                        &deps.secrets,
+                        &deps.events,
+                        deps.tool_timeout,
+                        &deps.links,
+                        &deps.screens,
+                        &deps.approvals,
+                        &deps.provider_commit,
                         &run,
-                        &server.runs,
-                        &server.expiry,
+                        &deps.runs,
+                        &deps.expiry,
                     )
                     .instrument(run_span.clone())
                     .await
                     {
                         Ok(commands::Finished::Completed(events)) => {
-                            log_run_finish(&server, &run, started_at, &run_span);
+                            log_run_finish(&deps, &run, started_at, &run_span);
                             for event in events {
-                                let _ = server.events.send(event);
+                                let _ = deps.events.send(event);
                             }
                         }
                         // The run may wait again on a later action. A screen
                         // that was given back while the wait was recorded
                         // resumes the run instead of stranding it.
                         Ok(commands::Finished::Waiting) => {
-                            resume_if_free(&server, run.id).await;
-                            log_run_finish(&server, &run, started_at, &run_span);
+                            resume_if_free(&deps, run.id).await;
+                            log_run_finish(&deps, &run, started_at, &run_span);
                         }
                         // The stop command already recorded the end.
                         Ok(commands::Finished::Cancelled) => {
-                            log_run_finish(&server, &run, started_at, &run_span);
+                            log_run_finish(&deps, &run, started_at, &run_span);
                         }
                         Err(error) => {
                             run_span.in_scope(|| {
@@ -523,26 +566,20 @@ async fn work(
                     // A Provider commit takes this lock too. The snapshot and
                     // the recorded start therefore see one state, while a slow
                     // Provider read holds only provider_writes.
-                    let commit = server.provider_commit.lock().await;
-                    let pending = match commands::resume_pending(
-                        &server.state,
-                        &server.secrets,
-                        &run,
-                    )
-                    .await
-                    {
+                    let commit = deps.provider_commit.lock().await;
+                    let pending = match resume_pending(&deps.state, &deps.secrets, &run).await {
                         Ok(pending) => pending,
                         Err(error) => {
                             drop(commit);
                             drop(admit);
                             let reason = error.to_string();
-                            if let Err(failure) = commands::fail_queued_run(
-                                &server.store,
-                                &server.state,
-                                &server.events,
+                            if let Err(failure) = fail_queued_run(
+                                &deps.store,
+                                &deps.state,
+                                &deps.events,
                                 &run,
                                 &reason,
-                                &server.runs,
+                                &deps.runs,
                             )
                             .await
                             {
@@ -565,9 +602,9 @@ async fn work(
                     // holds and re-check the channel under it: revocation wins
                     // leaves the run queued instead of starting and failing it
                     // after the owner already saw success.
-                    let revoking = server.links.lock_revocations().await;
-                    let still_online = server.state.lock().is_ok_and(|state| {
-                        bot_computer_online(&state, &server.links, pending.bot.id)
+                    let revoking = deps.links.lock_revocations().await;
+                    let still_online = deps.state.lock().is_ok_and(|state| {
+                        bot_computer_online(&state, &deps.links, pending.bot.id)
                     });
                     if !still_online {
                         drop(commit);
@@ -575,14 +612,8 @@ async fn work(
                         drop(admit);
                         continue;
                     }
-                    match commands::start_run(
-                        &server.store,
-                        &server.state,
-                        &server.events,
-                        &pending,
-                        &server.runs,
-                    )
-                    .await
+                    match start_run(&deps.store, &deps.state, &deps.events, &pending, &deps.runs)
+                        .await
                     {
                         // The run was stopped before it could start; the pump
                         // keeps working the queue behind it.
@@ -625,38 +656,38 @@ async fn work(
                         );
                     });
                     let outcome = commands::finish_run(
-                        &server.store,
-                        &server.state,
-                        &server.home,
-                        &server.blobs,
-                        server.instructions_only,
-                        &server.secrets,
-                        &server.model,
-                        &server.events,
-                        server.tool_timeout,
-                        &server.links,
-                        &server.screens,
-                        &server.approvals,
+                        &deps.store,
+                        &deps.state,
+                        &deps.home,
+                        &deps.blobs,
+                        deps.instructions_only,
+                        &deps.secrets,
+                        &deps.model,
+                        &deps.events,
+                        deps.tool_timeout,
+                        &deps.links,
+                        &deps.screens,
+                        &deps.approvals,
                         pending,
-                        &server.runs,
-                        &server.expiry,
+                        &deps.runs,
+                        &deps.expiry,
                     )
                     .instrument(run_span.clone())
                     .await;
                     match outcome {
                         Ok(commands::Finished::Completed(events)) => {
-                            log_run_finish(&server, &run, started_at, &run_span);
+                            log_run_finish(&deps, &run, started_at, &run_span);
                             for event in events {
-                                let _ = server.events.send(event);
+                                let _ = deps.events.send(event);
                             }
                         }
                         Ok(commands::Finished::Waiting) => {
-                            resume_if_free(&server, run.id).await;
-                            log_run_finish(&server, &run, started_at, &run_span);
+                            resume_if_free(&deps, run.id).await;
+                            log_run_finish(&deps, &run, started_at, &run_span);
                         }
                         // The stop command already recorded the end.
                         Ok(commands::Finished::Cancelled) => {
-                            log_run_finish(&server, &run, started_at, &run_span);
+                            log_run_finish(&deps, &run, started_at, &run_span);
                         }
                         Err(error) => {
                             // The run stays in the record; the next start reports it.
@@ -681,12 +712,12 @@ async fn work(
 
 /// Records the end of a run, with the usage the record now holds.
 fn log_run_finish(
-    server: &SpaceServer,
+    deps: &RunDeps,
     run: &RunView,
     started: std::time::Instant,
     span: &tracing::Span,
 ) {
-    let (outcome, usage) = server
+    let (outcome, usage) = deps
         .state
         .lock()
         .ok()
@@ -898,19 +929,19 @@ fn next_queued(
 /// The run may wait again on a later action. A screen that was given back
 /// while the wait was recorded resumes the run instead of stranding it. The
 /// screen control owns the settlement; the pump only wakes what it settled.
-async fn resume_if_free(server: &Arc<SpaceServer>, run: Id) {
+async fn resume_if_free(deps: &RunDeps, run: Id) {
     let settled = crate::screens::resume_if_free(
         crate::screens::ControlResume {
-            state: &server.state,
-            screens: &server.screens,
-            store: &server.store,
-            events: &server.events,
+            state: &deps.state,
+            screens: &deps.screens,
+            store: &deps.store,
+            events: &deps.events,
         },
         run,
     )
     .await;
     if let Some(bot) = settled {
-        server.runs.enqueue(server, bot);
+        deps.runs.enqueue_deps(deps, bot);
     }
 }
 

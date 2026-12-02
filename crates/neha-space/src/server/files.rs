@@ -266,7 +266,7 @@ pub(super) async fn bot_message(
     };
     broadcast(&server, &outcome.events);
     for bot in outcome.queued {
-        server.runs.enqueue(&server, bot);
+        server.runs.enqueue_deps(&server.run_deps(), bot);
     }
 
     Ok(Json(outcome.result))

@@ -54,7 +54,7 @@ impl Running {
             .worker_runtime
             .clone()
             .map(|runtime| crate::workers::spawn(Arc::clone(&server), runtime));
-        server.runs.wake_all(&server);
+        server.runs.wake_all_deps(&server.run_deps());
         let invite_base = server
             .public_url
             .clone()

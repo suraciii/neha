@@ -24,7 +24,7 @@ use crate::config::{Config, Storage};
 use crate::conversation::drafts::MessageDraft;
 use crate::model::ModelClient;
 use crate::proxy::TrustedProxies;
-use crate::runs::RunQueue;
+use crate::runs::{RecoveryPlan, RunDeps, RunQueue, known_usage};
 use crate::secrets::Secrets;
 use crate::state::RunStatus;
 use crate::store::{AppendRequest, Projection, Store, StoreError};
@@ -125,6 +125,38 @@ fn is_real_directory(path: &std::path::Path) -> bool {
     std::fs::symlink_metadata(path)
         .map(|metadata| !metadata.file_type().is_symlink() && metadata.is_dir())
         .unwrap_or(false)
+}
+
+impl RunQueue {
+    /// Wakes the Bot's pump, starting one when it is not running.
+    ///
+    /// The record already holds the run, so a lost wake-up, or a pump that
+    /// ended after a store failure, is healed by the next wake or start.
+    ///
+    /// This is the original public entry point. The pump itself receives only
+    /// the narrow run-dependency bundle.
+    ///
+    /// ```
+    /// use neha::id::Id;
+    /// use neha_space::runs::RunQueue;
+    /// use neha_space::SpaceServer;
+    /// use std::sync::Arc;
+    ///
+    /// let _: fn(&RunQueue, &Arc<SpaceServer>, Id) = RunQueue::enqueue;
+    /// let _: fn(&RunQueue, &Arc<SpaceServer>) = RunQueue::wake_all;
+    /// ```
+    pub fn enqueue(&self, server: &Arc<SpaceServer>, bot: Id) {
+        self.enqueue_deps(&server.run_deps(), bot);
+    }
+
+    /// Wakes every Bot that has a run waiting in the record.
+    ///
+    /// A start after a stop and a Computer connecting or leaving need it: the
+    /// pumps then work the record in its own order, so no wake-up has to be
+    /// remembered.
+    pub fn wake_all(&self, server: &Arc<SpaceServer>) {
+        self.wake_all_deps(&server.run_deps());
+    }
 }
 
 impl SpaceServer {
@@ -243,37 +275,37 @@ impl SpaceServer {
 
         Ok(Self {
             home,
-            _home_lock: home_lock,
-            store,
+            _home_lock: Arc::new(home_lock),
+            store: Arc::new(store),
             identity,
-            blobs,
+            blobs: Arc::new(blobs),
             storage,
             invite: Mutex::new(invite),
             login: Mutex::new(LoginLimiter::default()),
             joins: Mutex::new(LoginLimiter::default()),
             authenticators: crate::authenticator::Challenges::default(),
             passkeys: None,
-            state: Mutex::new(state),
-            secrets,
+            state: Arc::new(Mutex::new(state)),
+            secrets: Arc::new(secrets),
             catalog,
-            model,
+            model: Arc::new(model),
             events,
             revocations,
             stopping,
             tool_timeout,
-            links: if worker_runtime.is_some() {
+            links: Arc::new(if worker_runtime.is_some() {
                 ComputerLinks::with_hosted_workers()
             } else {
                 ComputerLinks::new()
-            },
-            screens: crate::screens::Screens::default(),
+            }),
+            screens: Arc::new(crate::screens::Screens::default()),
             presence: crate::presence::Presence::with_clock(presence_clock),
             pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
-            approvals: tokio::sync::Mutex::new(()),
+            approvals: Arc::new(tokio::sync::Mutex::new(())),
             groups: crate::commands::GroupLocks::default(),
             computer_assignments: tokio::sync::Mutex::new(()),
             provider_writes: tokio::sync::Mutex::new(()),
-            provider_commit: tokio::sync::Mutex::new(()),
+            provider_commit: Arc::new(tokio::sync::Mutex::new(())),
             library: tokio::sync::Mutex::new(()),
             roles: tokio::sync::Mutex::new(()),
             instructions_only,
@@ -283,7 +315,7 @@ impl SpaceServer {
             device_polls: Mutex::new(PairLimiter::default()),
             pair_work: tokio::sync::Semaphore::new(ANONYMOUS_PAIR_PERMITS),
             start_ticket: Mutex::new(None),
-            closed: AtomicBool::new(false),
+            closed: Arc::new(AtomicBool::new(false)),
             ws_clients: AtomicU64::new(0),
             live_sockets: AtomicU64::new(0),
             workers_running: AtomicU64::new(0),
@@ -343,6 +375,29 @@ impl SpaceServer {
     /// Returns whether the Space has stopped accepting work.
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    /// Returns the narrow capabilities a Run pump owns.
+    pub(crate) fn run_deps(&self) -> RunDeps {
+        RunDeps {
+            _home_lock: Arc::clone(&self._home_lock),
+            store: Arc::clone(&self.store),
+            state: Arc::clone(&self.state),
+            home: self.home.clone(),
+            blobs: Arc::clone(&self.blobs),
+            instructions_only: self.instructions_only,
+            secrets: Arc::clone(&self.secrets),
+            model: Arc::clone(&self.model),
+            events: self.events.clone(),
+            tool_timeout: self.tool_timeout,
+            links: Arc::clone(&self.links),
+            screens: Arc::clone(&self.screens),
+            approvals: Arc::clone(&self.approvals),
+            provider_commit: Arc::clone(&self.provider_commit),
+            runs: Arc::clone(&self.runs),
+            expiry: self.expiry.clone(),
+            closed: Arc::clone(&self.closed),
+        }
     }
 
     /// Waits for every accepted upgrade handler to end, bounded.
@@ -1354,7 +1409,7 @@ async fn recover_interrupted(store: &Store, state: &Mutex<SpaceState>) -> Result
                 let mut state = state
                     .lock()
                     .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
-                if matches!(plan, commands::RecoveryPlan::Final { .. }) {
+                if matches!(plan, RecoveryPlan::Final { .. }) {
                     state.mark_final_recovered(run.id);
                 } else if resume.is_none() {
                     state.mark_recovered(run.id);
@@ -1433,7 +1488,7 @@ async fn fail_interrupted(
     let message = Id::new();
     let text = format!("I could not continue after the interruption: {reason}.");
     let error = format!("the Space stopped before the run finished: {reason}");
-    let usage = commands::known_usage(state, run.id);
+    let usage = known_usage(state, run.id);
     let drafts = vec![
         MessageDraft::bot_reply(run.bot, run.acting, run.chat, message, text.clone(), run.id)
             .into_draft(),

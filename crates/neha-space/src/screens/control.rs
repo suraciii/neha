@@ -1118,7 +1118,7 @@ async fn wait_out_grace(server: std::sync::Weak<SpaceServer>, grace: crate::scre
                     notify_control_change(&active.links, &active.state, &change);
                     drop(ordering);
                     if resumed {
-                        active.runs.enqueue(&active, change.bot());
+                        active.runs.enqueue_deps(&active.run_deps(), change.bot());
                     }
                     return;
                 }
@@ -1296,7 +1296,7 @@ pub(crate) async fn end_lost_input(
     notify_control_change(&server.links, &server.state, &change);
     drop(ordering);
     if resumed {
-        server.runs.enqueue(server, change.bot());
+        server.runs.enqueue_deps(&server.run_deps(), change.bot());
     }
 
     LostInputEnd::Ended
@@ -1566,7 +1566,7 @@ pub(crate) async fn release_control(server: &Arc<SpaceServer>, session: &str) ->
             notify_control_change(&server.links, &server.state, &change);
             drop(ordering);
             if resumed {
-                server.runs.enqueue(server, change.bot());
+                server.runs.enqueue_deps(&server.run_deps(), change.bot());
             }
             ReleaseOutcome::Released
         }
