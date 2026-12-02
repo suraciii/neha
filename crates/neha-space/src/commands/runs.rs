@@ -1,8 +1,8 @@
 //! Run admission, status, stop, completion, and resume orchestration.
 //!
 //! This module owns the command surface, queue lifecycle entry points, and
-//! terminal event writes. The parent module retains the Model execution loop
-//! and the recovery-plan construction used before a resumed run starts.
+//! terminal event writes, and recovery planning. The parent module retains
+//! the Model execution loop.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -13,9 +13,10 @@ use neha::id::Id;
 use neha::record::{ActionStatus as RecordedActionStatus, Author, Event, EventDraft, EventKind};
 use neha::seq::Seq;
 use neha::surface::ThinkingLevel;
-use neha_computer::Picture;
+use neha::vault::{VaultKind, secret_variable};
+use neha_computer::{Action, Picture};
 use neha_loop::model::Message as LoopMessage;
-use neha_loop::{Resume, RunOutcome, Yield, call_id};
+use neha_loop::{RecordedCall as LoopCall, Resume, RunOutcome, Yield, call_id};
 use serde_json::{Value, json};
 
 use crate::blobs::Blobs;
@@ -27,18 +28,17 @@ use crate::model::ModelClient;
 use crate::runs::RunQueue;
 use crate::secrets::Secrets;
 use crate::server::ApiError;
-use crate::state::{BotView, ModelView, ProviderView, RunStatus, State};
-use crate::store::{AppendRequest, Store};
+use crate::state::{BotView, ModelView, ProviderView, RunStatus, State, VaultRequestView};
+use crate::store::{AppendRequest, Store, StoredVaultValue};
 
 #[cfg(any(test, feature = "test-support"))]
 use super::pause_wait_before_record;
 use super::{
-    CommandContext, Compactor, McpCatalog, OfferedTools, Outcome, PromptParts, RunLog, append,
-    apply, build_history, call_matches_action, compaction_span, existing, existing_outcome,
+    CommandContext, Compactor, McpCatalog, OfferedTools, Outcome, PromptParts, RunLog, Scrubbed,
+    append, apply, build_history, call_matches_action, compaction_span, existing, existing_outcome,
     finish_run_with, history_messages_for_run, is_memory_call, is_plan_call, is_vault_call,
-    json_error, load_resume_continuation, offered_tools, preflight_bot, prepare_recovery,
-    prepare_resume, read, record_recovered_step, recorded_model_name, replay_pictures,
-    replayed_memory_answer, replayed_plan_answer, replayed_vault_answer, resumed_access,
+    json_error, offered_tools, open_stored_vault_value, preflight_bot, read, recorded_model_name,
+    refresh_vault_value, replayed_memory_answer, replayed_plan_answer, replayed_vault_answer,
     screens_offered, store_error, system_prompt_with_skills,
 };
 
@@ -1631,4 +1631,1243 @@ fn completion_drafts(
     });
 
     (drafts, result)
+}
+
+/// The current value projection for an entry this delivery may use.
+///
+/// `None` means the entry is gone or this Bot may no longer use it.
+fn current_vault_value(
+    state: &Mutex<State>,
+    owner: Id,
+    bot: Id,
+    entry: Id,
+) -> Result<Option<VaultValueRef>, ()> {
+    let state = state.lock().map_err(|_| ())?;
+    Ok(state
+        .usable_vault_entries(owner, bot)
+        .into_iter()
+        .find(|view| view.entry == entry)
+        .map(|view| VaultValueRef {
+            entry: view.entry,
+            owner: view.owner,
+            sealed: view.sealed,
+            strict: None,
+        }))
+}
+
+/// Opens the value the record names for one entry, retrying a changed projection.
+///
+/// The initial rows come from the selection's batch query. Every open result is
+/// classified against a projection read after it: a removed entry or revoked Bot
+/// is unavailable, a stable missing or corrupt row is unreadable, and a healthy
+/// replacement re-reads only this entry before the bounded retry expires.
+pub(super) async fn read_selected_vault_value(
+    store: &Store,
+    state: &Mutex<State>,
+    secrets: &Secrets,
+    owner: Id,
+    bot: Id,
+    selected: VaultValueRef,
+    values: &mut HashMap<Id, StoredVaultValue>,
+) -> Result<VaultRead, String> {
+    read_selected_vault_value_bounded(
+        store,
+        state,
+        secrets,
+        owner,
+        bot,
+        selected,
+        values,
+        VAULT_DELIVERY_ATTEMPTS,
+    )
+    .await
+}
+
+/// The bounded form of [`read_selected_vault_value`], with the retry count the
+/// caller allows. Tests use one attempt to pin what a final replacement leaves
+/// behind.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn read_selected_vault_value_bounded(
+    store: &Store,
+    state: &Mutex<State>,
+    secrets: &Secrets,
+    owner: Id,
+    bot: Id,
+    mut selected: VaultValueRef,
+    values: &mut HashMap<Id, StoredVaultValue>,
+    attempts: usize,
+) -> Result<VaultRead, String> {
+    // The last generation an attempt actually tried, not the one the
+    // projection names after a final replacement: the old value is what the
+    // Computer may already hold, and the caller must be able to keep failing
+    // closed on it.
+    let mut attempted = selected.sealed;
+    for _ in 0..attempts {
+        attempted = selected.sealed;
+        let opened = open_stored_vault_value(
+            secrets,
+            selected.entry,
+            selected.owner,
+            selected.sealed,
+            values,
+        );
+        let Some(current) = current_vault_value(state, owner, bot, selected.entry)
+            .map_err(|_| "the Space state is locked".to_owned())?
+        else {
+            return Ok(VaultRead::Unavailable);
+        };
+        if current.owner != selected.owner || current.sealed != selected.sealed {
+            selected = current;
+            refresh_vault_value(store, selected.entry, values)
+                .await
+                .map_err(|error| format!("cannot read the Vault entry: {error}"))?;
+            continue;
+        }
+
+        return Ok(match opened {
+            Ok(value) => VaultRead::Value(value),
+            Err(_) => VaultRead::Unreadable(attempted),
+        });
+    }
+
+    Ok(VaultRead::Unreadable(attempted))
+}
+
+/// Reads the Vault entries one Bot may use for one User into its actions' env.
+///
+/// Only entries of kind `secret` have an exit in this build: each arrives under
+/// the variable its name derives. The selected rows are queried in one batch.
+/// A value the Space cannot read is left out of this delivery: the other entries
+/// still arrive, and the action runs. The unreadable entries are named so a
+/// strict caller can refuse value-free; no value or failure text is returned. An
+/// entry the User removed or a Bot may no longer use is unavailable, not
+/// unreadable.
+pub(super) async fn secret_environment(
+    store: &Store,
+    state: &Mutex<State>,
+    secrets: &Secrets,
+    owner: Id,
+    bot: Id,
+) -> Result<(Vec<SecretEnv>, Vec<UnreadableSecret>), String> {
+    let entries = vault_secret_entries(state, owner, bot)?;
+    let ids: Vec<Id> = entries.iter().map(|(selected, _)| selected.entry).collect();
+    let mut values = store
+        .vault_values_for(&ids)
+        .await
+        .map_err(|error| format!("cannot read the Vault entries: {error}"))?;
+    let mut environment = Vec::with_capacity(entries.len());
+    let mut unreadable = Vec::new();
+    for (selected, name) in entries {
+        // A name the Vault accepted derives a variable: the name's alphabet
+        // and the reserved-name rule were checked before the entry was saved.
+        let variable = secret_variable(&name)
+            .map_err(|error| format!("the Vault entry \"{name}\" cannot be delivered: {error}"))?;
+        match read_selected_vault_value(store, state, secrets, owner, bot, selected, &mut values)
+            .await?
+        {
+            VaultRead::Value(value) => environment.push(SecretEnv {
+                entry: selected.entry,
+                variable,
+                value,
+            }),
+            VaultRead::Unreadable(sealed) => {
+                tracing::warn!(
+                    target: "neha::vault",
+                    event = "vault.fail",
+                    entry = %selected.entry,
+                    name = %name,
+                    "cannot read a Vault entry; leaving it out of the delivery"
+                );
+                unreadable.push(UnreadableSecret {
+                    entry: selected.entry,
+                    name,
+                    sealed,
+                });
+            }
+            VaultRead::Unavailable => {}
+        }
+    }
+
+    Ok((environment, unreadable))
+}
+
+/// The Vault entries one Bot may use for one User, with their current projection.
+///
+/// Only entries of kind `secret` have an exit in this build. The list is read
+/// from the record now, so an entry the User removed while the run works is
+/// already gone.
+fn vault_secret_entries(
+    state: &Mutex<State>,
+    owner: Id,
+    bot: Id,
+) -> Result<Vec<(VaultValueRef, String)>, String> {
+    let state = state
+        .lock()
+        .map_err(|_| "the Space state is locked".to_owned())?;
+
+    Ok(state
+        .usable_vault_entries(owner, bot)
+        .into_iter()
+        .filter(|entry| entry.kind == VaultKind::Secret)
+        .map(|entry| {
+            (
+                VaultValueRef {
+                    entry: entry.entry,
+                    owner: entry.owner,
+                    sealed: entry.sealed,
+                    strict: None,
+                },
+                entry.name.clone(),
+            )
+        })
+        .collect())
+}
+
+/// Returns the environment a run's shell uses to reach its Space.
+///
+/// The token is issued per run and lives only in this process; the environment
+/// reaches only the shell action, never a Model request or the record.
+pub(super) fn bot_environment(
+    state: &Mutex<State>,
+    pending: &PendingRun,
+    workers: bool,
+    links: &ComputerLinks,
+) -> Result<Vec<(String, String)>, ApiError> {
+    let mut state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+    let Some(url) = state.url.clone() else {
+        return Ok(Vec::new());
+    };
+    let token = state.issue_bot_token(crate::state::BotToken {
+        bot: pending.bot.id,
+        chat: pending.chat.id(),
+        run: pending.run,
+        acting: pending.acting,
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(60 * 60),
+    });
+    // A worker-backed Hosted Computer reaches the Space on the deployment's
+    // private network, where the public origin is not what the listener
+    // names. The deployment gives both an internal origin and the public Host
+    // the guard expects. A Local Computer on the same Space keeps the origin
+    // its daemon can reach.
+    let kind = state
+        .computers
+        .get(&pending.computer)
+        .map(|computer| computer.kind.clone());
+    let worker_hosted = workers && kind.as_deref() == Some("hosted");
+    let url = if worker_hosted {
+        std::env::var("NEHA_BOT_SPACE_URL").unwrap_or(url)
+    } else if kind.as_deref() == Some("local") {
+        // A Local Computer may be on another machine: its daemon reports the
+        // origin it reaches, and a shell command must use that origin rather
+        // than the Space's own listening address. A process-local Hosted
+        // Computer runs inside the Space and never reports an origin.
+        links.origin(pending.computer).unwrap_or(url)
+    } else {
+        url
+    };
+    let mut environment = vec![
+        ("NEHA_BOT_TOKEN".to_owned(), token),
+        ("NEHA_SPACE_URL".to_owned(), url),
+        ("NEHA_CHAT".to_owned(), pending.chat.id().to_string()),
+    ];
+    if worker_hosted
+        && let Ok(host) = std::env::var("NEHA_BOT_HOST")
+        && !host.trim().is_empty()
+    {
+        environment.push(("NEHA_BOT_HOST".to_owned(), host));
+    }
+
+    Ok(environment)
+}
+
+/// The access one started run's actions carry, fixed when the run started.
+///
+/// A record written before the access event existed has none pinned. It
+/// continues with the conservative granted access: no full access, no grants,
+/// and no writable directory, so an old record cannot widen what its run
+/// reaches.
+pub(super) fn pinned_access(run: &crate::state::RunView) -> crate::state::AccessView {
+    run.access
+        .clone()
+        .unwrap_or_else(|| crate::state::AccessView {
+            full_access: false,
+            grants: Vec::new(),
+            cwd_writable: false,
+        })
+}
+
+/// Returns the access a restored run continues with, or why it cannot.
+///
+/// A run that has not started takes the Bot's current access, because its
+/// start records that snapshot. A started run keeps the access it pinned. A
+/// record written before the directory marker existed cannot tell whether its
+/// directory was a write root the User named for that run, and the daemon has
+/// no way to treat a working directory as read-only: such a run fails with a
+/// message that asks the User to send it again instead of restoring a write
+/// root the old record never authorized.
+pub(super) fn resumed_access(
+    run: &crate::state::RunView,
+    bot: &BotView,
+) -> Result<crate::state::AccessView, ApiError> {
+    let access = if run.started.is_none() {
+        crate::state::AccessView {
+            full_access: bot.full_access,
+            grants: bot.grants.clone(),
+            cwd_writable: run.cwd_writable,
+        }
+    } else {
+        pinned_access(run)
+    };
+    if run.cwd.is_some() && !access.cwd_writable {
+        return Err(ApiError::conflict(
+            "this run was recorded before Neha marked its directory writable; send the message again",
+        ));
+    }
+
+    Ok(access)
+}
+
+/// The write access one run's actions carry to its Computer.
+///
+/// The access is the one the run pinned when it started, so a change to the
+/// Bot's access afterwards applies to the next run. The run's working
+/// directory is a write root for that run alone: the owner named it for this
+/// work, so the Bot writes there without a grant and without an approval
+/// card, and it grants nothing to a later run. Full access adds no directory:
+/// the Computer ignores the roots a full-access frame carries.
+pub(super) fn run_access(
+    access: &crate::state::AccessView,
+    cwd: Option<&str>,
+) -> neha_computer::channel::AccessFrame {
+    let mut write_roots = access.grants.clone();
+    if !access.full_access
+        && access.cwd_writable
+        && let Some(cwd) = cwd
+    {
+        write_roots.push(cwd.to_owned());
+    }
+
+    neha_computer::channel::AccessFrame {
+        full_access: access.full_access,
+        write_roots,
+    }
+}
+
+/// Records the step a recovered final reply belongs to, when the Space
+/// stopped between the reply and its step.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn record_recovered_step(
+    store: &Store,
+    state: &Mutex<State>,
+    events: &tokio::sync::broadcast::Sender<Event>,
+    bot: Id,
+    acting: Id,
+    run: Id,
+    step: u32,
+    usage: neha::usage::Usage,
+) -> Result<(), ApiError> {
+    let already = state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .runs
+        .get(&run)
+        .is_some_and(|view| view.steps.iter().any(|step_view| step_view.index == step));
+    if already {
+        return Ok(());
+    }
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::RunStep,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "step": step,
+                "usage": usage,
+                "tool_calls": 0,
+            }),
+        )
+        .acting(acting),
+    ];
+    let appended = store
+        .append(AppendRequest::new(
+            Id::new(),
+            format!("recover-step:{run}:{step}"),
+            drafts,
+        ))
+        .await
+        .map_err(store_error)?;
+    if !appended.existing {
+        apply(state, &appended.events)?;
+    }
+    for event in appended.events {
+        let _ = events.send(event);
+    }
+    Ok(())
+}
+
+/// Whether one never-returned action can be checked from a file.
+///
+/// Only a Computer write has an effect the Space can check from outside; a
+/// server's tool or a skill's script has no file the Space may trust.
+pub(super) fn a_write_can_be_verified(action: &crate::state::ActionView) -> bool {
+    action.tool == neha_loop::tools::WRITE_FILE && action.server.is_none() && action.skill.is_none()
+}
+
+/// Verifies one action that started before the Space stopped.
+///
+/// Only a write has an effect the Space can check from outside: the file must
+/// hold exactly the content the action was asked to write. A missing or
+/// different file is unknown, not a failure, because the action may have
+/// written and something else changed it later. The Computer's own read error
+/// is remote, untrusted text: it may echo a Vault value the Computer already
+/// holds, so a failed read reports a fixed value-free answer instead of it.
+pub(super) async fn verify_recovered_action<R: neha_computer::ComputerRuntime>(
+    runtime: &R,
+    action: &crate::state::ActionView,
+) -> Result<(String, Option<String>), String> {
+    let arguments = action.arguments.to_string();
+    let parsed = neha_loop::tools::action(&action.tool, &arguments)
+        .map_err(|error| format!("its recorded arguments cannot be read: {error}"))?;
+    let Action::WriteFile { path, content } = parsed else {
+        return Err(format!("a {} action has no verifiable effect", action.tool));
+    };
+    match runtime.read_bytes(&path).await {
+        Ok(bytes) if bytes == content.as_bytes() => Ok((
+            format!("the file {path} holds the content the action was asked to write"),
+            None,
+        )),
+        Ok(_) => Err(format!(
+            "the file {path} does not hold the content the action was asked to write"
+        )),
+        // The Computer's answer text is not the record's to trust: it is never
+        // echoed to the Model or recorded.
+        Err(_) => Err("the file cannot be read".to_owned()),
+    }
+}
+
+/// The reply one interrupted action that cannot be verified fails its run with.
+///
+/// The detail is a fixed sentence or a static local message; it never carries
+/// the Computer's own error text.
+pub(super) fn unrecoverable_action_reply(detail: &str) -> String {
+    format!(
+        "I stopped while an action was running. Its result is unknown: {detail}. I did not run it again."
+    )
+}
+
+/// Records the verified result of one action that started before a stop.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn record_recovered_action(
+    store: &Store,
+    state: &Mutex<State>,
+    events: &tokio::sync::broadcast::Sender<Event>,
+    pending: &PendingRun,
+    action: &crate::state::ActionView,
+    output: String,
+    error: Option<String>,
+    status: RecordedActionStatus,
+    scrubbed: Scrubbed<'_>,
+) -> Result<(), ApiError> {
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::ActionFinished,
+            Author::Bot(pending.bot.id),
+            json!({
+                "run": pending.run,
+                "step": action.step,
+                "action": action.id,
+                "tool": action.tool,
+                "status": status,
+                "output": scrubbed.text(&output),
+                "truncated": false,
+                "omitted_bytes": 0,
+                "error": error.map(|error| scrubbed.text(&error)),
+            }),
+        )
+        .acting(pending.acting),
+    ];
+    let appended = store
+        .append(AppendRequest::new(
+            Id::new(),
+            format!("recover-action:{}", action.id),
+            drafts,
+        ))
+        .await
+        .map_err(store_error)?;
+    if !appended.existing {
+        apply(state, &appended.events)?;
+    }
+    for event in appended.events {
+        let _ = events.send(event);
+    }
+    Ok(())
+}
+
+/// Loads the provider-native state a resumed step needs.
+pub(super) async fn load_resume_continuation(
+    store: &Store,
+    run: Id,
+    resume: &mut Option<Resume>,
+) -> Result<(), ApiError> {
+    let Some(waiting) = resume.as_mut() else {
+        return Ok(());
+    };
+    waiting.continuation = store
+        .continuation(run, waiting.step)
+        .await
+        .map_err(store_error)?;
+
+    Ok(())
+}
+
+/// The pictures a record's actions name, loaded and verified for a replay.
+///
+/// An action's picture is a Blob named by its digest, so a replay loads the
+/// bytes the record points at and checks what it found: bytes that no longer
+/// hash to the recorded SHA-256, or that are not a JPEG this build reads, are
+/// skipped. The action's result still replays as its text, as the live path
+/// drops a picture it cannot use rather than lose the action.
+pub(super) async fn recorded_pictures(
+    blobs: &Blobs,
+    run: &crate::state::RunView,
+) -> HashMap<String, Picture> {
+    let mut pictures = HashMap::new();
+    for digest in run
+        .actions
+        .iter()
+        .filter_map(|action| action.image.as_deref())
+    {
+        if pictures.contains_key(digest) {
+            continue;
+        }
+        if let Ok(bytes) = blobs.get(digest).await
+            && let Some(picture) = recorded_picture(digest, bytes)
+        {
+            pictures.insert(digest.to_owned(), picture);
+        }
+    }
+
+    pictures
+}
+
+/// Returns the picture one record entry names, when the stored bytes are the
+/// ones it names and are a JPEG this build reads.
+///
+/// A record entry is a digest, never the bytes: a Blob store that answered with
+/// different bytes, or with bytes that no longer decode, must not reach the
+/// Model as a picture. The action's result is still replayed without it.
+fn recorded_picture(digest: &str, bytes: Vec<u8>) -> Option<Picture> {
+    if crate::blobs::digest(&bytes) != digest {
+        return None;
+    }
+
+    Picture::from_jpeg(bytes)
+}
+
+/// Loads the pictures a replay may forward to a run's Model.
+///
+/// A Model that cannot read images is sent no pixels: the Blob stays in the
+/// record and the action's text is what the Model reads. The run's Model is
+/// the same one its adapter names, so the history cannot carry an image the
+/// Model would refuse.
+pub(super) async fn replay_pictures(
+    blobs: &Blobs,
+    run: &crate::state::RunView,
+    reads_images: bool,
+) -> HashMap<String, Picture> {
+    if !reads_images {
+        return HashMap::new();
+    }
+
+    recorded_pictures(blobs, run).await
+}
+
+/// Rebuilds the Messages and the [`Resume`] one waiting run continues from.
+///
+/// Walks the record's replies in step order: every completed step becomes the
+/// assistant Message with its calls and one tool result per recorded action,
+/// and the waiting step becomes a `Resume` whose calls before `from` already
+/// have their results. A step whose actions do not line up with its calls, or
+/// an action that started and never finished, cannot be resumed.
+pub(super) fn prepare_resume(
+    state: &Mutex<State>,
+    run: &crate::state::RunView,
+    mcp: &McpCatalog,
+    pictures: &HashMap<String, Picture>,
+) -> Result<(Vec<neha_loop::Message>, Resume, neha::usage::Usage), ApiError> {
+    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+    if run
+        .actions
+        .iter()
+        .any(|action| action.status == RecordedActionStatus::Unknown)
+    {
+        return Err(ApiError::internal(
+            "an action started and never returned; it cannot run again",
+        ));
+    }
+    // A run that waits for a credential request continues from that request,
+    // not from an approval: the request names the step and the call the saved
+    // entry answers.
+    if let Some(request) = state.saved_vault_request(run.id) {
+        return prepare_vault_resume(&state, run, request, mcp, pictures);
+    }
+    let approval = state
+        .approvals
+        .iter()
+        .filter(|view| view.run == run.id && view.decided == Some(true))
+        .max_by_key(|view| view.seq)
+        .ok_or_else(|| ApiError::internal("the run has no allowed approval"))?;
+    let replies = state.run_replies(run.id);
+    let reply = replies
+        .iter()
+        .find(|reply| reply.step == approval.step)
+        .ok_or_else(|| ApiError::internal("the waiting step has no recorded reply"))?;
+    // The position is the record's own ordinal, never a call identifier the
+    // Model chose: duplicate identifiers must not let a finished call run
+    // again under another call's approval.
+    let from = usize::try_from(approval.index)
+        .map_err(|_| ApiError::internal("the approval index is out of range"))?;
+    if from >= reply.calls.len() {
+        return Err(ApiError::internal("the approval index is out of range"));
+    }
+
+    let mut messages = history_messages_for_run(
+        &state,
+        run.chat,
+        run.bot,
+        run.acting,
+        run.started.unwrap_or(run.seq),
+        Some(run.message),
+    );
+    let mut base_usage = neha::usage::Usage::default();
+    for recorded in replies.iter().filter(|reply| reply.step < approval.step) {
+        let completed = run
+            .steps
+            .iter()
+            .find(|step| step.index == recorded.step)
+            .ok_or_else(|| ApiError::internal("a reply has no completed step"))?;
+        if completed.tool_calls as usize != recorded.calls.len() {
+            return Err(ApiError::internal("a step's calls do not match its result"));
+        }
+        let actions: Vec<&crate::state::ActionView> = run
+            .actions
+            .iter()
+            .filter(|action| action.step == recorded.step)
+            .collect();
+        append_replay(
+            &state,
+            run.id,
+            &mut messages,
+            recorded.step,
+            recorded,
+            &actions,
+            &completed.skipped,
+            mcp,
+            pictures,
+        )
+        .map_err(ApiError::internal)?;
+        base_usage += recorded.usage.unwrap_or_default();
+    }
+    let step_actions: Vec<&crate::state::ActionView> = run
+        .actions
+        .iter()
+        .filter(|action| action.step == approval.step)
+        .collect();
+    // The calls the card's step skipped before it waited are a prefix of the
+    // replayed results, recorded with the card.
+    let skipped = state.wait_skips.get(&run.id).cloned().unwrap_or_default();
+    // Exactly the Computer actions before the approved one have results, each
+    // at its own position and with the same tool and arguments. A memory call
+    // before the approved one leaves no action; the resumed step runs it
+    // again.
+    append_results(
+        &state,
+        run.id,
+        &mut messages,
+        approval.step,
+        &reply.calls[..from],
+        &step_actions,
+        &skipped,
+        mcp,
+        pictures,
+    )
+    .map_err(ApiError::internal)?;
+    let approved = &reply.calls[from];
+    if approved.tool != approval.tool
+        || approved.server != approval.server
+        || approved.arguments != approval.arguments
+    {
+        return Err(ApiError::internal(
+            "the approval does not name its position's call",
+        ));
+    }
+    let resume = Resume {
+        step: approval.step,
+        content: reply.content.clone(),
+        calls: reply
+            .calls
+            .iter()
+            .map(|call| LoopCall {
+                call: call.call.clone(),
+                tool: recorded_model_name(mcp, call),
+                server: call.server,
+                tool_name: call.server.map(|_| call.tool.clone()),
+                arguments: call.arguments.clone(),
+                refused: call.refused.clone(),
+            })
+            .collect(),
+        from,
+        approved_action: Some(approval.action),
+        usage: reply.usage.unwrap_or_default(),
+        recovered: false,
+        handoff: approval.handoff,
+        skipped,
+        observation_recorded: state.observed_after_handoff(run.id),
+        continuation: None,
+    };
+
+    Ok((messages, resume, base_usage))
+}
+
+/// Rebuilds the Messages and the [`Resume`] a credential request continues.
+///
+/// The request names the step and the call it answers, so the resume starts
+/// exactly there: the calls before it replay from the record, the Vault call
+/// itself asks the recorder for the saved entry's answer, and the step then
+/// continues with the calls after it.
+fn prepare_vault_resume(
+    state: &State,
+    run: &crate::state::RunView,
+    request: &VaultRequestView,
+    mcp: &McpCatalog,
+    pictures: &HashMap<String, Picture>,
+) -> Result<(Vec<neha_loop::Message>, Resume, neha::usage::Usage), ApiError> {
+    let replies = state.run_replies(run.id);
+    let reply = replies
+        .iter()
+        .find(|reply| reply.step == request.step)
+        .ok_or_else(|| ApiError::internal("the credential request's step has no recorded reply"))?;
+    // The position is the record's own ordinal, never a call identifier the
+    // Model chose: duplicate identifiers must not let a finished call run
+    // again under another call's card.
+    let from = usize::try_from(request.index)
+        .map_err(|_| ApiError::internal("the credential request index is out of range"))?;
+    let Some(call) = reply.calls.get(from) else {
+        return Err(ApiError::internal(
+            "the credential request index is out of range",
+        ));
+    };
+    if call.tool != neha_loop::tools::REQUEST_CREDENTIAL
+        || call.call != request.call
+        || call.server.is_some()
+    {
+        return Err(ApiError::internal(
+            "the credential request does not name its position's call",
+        ));
+    }
+
+    let mut messages = history_messages_for_run(
+        state,
+        run.chat,
+        run.bot,
+        run.acting,
+        run.started.unwrap_or(run.seq),
+        Some(run.message),
+    );
+    let mut base_usage = neha::usage::Usage::default();
+    for recorded in replies.iter().filter(|reply| reply.step < request.step) {
+        let completed = run
+            .steps
+            .iter()
+            .find(|step| step.index == recorded.step)
+            .ok_or_else(|| ApiError::internal("a reply has no completed step"))?;
+        if completed.tool_calls as usize != recorded.calls.len() {
+            return Err(ApiError::internal("a step's calls do not match its result"));
+        }
+        let actions: Vec<&crate::state::ActionView> = run
+            .actions
+            .iter()
+            .filter(|action| action.step == recorded.step)
+            .collect();
+        append_replay(
+            state,
+            run.id,
+            &mut messages,
+            recorded.step,
+            recorded,
+            &actions,
+            &[],
+            mcp,
+            pictures,
+        )
+        .map_err(ApiError::internal)?;
+        base_usage += recorded.usage.unwrap_or_default();
+    }
+    // The calls before the request replay from the record: a Computer result
+    // is the one the record gives back and a record operation's answer is the
+    // one it kept. The request's own call runs in the resumed step and the
+    // recorder answers it with the saved entry.
+    let step_actions: Vec<&crate::state::ActionView> = run
+        .actions
+        .iter()
+        .filter(|action| action.step == request.step)
+        .collect();
+    append_results(
+        state,
+        run.id,
+        &mut messages,
+        request.step,
+        &reply.calls[..from],
+        &step_actions,
+        &[],
+        mcp,
+        pictures,
+    )
+    .map_err(ApiError::internal)?;
+    let resume = Resume {
+        step: request.step,
+        content: reply.content.clone(),
+        calls: reply
+            .calls
+            .iter()
+            .map(|call| LoopCall {
+                call: call.call.clone(),
+                tool: recorded_model_name(mcp, call),
+                server: call.server,
+                tool_name: call.server.map(|_| call.tool.clone()),
+                arguments: call.arguments.clone(),
+                refused: call.refused.clone(),
+            })
+            .collect(),
+        from,
+        approved_action: None,
+        usage: reply.usage.unwrap_or_default(),
+        recovered: false,
+        handoff: false,
+        skipped: Vec::new(),
+        observation_recorded: false,
+        continuation: None,
+    };
+
+    Ok((messages, resume, base_usage))
+}
+
+/// Plans how one run this Space start found interrupted continues.
+///
+/// The record is replayed rather than guessed: a completed step becomes the
+/// assistant Message with its calls and one tool result per action; the step in
+/// flight becomes a `Resume` whose finished calls already have their results.
+/// An action that started and never returned is *not* run again: a write can
+/// be verified from its file, and anything else is refused as unresumable.
+pub(crate) fn prepare_recovery(
+    state: &Mutex<State>,
+    run: &crate::state::RunView,
+    mcp: &McpCatalog,
+    pictures: &HashMap<String, Picture>,
+) -> Result<RecoveryPlan, String> {
+    let state = state.lock().map_err(|_| "the state is locked".to_owned())?;
+    // A step is recorded only when it completed, one at a time from one.
+    for (position, step) in run.steps.iter().enumerate() {
+        if step.index != position as u32 + 1 {
+            return Err("its step numbers are not in order".to_owned());
+        }
+    }
+    let next_step = run.steps.last().map_or(1, |step| step.index + 1);
+    if run
+        .actions
+        .iter()
+        .any(|action| action.step == 0 || action.step > next_step)
+    {
+        return Err("its actions name a step the record does not hold".to_owned());
+    }
+    // The calls the step in flight skipped before its wait resume at their
+    // positions, recorded with the wait.
+    let skipped = state.wait_skips.get(&run.id).cloned().unwrap_or_default();
+
+    let mut history = history_messages_for_run(
+        &state,
+        run.chat,
+        run.bot,
+        run.acting,
+        run.started.unwrap_or(run.seq),
+        Some(run.message),
+    );
+    let replies = state.run_replies(run.id);
+    let mut base_usage = neha::usage::Usage::default();
+    for step in run.steps.iter().filter(|step| step.index < next_step) {
+        let reply = replies
+            .iter()
+            .find(|reply| reply.step == step.index)
+            .ok_or_else(|| format!("step {} has no recorded reply", step.index))?;
+        if reply.calls.len() as u32 != step.tool_calls {
+            return Err(format!(
+                "step {} does not hold every call it requested",
+                step.index
+            ));
+        }
+        let actions: Vec<&crate::state::ActionView> = run
+            .actions
+            .iter()
+            .filter(|action| action.step == step.index)
+            .collect();
+        append_replay(
+            &state,
+            run.id,
+            &mut history,
+            step.index,
+            reply,
+            &actions,
+            &step.skipped,
+            mcp,
+            pictures,
+        )?;
+        base_usage += reply.usage.unwrap_or_default();
+    }
+
+    // A recorded final step is the answer: the Space stopped before recording
+    // the run's end, not before the Model called again.
+    if let Some(last) = run.steps.last()
+        && last.tool_calls == 0
+    {
+        let reply = replies
+            .iter()
+            .find(|reply| reply.step == last.index)
+            .ok_or_else(|| format!("step {} has no recorded reply", last.index))?;
+        if reply.calls.is_empty() && !run.actions.iter().any(|action| action.step == last.index) {
+            let content = reply.content.clone().unwrap_or_default();
+            let silent = content.trim().is_empty() && allows_silent(&state, run);
+            return Ok(if content.trim().is_empty() && !silent {
+                RecoveryPlan::Final {
+                    text: "The Model returned an empty reply.".to_owned(),
+                    succeeded: false,
+                    usage: base_usage,
+                    record_step: None,
+                    reply_usage: neha::usage::Usage::default(),
+                }
+            } else {
+                RecoveryPlan::Final {
+                    text: content,
+                    succeeded: true,
+                    usage: base_usage,
+                    record_step: None,
+                    reply_usage: neha::usage::Usage::default(),
+                }
+            });
+        }
+    }
+    let Some(reply) = replies.iter().find(|reply| reply.step == next_step) else {
+        if run.actions.iter().any(|action| action.step == next_step) {
+            return Err(format!(
+                "step {} has actions but no recorded reply",
+                next_step
+            ));
+        }
+        return Ok(RecoveryPlan::Continue(Box::new(ContinuePlan {
+            next_step,
+            history,
+            resume: None,
+            base_usage,
+            unknown: None,
+        })));
+    };
+
+    if reply.calls.is_empty() {
+        // The Model's final answer was recorded; the Space stopped before the
+        // run's own end.
+        let actions: Vec<&crate::state::ActionView> = run
+            .actions
+            .iter()
+            .filter(|action| action.step == next_step)
+            .collect();
+        if !actions.is_empty() {
+            return Err(format!(
+                "step {} has a final answer but also actions",
+                next_step
+            ));
+        }
+        let usage = base_usage + reply.usage.unwrap_or_default();
+        let content = reply.content.clone().unwrap_or_default();
+        let silent = content.trim().is_empty() && allows_silent(&state, run);
+        return Ok(if content.trim().is_empty() && !silent {
+            RecoveryPlan::Final {
+                text: "The Model returned an empty reply.".to_owned(),
+                succeeded: false,
+                usage,
+                record_step: Some(next_step),
+                reply_usage: reply.usage.unwrap_or_default(),
+            }
+        } else {
+            RecoveryPlan::Final {
+                text: content,
+                succeeded: true,
+                usage,
+                record_step: Some(next_step),
+                reply_usage: reply.usage.unwrap_or_default(),
+            }
+        });
+    }
+
+    let actions: Vec<&crate::state::ActionView> = run
+        .actions
+        .iter()
+        .filter(|action| action.step == next_step)
+        .collect();
+    // The step continues at the first call without evidence that it finished.
+    // A Computer call has its action's result; a record call has its recorded
+    // answer or plan. Calls before that point replay from the record, and the
+    // call at it runs for real, so a write that never happened happens once
+    // and a write that happened is not repeated.
+    let mut action_iter = actions.iter();
+    let mut from = 0;
+    for (index, call) in reply.calls.iter().enumerate() {
+        let position = u32::try_from(index).unwrap_or(u32::MAX);
+        // A call the step recorded as skipped never ran and has no action: it
+        // is a replayed result. The position is the reply's own ordinal, so
+        // two Model-supplied calls that share an identifier stay
+        // distinguishable.
+        if skipped
+            .iter()
+            .any(|skip| skip.answers(position, &call.call))
+        {
+            from = index + 1;
+            continue;
+        }
+        if is_memory_call(call) {
+            if state.memory_answer(run.id, next_step, &call.call).is_none() {
+                from = index;
+                break;
+            }
+            from = index + 1;
+            continue;
+        }
+        // A refused plan call never wrote a plan, and its refusal is the
+        // result the reply keeps; a successful one has the list it wrote.
+        if is_plan_call(call) {
+            if call.refused.is_some() {
+                // A refusal recorded before the tool existed kept the failed
+                // Action it ran as. Consume that action when the record holds
+                // it, so the step's calls still line up with its results.
+                let historical = action_iter.as_slice().first().is_some_and(|action| {
+                    call_matches_action(action, call, mcp)
+                        && action.finished
+                        && action.status == RecordedActionStatus::Failed
+                });
+                if historical {
+                    action_iter.next();
+                }
+                from = index + 1;
+                continue;
+            }
+            if state.plan_write(run.id, next_step, &call.call).is_some() {
+                from = index + 1;
+                continue;
+            }
+            from = index;
+            break;
+        }
+        // A Vault call has its recorded answer when it finished; a request the
+        // User has not saved yet leaves the step at it. A save resumes the run
+        // through the request's own path, so only an answered call is evidence
+        // here.
+        if is_vault_call(call) {
+            if call.refused.is_some() {
+                // A refusal recorded before the Vault tool existed kept the
+                // failed Action it ran as. Consume that action when the record
+                // holds it, so the step's calls still line up with its results.
+                let historical = action_iter.as_slice().first().is_some_and(|action| {
+                    call_matches_action(action, call, mcp)
+                        && action.finished
+                        && action.status == RecordedActionStatus::Failed
+                });
+                if historical {
+                    action_iter.next();
+                }
+                from = index + 1;
+                continue;
+            }
+            if state.vault_answer(run.id, next_step, &call.call).is_some() {
+                from = index + 1;
+                continue;
+            }
+            from = index;
+            break;
+        }
+        let Some(action) = action_iter.next() else {
+            from = index;
+            break;
+        };
+        if !call_matches_action(action, call, mcp) {
+            return Err(format!(
+                "step {next_step}'s actions do not line up with its calls"
+            ));
+        }
+        if call.refused.is_some()
+            && !(action.finished && action.status == RecordedActionStatus::Failed)
+        {
+            // A refused call never runs, but the loop records its refusal as a
+            // failed result so the Model can read it; a replay keeps that
+            // result. A bare started refused action is not a safe replay.
+            return Err(format!(
+                "step {next_step}'s refused call has no recorded failure"
+            ));
+        }
+        from = index + 1;
+    }
+    if action_iter.next().is_some() {
+        return Err(format!(
+            "step {next_step} has actions after a call without a recorded result"
+        ));
+    }
+    if let Some(position) = actions
+        .iter()
+        .position(|action| action.status == RecordedActionStatus::Unknown)
+    {
+        // Actions run in order, so nothing after an unfinished action may have
+        // started. Only a write can be checked from its effect.
+        if position + 1 != actions.len() {
+            return Err(format!(
+                "step {next_step} has actions after one that never returned"
+            ));
+        }
+        if actions[position].finished {
+            // The Computer answered and its result was unknown (for example a
+            // lost channel). That is a terminal answer, not something to
+            // verify from the machine now.
+            return Err(format!(
+                "step {next_step}'s {} action returned an unknown result",
+                actions[position].tool
+            ));
+        }
+        // Only a Computer write is checked from a file. A server's tool is
+        // recorded under the name `write_file` too when the server gives such
+        // a tool; it must never be verified against the Computer's disk.
+        if !a_write_can_be_verified(actions[position]) {
+            return Err(format!(
+                "step {next_step}'s {} action never returned and cannot be verified",
+                actions[position].tool
+            ));
+        }
+        return Ok(RecoveryPlan::Continue(Box::new(ContinuePlan {
+            next_step,
+            history,
+            resume: None,
+            base_usage,
+            unknown: Some(actions[position].clone()),
+        })));
+    }
+    // The loop inserts the assistant Message itself when it rebuilds a
+    // resumed step; the history ends with the results the calls before `from`
+    // gave back: a Computer result or a recorded memory answer.
+    append_results(
+        &state,
+        run.id,
+        &mut history,
+        next_step,
+        &reply.calls[..from],
+        &actions,
+        &skipped,
+        mcp,
+        pictures,
+    )?;
+    let calls: Vec<LoopCall> = reply
+        .calls
+        .iter()
+        .map(|call| LoopCall {
+            call: call.call.clone(),
+            tool: recorded_model_name(mcp, call),
+            server: call.server,
+            tool_name: call.server.map(|_| call.tool.clone()),
+            arguments: call.arguments.clone(),
+            refused: call.refused.clone(),
+        })
+        .collect();
+    // A run that resumes after a User held its screen does not run the calls
+    // the reply made before the handoff: the screen changed under them. A
+    // reply recorded after the handoff is the Model's post-handoff decision,
+    // and the observation guard decides what it may run.
+    let handoff = state.is_pre_handoff_reply(run.id, next_step);
+    let resume = Resume {
+        step: next_step,
+        content: reply.content.clone(),
+        calls,
+        from,
+        approved_action: None,
+        usage: reply.usage.unwrap_or_default(),
+        recovered: from == reply.calls.len(),
+        handoff,
+        skipped,
+        observation_recorded: state.observed_after_handoff(run.id),
+        continuation: None,
+    };
+    Ok(RecoveryPlan::Continue(Box::new(ContinuePlan {
+        next_step,
+        history,
+        resume: Some(resume),
+        base_usage,
+        unknown: None,
+    })))
+}
+
+/// One Vault entry a run's actions receive through their environment.
+///
+/// The value is unsealed only here: it enters the action's env and is scrubbed
+/// from everything the run records. It never enters the record itself.
+pub(super) struct SecretEnv {
+    /// The entry's identifier, for the audit.
+    pub(super) entry: Id,
+    /// The variable the value arrives under.
+    pub(super) variable: String,
+    /// The unsealed value.
+    pub(super) value: String,
+}
+
+/// One Vault entry a delivery could not read.
+///
+/// It names the entry, never its bytes and never the failure text: a strict
+/// caller fails value-free, and a degraded caller leaves the entry out.
+pub(super) struct UnreadableSecret {
+    /// The entry's identifier.
+    pub(super) entry: Id,
+    /// The entry's name, for a value-free refusal.
+    pub(super) name: String,
+    /// The generation the action's selection named for the entry.
+    pub(super) sealed: Option<Id>,
+}
+
+/// What one delivery found for one Vault entry.
+///
+/// The class is decided from one post-open snapshot: after every open attempt
+/// the projection is read once more, so a replacement that commits between the
+/// selection and the open can never make an entry come out neither as a value
+/// nor as unreadable.
+pub(super) enum VaultRead {
+    /// The value the record names.
+    Value(String),
+    /// The entry is gone, or this Bot may no longer use it: there is nothing to
+    /// deliver and nothing the Space could not read.
+    Unavailable,
+    /// The record names the entry, but its value cannot be read. Ordinary
+    /// delivery leaves it out; a strict caller refuses value-free. It carries
+    /// the generation the post-open snapshot named, so a later replacement
+    /// cannot hide which value was unreadable.
+    Unreadable(Option<Id>),
+}
+
+/// How many times a Vault read re-selects an entry while a replacement rotates it.
+///
+/// Delivery and the listing both read a generation outside the state lock and
+/// check it again after; the bound keeps a stream of replacements from spinning
+/// a read, and a healthy rotation needs one retry.
+pub(crate) const VAULT_DELIVERY_ATTEMPTS: usize = 3;
+
+/// The projected identity and generation of one Vault value.
+#[derive(Clone, Copy)]
+pub(super) struct VaultValueRef {
+    pub(super) entry: Id,
+    pub(super) owner: Id,
+    pub(super) sealed: Option<Id>,
+    /// When set, the generation the record must still name: a historical value
+    /// that was unreadable in this action's selection may not be replaced by a
+    /// different value and then scrubbed as if it were the old one.
+    pub(super) strict: Option<Option<Id>>,
 }
