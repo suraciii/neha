@@ -1844,13 +1844,17 @@ pub(super) fn bot_environment(
     let Some(url) = state.url.clone() else {
         return Ok(Vec::new());
     };
-    let token = state.issue_bot_token(crate::state::BotToken {
+    // The mint answers none for a run that ended between the pump's start and
+    // here, so a stopped run never hands its shell a credential.
+    let Some(token) = state.issue_run_token(crate::state::BotToken {
         bot: pending.bot.id,
         chat: pending.chat.id(),
         run: pending.run,
         acting: pending.acting,
-        expires: std::time::Instant::now() + std::time::Duration::from_secs(60 * 60),
-    });
+        expires: std::time::Instant::now() + crate::state::BOT_TOKEN_TTL,
+    }) else {
+        return Ok(Vec::new());
+    };
     // A worker-backed Hosted Computer reaches the Space on the deployment's
     // private network, where the public origin is not what the listener
     // names. The deployment gives both an internal origin and the public Host
