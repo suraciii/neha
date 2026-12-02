@@ -1,0 +1,402 @@
+// The chat page's read-only projections: Conversation state, the work and
+// requests the reader sees, and the controls that state enables. The runtime
+// owns the writes; this module owns how those reads become one answer.
+
+import type { Accessor } from "solid-js";
+import { createMemo } from "solid-js";
+import {
+  type Account,
+  type AttentionEntry,
+  type Chat,
+  type ChatStatus,
+  type Conversation,
+  type Group,
+  isGroup,
+  type Message,
+  type PlanEntry,
+  type PlanProgress,
+  type RunActivity,
+  type RunView,
+  type RunWait,
+} from "@/shared/api";
+import { t } from "@/shared/i18n";
+import { isAudienceApproval, isWaitingApproval } from "./approvals";
+import { attentionId } from "./attention";
+import { isRequestAnswered } from "./credentials";
+import { planProgress, type RunStep } from "./runs";
+import type { ChatState } from "./store";
+
+// The merged projection of the Runs the page heard about in one Chat, when it
+// has heard of any. A Run that waits for an approval outranks one that works,
+// and a Run that works outranks the latest one that ended.
+export function projectRuns(state: Pick<ChatState, "runs">, chatId: string): ChatStatus | null {
+  const runs = state.runs[chatId];
+  if (!runs) return null;
+  const active = Object.values(runs.active);
+  if (active.includes("waiting")) return "waiting";
+  if (active.length > 0) return "working";
+  if (runs.last === "failed") return "failed";
+  if (runs.last === "stopped" || runs.last === "succeeded") return "idle";
+  return null;
+}
+
+// What a Chat is doing: the merged projection of its Runs, else the Space's
+// snapshot, else idle.
+export function statusOf(state: Pick<ChatState, "runs">, chat: Chat | Group): ChatStatus {
+  if (isGroup(chat)) return chat.status ?? "idle";
+  return projectRuns(state, chat.id) ?? chat.status ?? "idle";
+}
+
+// The newest User request in a Chat. A Bot reply names its Run too, so only a
+// User Message may start following a Run.
+export function newestRequestRun(
+  messages: Message[],
+  accountId: Accessor<string | undefined>,
+  grouped: Accessor<boolean>,
+): string | null {
+  const requests = [...messages]
+    .reverse()
+    .filter(
+      (message) =>
+        message.author.kind === "user" && (message.author.id === accountId() || !grouped()),
+    );
+  return (
+    requests.find((message) => message.run)?.run ??
+    requests.find((message) => (message.runs?.length ?? 0) > 0)?.runs?.[0] ??
+    null
+  );
+}
+
+// The Run a Chat's record points at when the Space names none. A Chat that
+// failed shows the Run that failed: the last reply in the record carries its
+// run, and a reply is the end of a Run — the one the User turned down, not
+// the newest request that happens to sit above it. A Chat whose record holds
+// no reply yet falls back to the request it shows no answer for, which is the
+// one a Chat that follows no Run failed on. A Chat whose every request was
+// answered has only the newest one to show.
+export function historyRun(
+  messages: Message[],
+  failed: boolean,
+  accountId: Accessor<string | undefined>,
+  grouped: Accessor<boolean>,
+): string | null {
+  if (failed) {
+    const ended = [...messages]
+      .reverse()
+      .find((message) => message.author.kind === "bot" && message.run);
+    if (ended?.run) return ended.run;
+  }
+  const answered = new Set(
+    messages
+      .filter((message) => message.author.kind === "bot" && message.run)
+      .map((message) => message.run),
+  );
+  for (const message of messages) {
+    if (message.author.kind === "bot") for (const run of message.runs ?? []) answered.add(run);
+  }
+  const waiting = [...messages]
+    .reverse()
+    .find(
+      (message) =>
+        message.author.kind === "user" &&
+        (message.author.id === accountId() || !grouped()) &&
+        message.run &&
+        !answered.has(message.run),
+    );
+  return waiting?.run ?? newestRequestRun(messages, accountId, grouped);
+}
+
+// The Run a Group reader may follow: their own waiting Approval first, then
+// the newest active Run started by their own Message. Other members' Run
+// diagnostics are never requested.
+export function ownGroupRun(
+  state: Pick<ChatState, "groupApprovals">,
+  group: Group,
+  messages: Message[],
+  accountId: Accessor<string | undefined>,
+): string | null {
+  const waiting = (state.groupApprovals[group.id] ?? []).find(
+    (card) => !isAudienceApproval(card) && card.acting === accountId() && isWaitingApproval(card),
+  );
+  if (waiting && !isAudienceApproval(waiting)) return waiting.run;
+  const active = new Set(group.active_runs.map((summary) => summary.run));
+  for (const message of [...messages].reverse()) {
+    if (message.author.kind !== "user" || message.author.id !== accountId()) continue;
+    const run = message.runs?.find((candidate) => active.has(candidate)) ?? message.run;
+    if (run && active.has(run)) return run;
+  }
+  return null;
+}
+
+export function isUnfinished(status: RunView["status"]): status is RunStep {
+  return status === "queued" || status === "running" || status === "waiting";
+}
+
+export interface FollowedRun {
+  run: string;
+  step: RunStep;
+}
+
+export interface ChatSelectorInputs {
+  account: Accessor<Account | null>;
+  activeConversation: Accessor<Conversation | null>;
+  activeId: Accessor<string | null>;
+  activity: Accessor<RunActivity | null>;
+  chatState: ChatState;
+  followed: Accessor<FollowedRun | null>;
+  groupActivities: Accessor<Record<string, RunActivity>>;
+  plans: Accessor<Record<string, PlanEntry[]>>;
+  runChatOf: (run: string) => string | undefined;
+}
+
+export function createChatSelectors({
+  account,
+  activeConversation,
+  activeId,
+  activity,
+  chatState,
+  followed,
+  groupActivities,
+  plans,
+  runChatOf,
+}: ChatSelectorInputs) {
+  // What each Chat is doing, for the roster row that names it.
+  const chatStates = createMemo<Record<string, ChatStatus>>(() => {
+    const states: Record<string, ChatStatus> = {};
+    for (const chat of chatState.chats) {
+      // The Chat on screen carries the Bot's own word about it, which is newer
+      // than the list's, so its mark reads the same as its header.
+      const shown = chatState.activeChat?.id === chat.id ? chatState.activeChat : chat;
+      states[chat.id] = statusOf(chatState, shown);
+    }
+    return states;
+  });
+
+  // How far the plan of each Chat's working Run has come, for the list's Working
+  // badge. The page keeps plans for every Run it hears about, so a Chat it is not
+  // reading still names the done count; a Run with no plan the page knows leaves
+  // the mark as it was.
+  const chatProgress = createMemo<Record<string, PlanProgress>>(() => {
+    const known = plans();
+    const progress: Record<string, PlanProgress> = {};
+    for (const chat of chatState.chats) {
+      const runs = chatState.runs[chat.id];
+      if (!runs) continue;
+      const working = Object.keys(runs.active).find((run) => runs.active[run] === "running");
+      if (working === undefined) continue;
+      // The record's own words are newer than the Space's cold answer; a Chat
+      // the page never opened takes the progress its list answer carries.
+      const plan = known[working];
+      if (plan !== undefined) {
+        // The record named this Run's plan: a cleared one carries no count,
+        // whatever the cold answer said before.
+        if (plan.length === 0) continue;
+        // The roster badge and the Chat's plan bar read one count rule.
+        progress[chat.id] = planProgress(plan);
+      } else if (chat.active_run === working && chat.plan) {
+        // The saved count names the run the Chat follows, so it stays with that
+        // run even when the saved status is older than the live one.
+        progress[chat.id] = { done: chat.plan.done, total: chat.plan.total };
+      }
+    }
+    return progress;
+  });
+
+  const groupStates = createMemo<Record<string, ChatStatus>>(() => {
+    const states: Record<string, ChatStatus> = {};
+    for (const group of chatState.groups) {
+      const shown = chatState.activeGroup?.id === group.id ? chatState.activeGroup : group;
+      states[group.id] = statusOf(chatState, shown);
+    }
+    return states;
+  });
+
+  const groupProgress = createMemo<Record<string, PlanProgress>>(() => {
+    const progress: Record<string, PlanProgress> = {};
+    for (const group of chatState.groups) {
+      const summary = group.active_runs.find((run) => run.status === "running" && run.plan);
+      if (summary?.plan)
+        progress[group.id] = { done: summary.plan.done, total: summary.plan.total };
+    }
+    return progress;
+  });
+
+  // Waiting is a Group state, but only the Acting User sees “for you”. The
+  // bounded Approval projections name the User the Group waits for.
+  const groupWaitingOn = (group: Group): string | null | undefined => {
+    if (statusOf(chatState, group) !== "waiting") return undefined;
+    const waiting = (chatState.groupApprovals[group.id] ?? []).filter(isWaitingApproval);
+    const own = waiting.find(
+      (card) => (isAudienceApproval(card) ? card.waiting_on : card.acting) === account()?.id,
+    );
+    if (own) return account()?.id ?? null;
+    const another = waiting[0];
+    if (!another) return null;
+    return isAudienceApproval(another) ? another.waiting_on : (another.acting ?? null);
+  };
+
+  // Every approval, credential request, and takeover request that waits for the
+  // User, one entry each. Opening its Chat does not answer it, so a Chat the
+  // User is reading stays listed until its answer is sent; a takeover leaves
+  // when it is answered or the claim takes the screen.
+  const attentionEntries = createMemo<AttentionEntry[]>(() => {
+    const questions: AttentionEntry[] = Object.values(chatState.questions)
+      .filter(
+        (question) =>
+          question.acting === account()?.id &&
+          !question.decision &&
+          !question.expired &&
+          question.closed !== true,
+      )
+      .flatMap((question): AttentionEntry[] => {
+        const chat = chatState.chats.find((known) => known.id === question.chat);
+        if (!chat) return [];
+        return [
+          {
+            kind: "question",
+            question,
+            chat,
+            botName: chatState.bots.find((bot) => bot.id === chat.bot)?.name ?? "Bot",
+            detail: t("chat.waiting.question"),
+          },
+        ];
+      });
+    const approvals: AttentionEntry[] = Object.values(chatState.pending)
+      .sort((left, right) => left.approval.localeCompare(right.approval))
+      .flatMap((approval): AttentionEntry[] => {
+        const chat = chatState.chats.find((known) => known.id === approval.chat);
+        if (!chat) return [];
+        return [
+          {
+            kind: "approval",
+            approval,
+            chat,
+            botName: chatState.bots.find((bot) => bot.id === chat.bot)?.name ?? "Bot",
+            detail: `${approval.tool} · ${approval.summary}`,
+          },
+        ];
+      });
+    const requests: AttentionEntry[] = Object.values(chatState.requests)
+      .filter((request) => !isRequestAnswered(request))
+      .flatMap((request): AttentionEntry[] => {
+        const chat = chatState.chats.find((known) => known.id === request.chat);
+        if (!chat) return [];
+        return [
+          {
+            kind: "credential",
+            request,
+            chat,
+            botName: chatState.bots.find((bot) => bot.id === chat.bot)?.name ?? "Bot",
+            detail: request.label,
+          },
+        ];
+      });
+    // A takeover request in a Chat the User is not reading is still theirs to
+    // answer: the roster names it by the request's identity, so it leaves only
+    // when the User answers or the claim takes the screen. A claim turns the
+    // wait into a wait for control, which is no request to answer.
+    const takeovers: AttentionEntry[] = Object.entries(chatState.waits)
+      .filter(([, wait]) => wait.reason === "takeover" && wait.answer !== "not_now")
+      .sort(([left], [right]) => left.localeCompare(right))
+      .flatMap(([run, wait]) => {
+        const chat = chatState.chats.find((known) => known.id === runChatOf(run));
+        if (!chat) return [];
+        return [
+          {
+            kind: "takeover" as const,
+            run,
+            wait,
+            chat,
+            botName: chatState.bots.find((bot) => bot.id === chat.bot)?.name ?? "Bot",
+            detail: t("attention.takeover.detail"),
+          },
+        ];
+      });
+    return [...approvals, ...questions, ...requests, ...takeovers].sort((left, right) =>
+      attentionId(left).localeCompare(attentionId(right)),
+    );
+  });
+
+  // How many Bots wait on the User: one Bot with an approval and a credential
+  // request is one Bot waiting, not two requests. An entry the page cannot
+  // place in a Chat still counts once, because a Bot is behind it.
+  const waitingBots = createMemo(() => {
+    const bots = new Set<string>();
+    for (const entry of attentionEntries()) bots.add(entry.chat.bot);
+    for (const approval of Object.values(chatState.pending)) bots.add(approval.bot);
+    return bots.size;
+  });
+
+  const chatStatus = (): ChatStatus => {
+    const current = activeConversation();
+    return current ? statusOf(chatState, current) : "idle";
+  };
+  const holdsChat = (status: ChatStatus) => status === "working" || status === "waiting";
+  // The Run the Chat on screen waits for its screen in: the one the Space names
+  // as the Chat's, and whose wait the record named.
+  const waitingRunOf = (): string | null => chatState.activeChat?.active_run ?? null;
+  const waitingOf = (): RunWait | null => {
+    const run = waitingRunOf();
+    return run === null ? null : (chatState.waits[run] ?? null);
+  };
+
+  // What the activity card shows: the followed Run's activity while it works,
+  // and one line with the reason once it failed. A Run waiting in the queue has
+  // done nothing yet, and a Run waiting for an approval shows its card instead.
+  // The step the followed Run holds, as the projection of its Chat's Runs has
+  // it: the record gave it that word, so it is what the page renders from.
+  const followedStep = () => {
+    const run = followed()?.run;
+    if (!run) return null;
+    const chat = activeId() ?? runChatOf(run);
+    return (chat !== undefined ? chatState.runs[chat]?.active[run] : undefined) ?? null;
+  };
+  const shownActivity = () => {
+    // Read first, so the render follows the Run's activity whichever way the
+    // Run it follows is holding.
+    const shown = activity();
+    if (!followed()) return chatStatus() === "failed" ? shown : null;
+    return followedStep() === "running" ? shown : null;
+  };
+  const shownActivities = (): RunActivity[] => {
+    if (chatState.activeGroup) return Object.values(groupActivities());
+    if (!shownActivity()) return [];
+    // biome-ignore lint/style/noNonNullAssertion: shownActivity has just proved the signal is present.
+    return [activity()!];
+  };
+
+  // The Chat on screen works or waits for an approval: a Message sent now
+  // redirects that Run instead of waiting for it.
+  const busyChat = () => holdsChat(chatStatus()) || chatState.queue !== null;
+
+  // A Run can be stopped while it works or waits. A queued Run has done nothing
+  // to stop, and a Run that ended has nothing left; neither shows a Stop.
+  const canStop = () => {
+    // Read a signal first: the followed Run lives outside one, so a control
+    // that only read it would never hear the Run arrive. The Chat's projection
+    // and the live card move whenever the follow does.
+    const id = activeId();
+    const runs = id ? chatState.runs[id] : undefined;
+    const live = activity();
+    const step = followedStep();
+    return !!runs && !!live && (step === "running" || step === "waiting");
+  };
+
+  return {
+    attentionEntries,
+    busyChat,
+    canStop,
+    chatProgress,
+    chatStates,
+    chatStatus,
+    followedStep,
+    groupProgress,
+    groupStates,
+    groupWaitingOn,
+    shownActivities,
+    shownActivity,
+    waitingBots,
+    waitingOf,
+    waitingRunOf,
+  };
+}
