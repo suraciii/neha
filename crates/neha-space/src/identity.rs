@@ -2531,6 +2531,14 @@ impl Identity {
         credential_id: &[u8],
         passkey: &str,
     ) -> Result<i64, IdentityError> {
+        // One guarded writer decides every condition and the answer: the
+        // session's liveness, the account's room, the row, and the timestamp
+        // it reports. The cutoffs are sampled after the lock, so a session
+        // that crosses its lifetime during the wait is refused.
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
         let now = Timestamp::now().as_microseconds();
         let (idle, aged) = liveness_cutoffs(now);
         let inserted = sqlx::query_scalar::<_, i64>(
@@ -2552,16 +2560,13 @@ impl Identity {
         .bind(aged)
         .bind(account.to_string())
         .bind(i64::try_from(MAX_PASSKEYS).unwrap_or(i64::MAX))
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *transaction)
         .await;
-        match inserted {
+        let answer = match inserted {
             Ok(Some(created_at)) => Ok(created_at),
-            // The row was refused: either the session ended after the request
-            // was authorized, or the account holds its limit already.
+            // The row was refused: the same snapshot says whether the session
+            // or the account's room was missing.
             Ok(None) => {
-                // Both reasons are read once, so a refusal is answered by the
-                // condition that caused it rather than by whichever changed
-                // since.
                 let (live, held): (i64, i64) = sqlx::query_as(
                     "SELECT \
                        (SELECT COUNT(*) FROM sessions \
@@ -2574,22 +2579,25 @@ impl Identity {
                 .bind(idle)
                 .bind(aged)
                 .bind(account.to_string())
-                .fetch_one(&self.pool)
+                .fetch_one(&mut *transaction)
                 .await?;
                 if live == 0 {
-                    return Err(IdentityError::SessionEnded);
+                    Err(IdentityError::SessionEnded)
+                } else if held >= i64::try_from(MAX_PASSKEYS).unwrap_or(i64::MAX) {
+                    Err(IdentityError::PasskeyLimit)
+                } else {
+                    Err(IdentityError::Corrupt)
                 }
-                if held >= i64::try_from(MAX_PASSKEYS).unwrap_or(i64::MAX) {
-                    return Err(IdentityError::PasskeyLimit);
-                }
-
-                Err(IdentityError::Corrupt)
             }
             Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
                 Err(IdentityError::PasskeyTaken)
             }
             Err(error) => Err(error.into()),
-        }
+        };
+        let created_at = answer?;
+        transaction.commit().await?;
+
+        Ok(created_at)
     }
 
     /// Signs the account in for a passed assertion, keeping the credential

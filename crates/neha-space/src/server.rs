@@ -3060,23 +3060,7 @@ async fn passkey_login_finish(
     let token = server
         .identity
         .finish_passkey_sign_in(account.id, &credential_id, client, move |stored| {
-            let mut passkey: webauthn_rs::prelude::Passkey =
-                serde_json::from_str(stored).map_err(|_| IdentityError::Corrupt)?;
-            let seen = u64::from(result.counter());
-            let stored_counter = serde_json::from_str::<serde_json::Value>(stored)
-                .ok()
-                .and_then(|state| state["cred"]["counter"].as_u64())
-                .ok_or(IdentityError::Corrupt)?;
-            // The library records a counter move and a backup-state change in
-            // one answer, so it runs before the policy decides whether to
-            // keep the state.
-            let changed = passkey.update_credential(&result);
-            if settle(seen, stored_counter, changed)?.is_none() {
-                return Ok(None);
-            }
-            serde_json::to_string(&passkey)
-                .map(Some)
-                .map_err(|_| IdentityError::Corrupt)
+            settle_passkey(stored, &result)
         })
         .await
         .map_err(|error| match error {
@@ -3146,20 +3130,33 @@ fn counter_moved(stored: u64, seen: u64) -> bool {
     stored == 0 && seen == 0 || seen > stored
 }
 
-/// Whether one verified assertion settles the record, and whether that leaves
-/// a state to store.
+/// Applies one verified assertion to the stored credential, answering the
+/// state to keep, or `None` when the record already holds it.
 ///
-/// `changed` is the library's answer: `None` means the assertion named another
-/// credential, and `Some(true)` also covers a credential whose backup state
-/// moved without its counter, which the record carries too.
-fn settle(seen: u64, stored: u64, changed: Option<bool>) -> Result<Option<bool>, IdentityError> {
-    if !counter_moved(stored, seen) {
+/// The library's update always runs, so a credential whose counter did not
+/// move but whose backup state changed keeps the new state. The counter policy
+/// decides whether the assertion may settle the credential at all.
+fn settle_passkey(
+    stored: &str,
+    result: &webauthn_rs::prelude::AuthenticationResult,
+) -> Result<Option<String>, IdentityError> {
+    let mut passkey: webauthn_rs::prelude::Passkey =
+        serde_json::from_str(stored).map_err(|_| IdentityError::Corrupt)?;
+    let seen = u64::from(result.counter());
+    let stored_counter = serde_json::from_str::<serde_json::Value>(stored)
+        .ok()
+        .and_then(|state| state["cred"]["counter"].as_u64())
+        .ok_or(IdentityError::Corrupt)?;
+    let changed = passkey.update_credential(result);
+    if !counter_moved(stored_counter, seen) {
         return Err(IdentityError::PasskeyReplayed);
     }
     match changed {
         None => Err(IdentityError::PasskeyMissing),
         Some(false) => Ok(None),
-        Some(true) => Ok(Some(true)),
+        Some(true) => serde_json::to_string(&passkey)
+            .map(Some)
+            .map_err(|_| IdentityError::Corrupt),
     }
 }
 
@@ -9232,8 +9229,13 @@ impl Running {
 
 #[cfg(test)]
 mod tests {
-    use super::{counter_moved, settle};
+    use super::{counter_moved, settle_passkey};
     use crate::identity::IdentityError;
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use webauthn_authenticator_rs::AuthenticatorBackend;
+    use webauthn_authenticator_rs::softpasskey::SoftPasskey;
+    use webauthn_rs::prelude::{AuthenticationResult, Passkey, Url, Uuid, WebauthnBuilder};
 
     #[test]
     fn only_a_counter_that_can_settle_the_record_is_accepted() {
@@ -9248,27 +9250,86 @@ mod tests {
         assert!(!counter_moved(4, 0));
     }
 
+    /// Registers one credential with a software authenticator and answers the
+    /// passkey the record would hold.
+    fn registered() -> Passkey {
+        let origin = Url::parse("https://chat.example.org").unwrap();
+        let webauthn = WebauthnBuilder::new("chat.example.org", &origin)
+            .unwrap()
+            .build()
+            .unwrap();
+        let (options, state) = webauthn
+            .start_passkey_registration(Uuid::new_v4(), "Ada", "Ada", None)
+            .unwrap();
+        let mut authenticator = SoftPasskey::new(true);
+        let credential = authenticator
+            .perform_register(origin, options.public_key, 60_000)
+            .unwrap();
+
+        webauthn
+            .finish_passkey_registration(&credential, &state)
+            .unwrap()
+    }
+
+    /// A verified assertion, spelled the way the library reports one.
+    fn assertion(passkey: &Passkey, counter: u32, backup_state: bool) -> AuthenticationResult {
+        serde_json::from_value(serde_json::json!({
+            "cred_id": URL_SAFE_NO_PAD.encode(passkey.cred_id()),
+            "needs_update": true,
+            "user_verified": true,
+            "backup_state": backup_state,
+            "backup_eligible": false,
+            "counter": counter,
+            "extensions": {},
+        }))
+        .unwrap()
+    }
+
     #[test]
-    fn a_zero_counter_keeps_the_backup_state_the_library_recorded() {
-        // A synced passkey reports zero forever; its backup eligibility and
-        // state still change, and that change has to be stored.
-        assert_eq!(settle(0, 0, Some(true)).ok().flatten(), Some(true));
-        // Nothing moved, so there is nothing to write.
-        assert_eq!(settle(0, 0, Some(false)).ok().flatten(), None);
-        // Another credential answered the ceremony.
+    fn a_zero_counter_sign_in_keeps_the_backup_state_it_reports() {
+        let passkey = registered();
+        let stored = serde_json::to_string(&passkey).unwrap();
+
+        // A synced passkey reports no counter, and this assertion says the
+        // credential is now backed up: the record has to change even though
+        // the counter never will.
+        let settled = settle_passkey(&stored, &assertion(&passkey, 0, true))
+            .unwrap()
+            .expect("a backup-state change is stored");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&settled).unwrap()["cred"]["backup_state"],
+            true
+        );
+
+        // The same assertion against an unchanged record keeps what it holds.
+        assert!(
+            settle_passkey(&stored, &assertion(&passkey, 0, false))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_counter_that_moved_is_kept_and_a_replay_is_refused() {
+        let passkey = registered();
+        let stored = serde_json::to_string(&passkey).unwrap();
+        let advanced = settle_passkey(&stored, &assertion(&passkey, 3, false))
+            .unwrap()
+            .expect("a counter that moved is stored");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&advanced).unwrap()["cred"]["counter"],
+            3
+        );
+        // The same assertion cannot settle the record twice.
         assert!(matches!(
-            settle(0, 0, None),
+            settle_passkey(&advanced, &assertion(&passkey, 3, false)),
+            Err(IdentityError::PasskeyReplayed)
+        ));
+        // Another credential's id admits nothing.
+        let other = registered();
+        assert!(matches!(
+            settle_passkey(&stored, &assertion(&other, 4, false)),
             Err(IdentityError::PasskeyMissing)
-        ));
-        // A replay is refused even when the library would have stored a
-        // backup-state change for it.
-        assert!(matches!(
-            settle(4, 4, Some(true)),
-            Err(IdentityError::PasskeyReplayed)
-        ));
-        assert!(matches!(
-            settle(3, 4, Some(true)),
-            Err(IdentityError::PasskeyReplayed)
         ));
     }
 
