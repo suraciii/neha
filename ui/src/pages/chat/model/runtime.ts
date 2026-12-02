@@ -5,7 +5,6 @@ import type {
   Approval,
   AttentionEntry,
   Bot,
-  BotAccess,
   BotCreateResult,
   BotPicture,
   BotResult,
@@ -79,12 +78,12 @@ import {
   mergeGroupApprovals,
 } from "./approvals";
 import { attentionId } from "./attention";
+import { createBotPage } from "./botPage";
 import { readCard } from "./cards";
 import { isRequestAnswered, vaultRequested } from "./credentials";
 import { preserveMessages, previewOf, readHandoff } from "./messages";
 import { createNotificationMutes } from "./notifications";
 import { isPageEvent } from "./pages";
-import { emptyMemories } from "./panels";
 import type { ChatPane, FrozenChat } from "./panes";
 import { CHAT_HANDOFF_MS } from "./panes";
 import { createPresenceReporter } from "./presence";
@@ -262,7 +261,49 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // failed directory read must not delay the workspace on a later reconnect.
   const [vendors, setVendors] = createSignal<CatalogVendor[]>([]);
   let vendorsRead = false;
-  const [pageBotId, setPageBotId] = createSignal<string | null>(null);
+  const botPage = createBotPage({
+    commands: {
+      // The Bot's own answer names its owner, and that decides the reads below.
+      async read(id) {
+        const shown = await commands.command<BotResult>("bot_show", { bot: id });
+        const owner = shown.bot.owner === account()?.id;
+        const [computers, models, rules, memories, users, skills, mcps] = await Promise.all([
+          owner ? commands.command<Computer[]>("computer_list") : Promise.resolve([] as Computer[]),
+          owner ? commands.command<Model[]>("model_list") : Promise.resolve([] as Model[]),
+          owner
+            ? commands.command<Rule[]>("rule_list", { bot: id })
+            : Promise.resolve([] as Rule[]),
+          commands.command<MemoryList>("memory_list", { bot: id }),
+          commands.command<User[]>("user_list"),
+          owner ? commands.command<Skill[]>("skill_list", {}) : Promise.resolve([] as Skill[]),
+          owner ? commands.command<McpServer[]>("mcp_list") : Promise.resolve([] as McpServer[]),
+        ]);
+        return {
+          page: {
+            pageBot: shown.bot,
+            pageComputer: shown.computer,
+            computers,
+            models,
+            rules,
+            pageUsers: users,
+            pageSkills: skills,
+            pageMcps: mcps,
+          },
+          memories,
+        };
+      },
+      readMemories: (id) => commands.command<MemoryList>("memory_list", { bot: id }),
+      readRules: (id) => commands.command<Rule[]>("rule_list", { bot: id }),
+      write: (name, args) => commands.command(name, args),
+    },
+    pageBot: () => chatState.pageBot,
+    viewer: () => account()?.id ?? null,
+    updateChat,
+    updateSettings,
+    updateShell,
+    refreshBots,
+  });
+  const { pageBotId } = botPage;
   // How many Page changes the record reported. A Page Card and an open Page
   // viewer re-read the Page they show when this moves, so another client's
   // save, rename, sharing change, or deletion reaches them without polling.
@@ -271,26 +312,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // moves, so a File the Bot delivers while the Library is open appears
   // without polling; the open Chat keeps refreshing as it always did.
   const [fileEvents, setFileEvents] = createSignal(0);
-  // Which opening of a Bot page the User is on. A write that lands after they
-  // opened another Bot belongs to the page they left, so every answer checks
-  // this before it writes: the User may have moved on while it was on its way.
-  // It counts openings rather than naming a Bot, so opening the same Bot again
-  // drops what the first opening asked for. Nothing renders from it, so it is a
-  // plain count rather than a signal.
-  let pageGen = 0;
-  // The newest memory read a Bot page asked for, and the newest answer it has
-  // shown. Reads overlap — the page-opening read beside an event's read, or a
-  // write's read beside either — and the record answers them in any order, so a
-  // read a later one replaced is dropped: it speaks about an older record.
-  let memoryReads = 0;
-  let memoryShown = 0;
-  // A memory change may be newer than the answer the page holds. A read that
-  // starts after the change clears this; a read already on its way sees it set
-  // again and asks once more.
-  let memoryStale = false;
-  // A memory read is on its way, so a change waits for it and lets it read once
-  // more when it lands rather than racing it with a second read.
-  let memoryReading = false;
   // The Card the User asked to see, an approval or a credential request, so its
   // Chat scrolls to it and gives it focus.
   const [focus, setFocus] = createSignal<string | null>(null);
@@ -1619,7 +1640,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       setComputerEvents((count) => count + 1);
       void refreshComputers();
       const opened = pageBotId();
-      if (opened) void reloadPageBot(opened);
+      if (opened) void botPage.reloadPageBot(opened);
       return;
     }
     // A Bot's page reads its own Bot, its Computers, and its rules again, so a
@@ -1632,7 +1653,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     ) {
       void refreshBots();
       const opened = pageBotId();
-      if (opened) void reloadPageBot(opened);
+      if (opened) void botPage.reloadPageBot(opened);
       // A rename renames the Chat on screen too: its header names the Bot, so
       // it shows the new name without waiting for a read.
       const name = typeof data.name === "string" ? data.name : null;
@@ -1648,7 +1669,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (event.kind === "neha.rule.added" || event.kind === "neha.rule.removed") {
-      void refreshRules();
+      void botPage.refreshRules();
       return;
     }
     if (event.kind === "neha.memory.added" || event.kind === "neha.memory.removed") {
@@ -1657,11 +1678,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // page that is still opening reads once more after its first answer,
       // because that answer may predate the event.
       const changed = typeof data.bot === "string" ? data.bot : null;
-      const opened = pageBotId();
-      if (opened === null || changed === null || changed === opened) {
-        memoryStale = true;
-        if (opened !== null) void refreshMemories();
-      }
+      botPage.memoryChanged(changed);
       return;
     }
     if (event.kind === "neha.provider.models_updated") {
@@ -3438,7 +3455,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     });
     if (pageBotId() === bot || chatState.pageBot?.id === bot) {
       setView("chats");
-      closeBotPage();
+      botPage.closeBotPage();
     }
     if (chatState.activeChat?.bot === bot) backToList();
     // Pages authored by the Bot are gone. Every open Card and viewer re-reads
@@ -3447,123 +3464,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     await Promise.all([refreshBots(), refreshGroups()]);
   }
 
-  // Opens one Bot's page: the Bot, its Computer, the Computers it may move to,
-  // its Models, and its rules.
-  async function selectPageBot(bot: Bot) {
-    pageGen += 1;
-    setPageBotId(bot.id);
-    updateChat({
-      pageBot: null,
-      pageComputer: null,
-      rules: [],
-      memories: emptyMemories(),
-    });
-    updateSettings({ manageError: null, managing: true });
-    await reloadPageBot(bot.id);
-  }
-
-  // Applies one memory answer when it is newer than the one the page shows. A
-  // read that lost the race answers about an older record, so its answer is
-  // dropped and the newer one stays.
-  function showMemories(read: number, memories: MemoryList) {
-    if (read <= memoryShown) return;
-    memoryShown = read;
-    updateChat({ memories });
-  }
-
-  // Everything one Bot's page shows, read together so the Bot, its Computer,
-  // the Computers it may move to, its Models, its rules, and its memory are one
-  // answer rather than reads that can disagree with each other. The memory
-  // answer takes its place in the order memory answers land in, so an event's
-  // read that leaves later can land first without being overwritten.
-  async function readBotPage(id: string) {
-    const memoryRead = ++memoryReads;
-    // The Bot's own answer names its owner, and that decides the reads below.
-    const shown = await commands.command<BotResult>("bot_show", { bot: id });
-    const owner = shown.bot.owner === account()?.id;
-    const [computers, models, rules, memories, users, skills, mcps] = await Promise.all([
-      owner ? commands.command<Computer[]>("computer_list") : Promise.resolve([] as Computer[]),
-      owner ? commands.command<Model[]>("model_list") : Promise.resolve([] as Model[]),
-      owner ? commands.command<Rule[]>("rule_list", { bot: id }) : Promise.resolve([] as Rule[]),
-      commands.command<MemoryList>("memory_list", { bot: id }),
-      commands.command<User[]>("user_list"),
-      owner ? commands.command<Skill[]>("skill_list", {}) : Promise.resolve([] as Skill[]),
-      owner ? commands.command<McpServer[]>("mcp_list") : Promise.resolve([] as McpServer[]),
-    ]);
-    return {
-      page: {
-        pageBot: shown.bot,
-        pageComputer: shown.computer,
-        computers,
-        models,
-        rules,
-        pageUsers: users,
-        pageSkills: skills,
-        pageMcps: mcps,
-      },
-      memoryRead,
-      memories,
-    };
-  }
-
-  // Reads the Bot page again from the Space. A read that lands after the User
-  // opened another Bot is dropped.
-  async function reloadPageBot(id: string) {
-    const gen = pageGen;
-    updateSettings({ managing: true });
-    try {
-      const { page, memoryRead, memories } = await readBotPage(id);
-      if (gen !== pageGen) return;
-      const { models, ...botPage } = page;
-      updateChat(botPage);
-      // A Bot another User owns hides its Space's Models from this reader. The
-      // catalog the roster and Settings read is the Space's own answer, so a
-      // shared Bot's empty list does not replace it.
-      if (page.pageBot.owner === account()?.id) updateShell({ models });
-      updateSettings({ managing: false });
-      showMemories(memoryRead, memories);
-      // A memory change that landed while this read was on its way is newer
-      // than its answer, so the page reads memory once more.
-      if (memoryStale) void refreshMemories();
-    } catch (reason) {
-      if (gen !== pageGen) return;
-      updateSettings({ manageError: reason, managing: false });
-    }
-  }
-
-  // Sends one Bot change and reads the Bot again, so the page shows what the
-  // Space holds. It answers whether the Space accepted the change.
-  async function updateBot(patch: Record<string, unknown>): Promise<boolean> {
-    const id = chatState.pageBot?.id;
-    if (!id) return false;
-    const gen = pageGen;
-    updateSettings({ managing: true, manageError: null });
-    try {
-      await commands.command("bot_update", { bot: id, ...patch });
-      // A write that lands after the User opened another Bot is dropped: the
-      // page it would write belongs to a Bot the User is no longer reading. The
-      // answer is checked again before the page is written, because the User
-      // may have moved on while the second read was on its way.
-      if (gen !== pageGen) return false;
-      const { page, memoryRead, memories } = await readBotPage(id);
-      if (gen !== pageGen) return false;
-      const { models, ...botPage } = page;
-      updateChat(botPage);
-      updateShell({ models });
-      updateSettings({ managing: false });
-      showMemories(memoryRead, memories);
-      if (memoryStale) void refreshMemories();
-      await refreshBots();
-      return true;
-    } catch (reason) {
-      if (gen !== pageGen) return false;
-      updateSettings({ manageError: reason, managing: false });
-      return false;
-    }
-  }
-
   async function renameBot(name: string) {
-    await updateBot({ name });
+    await botPage.updateBot({ name });
   }
 
   async function deleteBot(): Promise<string | null> {
@@ -3580,33 +3482,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   }
 
   async function setResponseMode(mode: ResponseMode): Promise<boolean> {
-    return updateBot({ response_mode: mode });
-  }
-
-  // Changes who else may use the Bot. Only the owner's page offers this, and
-  // the Space answers with the Bot as its owner sees it, so the page reads the
-  // Bot and the roster again.
-  async function updateBotAccess(access: BotAccess): Promise<boolean> {
-    const id = chatState.pageBot?.id;
-    if (!id) return false;
-    const gen = pageGen;
-    updateSettings({ managing: true, manageError: null });
-    try {
-      await commands.command("bot_sharing", { bot: id, access });
-      if (gen !== pageGen) return false;
-      const { page, memoryRead, memories } = await readBotPage(id);
-      if (gen !== pageGen) return false;
-      updateChat({ ...page });
-      updateSettings({ managing: false });
-      showMemories(memoryRead, memories);
-      if (memoryStale) void refreshMemories();
-      await refreshBots();
-      return true;
-    } catch (reason) {
-      if (gen !== pageGen) return false;
-      updateSettings({ manageError: reason, managing: false });
-      return false;
-    }
+    return botPage.updateBot({ response_mode: mode });
   }
 
   // Sends only what changed: a Bot without its own Model or level follows the
@@ -3624,15 +3500,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       else patch.thinking = thinking;
     }
     if (Object.keys(patch).length === 0) return true;
-    return updateBot(patch);
+    return botPage.updateBot(patch);
   }
 
   async function grantFolder(path: string) {
-    await updateBot({ grant_add: path });
+    await botPage.updateBot({ grant_add: path });
   }
 
   async function dropGrant(path: string) {
-    await updateBot({ grant_remove: path });
+    await botPage.updateBot({ grant_remove: path });
   }
 
   // Widening a Bot's access carries the owner's answer at the current consent
@@ -3641,30 +3517,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     const consent = on
       ? { full_access: true, full_access_consent: FULL_ACCESS_CONSENT }
       : { full_access: false };
-    await updateBot(consent);
-  }
-
-  async function moveBotTo(computer: string) {
-    const id = chatState.pageBot?.id;
-    if (!id) return;
-    const gen = pageGen;
-    updateSettings({ managing: true, manageError: null });
-    try {
-      await commands.command("bot_move", { bot: id, computer });
-      if (gen !== pageGen) return;
-      const { page, memoryRead, memories } = await readBotPage(id);
-      if (gen !== pageGen) return;
-      const { models, ...botPage } = page;
-      updateChat(botPage);
-      updateShell({ models });
-      updateSettings({ managing: false });
-      showMemories(memoryRead, memories);
-      if (memoryStale) void refreshMemories();
-      await refreshBots();
-    } catch (reason) {
-      if (gen !== pageGen) return;
-      updateSettings({ manageError: reason, managing: false });
-    }
+    await botPage.updateBot(consent);
   }
 
   async function resetWorkspace() {
@@ -3727,127 +3580,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       section: null,
       bot: bot.id,
     });
-    void selectPageBot(bot);
+    void botPage.selectPageBot(bot);
     setView("bots");
-  }
-
-  // Reads one Bot's rules again, so a change shows without a page reload. A
-  // read that lands after the User opened another Bot is dropped.
-  async function refreshRules() {
-    const id = chatState.pageBot?.id;
-    if (!id) return;
-    const gen = pageGen;
-    try {
-      const rules = await commands.command<Rule[]>("rule_list", { bot: id });
-      if (gen !== pageGen) return;
-      updateChat({ rules });
-    } catch {
-      // A failed read keeps the rules the page already shows.
-    }
-  }
-
-  // Sends one rule change and reads the Bot's rules again, so a change shows
-  // without a page reload. A write that lands after the User opened another Bot
-  // is dropped: the rules it would write belong to a Bot the User is not
-  // reading, and they may have moved on while the second read was on its way.
-  async function writeRule(
-    id: string,
-    name: "rule_add" | "rule_remove",
-    args: Record<string, unknown>,
-  ) {
-    const gen = pageGen;
-    updateSettings({ managing: true, manageError: null });
-    try {
-      await commands.command(name, args);
-      if (gen !== pageGen) return;
-      const rules = await commands.command<Rule[]>("rule_list", { bot: id });
-      if (gen !== pageGen) return;
-      updateChat({ rules });
-      updateSettings({ managing: false });
-    } catch (reason) {
-      if (gen !== pageGen) return;
-      updateSettings({ manageError: reason, managing: false });
-    }
-  }
-
-  async function addRule(rule: {
-    effect: Rule["effect"];
-    tool: string;
-    command_prefix: string | null;
-    path_prefix: string | null;
-  }) {
-    const id = chatState.pageBot?.id;
-    if (!id) return;
-    await writeRule(id, "rule_add", { bot: id, ...rule });
-  }
-
-  async function removeRule(rule: string) {
-    const id = chatState.pageBot?.id;
-    if (!id) return;
-    await writeRule(id, "rule_remove", { rule });
-  }
-
-  // Reads one Bot's memory again, so a change shows without a page reload. It
-  // targets the Bot the page names even before the page has its first answer,
-  // and keeps reading while changes land: the page applies only the newest
-  // answer, whichever read lands last. A read that lands after the User opened
-  // another Bot is dropped.
-  async function refreshMemories() {
-    const id = pageBotId();
-    if (!id) return;
-    if (memoryReading) {
-      // The read on its way may predate this change, so it reads once more when
-      // it lands rather than letting a second read race it.
-      memoryStale = true;
-      return;
-    }
-    memoryReading = true;
-    const gen = pageGen;
-    try {
-      do {
-        // This read starts after every change seen so far, so it answers about
-        // all of them.
-        memoryStale = false;
-        const read = ++memoryReads;
-        try {
-          const memories = await commands.command<MemoryList>("memory_list", { bot: id });
-          if (gen !== pageGen) return;
-          showMemories(read, memories);
-        } catch {
-          // A failed read keeps the memory the page already shows.
-        }
-      } while (memoryStale && gen === pageGen);
-    } finally {
-      memoryReading = false;
-      // A change waited for this read while the page moved on, so the page the
-      // change belongs to reads now rather than waiting for another event.
-      if (memoryStale) void refreshMemories();
-    }
-  }
-
-  // Clears one memory entry and reads the Bot's memory again, so the list and
-  // the room each kind has left follow. A write that lands after the User
-  // opened another Bot is dropped: the entry it would clear belongs to a Bot
-  // the User is no longer reading.
-  async function removeMemory(memory: string) {
-    const id = chatState.pageBot?.id;
-    if (!id) return;
-    const gen = pageGen;
-    updateSettings({ managing: true, manageError: null });
-    try {
-      await commands.command("memory_remove", { bot: id, memory });
-      if (gen !== pageGen) return;
-      // The removal's read takes its place behind any read already on its way,
-      // so an older answer cannot bring the entry back.
-      const read = ++memoryReads;
-      const memories = await commands.command<MemoryList>("memory_list", { bot: id });
-      if (gen !== pageGen) return;
-      showMemories(read, memories);
-      updateSettings({ managing: false });
-    } catch (reason) {
-      if (gen !== pageGen) return;
-      updateSettings({ manageError: reason, managing: false });
-    }
   }
 
   // Reads the catalog's vendors and its cache state, which is what the Settings
@@ -4104,7 +3838,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     presence.stop();
     mutesLoaded = false;
     following = false;
-    pageGen += 1;
+    botPage.invalidateBotReads();
     runGeneration += 1;
     followed = null;
     expectedRun = null;
@@ -4112,22 +3846,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     calibrateEvents = null;
     vendorsRead = false;
     setVendors([]);
-  }
-
-  function invalidateBotReads(): void {
-    pageGen += 1;
-  }
-
-  function closeBotPage(): void {
-    pageGen += 1;
-    setPageBotId(null);
-    updateChat({
-      pageBot: null,
-      pageComputer: null,
-      rules: [],
-      memories: emptyMemories(),
-    });
-    updateSettings({ manageError: null });
   }
 
   function dispose(): void {
@@ -4145,7 +3863,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   return {
     activity,
-    addRule,
+    addRule: botPage.addRule,
     allowAllApprovals,
     attentionEntries,
     backToList,
@@ -4154,7 +3872,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     chatProgress,
     chatStates,
     chatStatus,
-    closeBotPage,
+    closeBotPage: botPage.closeBotPage,
     closeChat,
     connectVendor,
     connectProvider,
@@ -4177,12 +3895,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     groupStates,
     groupWaitingOn,
     handleRecordEvent,
-    invalidateBotReads,
+    invalidateBotReads: botPage.invalidateBotReads,
     loadVendors,
     leavingChat,
     loadWorkspace,
     loadMutes: notifications.loadMutes,
-    moveBotTo,
+    moveBotTo: botPage.moveBotTo,
     notificationBusy: notifications.busy,
     notificationMuted: notifications.muted,
     setNotificationMuted: notifications.setMuted,
@@ -4194,8 +3912,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     panes,
     refreshComputers,
     refreshVault,
-    removeMemory,
-    removeRule,
+    removeMemory: botPage.removeMemory,
+    removeRule: botPage.removeRule,
     renameBot,
     resetSession,
     resetWorkspace,
@@ -4204,13 +3922,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     screenOpen,
     selectChat,
     selectGroup,
-    selectPageBot,
+    selectPageBot: botPage.selectPageBot,
     sendMessage,
     leaveGroup,
     setFocus,
     setFocusMessage,
     setFullAccess,
-    setPageBotId,
+    setPageBotId: botPage.setPageBotId,
     setResponseMode,
     setScreenOpen,
     setTakeoverClaim,
@@ -4220,7 +3938,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     stopRun,
     stoppedActivity,
     takeoverClaim,
-    updateBotAccess,
+    updateBotAccess: botPage.updateBotAccess,
     vendors,
     waitingBots,
     waitingOf,

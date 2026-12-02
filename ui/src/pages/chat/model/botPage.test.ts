@@ -1,0 +1,315 @@
+import { describe, expect, it, vi } from "vitest";
+import type { Bot, BotAccess, Computer, MemoryList, Model, Rule } from "@/shared/api";
+import { type BotPageCommands, type BotPageRead, createBotPage } from "./botPage";
+import { emptyChatState } from "./store";
+
+const bot: Bot = {
+  id: "b1",
+  owner: "u1",
+  access: { kind: "owner_only" },
+  name: "Ada",
+  computer: "c1",
+  chat: "chat1",
+  created: "2026-01-01T00:00:00.000Z",
+  full_access: false,
+  grants: [],
+  thinking: null,
+  model: null,
+  skills: [],
+  mcps: [],
+  response_mode: "mentions",
+};
+
+const computer: Computer = {
+  id: "c1",
+  owner: "u1",
+  kind: "hosted",
+  online: true,
+  workspace: "/workspace",
+  name: "Computer",
+  sharing: "exclusive",
+  space: true,
+  screen: false,
+  asleep: false,
+  starting: false,
+  supports_grants: true,
+  supports_full_access: true,
+};
+
+const model: Model = {
+  id: "m1",
+  provider: "p1",
+  name: "Model",
+  context_limit: 1000,
+  max_output: 100,
+  reads_images: false,
+  thinks: false,
+  tools: true,
+  thinking: null,
+  thinking_levels: [],
+  is_default: true,
+};
+
+function memories(note: number): MemoryList {
+  return { entries: [], used: { rule: 0, note }, limits: { rule: 100, note: 100 } };
+}
+
+function read(id = "b1", note = 0, models: Model[] = [model]): BotPageRead {
+  return {
+    page: {
+      pageBot: { ...bot, id },
+      pageComputer: computer,
+      computers: [computer],
+      models,
+      rules: [],
+      pageUsers: [],
+      pageSkills: [],
+      pageMcps: [],
+    },
+    memories: memories(note),
+  };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+function harness(overrides: Partial<BotPageCommands> = {}) {
+  const state = emptyChatState();
+  const settings: { managing?: boolean; manageError?: unknown } = {};
+  const shell: { models?: Model[] } = {};
+  const refreshBots = vi.fn(async () => {});
+  const commands: BotPageCommands = {
+    read: vi.fn(async (id: string) => read(id)),
+    readMemories: vi.fn(async () => memories(0)),
+    readRules: vi.fn(async () => []),
+    write: vi.fn(async () => ({})),
+    ...overrides,
+  };
+  const page = createBotPage({
+    commands,
+    pageBot: () => state.pageBot,
+    viewer: () => "u1",
+    updateChat: (patch) => {
+      Object.assign(state, patch);
+    },
+    updateSettings: (patch) => {
+      Object.assign(settings, patch);
+    },
+    updateShell: (patch) => {
+      Object.assign(shell, patch);
+    },
+    refreshBots,
+  });
+  return { page, state, settings, shell, commands, refreshBots };
+}
+
+describe("Bot page reads and writes", () => {
+  it("adopts one complete opening snapshot and publishes the owner's Models", async () => {
+    const { page, state, settings, shell, commands } = harness();
+
+    await page.selectPageBot(bot);
+
+    expect(page.pageBotId()).toBe("b1");
+    expect(commands.read).toHaveBeenCalledWith("b1");
+    expect(state.pageBot?.name).toBe("Ada");
+    expect(state.pageComputer?.id).toBe("c1");
+    expect(state.memories.used.note).toBe(0);
+    expect(shell.models).toEqual([model]);
+    expect(settings).toEqual({ manageError: null, managing: false });
+  });
+
+  it("does not replace the shell catalog with a shared Bot's hidden Models", async () => {
+    const shared = read("b1", 0, []);
+    shared.page.pageBot.owner = "u2";
+    const { page, shell } = harness({ read: vi.fn(async () => shared) });
+
+    await page.selectPageBot({ ...bot, owner: "u2" });
+
+    expect(shell.models).toBeUndefined();
+  });
+
+  it("drops a successful answer from the opening the User left", async () => {
+    const old = deferred<BotPageRead>();
+    const commands = {
+      read: vi.fn().mockReturnValueOnce(old.promise).mockResolvedValueOnce(read("b2")),
+    };
+    const { page, state, settings, shell } = harness(commands);
+
+    const opening = page.selectPageBot(bot);
+    await page.selectPageBot({ ...bot, id: "b2" });
+    old.resolve(read("b1", 1, []));
+    await opening;
+
+    expect(page.pageBotId()).toBe("b2");
+    expect(state.pageBot?.id).toBe("b2");
+    expect(state.memories.used.note).toBe(0);
+    expect(shell.models).toEqual([model]);
+    expect(settings.manageError).toBeNull();
+  });
+
+  it("rejects a write whose post-write read belongs to an older opening", async () => {
+    const written = deferred<unknown>();
+    const oldRead = deferred<BotPageRead>();
+    const commands = {
+      read: vi
+        .fn()
+        .mockResolvedValueOnce(read("b1"))
+        .mockReturnValueOnce(oldRead.promise)
+        .mockResolvedValueOnce(read("b2")),
+      write: vi.fn(() => written.promise),
+    };
+    const { page, state, refreshBots } = harness(commands);
+    await page.selectPageBot(bot);
+
+    const updating = page.updateBot({ name: "New name" });
+    written.resolve({});
+    await Promise.resolve();
+    expect(commands.read).toHaveBeenCalledTimes(2);
+    await page.selectPageBot({ ...bot, id: "b2" });
+    oldRead.resolve(read("b1", 2));
+    await expect(updating).resolves.toBe(false);
+
+    expect(state.pageBot?.id).toBe("b2");
+    expect(state.memories.used.note).toBe(0);
+    expect(refreshBots).not.toHaveBeenCalled();
+  });
+
+  it("keeps the newer memory answer when an event read overtakes the opening read", async () => {
+    const opening = deferred<BotPageRead>();
+    const event = deferred<MemoryList>();
+    const commands = {
+      read: vi.fn(() => opening.promise),
+      readMemories: vi.fn(() => event.promise),
+    };
+    const { page, state } = harness(commands);
+
+    const selecting = page.selectPageBot(bot);
+    await Promise.resolve();
+    expect(page.pageBotId()).toBe("b1");
+    const refreshing = page.refreshMemories();
+    event.resolve(memories(2));
+    await refreshing;
+    expect(state.memories.used.note).toBe(2);
+    opening.resolve(read("b1", 1));
+    await selecting;
+
+    expect(state.memories.used.note).toBe(2);
+  });
+
+  it("reads memory once more when a change lands during a refresh", async () => {
+    const first = deferred<MemoryList>();
+    const commands = {
+      readMemories: vi.fn().mockReturnValueOnce(first.promise).mockResolvedValueOnce(memories(3)),
+    };
+    const { page, state } = harness(commands);
+    await page.selectPageBot(bot);
+
+    const refreshing = page.refreshMemories();
+    page.memoryChanged("another-bot");
+    expect(commands.readMemories).toHaveBeenCalledTimes(1);
+    page.memoryChanged("b1");
+    first.resolve(memories(2));
+    await refreshing;
+
+    expect(commands.readMemories).toHaveBeenCalledTimes(2);
+    expect(state.memories.used.note).toBe(3);
+  });
+
+  it("reads an accepted Bot change back and refreshes the roster", async () => {
+    const next = read("b1", 4, [{ ...model, id: "m2" }]);
+    next.page.pageBot.name = "New name";
+    const commands = {
+      read: vi.fn().mockResolvedValueOnce(read("b1")).mockResolvedValueOnce(next),
+    };
+    const { page, state, shell, refreshBots } = harness(commands);
+    await page.selectPageBot(bot);
+
+    await expect(page.updateBot({ name: "New name" })).resolves.toBe(true);
+
+    expect(commands.read).toHaveBeenCalledTimes(2);
+    expect(state.pageBot?.name).toBe("New name");
+    expect(shell.models?.map((known) => known.id)).toEqual(["m2"]);
+    expect(refreshBots).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a sharing answer's Models out of the shell catalog", async () => {
+    const next = read("b1", 0, [{ ...model, id: "m2" }]);
+    const commands = {
+      read: vi.fn().mockResolvedValueOnce(read("b1")).mockResolvedValueOnce(next),
+    };
+    const { page, shell, refreshBots } = harness(commands);
+    await page.selectPageBot(bot);
+    const access: BotAccess = { kind: "everyone" };
+
+    await expect(page.updateBotAccess(access)).resolves.toBe(true);
+
+    expect(shell.models?.map((known) => known.id)).toEqual(["m1"]);
+    expect(refreshBots).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the current snapshot and reports a refused write", async () => {
+    const refused = new Error("refused");
+    const commands = { write: vi.fn(async () => Promise.reject(refused)) };
+    const { page, state, settings, refreshBots } = harness(commands);
+    await page.selectPageBot(bot);
+
+    await expect(page.updateBot({ name: "New name" })).resolves.toBe(false);
+
+    expect(state.pageBot?.name).toBe("Ada");
+    expect(settings).toEqual({ managing: false, manageError: refused });
+    expect(refreshBots).not.toHaveBeenCalled();
+  });
+
+  it("does not read memory back after its removal lands on a closed page", async () => {
+    const written = deferred<unknown>();
+    const commands = {
+      write: vi.fn(() => written.promise),
+      readMemories: vi.fn(async () => memories(0)),
+    };
+    const { page, state } = harness(commands);
+    await page.selectPageBot(bot);
+
+    const removing = page.removeMemory("memory1");
+    page.closeBotPage();
+    written.resolve({});
+    await removing;
+
+    expect(commands.readMemories).not.toHaveBeenCalled();
+    expect(state.memories.entries).toEqual([]);
+    expect(page.pageBotId()).toBeNull();
+  });
+
+  it("removes a rule with only its id and rereads that Bot's rules", async () => {
+    const remaining: Rule = {
+      rule: "r2",
+      bot: "b1",
+      user: "u1",
+      effect: "allow",
+      tool: "shell",
+      command_prefix: "cargo",
+      path_prefix: null,
+      screen: false,
+      seq: "2",
+    };
+    const commands = {
+      write: vi.fn(async () => ({})),
+      readRules: vi.fn(async () => [remaining]),
+    };
+    const { page, state, settings } = harness(commands);
+    await page.selectPageBot(bot);
+
+    await page.removeRule("r1");
+
+    expect(commands.write).toHaveBeenCalledWith("rule_remove", { rule: "r1" });
+    expect(commands.readRules).toHaveBeenCalledWith("b1");
+    expect(state.rules).toEqual([remaining]);
+    expect(settings.managing).toBe(false);
+  });
+});
