@@ -1,0 +1,227 @@
+import { createEffect, createMemo, createSignal } from "solid-js";
+import type { ChatViewProps } from "./props";
+import { type ChatRow, orderRows } from "./rows";
+import type { ChatStatusView } from "./status";
+
+type MessageTimelineProps = Pick<
+  ChatViewProps,
+  | "account"
+  | "messages"
+  | "status"
+  | "focus"
+  | "focusMessage"
+  | "onFocused"
+  | "credentials"
+  | "questions"
+  | "retiring"
+  | "onRetired"
+>;
+
+// The stream's row identity, scroll anchor, and waiting-card position. The
+// header can ask this controller to bring the live Card into view, while the
+// composer can release a notification anchor after a send.
+export function createMessageTimeline(
+  props: MessageTimelineProps,
+  status: Pick<ChatStatusView, "approvalCards" | "waiting">,
+) {
+  // The rows the stream renders. A row follows its Message object: a refresh
+  // that answers with the same record keeps the object, so the row — and the
+  // open app's frame inside it — is not remounted; a changed Message gets a new
+  // row, as it did before. An app Card's row whose Message left the list stays
+  // here until its app answers the host's teardown request (or the bounded wait
+  // ends), hidden and in its place.
+  const [rows, setRows] = createSignal<ChatRow[]>([]);
+  // The Message ids the Chat holds now. A row whose id is gone is being retired:
+  // its app is asked to tear down, and only its own answer lets the row leave.
+  const present = createMemo(() => new Set(props.messages.map((message) => message.id)));
+  const retiringRow = (row: ChatRow) => row.app && !present().has(row.id);
+
+  createEffect(
+    // The compute phase reads the store's list inside tracking and hands the
+    // effect phase plain values, so the row bookkeeping never touches a proxy.
+    () =>
+      props.messages.map((message) => ({
+        message,
+        id: message.id,
+        app: message.card?.kind === "app",
+      })),
+    (messages) => {
+      // The snapshot's order is the stream's order, while a row that already
+      // shows the same Message keeps its identity — and so does the app's frame
+      // inside it.
+      setRows((previous) => orderRows(previous, messages));
+    },
+  );
+
+  // The app answered the teardown request (or the bounded wait ended), so its
+  // hidden row may finally leave the stream.
+  function removeRow(row: ChatRow) {
+    setRows((previous) => previous.filter((entry) => entry !== row));
+  }
+
+  // A Chat opened at a named Message holds at that Message. The stream does not
+  // run back to the newest Message until the reader sends one of their own.
+  const [anchored, setAnchored] = createSignal<string | null>(null);
+  let stream: HTMLDivElement | undefined;
+  const setStream = (element: HTMLDivElement | undefined) => {
+    stream = element;
+  };
+
+  createEffect(
+    () => ({ count: props.messages.length, status: props.status }),
+    () => {
+      // A Chat that opened at a Message holds at it; a reply for another request
+      // must not pull the stream to the foot underneath the reader.
+      if (props.focusMessage !== null || anchored() !== null) return;
+      queueMicrotask(() => {
+        if (stream) stream.scrollTop = stream.scrollHeight;
+      });
+    },
+  );
+
+  // An id comes from a URL, so compare it as a value instead of interpolating
+  // it into a selector.
+  function findAttribute(name: string, value: string): HTMLElement | undefined {
+    if (!stream) return undefined;
+    return Array.from(stream.querySelectorAll<HTMLElement>(`[${name}]`)).find(
+      (element) => element.getAttribute(name) === value,
+    );
+  }
+
+  // The waiting card the reader stands on. A card the reader answered leaves
+  // the list, and the card that followed it takes its place; the place the
+  // reader stood is kept, clamped to the list that remains.
+  const [currentId, setCurrentId] = createSignal<string | null>(null);
+  const [currentAt, setCurrentAt] = createSignal(0);
+  const position = createMemo(() => {
+    const list = status.waiting();
+    if (list.length === 0) return -1;
+    const id = currentId();
+    if (id !== null) {
+      const found = list.findIndex((approval) => approval.approval === id);
+      if (found !== -1) return found;
+    }
+    return Math.min(currentAt(), list.length - 1);
+  });
+  const current = createMemo(() => {
+    const at = position();
+    return at === -1 ? null : (status.waiting()[at] ?? null);
+  });
+
+  // The reader moves through the cards that wait. The card the reader picks is
+  // the one the stream shows, in the position the stream names.
+  function show(at: number) {
+    setCurrentAt(at);
+    setCurrentId(status.waiting()[at]?.approval ?? null);
+  }
+
+  // A card a notification or the attention list named is the one the User came
+  // to read, so the Chat brings it into view once the record has delivered it
+  // and gives it focus. The stream shows one waiting approval at a time, so the
+  // named approval becomes that card before the lookup: the earlier card must
+  // not answer for the one picked. The cards arrive with the Chat's reads, so
+  // the ask also waits for their count.
+  createEffect(
+    () => ({
+      card: props.focus,
+      count:
+        status.approvalCards().length +
+        props.credentials.length +
+        Object.keys(props.questions).length,
+    }),
+    ({ card: wanted }) => {
+      if (!wanted) return;
+      const at = status.waiting().findIndex((approval) => approval.approval === wanted);
+      if (at !== -1) {
+        setCurrentAt(at);
+        setCurrentId(wanted);
+      }
+      // The rows render in the same turn the card's arrival schedules this
+      // effect, so the lookup waits for that render rather than reading the
+      // stream before it holds the card.
+      queueMicrotask(() => {
+        const card =
+          findAttribute("data-approval", wanted) ??
+          findAttribute("data-request", wanted) ??
+          findAttribute("data-question", wanted);
+        if (!card) return;
+        if (typeof card.scrollIntoView === "function") card.scrollIntoView({ block: "center" });
+        // Request Cards carry tabindex -1, so the reader lands on the Card the
+        // notification named rather than only scrolling past it.
+        card.focus();
+        props.onFocused();
+      });
+    },
+  );
+
+  // The header's waiting pill takes the reader to the Card that asked. The
+  // stream shows one waiting approval at a time, and the credential request
+  // Cards stay in the stream, so the Card to bring into view is the live one.
+  function jumpToWait() {
+    const approval = current();
+    const question = Object.values(props.questions).find(
+      (known) =>
+        known.acting === props.account.id && !known.decision && !known.expired && !known.closed,
+    );
+    const request = props.credentials.find(
+      (known) => known.saved !== true && known.declined !== true,
+    );
+    const wanted = question?.question ?? approval?.approval ?? request?.request ?? null;
+    if (wanted === null) return;
+    queueMicrotask(() => {
+      const card =
+        findAttribute("data-approval", wanted) ??
+        findAttribute("data-request", wanted) ??
+        findAttribute("data-question", wanted);
+      if (!card) return;
+      if (typeof card.scrollIntoView === "function") card.scrollIntoView({ block: "center" });
+      card.focus();
+    });
+  }
+
+  // A notification that named a Message opens the Chat at that Message.
+  createEffect(
+    () => ({ message: props.focusMessage, count: props.messages.length }),
+    ({ message }) => {
+      if (!message) return;
+      // The rows render in the same turn the Message's arrival schedules this
+      // effect, so the lookup waits for that render rather than reading the
+      // stream before it holds the row.
+      queueMicrotask(() => {
+        const row = findAttribute("data-message", message);
+        if (!row) return;
+        if (typeof row.scrollIntoView === "function") row.scrollIntoView({ block: "center" });
+        row.focus();
+        setAnchored(message);
+        props.onFocused();
+      });
+    },
+  );
+
+  // A view the page is retiring tells the page once its last app closed: only
+  // then may the view, and the frames inside it, go.
+  createEffect(
+    () => props.retiring === true && !rows().some((row) => row.app),
+    (settled) => {
+      if (settled) props.onRetired?.();
+    },
+  );
+
+  function joinFoot() {
+    setAnchored(null);
+  }
+
+  return {
+    rows,
+    retiringRow,
+    removeRow,
+    setStream,
+    position,
+    current,
+    show,
+    jumpToWait,
+    joinFoot,
+  };
+}
+
+export type MessageTimelineController = ReturnType<typeof createMessageTimeline>;

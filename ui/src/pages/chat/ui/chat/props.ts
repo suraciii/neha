@@ -1,0 +1,152 @@
+import type {
+  Account,
+  Approval,
+  Bot,
+  ChatStatus,
+  Commands,
+  Computer,
+  FileSummary,
+  Group,
+  GroupApproval,
+  Message,
+  MessageRoute,
+  NotificationScope,
+  QuestionDecision,
+  QuestionView,
+  RunActivity,
+  RunProgress,
+  RunWait,
+  SendOutcome,
+  User,
+  VaultRequest,
+} from "@/shared/api";
+import type { GroupAction } from "../GroupActionDialog";
+
+// The Chat page's view contract. The page owns the record, drafts, and command
+// lifecycle; the view owns only the interaction state of one mounted Chat.
+export interface ChatViewProps {
+  account: Account;
+  // The Space's Users, so the Page viewer may offer the owner the people a
+  // Page can be shared with.
+  users: User[];
+  // The command transport the Chat's Page Cards and Page viewer read through.
+  commands: Commands;
+  // Moves when the record reports a Page change. Every Page Card, and the Page
+  // viewer while it is open, reads its Page again when it moves.
+  pageEvents: number;
+  bot: Bot | null;
+  group?: Group | null;
+  bots?: Bot[];
+  groupApprovals?: GroupApproval[];
+  activities?: RunActivity[];
+  groupWaitingOn?: string | null;
+  computer: Computer | null;
+  messages: Message[];
+  files: Record<string, FileSummary>;
+  // The Chat's approval cards: those still waiting and the ones answered here.
+  // The stream shows the waiting ones one at a time, in the order they arrived.
+  approvals: Approval[];
+  // The Chat's credential request cards: those still waiting and the ones
+  // answered here.
+  credentials: VaultRequest[];
+  questions: Record<string, QuestionView>;
+  // A command is in flight; the composer waits for its answer.
+  submitting: boolean;
+  // What the Chat is doing, from the merged projection of its Runs. The
+  // header, its marks, and the composer all read this one word, so a Run the
+  // page does not follow still shows in the Chat.
+  status: ChatStatus;
+  // The followed Run waits; the Chat shows the place it holds.
+  queue: RunProgress | null;
+  // A Run of this Chat is active, whether or not this page follows it. The
+  // composer stays live: a Message sent now redirects that Run.
+  busy: boolean;
+  // The followed Run works or waits, so it can be stopped.
+  canStop: boolean;
+  // The followed Run's stop is on its way to the Space.
+  stopping: boolean;
+  // Stops the followed Run. It answers no approval and sends no Message.
+  onStop: () => void;
+  // The followed Run's tool activity, while it has any.
+  activity: RunActivity | null;
+  // The last Run this Chat stopped, if any: one quiet row that shows the end.
+  stopped: RunActivity | null;
+  // The card the User asked to see, an approval or a credential request, so the
+  // Chat scrolls to it.
+  focus: string | null;
+  // The page is at a phone width: the composer speaks to the Bot the way the
+  // iOS app does ("Ask {name}") instead of "Message {name}".
+  mobile?: boolean;
+  // The Message a notification named, so the Chat scrolls to it.
+  focusMessage: string | null;
+  onFocused: () => void;
+  // Whether the reader has the Bot's screen open beside the Messages.
+  screenOpen: boolean;
+  onScreenToggle: () => void;
+  // Why the followed Run waits for the User's screen: its screen is held, or
+  // its Bot asked the User to take control.
+  waiting: RunWait | null;
+  // The Run the Space names as the Chat's, which is the Run to answer.
+  waitingRun: string | null;
+  // The User accepted a takeover request: the panel claims the screen when its
+  // picture is live.
+  claim: boolean;
+  // The panel holds the screen, so the page may clear the request.
+  onClaimed: () => void;
+  // The User answered a takeover request; the page sends it.
+  takeoverPending: boolean;
+  onTakeover: (run: string, takeControl: boolean) => void;
+  // The approval whose answer is on its way to the Space.
+  deciding: string | null;
+  // The credential request whose answer is on its way to the Space.
+  answering: string | null;
+  decidingQuestion: string | null;
+  error: string | null;
+  // The draft the composer holds for this Chat. The page keeps one per Chat, so
+  // a Chat the User returns to shows the text they left in it.
+  draft: string;
+  // How many edits the User made to that draft. The page counts them, so a send
+  // that sent nothing tells the text it was given from text the User has
+  // written since, in this Chat or in a later visit of it.
+  edits: number;
+  // Writes that draft without counting an edit: the empty text a send leaves,
+  // and the text a send that sent nothing puts back.
+  onDraft: (text: string) => void;
+  // A User's own edit of that draft: what they type, and what a suggestion fills
+  // in. The page counts these, so a later send knows the text moved on.
+  onEdit: (text: string) => void;
+  // What a send left behind, so the composer knows whether to take its Message
+  // back. `unknown` means the client cannot confirm the delivery, so the draft
+  // stays where the User left it.
+  onSend: (text: string, file: File | null, route?: MessageRoute) => Promise<SendOutcome>;
+  onChangeMember?: (
+    member: Group["members"][number]["member"],
+    add: boolean,
+  ) => Promise<string | null>;
+  onGroupAction?: (action: GroupAction) => Promise<string | null>;
+  notificationBusy?: (scope: NotificationScope) => boolean;
+  notificationMuted?: (scope: NotificationScope) => boolean;
+  onNotificationMute?: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
+  onDecide: (approval: Approval, allow: boolean, lasting: boolean) => void;
+  onDecideQuestion: (question: QuestionView, decision: QuestionDecision) => void;
+  // Saves the value the User typed for one request. The value leaves with the
+  // command and is never kept on this page.
+  onSaveCredential: (request: VaultRequest, value: string) => void;
+  // Declines one credential request, so its Run ends.
+  onDeclineCredential: (request: VaultRequest) => void;
+  // The reader allows every card that still waits, one answer after another.
+  // The page sends the answers, because one answer at a time is its own rule.
+  onAllowAll: (approvals: Approval[]) => void;
+  onBack: () => void;
+  // Opens the Bot's own page from the Chat's header. The page belongs to the
+  // Bot, so its name is the way to it.
+  onBot: () => void;
+  // The reader left this Chat: the view is kept mounted, hidden by the page,
+  // until every app in it answered the host's teardown request (or the page's
+  // bounded wait ends). Its card rows close through the same `closing` path a
+  // Message the Chat retired uses, so no frame is removed before it answers.
+  retiring?: boolean;
+  // The leaving view has no app row left to wait for, so the page may take it —
+  // and the frames inside it — away.
+  onRetired?: () => void;
+}

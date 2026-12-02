@@ -74,7 +74,14 @@ function declaration(body: string, property: string): string {
 
 const styles = read("src", "app", "styles.css");
 const chat = read("src", "pages", "chat", "ui", "ChatView.css");
-const chatView = read("src", "pages", "chat", "ui", "ChatView.tsx");
+const chatView = [
+  read("src", "pages", "chat", "ui", "ChatView.tsx"),
+  read("src", "pages", "chat", "ui", "chat", "ChatHeader.tsx"),
+  read("src", "pages", "chat", "ui", "chat", "ChatScreen.tsx"),
+  read("src", "pages", "chat", "ui", "chat", "MessageTimeline.tsx"),
+  read("src", "pages", "chat", "ui", "chat", "Composer.tsx"),
+  read("src", "pages", "chat", "ui", "chat", "ChatOverlays.tsx"),
+].join("\n");
 const approval = read("src", "pages", "chat", "ui", "ApprovalCard.css");
 const activity = read("src", "pages", "chat", "ui", "ActivityCard.css");
 const auth = read("src", "pages", "auth", "ui", "AuthView.tsx");

@@ -59,7 +59,11 @@ function declaration(body: string, property: string): string {
 }
 
 const view = read("src", "pages", "chat", "ui", "ChatView.css");
-const component = read("src", "pages", "chat", "ui", "ChatView.tsx");
+const component = [
+  read("src", "pages", "chat", "ui", "ChatView.tsx"),
+  read("src", "pages", "chat", "ui", "chat", "ChatHeader.tsx"),
+  read("src", "pages", "chat", "ui", "chat", "MessageTimeline.tsx"),
+].join("\n");
 const approvals = read("src", "pages", "chat", "ui", "ApprovalCard.css");
 const activity = read("src", "pages", "chat", "ui", "ActivityCard.css");
 
