@@ -11,6 +11,7 @@ use neha::record::{ApprovalReason, Author, EventDraft, EventKind, RuleEffect};
 use serde_json::{Value, json};
 
 use crate::computer_link::AccessCapabilities;
+use crate::conversation::drafts::MessageDraft;
 use crate::identity::Account;
 use crate::server::{ApiError, control_change_draft, notify_control_change};
 use crate::state::{ApprovalView, RuleView, RunStatus, State};
@@ -436,12 +437,15 @@ pub(super) async fn approval_decide(
         let text = "You denied the action, so I stopped.";
         let error = text;
         drafts.push(
-            EventDraft::new(
-                EventKind::MessageAdded,
-                Author::Bot(view.bot),
-                json!({"message": reply, "chat": run.chat, "text": text, "run": run.id}),
+            MessageDraft::bot_reply(
+                view.bot,
+                view.acting,
+                run.chat,
+                reply,
+                text.to_owned(),
+                run.id,
             )
-            .acting(view.acting),
+            .into_draft(),
         );
         drafts.push(
             EventDraft::new(
@@ -660,11 +664,10 @@ pub(super) async fn takeover_decide(
         // is withdrawn the same way: the User is done without the screen.
         let message = Id::new();
         let text = "Not now. Continue without me, and try another way if you can.";
-        drafts.push(EventDraft::new(
-            EventKind::MessageAdded,
-            Author::User(account.id),
-            json!({"message": message, "chat": view.chat, "text": text, "run": run}),
-        ));
+        drafts.push(
+            MessageDraft::user_reply(account.id, view.chat, message, text.to_owned(), run)
+                .into_draft(),
+        );
         drafts.push(
             EventDraft::new(
                 EventKind::RunWaiting,
@@ -977,11 +980,8 @@ async fn release_unclaimed_takeover(
         "text": text,
     });
     let drafts = vec![
-        EventDraft::new(
-            EventKind::MessageAdded,
-            Author::User(account.id),
-            json!({"message": message, "chat": run.chat, "text": text, "run": run.id}),
-        ),
+        MessageDraft::user_reply(account.id, run.chat, message, text.to_owned(), run.id)
+            .into_draft(),
         EventDraft::new(
             EventKind::RunWaiting,
             Author::User(account.id),

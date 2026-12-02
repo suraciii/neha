@@ -18,6 +18,7 @@ use neha::vault::{
 };
 use serde_json::{Value, json};
 
+use crate::conversation::drafts::MessageDraft;
 use crate::identity::Account;
 use crate::secrets::{Secrets, SecretsError};
 use crate::server::ApiError;
@@ -952,12 +953,15 @@ pub(super) async fn vault_decline(
             }),
         )
         .acting(account.id),
-        EventDraft::new(
-            EventKind::MessageAdded,
-            Author::Bot(request.bot),
-            json!({"message": reply, "chat": run.chat, "text": text, "run": run.id}),
+        MessageDraft::bot_reply(
+            request.bot,
+            account.id,
+            run.chat,
+            reply,
+            text.to_owned(),
+            run.id,
         )
-        .acting(account.id),
+        .into_draft(),
         EventDraft::new(
             EventKind::RunFinished,
             Author::Bot(request.bot),

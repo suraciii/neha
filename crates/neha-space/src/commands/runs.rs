@@ -20,9 +20,9 @@ use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
     APP_CARD_KIND, ActionStatus as RecordedActionStatus, ApprovalReason, ApprovalScope, Author,
-    CardData, Caution, Compacted, Event, EventDraft, EventKind, MAX_FILE_NAME_BYTES, McpTransport,
-    MemoryAdded, MemoryAnswered, PlanState, QUESTION_CARD_KIND, QuestionRequested, RuleEffect,
-    RunPlanned,
+    CardData, Caution, Compacted, Event, EventDraft, EventKind, FileAdded, MAX_FILE_NAME_BYTES,
+    McpTransport, MemoryAdded, MemoryAnswered, PlanState, QUESTION_CARD_KIND, QuestionRequested,
+    RuleEffect, RunPlanned,
 };
 use neha::seq::Seq;
 use neha::surface::{ProviderProtocol, Thinking, ThinkingLevel};
@@ -45,6 +45,8 @@ use serde_json::{Value, json};
 
 use crate::blobs::Blobs;
 use crate::computer_link::ComputerLinks;
+use crate::conversation::drafts::{MessageDraft, file_added};
+use crate::conversation::route::resolve_message_mentions;
 use crate::diagnostics::scrub_error;
 use crate::expiry::Expiry;
 use crate::home::Home;
@@ -60,7 +62,6 @@ use crate::state::{
 };
 use crate::store::{AppendRequest, ContinuationWrite, Store, StoredVaultValue, VaultValueWrite};
 
-use super::chats;
 use super::mcp::{STDIO_CALL_TIMEOUT, StdioDeadline, selected_mcp_credential, stdio_spec};
 #[cfg(any(test, feature = "test-support"))]
 use super::memory_pause;
@@ -205,7 +206,7 @@ pub(super) async fn run_stop(
 ///
 /// The caller holds the Bot's gate from this read through the append that
 /// records these drafts, so the Run's own loop cannot write between them.
-pub(super) fn stop_end_events(
+pub(crate) fn stop_end_events(
     context: &CommandContext<'_>,
     run: &crate::state::RunView,
 ) -> Result<(Vec<EventDraft>, Value), ApiError> {
@@ -600,12 +601,8 @@ pub async fn fail_queued_run(
     let text = format!("I could not start my run: {reason}");
     let usage = neha::usage::Usage::default();
     let drafts = vec![
-        EventDraft::new(
-            EventKind::MessageAdded,
-            Author::Bot(run.bot),
-            json!({"message": reply, "chat": run.chat, "text": text, "run": run.id}),
-        )
-        .acting(run.acting),
+        MessageDraft::bot_reply(run.bot, run.acting, run.chat, reply, text.clone(), run.id)
+            .into_draft(),
         EventDraft::new(
             EventKind::RunFinished,
             Author::Bot(run.bot),
@@ -1450,12 +1447,15 @@ async fn fail_run(
         "error": error,
     });
     let drafts = vec![
-        EventDraft::new(
-            EventKind::MessageAdded,
-            Author::Bot(run.bot),
-            json!({"message": reply, "chat": run.chat, "text": text, "run": run.id}),
+        MessageDraft::bot_reply(
+            run.bot,
+            run.acting,
+            run.chat,
+            reply,
+            text.to_owned(),
+            run.id,
         )
-        .acting(run.acting),
+        .into_draft(),
         EventDraft::new(
             EventKind::RunFinished,
             Author::Bot(run.bot),
@@ -1708,23 +1708,13 @@ fn final_message_draft(
     let mentions = {
         let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
         if state.groups.contains_key(&chat) {
-            chats::resolve_message_mentions(&state, chat, text)?
+            resolve_message_mentions(&state, chat, text)?
         } else {
             Vec::new()
         }
     };
-    let draft = EventDraft::new(
-        EventKind::MessageAdded,
-        Author::Bot(bot),
-        json!({
-            "message": message,
-            "chat": chat,
-            "text": text,
-            "run": run,
-            "mentions": mentions,
-        }),
-    )
-    .acting(acting);
+    let draft = MessageDraft::bot_final(bot, acting, chat, message, text.to_owned(), run, mentions)
+        .into_draft();
     Ok((message, draft))
 }
 
@@ -5915,16 +5905,17 @@ impl RedactingRuntime<'_> {
                     let Some(log) = &self.log else {
                         return ActionResult::failed("this runtime cannot record an MCP image");
                     };
-                    files.push(log.bot_draft(
-                        EventKind::FileAdded,
-                        json!({
-                            "file": file,
-                            "chat": chat,
-                            "name": name,
-                            "media_type": media_type,
-                            "size": data.len(),
-                            "sha256": sha256,
-                        }),
+                    files.push(file_added(
+                        Author::Bot(log.bot),
+                        Some(log.acting),
+                        &FileAdded {
+                            file,
+                            chat,
+                            name: name.clone(),
+                            media_type: media_type.clone(),
+                            size: data.len() as u64,
+                            sha256,
+                        },
                     ));
                     parts.push(format!("[image {name}]"));
                 }
@@ -6084,35 +6075,35 @@ impl RedactingRuntime<'_> {
         let file = card
             .file
             .expect("an app Card names the File it was checked for");
-        let card = serde_json::to_value(&card).unwrap_or(Value::Null);
         let message = Id::new();
         log.stage_card(
             action,
             vec![
-                log.bot_draft(
-                    EventKind::FileAdded,
-                    json!({
-                        "file": file,
-                        "chat": chat,
-                        "name": app_file_name(&scrubbed_credential_text(
+                file_added(
+                    Author::Bot(log.bot),
+                    Some(log.acting),
+                    &FileAdded {
+                        file,
+                        chat,
+                        name: app_file_name(&scrubbed_credential_text(
                             &declared.tool,
                             credential,
                             scrubbed,
                         )),
-                        "media_type": crate::mcp::APP_MIME_TYPE,
-                        "size": html.len(),
-                        "sha256": sha256,
-                    }),
+                        media_type: crate::mcp::APP_MIME_TYPE.to_owned(),
+                        size: html.len() as u64,
+                        sha256,
+                    },
                 ),
-                log.bot_draft(
-                    EventKind::MessageAdded,
-                    json!({
-                        "message": message,
-                        "chat": chat,
-                        "text": scrubbed_credential_text("", credential, scrubbed),
-                        "card": card,
-                    }),
-                ),
+                MessageDraft::bot_action_card(
+                    log.bot,
+                    log.acting,
+                    chat,
+                    message,
+                    scrubbed_credential_text("", credential, scrubbed),
+                    card,
+                )
+                .into_draft(),
             ],
         );
         None
@@ -7526,16 +7517,16 @@ impl Recorder for RunRecorder<'_> {
         };
         self.log
             .append(vec![
-                self.log.bot_draft(
-                    EventKind::MessageAdded,
-                    json!({
-                        "message": message,
-                        "chat": self.log.chat,
-                        "text": input.text,
-                        "run": self.log.run,
-                        "card": card,
-                    }),
-                ),
+                MessageDraft::bot_card(
+                    self.log.bot,
+                    self.log.acting,
+                    self.log.chat,
+                    message,
+                    input.text,
+                    Some(self.log.run),
+                    card,
+                )
+                .into_draft(),
                 self.log.bot_draft(EventKind::QuestionRequested, data),
             ])
             .await?;
