@@ -1,0 +1,207 @@
+//! The running Space and its background task lifecycle.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+
+use crate::config::Storage;
+use crate::home::Home;
+use crate::server::{ServerError, SpaceServer};
+
+/// A server listening on a bound address.
+pub struct Running {
+    /// The address the server listens on.
+    pub addr: SocketAddr,
+    /// The invitation URL, when the Space has no Admin yet.
+    pub invite: Option<String>,
+    /// The local ticket `neha computer pair` reads, when the Space has an Admin.
+    pub local_ticket: Option<PathBuf>,
+    /// The per-Space hostname the browser client uses.
+    pub browser_host: String,
+    home: Home,
+    storage: Storage,
+    pub(crate) server: Arc<SpaceServer>,
+    task: Option<JoinHandle<()>>,
+    push_task: Option<JoinHandle<()>>,
+    expiry_task: Option<JoinHandle<()>>,
+    worker_task: Option<JoinHandle<()>>,
+}
+
+impl Running {
+    /// Starts the background tasks and the listener for an opened Space.
+    pub(crate) async fn spawn(
+        server: Arc<SpaceServer>,
+        listener: TcpListener,
+        addr: SocketAddr,
+        router: Router,
+        push_cursor: neha::seq::Seq,
+        local_ticket: Option<PathBuf>,
+        storage: Storage,
+    ) -> Result<Self, ServerError> {
+        // Start after recovery so the follower catches up through the ordered store
+        // and can notify the runs recovery just failed. `wake_all` runs after this
+        // spawn, and the task's catch-up covers the window before its subscription.
+        let push_task = crate::push::spawn(Arc::clone(&server), push_cursor);
+        let expiry_task = crate::expiry::spawn(Arc::clone(&server))
+            .await
+            .map_err(ServerError::Expiry)?;
+        let worker_task = server
+            .worker_runtime
+            .clone()
+            .map(|runtime| crate::workers::spawn(Arc::clone(&server), runtime));
+        server.runs.wake_all(&server);
+        let invite_base = server
+            .public_url
+            .clone()
+            .unwrap_or_else(|| format!("http://{addr}"));
+        let invite = server
+            .invite_secret()
+            .map(|secret| format!("{invite_base}/invite#{secret}"));
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        Ok(Self {
+            addr,
+            invite,
+            local_ticket,
+            browser_host: server.browser_host.clone(),
+            home: server.home().clone(),
+            storage,
+            server,
+            task: Some(task),
+            push_task: Some(push_task),
+            expiry_task: Some(expiry_task),
+            worker_task,
+        })
+    }
+
+    /// Returns the base URL.
+    #[must_use]
+    pub fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    /// Returns the URL the browser client uses.
+    #[must_use]
+    pub fn browser_url(&self) -> String {
+        self.server
+            .public_url
+            .clone()
+            .unwrap_or_else(|| format!("http://{}:{}", self.browser_host, self.addr.port()))
+    }
+
+    /// Returns the public HTTPS origin, when the Space serves one.
+    #[must_use]
+    pub fn public_url(&self) -> Option<String> {
+        self.server.public_url.clone()
+    }
+
+    /// Returns the browser invitation, when the Space has no Admin yet.
+    #[must_use]
+    pub fn browser_invite(&self) -> Option<String> {
+        self.invite
+            .as_ref()
+            .map(|_| format!("{}/invite#{}", self.browser_url(), self.invite_secret()))
+    }
+
+    fn invite_secret(&self) -> String {
+        self.invite
+            .as_deref()
+            .and_then(|invite| invite.split_once('#').map(|(_, secret)| secret.to_owned()))
+            .unwrap_or_default()
+    }
+
+    /// Returns the Space's home.
+    #[must_use]
+    pub fn server_home(&self) -> PathBuf {
+        self.home.root().to_path_buf()
+    }
+
+    /// Returns where the bytes of Files are stored.
+    #[must_use]
+    pub fn storage(&self) -> &Storage {
+        &self.storage
+    }
+
+    /// Stops the server.
+    ///
+    /// It refuses new work first, then stops the queues, so a command that
+    /// arrives during the stop cannot start a run. A run still working is
+    /// abandoned the way it was before a stop. Accepted sockets are told to
+    /// end; the stop waits for their handlers to return (bounded), then briefly
+    /// for other in-flight requests, so the home becomes available again
+    /// without racing the previous Space's teardown. A handler that is still
+    /// running after the deadline is logged and the stop returns anyway: the OS
+    /// releases the lock when the process exits.
+    pub async fn shutdown(mut self) {
+        self.server.close();
+        self.server.runs.shutdown().await;
+        if let Some(push) = self.push_task.take() {
+            push.abort();
+            let _ = push.await;
+        }
+        if let Some(expiry) = self.expiry_task.take() {
+            expiry.abort();
+            let _ = expiry.await;
+        }
+        if let Some(worker) = self.worker_task.take() {
+            worker.abort();
+            let _ = worker.await;
+        }
+        if let Some(task) = self.task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+        self.server.wait_for_accepted_sockets().await;
+        // Other request handlers (a streaming response, an HTTP call in flight)
+        // hold a server handle without being counted above: give them the old
+        // budget once the sockets are gone.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while Arc::strong_count(&self.server) > 1 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // A dropped Running stops its work even when the caller did not wait
+        // for `shutdown`. The push task holds the server, so leaving it alive
+        // would also keep the record's event sender open.
+        self.server.close();
+        if let Some(task) = &self.task {
+            task.abort();
+        }
+        if let Some(push) = &self.push_task {
+            push.abort();
+        }
+        if let Some(expiry) = &self.expiry_task {
+            expiry.abort();
+        }
+        if let Some(worker) = &self.worker_task {
+            worker.abort();
+        }
+    }
+}
+
+/// The command context an integration test executes commands through.
+///
+/// It is not part of the Space's API: only a test build or the integration
+/// tests' `test-support` feature sees it.
+#[cfg(any(test, feature = "test-support"))]
+impl Running {
+    /// Returns the command context a test executes commands through.
+    pub fn command_context(&self) -> crate::commands::CommandContext<'_> {
+        self.server.command_context()
+    }
+}

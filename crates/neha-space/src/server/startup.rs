@@ -4,7 +4,7 @@
 //! root owns the shared types and public entry-point re-exports.
 
 use std::collections::HashMap;
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::ToSocketAddrs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -354,7 +354,7 @@ impl SpaceServer {
     /// the task, so a handler the runtime has not polled yet is still counted.
     /// A handler stuck past the bound is reported and the stop continues: it
     /// must never hang, and the OS releases the lock at process exit anyway.
-    pub(super) async fn wait_for_accepted_sockets(&self) {
+    pub(crate) async fn wait_for_accepted_sockets(&self) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while self.live_sockets.load(Ordering::SeqCst) > 0 && tokio::time::Instant::now() < deadline
         {
@@ -375,7 +375,7 @@ impl SpaceServer {
     ///
     /// Accepted sockets are told to end: their handlers hold a server handle,
     /// and the home lock lives as long as the last one.
-    pub(super) fn close(&self) {
+    pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         let _ = self.stopping.send(());
     }
@@ -475,116 +475,6 @@ impl SpaceServer {
 
     pub(super) fn consume_invite(&self) {
         *self.invite.lock().expect("invite lock") = None;
-    }
-}
-
-impl Running {
-    /// Returns the base URL.
-    #[must_use]
-    pub fn url(&self) -> String {
-        format!("http://{}", self.addr)
-    }
-
-    /// Returns the URL the browser client uses.
-    #[must_use]
-    pub fn browser_url(&self) -> String {
-        self.server
-            .public_url
-            .clone()
-            .unwrap_or_else(|| format!("http://{}:{}", self.browser_host, self.addr.port()))
-    }
-
-    /// Returns the public HTTPS origin, when the Space serves one.
-    #[must_use]
-    pub fn public_url(&self) -> Option<String> {
-        self.server.public_url.clone()
-    }
-
-    /// Returns the browser invitation, when the Space has no Admin yet.
-    #[must_use]
-    pub fn browser_invite(&self) -> Option<String> {
-        self.invite
-            .as_ref()
-            .map(|_| format!("{}/invite#{}", self.browser_url(), self.invite_secret()))
-    }
-
-    fn invite_secret(&self) -> String {
-        self.invite
-            .as_deref()
-            .and_then(|invite| invite.split_once('#').map(|(_, secret)| secret.to_owned()))
-            .unwrap_or_default()
-    }
-
-    /// Returns the Space's home.
-    #[must_use]
-    pub fn server_home(&self) -> std::path::PathBuf {
-        self.home.root().to_path_buf()
-    }
-
-    /// Returns where the bytes of Files are stored.
-    #[must_use]
-    pub fn storage(&self) -> &Storage {
-        &self.storage
-    }
-
-    /// Stops the server.
-    ///
-    /// It refuses new work first, then stops the queues, so a command that
-    /// arrives during the stop cannot start a run. A run still working is
-    /// abandoned the way it was before a stop. Accepted sockets are told to
-    /// end; the stop waits for their handlers to return (bounded), then briefly
-    /// for other in-flight requests, so the home becomes available again
-    /// without racing the previous Space's teardown. A handler that is still
-    /// running after the deadline is logged and the stop returns anyway: the OS
-    /// releases the lock when the process exits.
-    pub async fn shutdown(mut self) {
-        self.server.close();
-        self.server.runs.shutdown().await;
-        if let Some(push) = self.push_task.take() {
-            push.abort();
-            let _ = push.await;
-        }
-        if let Some(expiry) = self.expiry_task.take() {
-            expiry.abort();
-            let _ = expiry.await;
-        }
-        if let Some(worker) = self.worker_task.take() {
-            worker.abort();
-            let _ = worker.await;
-        }
-        if let Some(task) = self.task.take() {
-            task.abort();
-            let _ = task.await;
-        }
-        self.server.wait_for_accepted_sockets().await;
-        // Other request handlers (a streaming response, an HTTP call in flight)
-        // hold a server handle without being counted above: give them the old
-        // budget once the sockets are gone.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        while Arc::strong_count(&self.server) > 1 && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    }
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        // A dropped Running stops its work even when the caller did not wait
-        // for `shutdown`. The push task holds the server, so leaving it alive
-        // would also keep the record's event sender open.
-        self.server.close();
-        if let Some(task) = &self.task {
-            task.abort();
-        }
-        if let Some(push) = &self.push_task {
-            push.abort();
-        }
-        if let Some(expiry) = &self.expiry_task {
-            expiry.abort();
-        }
-        if let Some(worker) = &self.worker_task {
-            worker.abort();
-        }
     }
 }
 
@@ -943,33 +833,18 @@ pub(super) async fn start_prepared_with_clock(
         }
         (Some(_), None) | (None, _) => None,
     };
-    // Start after recovery so the follower catches up through the ordered store
-    // and can notify the runs recovery just failed. `wake_all` runs after this
-    // spawn, and the task's catch-up covers the window before its subscription.
-    let push_task = crate::push::spawn(Arc::clone(&server), push_cursor);
-    let expiry_task = crate::expiry::spawn(Arc::clone(&server))
-        .await
-        .map_err(ServerError::Expiry)?;
-    let worker_task = server
-        .worker_runtime
-        .clone()
-        .map(|runtime| crate::workers::spawn(Arc::clone(&server), runtime));
-    server.runs.wake_all(&server);
-    let invite_base = server
-        .public_url
-        .clone()
-        .unwrap_or_else(|| format!("http://{addr}"));
-    let invite = server
-        .invite_secret()
-        .map(|secret| format!("{invite_base}/invite#{secret}"));
     let router = server.router();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await;
-    });
+    let storage = server.storage.clone();
+    let running = Running::spawn(
+        server,
+        listener,
+        addr,
+        router,
+        push_cursor,
+        start_ticket.map(|start| start.path),
+        storage,
+    )
+    .await?;
 
     tracing::info!(
         target: "neha::space",
@@ -978,26 +853,14 @@ pub(super) async fn start_prepared_with_clock(
         schema_version = crate::schema::SCHEMA_VERSION,
         protocol_version = neha::surface::PROTOCOL_VERSION,
         addr = %addr,
-        public_origin = server.public_url.as_deref().unwrap_or(""),
-        storage_kind = storage_kind(&server.storage),
-        worker_mode = server.worker_runtime.is_some(),
+        public_origin = running.server.public_url.as_deref().unwrap_or(""),
+        storage_kind = storage_kind(running.storage()),
+        worker_mode = running.server.worker_runtime.is_some(),
         ui = ui_enabled,
         "the Space is serving"
     );
 
-    Ok(Running {
-        addr,
-        invite,
-        local_ticket: start_ticket.map(|start| start.path),
-        browser_host: server.browser_host.clone(),
-        home: server.home().clone(),
-        storage: server.storage.clone(),
-        server,
-        task: Some(task),
-        push_task: Some(push_task),
-        expiry_task: Some(expiry_task),
-        worker_task,
-    })
+    Ok(running)
 }
 
 async fn validate_client_directory(server: &SpaceServer) -> Result<(), ServerError> {
