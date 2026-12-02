@@ -39,7 +39,7 @@ const MAX_CEREMONIES: usize = 256;
 
 /// How many ceremonies one account holds at once. Reaching it drops that
 /// account's own earliest expiry; another account's work is never touched.
-const MAX_CEREMONIES_PER_ACCOUNT: usize = 8;
+pub const MAX_CEREMONIES_PER_ACCOUNT: usize = 8;
 
 /// Why a ceremony was refused.
 #[derive(Debug, thiserror::Error)]
@@ -287,20 +287,26 @@ impl Passkeys {
         if ceremonies.len() >= MAX_CEREMONIES {
             return Err(PasskeyError::Busy);
         }
-        // One account's own work gives way, so a client always retries into a
-        // fresh ceremony and no other account's work is touched.
+        // One account's own registration gives way to its next, because the
+        // caller is signed in and a retry is that User's own choice. A
+        // sign-in start is anonymous, so at capacity it is refused instead:
+        // it never displaces a challenge the named User already holds.
         let held_by_account = ceremonies
             .iter()
-            .filter(|(_, held)| held.account.id == account.id)
+            .filter(|(_, held)| held.purpose == purpose && held.account.id == account.id)
             .count();
-        if held_by_account >= MAX_CEREMONIES_PER_ACCOUNT
-            && let Some(own) = ceremonies
+        if held_by_account >= MAX_CEREMONIES_PER_ACCOUNT {
+            if purpose == Purpose::SignIn {
+                return Err(PasskeyError::Busy);
+            }
+            if let Some(own) = ceremonies
                 .iter()
-                .filter(|(_, held)| held.account.id == account.id)
+                .filter(|(_, held)| held.purpose == purpose && held.account.id == account.id)
                 .min_by_key(|(_, held)| held.expires)
                 .map(|(id, _)| id.clone())
-        {
-            ceremonies.remove(&own);
+            {
+                ceremonies.remove(&own);
+            }
         }
         ceremonies.insert(id.clone(), ceremony);
 

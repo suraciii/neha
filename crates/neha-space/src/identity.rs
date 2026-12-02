@@ -2531,19 +2531,25 @@ impl Identity {
         credential_id: &[u8],
         passkey: &str,
     ) -> Result<i64, IdentityError> {
+        let now = Timestamp::now().as_microseconds();
+        let (idle, aged) = liveness_cutoffs(now);
         let inserted = sqlx::query_scalar::<_, i64>(
             "INSERT INTO passkeys (credential_id, account_id, passkey, created_at) \
              SELECT ?, ?, ?, ? \
-             WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ? AND account_id = ?) \
+             WHERE EXISTS (SELECT 1 FROM sessions \
+                           WHERE id = ? AND account_id = ? \
+                             AND last_seen > ? AND created_at > ?) \
                AND (SELECT COUNT(*) FROM passkeys WHERE account_id = ?) < ? \
              RETURNING created_at",
         )
         .bind(credential_id)
         .bind(account.to_string())
         .bind(passkey)
-        .bind(Timestamp::now().as_microseconds())
+        .bind(now)
         .bind(session.to_string())
         .bind(account.to_string())
+        .bind(idle)
+        .bind(aged)
         .bind(account.to_string())
         .bind(i64::try_from(MAX_PASSKEYS).unwrap_or(i64::MAX))
         .fetch_optional(&self.pool)
@@ -2553,16 +2559,31 @@ impl Identity {
             // The row was refused: either the session ended after the request
             // was authorized, or the account holds its limit already.
             Ok(None) => {
-                let live: Option<i64> =
-                    sqlx::query_scalar("SELECT 1 FROM sessions WHERE id = ? AND account_id = ?")
-                        .bind(session.to_string())
-                        .bind(account.to_string())
-                        .fetch_optional(&self.pool)
-                        .await?;
-                match live {
-                    Some(_) => Err(IdentityError::PasskeyLimit),
-                    None => Err(IdentityError::SessionEnded),
+                // Both reasons are read once, so a refusal is answered by the
+                // condition that caused it rather than by whichever changed
+                // since.
+                let (live, held): (i64, i64) = sqlx::query_as(
+                    "SELECT \
+                       (SELECT COUNT(*) FROM sessions \
+                        WHERE id = ? AND account_id = ? \
+                          AND last_seen > ? AND created_at > ?), \
+                       (SELECT COUNT(*) FROM passkeys WHERE account_id = ?)",
+                )
+                .bind(session.to_string())
+                .bind(account.to_string())
+                .bind(idle)
+                .bind(aged)
+                .bind(account.to_string())
+                .fetch_one(&self.pool)
+                .await?;
+                if live == 0 {
+                    return Err(IdentityError::SessionEnded);
                 }
+                if held >= i64::try_from(MAX_PASSKEYS).unwrap_or(i64::MAX) {
+                    return Err(IdentityError::PasskeyLimit);
+                }
+
+                Err(IdentityError::Corrupt)
             }
             Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
                 Err(IdentityError::PasskeyTaken)

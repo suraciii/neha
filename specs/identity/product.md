@@ -34,7 +34,7 @@ The record holds at most one Space Owner. A transfer makes its receiver the Spac
 
 | Way | When the Space offers it |
 | --- | --- |
-| Passkey | The Space answers on a secure origin: HTTPS, or a Local Space's loopback address |
+| Passkey | The Space answers on a domain over HTTPS, or on a Local Space's loopback address |
 | Password | Every Space reached over the network |
 | An external provider | An Admin has added one as a Plugin |
 | An Authenticator code | The User has added an Authenticator |

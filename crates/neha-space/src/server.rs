@@ -3013,7 +3013,12 @@ async fn passkey_login_start(
     };
     let (challenge, options) = ceremonies
         .start_authentication(&account, &passkeys, &client)
-        .map_err(|_| sign_in_failed(&server, &request.display_name, source))?;
+        .map_err(|error| match error {
+            // A full table is capacity, not a wrong password: it spends no
+            // sign-in budget and says when to retry.
+            crate::passkey::PasskeyError::Busy => too_many_attempts(),
+            _ => sign_in_failed(&server, &request.display_name, source),
+        })?;
 
     Ok(Json(PasskeyOptions { challenge, options }))
 }
@@ -3062,16 +3067,12 @@ async fn passkey_login_finish(
                 .ok()
                 .and_then(|state| state["cred"]["counter"].as_u64())
                 .ok_or(IdentityError::Corrupt)?;
-            if !counter_moved(stored_counter, seen) {
-                return Err(IdentityError::PasskeyReplayed);
-            }
-            // The library also records a change of backup state, which the
-            // record carries beside the counter, so the update runs even when
-            // the counter did not move.
-            match passkey.update_credential(&result) {
-                None => return Err(IdentityError::PasskeyMissing),
-                Some(false) => return Ok(None),
-                Some(true) => {}
+            // The library records a counter move and a backup-state change in
+            // one answer, so it runs before the policy decides whether to
+            // keep the state.
+            let changed = passkey.update_credential(&result);
+            if settle(seen, stored_counter, changed)?.is_none() {
+                return Ok(None);
             }
             serde_json::to_string(&passkey)
                 .map(Some)
@@ -3143,6 +3144,23 @@ async fn account_passkeys(
 /// clone.
 fn counter_moved(stored: u64, seen: u64) -> bool {
     stored == 0 && seen == 0 || seen > stored
+}
+
+/// Whether one verified assertion settles the record, and whether that leaves
+/// a state to store.
+///
+/// `changed` is the library's answer: `None` means the assertion named another
+/// credential, and `Some(true)` also covers a credential whose backup state
+/// moved without its counter, which the record carries too.
+fn settle(seen: u64, stored: u64, changed: Option<bool>) -> Result<Option<bool>, IdentityError> {
+    if !counter_moved(stored, seen) {
+        return Err(IdentityError::PasskeyReplayed);
+    }
+    match changed {
+        None => Err(IdentityError::PasskeyMissing),
+        Some(false) => Ok(None),
+        Some(true) => Ok(Some(true)),
+    }
 }
 
 /// The refusal a sign-in that spent its budget earns.
@@ -9214,7 +9232,8 @@ impl Running {
 
 #[cfg(test)]
 mod tests {
-    use super::counter_moved;
+    use super::{counter_moved, settle};
+    use crate::identity::IdentityError;
 
     #[test]
     fn only_a_counter_that_can_settle_the_record_is_accepted() {
@@ -9227,6 +9246,30 @@ mod tests {
         assert!(!counter_moved(4, 4));
         assert!(!counter_moved(4, 3));
         assert!(!counter_moved(4, 0));
+    }
+
+    #[test]
+    fn a_zero_counter_keeps_the_backup_state_the_library_recorded() {
+        // A synced passkey reports zero forever; its backup eligibility and
+        // state still change, and that change has to be stored.
+        assert_eq!(settle(0, 0, Some(true)).ok().flatten(), Some(true));
+        // Nothing moved, so there is nothing to write.
+        assert_eq!(settle(0, 0, Some(false)).ok().flatten(), None);
+        // Another credential answered the ceremony.
+        assert!(matches!(
+            settle(0, 0, None),
+            Err(IdentityError::PasskeyMissing)
+        ));
+        // A replay is refused even when the library would have stored a
+        // backup-state change for it.
+        assert!(matches!(
+            settle(4, 4, Some(true)),
+            Err(IdentityError::PasskeyReplayed)
+        ));
+        assert!(matches!(
+            settle(3, 4, Some(true)),
+            Err(IdentityError::PasskeyReplayed)
+        ));
     }
 
     use neha::id::Id;
