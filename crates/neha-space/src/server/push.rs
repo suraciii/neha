@@ -1,0 +1,106 @@
+//! Browser push status and subscription endpoints.
+//!
+//! `crate::push` owns subscription storage, live-session filtering, and mute state.
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::State;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::{ApiError, Authed, SpaceServer, identity_error};
+
+#[derive(Serialize)]
+pub(super) struct PushStatusBody {
+    key: String,
+    /// The signed-in User's recorded Space-wide mute.
+    space_muted: bool,
+}
+
+#[derive(Deserialize)]
+pub(super) struct PushSubscribeBody {
+    endpoint: String,
+    keys: PushSubscribeKeys,
+}
+
+#[derive(Deserialize)]
+pub(super) struct PushSubscribeKeys {
+    p256dh: String,
+    auth: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct PushUnsubscribeBody {
+    endpoint: String,
+}
+
+/// Returns the VAPID public key and the User's mute, when push is configured.
+pub(super) async fn push_status(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { account, .. }: Authed,
+) -> Result<Json<PushStatusBody>, ApiError> {
+    let status = server
+        .push
+        .status()
+        .ok_or_else(|| ApiError::unavailable("notifications are not configured"))?;
+
+    let space_muted = server
+        .state
+        .lock()
+        .map(|state| state.muted(account.id, neha::record::NotificationScope::Space))
+        .map_err(|_| ApiError::internal("state lock"))?;
+
+    Ok(Json(PushStatusBody {
+        key: status.key,
+        space_muted,
+    }))
+}
+
+/// Stores one browser's subscription for the signed-in account.
+pub(super) async fn push_subscribe(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { account, session }: Authed,
+    Json(body): Json<PushSubscribeBody>,
+) -> Result<Json<Value>, ApiError> {
+    let live = server
+        .identity
+        .live_session_ids()
+        .await
+        .map_err(identity_error)?;
+    server
+        .push
+        .subscribe(
+            account.id,
+            session.id,
+            body.endpoint,
+            body.keys.p256dh,
+            body.keys.auth,
+            Some(&live),
+        )
+        .map_err(push_error)?;
+
+    Ok(Json(serde_json::json!({"subscribed": true})))
+}
+
+/// Forgets one browser's subscription for the signed-in account.
+pub(super) async fn push_unsubscribe(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { account, .. }: Authed,
+    Json(body): Json<PushUnsubscribeBody>,
+) -> Result<Json<Value>, ApiError> {
+    server
+        .push
+        .unsubscribe(account.id, &body.endpoint)
+        .map_err(push_error)?;
+
+    Ok(Json(serde_json::json!({"subscribed": false})))
+}
+
+fn push_error(error: crate::push::SubscribeError) -> ApiError {
+    match error {
+        crate::push::SubscribeError::Invalid(message) => ApiError::invalid_argument(message),
+        crate::push::SubscribeError::TooMany => ApiError::conflict(error.message()),
+        crate::push::SubscribeError::Store => ApiError::internal(error.message()),
+    }
+}

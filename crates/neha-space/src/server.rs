@@ -22,7 +22,6 @@ use neha::error::ErrorCode;
 use neha::file::MAX_FILE_BYTES;
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, MAX_PAGE_BYTES};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 use subtle::ConstantTimeEq;
@@ -84,6 +83,7 @@ use proxy::{
     browser_host, is_browser_authority, loopback_host, normalize_public_url, path_identity,
     public_url_from_env, refuse_unencrypted_listener, same_authority, split_authority,
 };
+use push::{push_status, push_subscribe, push_unsubscribe};
 pub use sessions::LOGIN_ATTEMPTS;
 use sessions::{
     Invite, LoginLimiter, join, login, logout, passkey_list, passkey_login_finish,
@@ -112,6 +112,7 @@ mod files;
 mod guard;
 mod pairing;
 mod proxy;
+mod push;
 mod sessions;
 mod sign_in;
 mod socket;
@@ -1696,100 +1697,6 @@ async fn diagnostics(
 
 async fn me(Authed { account, .. }: Authed) -> Json<Account> {
     Json(account)
-}
-
-#[derive(Serialize)]
-struct PushStatusBody {
-    key: String,
-    /// The signed-in User's recorded Space-wide mute.
-    space_muted: bool,
-}
-
-#[derive(Deserialize)]
-struct PushSubscribeBody {
-    endpoint: String,
-    keys: PushSubscribeKeys,
-}
-
-#[derive(Deserialize)]
-struct PushSubscribeKeys {
-    p256dh: String,
-    auth: String,
-}
-
-#[derive(Deserialize)]
-struct PushUnsubscribeBody {
-    endpoint: String,
-}
-
-/// Returns the VAPID public key and the User's mute, when push is configured.
-async fn push_status(
-    State(server): State<Arc<SpaceServer>>,
-    Authed { account, .. }: Authed,
-) -> Result<Json<PushStatusBody>, ApiError> {
-    let status = server
-        .push
-        .status()
-        .ok_or_else(|| ApiError::unavailable("notifications are not configured"))?;
-
-    let space_muted = server
-        .state
-        .lock()
-        .map(|state| state.muted(account.id, neha::record::NotificationScope::Space))
-        .map_err(|_| ApiError::internal("state lock"))?;
-
-    Ok(Json(PushStatusBody {
-        key: status.key,
-        space_muted,
-    }))
-}
-
-/// Stores one browser's subscription for the signed-in account.
-async fn push_subscribe(
-    State(server): State<Arc<SpaceServer>>,
-    Authed { account, session }: Authed,
-    Json(body): Json<PushSubscribeBody>,
-) -> Result<Json<Value>, ApiError> {
-    let live = server
-        .identity
-        .live_session_ids()
-        .await
-        .map_err(identity_error)?;
-    server
-        .push
-        .subscribe(
-            account.id,
-            session.id,
-            body.endpoint,
-            body.keys.p256dh,
-            body.keys.auth,
-            Some(&live),
-        )
-        .map_err(push_error)?;
-
-    Ok(Json(serde_json::json!({"subscribed": true})))
-}
-
-/// Forgets one browser's subscription for the signed-in account.
-async fn push_unsubscribe(
-    State(server): State<Arc<SpaceServer>>,
-    Authed { account, .. }: Authed,
-    Json(body): Json<PushUnsubscribeBody>,
-) -> Result<Json<Value>, ApiError> {
-    server
-        .push
-        .unsubscribe(account.id, &body.endpoint)
-        .map_err(push_error)?;
-
-    Ok(Json(serde_json::json!({"subscribed": false})))
-}
-
-fn push_error(error: crate::push::SubscribeError) -> ApiError {
-    match error {
-        crate::push::SubscribeError::Invalid(message) => ApiError::invalid_argument(message),
-        crate::push::SubscribeError::TooMany => ApiError::conflict(error.message()),
-        crate::push::SubscribeError::Store => ApiError::internal(error.message()),
-    }
 }
 
 /// How long a viewer waits for its Computer's screen before the Space calls
