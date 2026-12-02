@@ -1,0 +1,220 @@
+//! The `neha computer` command family.
+
+use anyhow::{Context as _, Result, bail};
+use clap::Subcommand;
+use neha::id::Id;
+use neha::record::ComputerSharing;
+use neha::surface::{CommandCall, ComputerCreate, ComputerUpdate};
+
+use super::{id_of, text_of};
+use crate::client;
+use crate::client::Credential;
+use crate::computer as computer_runtime;
+
+#[derive(Subcommand)]
+pub(super) enum ComputerCommand {
+    /// Pair this machine with a Space, on this machine or another.
+    Pair {
+        /// The Space URL; a remote https origin pairs with a device code.
+        #[arg(long)]
+        space: Option<String>,
+        /// The ticket file; defaults to a Space ticket under the Neha
+        /// configuration directory.
+        #[arg(long)]
+        ticket_file: Option<std::path::PathBuf>,
+        /// The Workspace root that holds one folder per Bot.
+        #[arg(long)]
+        workspace: Option<std::path::PathBuf>,
+        /// Pair without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Run this container as a Hosted Computer worker.
+    Worker,
+    /// Start this machine's daemon with its saved pairing.
+    Run {
+        /// The Workspace root that holds one folder per Bot.
+        #[arg(long)]
+        workspace: Option<std::path::PathBuf>,
+    },
+    /// Add the machine that printed a pairing code to this Space.
+    Add {
+        /// The pairing code the machine printed.
+        code: String,
+    },
+    /// Create a Hosted Computer you own.
+    Create {
+        /// The Computer's name for you.
+        #[arg(long)]
+        name: String,
+        /// Let more than one Bot use it.
+        #[arg(long)]
+        shared: bool,
+        /// Keep it to one Bot; this is the default.
+        #[arg(long)]
+        exclusive: bool,
+    },
+    /// Change who may use a Hosted Computer.
+    Update {
+        /// The Hosted Computer identifier.
+        computer: Id,
+        /// Let more than one Bot use it.
+        #[arg(long)]
+        shared: bool,
+        /// Keep it to one Bot.
+        #[arg(long)]
+        exclusive: bool,
+    },
+    /// Clear a Hosted Computer's Workspace.
+    Reset {
+        /// The Hosted Computer identifier.
+        computer: Id,
+    },
+    /// Revoke a Local Computer's credential and disconnect its daemon.
+    Revoke {
+        /// The Local Computer identifier.
+        computer: Id,
+    },
+    /// Give a screen back from a terminal.
+    Control {
+        #[command(subcommand)]
+        command: ControlCommand,
+    },
+    /// List the Computers you own.
+    List,
+}
+
+#[derive(Subcommand)]
+pub(super) enum ControlCommand {
+    /// Release the screen of a Bot you control.
+    Release {
+        /// The Bot whose screen you control.
+        bot: Id,
+    },
+}
+
+pub(super) async fn run(command: ComputerCommand) -> Result<()> {
+    match command {
+        ComputerCommand::Pair {
+            space,
+            ticket_file,
+            workspace,
+            yes,
+        } => computer_runtime::pair(space, ticket_file, workspace, yes).await?,
+        ComputerCommand::Run { workspace } => computer_runtime::run(workspace).await?,
+        ComputerCommand::Worker => computer_runtime::worker().await?,
+        ComputerCommand::Add { code } => {
+            let credential = Credential::load()?;
+            let computer = client::command(&credential, CommandCall::ComputerAdd { code }).await?;
+            let id = id_of(&computer, "id")?;
+            println!("Added Computer {id} ({}).", text_of(&computer, "kind")?);
+            println!("  Workspace: {}", text_of(&computer, "workspace")?);
+            println!("Create a Bot on it with: neha bot create <name> --computer {id}");
+        }
+        ComputerCommand::Create {
+            name,
+            shared,
+            exclusive,
+        } => {
+            let credential = Credential::load()?;
+            if shared && exclusive {
+                bail!("a Computer create names at most one of --shared or --exclusive");
+            }
+            let sharing = if shared {
+                ComputerSharing::Shared
+            } else {
+                ComputerSharing::Exclusive
+            };
+            let result = client::command(
+                &credential,
+                CommandCall::ComputerCreate(ComputerCreate { name, sharing }),
+            )
+            .await?;
+            println!(
+                "Created Computer {} ({}, {}).",
+                id_of(&result, "id")?,
+                text_of(&result, "name")?,
+                text_of(&result, "sharing")?
+            );
+            println!("  Workspace: {}", text_of(&result, "workspace")?);
+        }
+        ComputerCommand::Update {
+            computer,
+            shared,
+            exclusive,
+        } => {
+            if shared == exclusive {
+                bail!("a Computer update names exactly one of --shared or --exclusive");
+            }
+            let credential = Credential::load()?;
+            let sharing = if shared {
+                ComputerSharing::Shared
+            } else {
+                ComputerSharing::Exclusive
+            };
+            let result = client::command(
+                &credential,
+                CommandCall::ComputerUpdate(ComputerUpdate { computer, sharing }),
+            )
+            .await?;
+            println!(
+                "Computer {} ({}) is now {}.",
+                id_of(&result, "id")?,
+                text_of(&result, "name")?,
+                text_of(&result, "sharing")?
+            );
+        }
+        ComputerCommand::Reset { computer } => {
+            let credential = Credential::load()?;
+            let result =
+                client::command(&credential, CommandCall::ComputerReset { computer }).await?;
+            let id = id_of(&result, "computer")?;
+            println!("Reset Computer {id} ({}).", text_of(&result, "kind")?);
+        }
+        ComputerCommand::Revoke { computer } => {
+            let credential = Credential::load()?;
+            let result =
+                client::command(&credential, CommandCall::ComputerRevoke { computer }).await?;
+            let id = id_of(&result, "id")?;
+            println!(
+                "Revoked Computer {id}. Its daemon stops and the record stays offline; pair it again to use it."
+            );
+        }
+        ComputerCommand::Control {
+            command: ControlCommand::Release { bot },
+        } => {
+            let credential = Credential::load()?;
+            let result = client::command(&credential, CommandCall::ControlRelease { bot }).await?;
+            let bot = id_of(&result, "bot")?;
+            // The Space says which of the two happened: a release gives the
+            // screen back, and an accepted takeover nobody claimed is
+            // withdrawn because the release names no screen to give back.
+            if result["action"] == "withdrawn" {
+                println!("Withdrew the takeover request for Bot {bot}.");
+            } else {
+                println!("Released the screen of Bot {bot}.");
+            }
+        }
+        ComputerCommand::List => {
+            let credential = Credential::load()?;
+            let result = client::command(&credential, CommandCall::ComputerList).await?;
+            for computer in result.as_array().context("no Computers in the answer")? {
+                let online = if computer["online"].as_bool().unwrap_or(false) {
+                    "online"
+                } else {
+                    "offline"
+                };
+                println!(
+                    "{}  {}  {}  {}  {online}  {}",
+                    id_of(computer, "id")?,
+                    text_of(computer, "name")?,
+                    text_of(computer, "kind")?,
+                    text_of(computer, "sharing")?,
+                    text_of(computer, "workspace")?
+                );
+            }
+        }
+    }
+
+    Ok(())
+}

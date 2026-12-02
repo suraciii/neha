@@ -11,14 +11,13 @@ use futures_util::{StreamExt as _, stream::FuturesUnordered};
 use neha::id::Id;
 use neha::memory::MemoryKind;
 use neha::record::{
-    BotAccess, ComputerSharing, GroupMemberRef, McpScope, PageAccess, QuestionDecision, RuleEffect,
-    SkillLibrary,
+    BotAccess, GroupMemberRef, McpScope, PageAccess, QuestionDecision, RuleEffect, SkillLibrary,
 };
 use neha::seq::Seq;
 use neha::surface::{
-    BotComputer, BotCreate, BotSharing, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate,
-    GroupCreate, McpAdd, McpSignInStart, MessageSend, MessageSendResult, ModelSpec, ProviderAdd,
-    ProviderConnect, ProviderProtocol, QueuedRun, Search, SkillAdd, SkillAddScript, ThinkingLevel,
+    BotComputer, BotCreate, BotSharing, BotUpdate, CommandCall, GroupCreate, McpAdd,
+    McpSignInStart, MessageSend, MessageSendResult, ModelSpec, ProviderAdd, ProviderConnect,
+    ProviderProtocol, QueuedRun, Search, SkillAdd, SkillAddScript, ThinkingLevel,
     ThinkingLevelInput, VaultSet, VaultUpdate,
 };
 use neha::time::Timestamp;
@@ -28,7 +27,9 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::client::Credential;
-use crate::{client, computer, diag, signals};
+use crate::{client, computer as computer_runtime, diag, signals};
+
+mod computer;
 
 /// Run a Space and talk to its Bots.
 #[derive(Parser)]
@@ -140,7 +141,7 @@ enum Top {
     /// Pair this machine as a Computer or run its daemon.
     Computer {
         #[command(subcommand)]
-        command: ComputerCommand,
+        command: computer::ComputerCommand,
     },
     /// List Chats and exchange Messages.
     Chat {
@@ -569,88 +570,6 @@ enum MemoryCommand {
         bot: Id,
         /// The memory entry identifier.
         entry: Id,
-    },
-}
-
-#[derive(Subcommand)]
-enum ComputerCommand {
-    /// Pair this machine with a Space, on this machine or another.
-    Pair {
-        /// The Space URL; a remote https origin pairs with a device code.
-        #[arg(long)]
-        space: Option<String>,
-        /// The ticket file; defaults to a Space ticket under the Neha
-        /// configuration directory.
-        #[arg(long)]
-        ticket_file: Option<std::path::PathBuf>,
-        /// The Workspace root that holds one folder per Bot.
-        #[arg(long)]
-        workspace: Option<std::path::PathBuf>,
-        /// Pair without asking for confirmation.
-        #[arg(long)]
-        yes: bool,
-    },
-    /// Run this container as a Hosted Computer worker.
-    Worker,
-    /// Start this machine's daemon with its saved pairing.
-    Run {
-        /// The Workspace root that holds one folder per Bot.
-        #[arg(long)]
-        workspace: Option<std::path::PathBuf>,
-    },
-    /// Add the machine that printed a pairing code to this Space.
-    Add {
-        /// The pairing code the machine printed.
-        code: String,
-    },
-    /// Create a Hosted Computer you own.
-    Create {
-        /// The Computer's name for you.
-        #[arg(long)]
-        name: String,
-        /// Let more than one Bot use it.
-        #[arg(long)]
-        shared: bool,
-        /// Keep it to one Bot; this is the default.
-        #[arg(long)]
-        exclusive: bool,
-    },
-    /// Change who may use a Hosted Computer.
-    Update {
-        /// The Hosted Computer identifier.
-        computer: Id,
-        /// Let more than one Bot use it.
-        #[arg(long)]
-        shared: bool,
-        /// Keep it to one Bot.
-        #[arg(long)]
-        exclusive: bool,
-    },
-    /// Clear a Hosted Computer's Workspace.
-    Reset {
-        /// The Hosted Computer identifier.
-        computer: Id,
-    },
-    /// Revoke a Local Computer's credential and disconnect its daemon.
-    Revoke {
-        /// The Local Computer identifier.
-        computer: Id,
-    },
-    /// Give a screen back from a terminal.
-    Control {
-        #[command(subcommand)]
-        command: ControlCommand,
-    },
-    /// List the Computers you own.
-    List,
-}
-
-#[derive(Subcommand)]
-enum ControlCommand {
-    /// Release the screen of a Bot you control.
-    Release {
-        /// The Bot whose screen you control.
-        bot: Id,
     },
 }
 
@@ -1268,7 +1187,7 @@ pub async fn run() -> Result<()> {
         Top::Catalog { command } => catalog(command).await,
         Top::Model { command } => model(command).await,
         Top::Bot { command } => bot(command).await,
-        Top::Computer { command } => computer_command(command).await,
+        Top::Computer { command } => computer::run(command).await,
         Top::Chat { command } => chat(command).await,
         Top::Group { command } => group(command).await,
         Top::File { command } => file(command).await,
@@ -1301,7 +1220,7 @@ fn mode_of(command: &Top) -> diag::Mode {
     match command {
         Top::Serve { .. } => diag::Mode::Serve,
         Top::Computer {
-            command: ComputerCommand::Run { .. } | ComputerCommand::Worker,
+            command: computer::ComputerCommand::Run { .. } | computer::ComputerCommand::Worker,
         } => diag::Mode::Computer,
         _ => diag::Mode::Cli,
     }
@@ -1525,11 +1444,11 @@ async fn join(link: &str, name: &str) -> Result<()> {
 
 async fn login(name: Option<String>, server: Option<String>, device_code: bool) -> Result<()> {
     let server = match server {
-        Some(server) => computer::normalized_any_space_url(&server)?,
+        Some(server) => computer_runtime::normalized_any_space_url(&server)?,
         None => {
             let saved =
                 Credential::load().context("pass --server when this machine has no saved Space")?;
-            computer::normalized_any_space_url(&saved.url)?
+            computer_runtime::normalized_any_space_url(&saved.url)?
         }
     };
     if device_code {
@@ -1570,12 +1489,16 @@ async fn login(name: Option<String>, server: Option<String>, device_code: bool) 
 async fn login_with_device_code(server: String) -> Result<()> {
     let token = client::random_secret();
     let poll_secret = client::random_secret();
-    let started =
-        client::start_device_login(&server, &computer::machine_name(), &token, &poll_secret)
-            .await
-            .context("the device login could not start")?;
+    let started = client::start_device_login(
+        &server,
+        &computer_runtime::machine_name(),
+        &token,
+        &poll_secret,
+    )
+    .await
+    .context("the device login could not start")?;
     let minutes = (started.expires_in / 60).max(1);
-    let code = computer::display_pairing_code(&started.code);
+    let code = computer_runtime::display_pairing_code(&started.code);
     println!(
         "To sign in, open {server}/device?code={code} and approve, or enter code {code} under Settings, Devices (expires in {minutes} minutes).",
     );
@@ -3327,132 +3250,6 @@ async fn bot(command: BotCommand) -> Result<()> {
         }
         BotCommand::Skill { command } => bot_skill(command).await?,
         BotCommand::Mcp { command } => bot_mcp(command).await?,
-    }
-
-    Ok(())
-}
-
-async fn computer_command(command: ComputerCommand) -> Result<()> {
-    match command {
-        ComputerCommand::Pair {
-            space,
-            ticket_file,
-            workspace,
-            yes,
-        } => computer::pair(space, ticket_file, workspace, yes).await?,
-        ComputerCommand::Run { workspace } => computer::run(workspace).await?,
-        ComputerCommand::Worker => computer::worker().await?,
-        ComputerCommand::Add { code } => {
-            let credential = Credential::load()?;
-            let computer = client::command(&credential, CommandCall::ComputerAdd { code }).await?;
-            let id = id_of(&computer, "id")?;
-            println!("Added Computer {id} ({}).", text_of(&computer, "kind")?);
-            println!("  Workspace: {}", text_of(&computer, "workspace")?);
-            println!("Create a Bot on it with: neha bot create <name> --computer {id}");
-        }
-        ComputerCommand::Create {
-            name,
-            shared,
-            exclusive,
-        } => {
-            let credential = Credential::load()?;
-            if shared && exclusive {
-                bail!("a Computer create names at most one of --shared or --exclusive");
-            }
-            let sharing = if shared {
-                ComputerSharing::Shared
-            } else {
-                ComputerSharing::Exclusive
-            };
-            let result = client::command(
-                &credential,
-                CommandCall::ComputerCreate(ComputerCreate { name, sharing }),
-            )
-            .await?;
-            println!(
-                "Created Computer {} ({}, {}).",
-                id_of(&result, "id")?,
-                text_of(&result, "name")?,
-                text_of(&result, "sharing")?
-            );
-            println!("  Workspace: {}", text_of(&result, "workspace")?);
-        }
-        ComputerCommand::Update {
-            computer,
-            shared,
-            exclusive,
-        } => {
-            if shared == exclusive {
-                bail!("a Computer update names exactly one of --shared or --exclusive");
-            }
-            let credential = Credential::load()?;
-            let sharing = if shared {
-                ComputerSharing::Shared
-            } else {
-                ComputerSharing::Exclusive
-            };
-            let result = client::command(
-                &credential,
-                CommandCall::ComputerUpdate(ComputerUpdate { computer, sharing }),
-            )
-            .await?;
-            println!(
-                "Computer {} ({}) is now {}.",
-                id_of(&result, "id")?,
-                text_of(&result, "name")?,
-                text_of(&result, "sharing")?
-            );
-        }
-        ComputerCommand::Reset { computer } => {
-            let credential = Credential::load()?;
-            let result =
-                client::command(&credential, CommandCall::ComputerReset { computer }).await?;
-            let id = id_of(&result, "computer")?;
-            println!("Reset Computer {id} ({}).", text_of(&result, "kind")?);
-        }
-        ComputerCommand::Revoke { computer } => {
-            let credential = Credential::load()?;
-            let result =
-                client::command(&credential, CommandCall::ComputerRevoke { computer }).await?;
-            let id = id_of(&result, "id")?;
-            println!(
-                "Revoked Computer {id}. Its daemon stops and the record stays offline; pair it again to use it."
-            );
-        }
-        ComputerCommand::Control {
-            command: ControlCommand::Release { bot },
-        } => {
-            let credential = Credential::load()?;
-            let result = client::command(&credential, CommandCall::ControlRelease { bot }).await?;
-            let bot = id_of(&result, "bot")?;
-            // The Space says which of the two happened: a release gives the
-            // screen back, and an accepted takeover nobody claimed is
-            // withdrawn because the release names no screen to give back.
-            if result["action"] == "withdrawn" {
-                println!("Withdrew the takeover request for Bot {bot}.");
-            } else {
-                println!("Released the screen of Bot {bot}.");
-            }
-        }
-        ComputerCommand::List => {
-            let credential = Credential::load()?;
-            let result = client::command(&credential, CommandCall::ComputerList).await?;
-            for computer in result.as_array().context("no Computers in the answer")? {
-                let online = if computer["online"].as_bool().unwrap_or(false) {
-                    "online"
-                } else {
-                    "offline"
-                };
-                println!(
-                    "{}  {}  {}  {}  {online}  {}",
-                    id_of(computer, "id")?,
-                    text_of(computer, "name")?,
-                    text_of(computer, "kind")?,
-                    text_of(computer, "sharing")?,
-                    text_of(computer, "workspace")?
-                );
-            }
-        }
     }
 
     Ok(())
@@ -8118,8 +7915,8 @@ mod tests {
     use clap::Parser as _;
 
     use super::{
-        Cli, ComputerCommand, ControlCommand, RunCommand, Top, computer_kind_label, pairing_hint,
-        parse_bot_computer, parse_protocol, parse_thinking,
+        Cli, RunCommand, Top, computer::ComputerCommand, computer::ControlCommand,
+        computer_kind_label, pairing_hint, parse_bot_computer, parse_protocol, parse_thinking,
     };
 
     use super::{
